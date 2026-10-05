@@ -13,6 +13,11 @@ Status: implemented. Date checked: 2026-10-05.
 | zip 8.6.0 | SkyCraft ZIP decoding and synthetic ZIP fixtures | Maintained ZIP reader; defaults disabled, only deflate backend enabled |
 
 serde is also used by CLI serialization; the others live only where needed.
+The continuation enables cached EventLog, ProcessStatus and SystemInformation
+features of the same windows crate for stable Kernel-General boot evidence,
+full-image process inventory and a trusted Windows directory. No dependency or
+toolchain download was required. Noninheriting CreateProcess helpers replace
+implicit standard-library handle inheritance for keeper and metadata/download spawns.
 Cargo.lock pins the complete dependency graph. No HTTP framework, service,
 database, UI, schema-engine runtime or process-killing library is added. JSON
 Schema was independently checked with the already-installed Python jsonschema

@@ -4,6 +4,7 @@ pub mod components;
 pub mod deploy;
 pub mod detect;
 pub mod supervisor;
+pub mod trust;
 pub mod util;
 
 #[derive(Debug)]

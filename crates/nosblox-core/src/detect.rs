@@ -782,12 +782,9 @@ pub fn detect_minecraft() -> Result<Value> {
 #[cfg(windows)]
 fn store_query() -> Result<Value> {
     use std::{
-        os::windows::process::CommandExt,
-        process::{Command, Stdio},
-        sync::mpsc,
+        ffi::OsString,
         time::{Duration, Instant},
     };
-    // Constant command: package metadata never becomes PowerShell source.
     const QUERY: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -797,86 +794,72 @@ $rows = @(Get-AppxPackage -Name 'Microsoft.MinecraftJavaEdition' | Where-Object 
     $apps = @($m.Package.Applications.Application | Select-Object -First 32 | ForEach-Object { @{ id = [string]$_.Id; executable = [string]$_.Executable; entry_point = [string]$_.EntryPoint } })
     @{ package_family = [string]$p.PackageFamilyName; package_full_name = [string]$p.PackageFullName; registration_status = [string]$p.Status; install_path = [string]$p.InstallLocation; applications = $apps; placeholder_present = [bool](Test-Path -LiteralPath (Join-Path $p.InstallLocation 'MCPlaceholderStub.exe') -PathType Leaf) }
 })
-ConvertTo-Json -InputObject $rows -Depth 6 -Compress
+[System.IO.File]::WriteAllText($env:NOSBLOX_METADATA_RESULT, (ConvertTo-Json -InputObject $rows -Depth 6 -Compress), [System.Text.UTF8Encoding]::new($false))
 "#;
-    let system = std::env::var_os("SystemRoot")
-        .ok_or_else(|| Error::new("STORE_QUERY", "SystemRoot is unavailable"))?;
-    let executable = PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut child = Command::new(executable)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            QUERY,
-        ])
-        .creation_flags(0x0800_0000)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let stdout = child.stdout.take().expect("piped output");
-    let (sender, receiver) = mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut environment = crate::supervisor::game_environment()?;
+    let system = environment
+        .iter()
+        .find(|(name, _)| name.to_string_lossy().eq_ignore_ascii_case("SystemRoot"))
+        .map(|(_, value)| PathBuf::from(value))
+        .ok_or_else(|| Error::new("STORE_QUERY", "Trusted SystemRoot unavailable"))?;
+    let root =
+        std::env::temp_dir().join(format!("nosblox-store-query-{}", crate::util::unique_id()));
+    crate::cache::reject_link_chain(&root)?;
+    fs::create_dir(&root)?;
+    let result_path = root.join("result.json");
+    environment.push((
+        OsString::from("NOSBLOX_METADATA_RESULT"),
+        result_path.as_os_str().to_owned(),
+    ));
     let result = (|| -> Result<Value> {
-        let bytes = loop {
-            match receiver.try_recv() {
-                Ok(result) => break result?,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err(Error::new(
-                        "STORE_QUERY",
-                        "Package query output unavailable",
-                    ));
+        let child = crate::util::spawn_no_handles(
+            &system.join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+            &[
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-Command".into(),
+                QUERY.into(),
+            ],
+            &environment,
+        )?;
+        let start = Instant::now();
+        loop {
+            if let Some(code) = child.try_wait()? {
+                if code != 0 {
+                    return Err(Error::new("STORE_QUERY", "Fixed metadata query failed"));
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                break;
             }
-            if Instant::now() >= deadline {
+            if start.elapsed() > Duration::from_secs(15) {
+                child.terminate_owned_helper()?;
+                let _ = child.wait();
                 return Err(Error::new(
                     "STORE_QUERY",
-                    "Package query exceeded 15 seconds",
+                    "Fixed metadata query exceeded 15 seconds",
                 ));
             }
             std::thread::sleep(Duration::from_millis(10));
-        };
-        if bytes.len() > MAX_BYTES {
+        }
+        crate::util::reject_link(&result_path)?;
+        let file = File::open(&result_path)?;
+        if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_BYTES as u64 {
             return Err(Error::new(
                 "STORE_QUERY",
-                "Package query exceeds output bound",
+                "Metadata output exceeds regular-file/size bound",
             ));
         }
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                return Err(Error::new(
-                    "STORE_QUERY",
-                    "Package query exceeded 15 seconds",
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        if !status.success() {
-            return Err(Error::new(
-                "STORE_QUERY",
-                "Fixed package/manifest query failed",
-            ));
+        let mut bytes = Vec::new();
+        file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_BYTES {
+            return Err(Error::new("STORE_QUERY", "Metadata output grew past bound"));
         }
         Ok(serde_json::from_slice(&bytes)?)
     })();
-    if result.is_err() {
-        let _ = child.kill();
+    if result_path.exists() {
+        fs::remove_file(&result_path)?;
     }
-    let _ = child.wait();
-    let _ = reader.join();
+    fs::remove_dir(&root)?;
     result
 }
 

@@ -30,9 +30,31 @@ impl PinSize {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provenance {
+    pub source_repo: String,
+    pub commit: String,
+    /// SPDX-style identifier, or NOASSERTION when no project licence is established.
+    pub licence_identifier: String,
+    /// Relative to the source repository at `commit`, not the game installation.
+    pub notices_path: String,
     pub source_url: String,
     pub checked_on: String,
     pub note: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TipRole {
+    Author,
+    Porter,
+    Upstream,
+    Component,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TipRecipient {
+    /// Format only: no cryptographic validation or attribution is implied.
+    pub pubkey: String,
+    pub weight: u32,
+    pub role: TipRole,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +235,22 @@ pub struct Package {
     pub version: String,
     pub kind: Kind,
     pub creator: String,
+    #[serde(default, rename = "tipRecipients")]
+    pub tip_recipients: Vec<TipRecipient>,
+    #[serde(rename = "runtimeDownloads")]
+    pub runtime_downloads: bool,
+    #[serde(
+        default,
+        rename = "runtimeDownloadDescription",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub runtime_download_description: String,
+    #[serde(
+        default,
+        rename = "runtimeDownloadSources",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub runtime_download_sources: Vec<String>,
     pub repo: String,
     pub license: String,
     pub notices: Vec<String>,
@@ -265,6 +303,99 @@ fn strings_resolved(value: &serde_json::Value) -> Result<()> {
         _ => Ok(()),
     }
 }
+/// Author-controlled annotations cannot assert payment gates or external trust results.
+/// Check the raw value as well as typed values: generated fields contain arbitrary JSON.
+fn reject_authored_claims(value: &serde_json::Value) -> Result<()> {
+    match value {
+        serde_json::Value::Object(object) => {
+            for (key, child) in object {
+                let name: String = key
+                    .chars()
+                    .filter(|c| !matches!(c, '_' | '-'))
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                let code = match name.as_str() {
+                    "price" | "paywall" | "unlock" | "purchase" | "licencekey" | "licensekey" => {
+                        Some("PAYMENT_FIELDS_FORBIDDEN")
+                    }
+                    "verified" | "safe" | "scanned" | "malwarefree" | "trustlevel" | "trust"
+                    | "safety" => Some("TRUST_FIELDS_FORBIDDEN"),
+                    _ => None,
+                };
+                if let Some(code) = code {
+                    return Err(Error::new(
+                        code,
+                        format!("Prohibited authored field: {key}"),
+                    ));
+                }
+                reject_authored_claims(child)?;
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for child in array {
+                reject_authored_claims(child)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn bounded_text(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && value.trim() == value
+        && !value.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+}
+fn https_url(value: &str) -> bool {
+    if value.chars().count() > 4096
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c <= '\u{1f}' || c == '\u{7f}' || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.as_bytes()[0].is_ascii_alphanumeric()
+            && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+fn provenance_metadata(provenance: &Provenance) -> Result<()> {
+    if !https_url(&provenance.source_repo)
+        || !https_url(&provenance.source_url)
+        || provenance.commit.len() != 40
+        || !provenance.commit.bytes().all(|b| b.is_ascii_hexdigit())
+        || !bounded_text(&provenance.licence_identifier, 128)
+        || !provenance.licence_identifier.as_bytes()[0].is_ascii_alphanumeric()
+        || !provenance
+            .licence_identifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+        || provenance.checked_on.len() != 10
+        || !provenance.checked_on.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        || provenance.note.is_empty()
+        || provenance.note.contains('\0')
+    {
+        return Err(Error::new(
+            "INVALID_PROVENANCE",
+            "Invalid repository, commit, licence or source annotation",
+        ));
+    }
+    util::validate_rel(&provenance.notices_path)
+}
 fn templates(value: &str) -> Result<()> {
     if value.len() > 4096 || value.contains('\0') {
         return Err(Error::new("INVALID_MANIFEST", "Invalid launch value"));
@@ -310,13 +441,16 @@ impl Package {
         Self::from_value(value)
     }
     pub fn from_value(value: serde_json::Value) -> Result<Self> {
+        reject_authored_claims(&value)?;
         strings_resolved(&value)?;
         let package: Self = serde_json::from_value(value)?;
         package.validate()?;
         Ok(package)
     }
     pub fn validate(&self) -> Result<()> {
-        strings_resolved(&serde_json::to_value(self)?)?;
+        let value = serde_json::to_value(self)?;
+        reject_authored_claims(&value)?;
+        strings_resolved(&value)?;
         if self.schema_version != 1
             || self.version.is_empty()
             || self.creator.is_empty()
@@ -325,6 +459,57 @@ impl Package {
             return Err(Error::new(
                 "INVALID_MANIFEST",
                 "Missing identity or unsupported schema version",
+            ));
+        }
+        if !bounded_text(&self.creator, 256) {
+            return Err(Error::new(
+                "INVALID_CREATOR",
+                "Creator must be bounded human attribution text",
+            ));
+        }
+        if self.provenance.is_empty() {
+            return Err(Error::new(
+                "INVALID_PROVENANCE",
+                "Source provenance is required",
+            ));
+        }
+        for source in &self.provenance {
+            provenance_metadata(source)?;
+        }
+        for recipient in &self.tip_recipients {
+            if recipient.pubkey.len() != 64
+                || !recipient
+                    .pubkey
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                || !(1..=10_000).contains(&recipient.weight)
+            {
+                return Err(Error::new(
+                    "INVALID_TIP_RECIPIENT",
+                    "Tip public key must be 64 lowercase hex characters; weight must be 1..10000",
+                ));
+            }
+        }
+        if self.runtime_downloads {
+            if !bounded_text(&self.runtime_download_description, 4096)
+                || self.runtime_download_sources.is_empty()
+                || self.runtime_download_sources.len() > 64
+                || !self
+                    .runtime_download_sources
+                    .iter()
+                    .all(|url| https_url(url))
+            {
+                return Err(Error::new(
+                    "INVALID_RUNTIME_DOWNLOADS",
+                    "Runtime downloads require a description and declared official HTTPS source URLs",
+                ));
+            }
+        } else if !self.runtime_download_description.is_empty()
+            || !self.runtime_download_sources.is_empty()
+        {
+            return Err(Error::new(
+                "INVALID_RUNTIME_DOWNLOADS",
+                "runtimeDownloads=false cannot declare runtime downloads",
             ));
         }
         identifier(&self.id)?;
@@ -697,6 +882,314 @@ mod tests {
         Package::from_value(fixture_manifest()).unwrap();
         let port = serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
         Package::from_value(port).unwrap();
+    }
+    fn port_manifest() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap()
+    }
+    #[test]
+    fn forward_metadata_preserves_both_kinds_attribution_and_recipe_context() {
+        for value in [fixture_manifest(), port_manifest()] {
+            let package = Package::from_value(value.clone()).unwrap();
+            assert_eq!(package.creator, value["creator"].as_str().unwrap());
+            assert!(package.tip_recipients.is_empty());
+            let encoded = serde_json::to_value(&package).unwrap();
+            assert_eq!(encoded["provenance"], value["provenance"]);
+            assert_eq!(encoded["runtimeDownloads"], value["runtimeDownloads"]);
+            assert!(encoded.get("creatorPubkey").is_none());
+            assert!(encoded.get("identity").is_none());
+            Package::from_value(encoded).unwrap();
+        }
+        let sky = Package::from_value(fixture_manifest()).unwrap();
+        assert!(sky.runtime_downloads);
+        assert_eq!(
+            sky.provenance[0].commit,
+            "bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32"
+        );
+        assert_eq!(sky.provenance[0].licence_identifier, "MIT");
+        let port = Package::from_value(port_manifest()).unwrap();
+        assert!(!port.runtime_downloads);
+        assert_eq!(
+            port.provenance[0].commit,
+            "e2761bd9edd7ed4c399d6176106b977803686e89"
+        );
+        let runtime = &port.port.as_ref().unwrap().runtime;
+        assert_eq!(runtime.rev, "9efac0eb75c7b02ce249cb9d2d39b895bab581a6");
+        assert!(
+            port.provenance
+                .iter()
+                .any(|p| p.commit == runtime.rev && p.source_repo == runtime.git)
+        );
+        assert!(
+            port.provenance
+                .iter()
+                .all(|p| p.licence_identifier == "NOASSERTION" && p.notices_path == "NOTICE")
+        );
+    }
+    #[test]
+    fn tips_are_optional_and_only_check_public_format_weight_and_role() {
+        for mut value in [fixture_manifest(), port_manifest()] {
+            value.as_object_mut().unwrap().remove("tipRecipients");
+            assert!(
+                Package::from_value(value.clone())
+                    .unwrap()
+                    .tip_recipients
+                    .is_empty()
+            );
+            // Deliberately synthetic test strings, never published recipient identities.
+            for role in ["author", "porter", "upstream", "component"] {
+                value["tipRecipients"] = serde_json::json!([
+                    {"pubkey": "a".repeat(64), "weight": 1, "role": role},
+                    {"pubkey": "0".repeat(64), "weight": 10000, "role": role}
+                ]);
+                let package = Package::from_value(value.clone()).unwrap();
+                assert_eq!(package.tip_recipients.len(), 2);
+            }
+        }
+        for key in [
+            "A".repeat(64),
+            "g".repeat(64),
+            "a".repeat(63),
+            "a".repeat(65),
+            "npub1example".into(),
+        ] {
+            let mut value = port_manifest();
+            value["tipRecipients"] =
+                serde_json::json!([{"pubkey": key, "weight": 1, "role": "author"}]);
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_TIP_RECIPIENT"
+            );
+        }
+        for weight in [
+            serde_json::json!(0),
+            serde_json::json!(10001),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("1"),
+        ] {
+            let mut value = port_manifest();
+            value["tipRecipients"] =
+                serde_json::json!([{"pubkey": "a".repeat(64), "weight": weight, "role": "author"}]);
+            assert!(Package::from_value(value).is_err());
+        }
+        let mut value = port_manifest();
+        value["tipRecipients"] =
+            serde_json::json!([{"pubkey": "a".repeat(64), "weight": 1, "role": "wallet"}]);
+        assert!(Package::from_value(value).is_err());
+    }
+    #[test]
+    fn provenance_requires_exact_source_metadata_and_safe_notice_paths() {
+        for field in [
+            "source_repo",
+            "commit",
+            "licence_identifier",
+            "notices_path",
+            "source_url",
+            "checked_on",
+            "note",
+        ] {
+            let mut value = port_manifest();
+            value["provenance"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            assert!(Package::from_value(value).is_err(), "{field}");
+        }
+        for (field, bad) in [
+            ("source_repo", "http://github.com/example/project"),
+            ("source_repo", "https://"),
+            ("source_repo", "https://user@github.com/project"),
+            ("source_repo", "https://bad host/project"),
+            ("source_url", "https://github.com/invalid\\path"),
+            ("commit", "bfcaf178"),
+            ("commit", "gggggggggggggggggggggggggggggggggggggggg"),
+            ("licence_identifier", ""),
+            ("licence_identifier", "invented licence grant"),
+            ("checked_on", "today"),
+            ("note", ""),
+        ] {
+            let mut value = port_manifest();
+            value["provenance"][0][field] = bad.into();
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_PROVENANCE",
+                "{field}: {bad}"
+            );
+        }
+        for path in [
+            "../NOTICE",
+            "/NOTICE",
+            "C:/NOTICE",
+            "dir\\NOTICE",
+            "NOTICE:ads",
+            "dir//NOTICE",
+            "dir/NUL.txt",
+            "dir/CON/NOTICE",
+            "dir/NOTICE.",
+        ] {
+            let mut value = port_manifest();
+            value["provenance"][0]["notices_path"] = path.into();
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "PATH_ESCAPE",
+                "{path}"
+            );
+        }
+        let mut value = port_manifest();
+        value["provenance"] = serde_json::json!([]);
+        assert_eq!(
+            Package::from_value(value).unwrap_err().code,
+            "INVALID_PROVENANCE"
+        );
+    }
+    #[test]
+    fn runtime_download_flag_is_required_and_boolean() {
+        for base in [fixture_manifest(), port_manifest()] {
+            let mut missing = base.clone();
+            missing.as_object_mut().unwrap().remove("runtimeDownloads");
+            assert!(Package::from_value(missing).is_err());
+            for bad in [
+                serde_json::Value::Null,
+                serde_json::json!("false"),
+                serde_json::json!(0),
+                serde_json::json!([]),
+            ] {
+                let mut value = base.clone();
+                value["runtimeDownloads"] = bad;
+                assert!(Package::from_value(value).is_err());
+            }
+        }
+    }
+    #[test]
+    fn runtime_download_details_are_conditional_and_declared_https_sources() {
+        for field in ["runtimeDownloadDescription", "runtimeDownloadSources"] {
+            let mut value = fixture_manifest();
+            value.as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_RUNTIME_DOWNLOADS"
+            );
+        }
+        for description in ["".into(), " ".into(), "x\nclaim".into(), "x".repeat(4097)] {
+            let mut value = fixture_manifest();
+            value["runtimeDownloadDescription"] = description.into();
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_RUNTIME_DOWNLOADS"
+            );
+        }
+        for sources in [
+            serde_json::json!([]),
+            serde_json::json!(["http://fabricmc.net/"]),
+            serde_json::json!(["https://"]),
+            serde_json::json!(vec!["https://fabricmc.net/"; 65]),
+        ] {
+            let mut value = fixture_manifest();
+            value["runtimeDownloadSources"] = sources;
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_RUNTIME_DOWNLOADS"
+            );
+        }
+        for field in ["runtimeDownloadDescription", "runtimeDownloadSources"] {
+            let mut value = port_manifest();
+            value[field] = fixture_manifest()[field].clone();
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_RUNTIME_DOWNLOADS"
+            );
+        }
+        let mut value = port_manifest();
+        value["runtimeDownloadDescription"] = "".into();
+        value["runtimeDownloadSources"] = serde_json::json!([]);
+        Package::from_value(value).unwrap();
+        let mut value = port_manifest();
+        value["runtimeDownloads"] = true.into();
+        value["runtimeDownloadDescription"] = "Declared fixture downloads".into();
+        value["runtimeDownloadSources"] = serde_json::json!(["https://fabricmc.net/"]);
+        Package::from_value(value).unwrap();
+    }
+    const FORBIDDEN: &[(&str, &str)] = &[
+        ("price", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("paywall", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("unlock", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("purchase", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("licencekey", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("licenseKey", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("verified", "TRUST_FIELDS_FORBIDDEN"),
+        ("safe", "TRUST_FIELDS_FORBIDDEN"),
+        ("scanned", "TRUST_FIELDS_FORBIDDEN"),
+        ("malwareFree", "TRUST_FIELDS_FORBIDDEN"),
+        ("trustlevel", "TRUST_FIELDS_FORBIDDEN"),
+        ("trust", "TRUST_FIELDS_FORBIDDEN"),
+        ("safety", "TRUST_FIELDS_FORBIDDEN"),
+        ("license_key", "PAYMENT_FIELDS_FORBIDDEN"),
+        ("TRUST_LEVEL", "TRUST_FIELDS_FORBIDDEN"),
+        ("malware-free", "TRUST_FIELDS_FORBIDDEN"),
+        ("_p-r-i-c-e_", "PAYMENT_FIELDS_FORBIDDEN"),
+    ];
+    #[test]
+    fn prohibited_fields_are_rejected_before_type_or_unresolved_checks() {
+        for &(key, code) in FORBIDDEN {
+            for location in ["top", "provenance", "generated"] {
+                let mut value = port_manifest();
+                let annotation = serde_json::json!({"nested": [{"deeper": {key: false}}]});
+                match location {
+                    "top" => value[key] = false.into(),
+                    "provenance" => value["provenance"][0]["annotation"] = annotation,
+                    _ => value["port"]["generated_files"][0]["fields"]["annotation"] = annotation,
+                }
+                value["version"] = "UNRESOLVED".into();
+                assert_eq!(
+                    Package::from_value(value).unwrap_err().code,
+                    code,
+                    "{location}/{key}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn direct_validation_checks_arbitrary_generated_objects_and_arrays() {
+        let value = port_manifest();
+        let mut package = Package::from_value(value).unwrap();
+        package.port.as_mut().unwrap().generated_files[0].fields = serde_json::json!({"options": [{"label": "safe", "enabled": true}], "nested": {"values": [1, null]}});
+        package.validate().unwrap();
+        for &(key, code) in FORBIDDEN {
+            package.port.as_mut().unwrap().generated_files[0].fields =
+                serde_json::json!({"options": [{"nested": {key: null}}]});
+            assert_eq!(package.validate().unwrap_err().code, code, "{key}");
+        }
+    }
+    #[test]
+    fn creator_is_bounded_human_attribution_without_authored_identity_fields() {
+        for bad in [
+            " ".into(),
+            " leading".into(),
+            "trailing ".into(),
+            "claim\nname".into(),
+            "x".repeat(257),
+        ] {
+            let mut value = port_manifest();
+            value["creator"] = bad.into();
+            assert_eq!(
+                Package::from_value(value).unwrap_err().code,
+                "INVALID_CREATOR"
+            );
+        }
+        let mut value = port_manifest();
+        value["creator"] = "É".repeat(256).into();
+        Package::from_value(value).unwrap();
+        for key in [
+            "creatorPubkey",
+            "creator_pubkey",
+            "identity",
+            "signingKey",
+            "privateKey",
+        ] {
+            let mut value = port_manifest();
+            value[key] = "untrusted authored identity".into();
+            assert!(Package::from_value(value).is_err(), "{key}");
+        }
     }
     #[test]
     fn unknown_operations_and_fields_are_rejected() {

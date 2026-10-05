@@ -318,3 +318,17 @@ Emma's explicit touched-file baseline replaces its older whole-tree-hash wording
 
 See [the command and acceptance report](report-m1.md). No live acceptance item is
 complete.
+
+## 2026-10-05 continuation reference check
+
+The canonical architecture changed again. Current SHA-256 is
+ae47864fdac9032e3d73c32790bb945bc6767bf720ee74fabff61e368c1b77e0.
+Sections 4.10/4.11, 5 ADD, 6 and 8 items 7-8 were re-read; older hashes above
+are historical observations. Bridgeworks remains read-only. ADR 0006 records
+payment/trust boundaries without implementing those deferred subsystems.
+
+Both official Nexus file-page labels were rechecked on 2026-10-05: SKSE64 Steam
+2.3.1 for 1.7.104 and Address Library All in One (1.7.104.0) v13. No archive
+was acquired by the agent. Exact manual filenames/bytes/hashes remain UNRESOLVED.
+Read-only nosblox games again measured the same Skyrim version/size/SHA-256 and
+reported the Minecraft registered placeholder; no real game write or launch.

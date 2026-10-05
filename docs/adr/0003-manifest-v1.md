@@ -37,5 +37,13 @@ suffix is normalized when matching the detected Skyrim executable.
 
 Components and package records both carry pins; disagreement blocks installation.
 Until both manual files arrive, explicit UNRESOLVED markers keep SkyCraft invalid
-and non-installable. First acquisition establishes trust as Emma directed; it is
+and non-installable. First acquisition establishes the exact pin as Emma directed; it is
 not represented as independent publisher-signature verification.
+
+Provenance requires source repository URL, actual commit, licence identifier and
+safe notices path. Optional tipRecipients contain a format-checked public key,
+positive weight and author/porter/upstream/component role; no signing or payment.
+runtimeDownloads is required. True requires description and source pages.
+SkyCraft declares Prism's Minecraft/Fabric/Java downloads, which escape the
+install-time pins. Prices, payment gates and self-declared trust/safety fields are
+rejected recursively in both Rust validation and JSON Schema.

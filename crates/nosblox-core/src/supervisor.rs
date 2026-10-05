@@ -78,6 +78,13 @@ pub struct SessionReport {
     pub game_image: PathBuf,
     pub origin_pid: u32,
     pub origin_created: u64,
+    /// UTC FILETIME (100 ns since 1601); absent on legacy records.
+    #[serde(default)]
+    pub session_start_utc: Option<u64>,
+    #[serde(default)]
+    pub boot: Option<BootEvidence>,
+    #[serde(default)]
+    pub recovery: Option<RecoveryEvidence>,
     pub status: SessionStatus,
     /// A recorded observation; `is_game_active` always rechecks the live Job.
     pub active_job_processes: Option<u32>,
@@ -90,6 +97,176 @@ pub struct SessionReport {
     pub notes: Vec<String>,
     log_sources: Vec<LogSource>,
     log_baselines: Vec<Baseline>,
+}
+
+/// Kernel-General startup event identity, rather than a clock-derived boot guess.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootEvidence {
+    pub identity: String,
+    pub boot_utc: u64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootProcess {
+    pub pid: u32,
+    pub image: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecoveryEvidence {
+    Reboot {
+        previous: BootEvidence,
+        current: BootEvidence,
+        session_start_utc: u64,
+    },
+    ConfirmedClosed {
+        inspected_utc: u64,
+        canonical_root: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecoveryState {
+    ActiveJob { processes: u32 },
+    RebootProven,
+    ConfirmationRequired,
+    RootProcessesRunning,
+    InventoryUnavailable,
+    Finished,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInspection {
+    pub session_dir: PathBuf,
+    pub state: RecoveryState,
+    pub root_processes: Vec<RootProcess>,
+    /// Includes inaccessible process IDs and the failing OS operation; never guessed away.
+    pub inventory_errors: Vec<String>,
+}
+
+/// Read-only inspection. Call under the Engine operation lock.
+pub fn inspect_stale_sessions(data_dir: &Path, game_root: &Path) -> Result<Vec<SessionInspection>> {
+    #[cfg(windows)]
+    {
+        windows_job::recover(data_dir, game_root, false, false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data_dir, game_root);
+        Err(Error::new(
+            "UnsupportedWindows",
+            "Session recovery requires Windows",
+        ))
+    }
+}
+
+/// `false` only inspects. `true` is caller attestation of actual user confirmation.
+/// Rechecks OS evidence immediately before persisting, never terminates a process.
+pub fn recover_sessions(
+    data_dir: &Path,
+    game_root: &Path,
+    confirmed: bool,
+) -> Result<Vec<SessionInspection>> {
+    #[cfg(windows)]
+    {
+        windows_job::recover(data_dir, game_root, confirmed, confirmed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (data_dir, game_root, confirmed);
+        Err(Error::new(
+            "UnsupportedWindows",
+            "Session recovery requires Windows",
+        ))
+    }
+}
+
+pub const GAME_ENVIRONMENT_ALLOWLIST: &[&str] = &[
+    "SystemRoot",
+    "WINDIR",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+    "TMP",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramData",
+    "PATH",
+];
+
+/// Explicit OS/game variables only. PATH comes from GetWindowsDirectoryW, not CLI PATH.
+pub fn game_environment() -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    #[cfg(windows)]
+    {
+        windows_job::environment(None)
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::new(
+            "UnsupportedWindows",
+            "Game environment requires Windows",
+        ))
+    }
+}
+
+/// Isolated fixture paths; no arbitrary keys or values can enter a game environment.
+#[derive(Debug, Clone)]
+pub struct FixtureEnvironment {
+    pub local_app_data: PathBuf,
+    pub temp: PathBuf,
+}
+
+pub fn is_elevated() -> Result<bool> {
+    #[cfg(windows)]
+    {
+        windows_job::is_elevated()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(Error::new(
+            "UnsupportedWindows",
+            "Token elevation check requires Windows",
+        ))
+    }
+}
+
+/// Injectable refusal seam can strengthen refusal but cannot bypass the OS check.
+pub fn launch_with_elevation_check(
+    request: &LaunchRequest,
+    check: impl FnOnce() -> Result<bool>,
+) -> Result<SessionReport> {
+    refuse_elevated(check()?)?;
+    launch(request)
+}
+
+fn refuse_elevated(elevated: bool) -> Result<()> {
+    if elevated {
+        return Err(Error::new(
+            "ELEVATED_LAUNCH",
+            "Game launch refused: nosblox is elevated. Close it and run from a normal, unelevated terminal; never Run as administrator.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn launch_with_fixture_environment(
+    request: &LaunchRequest,
+    environment: &FixtureEnvironment,
+) -> Result<SessionReport> {
+    #[cfg(windows)]
+    {
+        windows_job::launch(request, |_| Ok(()), false, Some(environment))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (request, environment);
+        Err(Error::new(
+            "UnsupportedWindows",
+            "Fixture launch requires Windows",
+        ))
+    }
 }
 
 /// Fixed relative paths are supplied by the reviewed plan, never a command line.
@@ -469,7 +646,7 @@ pub fn launch(request: &LaunchRequest) -> Result<SessionReport> {
     }
     #[cfg(windows)]
     {
-        windows_job::launch(request, |_| Ok(()), false)
+        windows_job::launch(request, |_| Ok(()), false, None)
     }
 }
 
@@ -481,7 +658,7 @@ pub fn launch_with_keeper(
 ) -> Result<SessionReport> {
     #[cfg(windows)]
     {
-        windows_job::launch(request, before_resume, true)
+        windows_job::launch(request, before_resume, true, None)
     }
     #[cfg(not(windows))]
     {
@@ -525,18 +702,28 @@ mod windows_job {
                 BOOL, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME,
                 GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
             },
+            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
             System::{
+                EventLog::{
+                    EVT_HANDLE, EVT_VARIANT, EvtClose, EvtCreateRenderContext, EvtNext, EvtQuery,
+                    EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender,
+                    EvtRenderContextValues, EvtRenderEventValues, EvtRenderEventXml,
+                    EvtVarTypeFileTime,
+                },
                 JobObjects::{
                     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
                     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
                     JobObjectBasicProcessIdList, OpenJobObjectW, QueryInformationJobObject,
                 },
+                ProcessStatus::K32EnumProcesses,
+                SystemInformation::GetWindowsDirectoryW,
                 Threading::{
-                    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateProcessW, DETACHED_PROCESS,
-                    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
-                    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW,
-                    TerminateProcess, WaitForSingleObject,
+                    CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+                    CreateProcessW, DETACHED_PROCESS, GetCurrentProcess, GetExitCodeProcess,
+                    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
+                    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                    QueryFullProcessImageNameW, ResumeThread, STARTUPINFOW, TerminateProcess,
+                    WaitForSingleObject,
                 },
             },
         },
@@ -544,6 +731,282 @@ mod windows_job {
     };
 
     const MAX_TRACKED: usize = 4096;
+    const BOOT_SOURCE: &str = "Windows System/Microsoft-Windows-Kernel-General event 12 StartTime; SHA-256 of full startup event XML";
+
+    fn utc_now() -> Result<u64> {
+        let since_unix = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|_| Error::new("BOOT_EVIDENCE", "UTC clock predates Unix epoch"))?;
+        u64::try_from(since_unix.as_nanos() / 100 + 116_444_736_000_000_000)
+            .map_err(|_| Error::new("BOOT_EVIDENCE", "UTC FILETIME overflow"))
+    }
+
+    pub(super) fn is_elevated() -> Result<bool> {
+        let mut token = HANDLE::default();
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(api_error)?;
+        }
+        let token = Handle(token);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut length = 0;
+        unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut length,
+            )
+            .map_err(api_error)?;
+        }
+        if length as usize != size_of::<TOKEN_ELEVATION>() {
+            return Err(Error::new(
+                "SUPERVISOR_WINDOWS",
+                "Incomplete token elevation information",
+            ));
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+
+    fn fixture_path(path: &Path) -> Result<PathBuf> {
+        reject_ancestors(path)?;
+        let canonical = path.canonicalize()?;
+        let temp = std::env::temp_dir().canonicalize()?;
+        if !canonical.is_dir() || canonical == temp || !canonical.starts_with(temp) {
+            return Err(Error::new(
+                "FIXTURE_ENVIRONMENT",
+                "Fixture paths must be existing isolated directories below TEMP",
+            ));
+        }
+        Ok(canonical)
+    }
+
+    pub(super) fn environment(
+        fixture: Option<&FixtureEnvironment>,
+    ) -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+        let mut buffer = vec![0u16; 32768];
+        let length = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+        if length == 0 || length >= buffer.len() {
+            return Err(Error::new(
+                "GAME_ENVIRONMENT",
+                "Windows directory unavailable",
+            ));
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let windows = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length]));
+        if !windows.is_absolute() || !windows.is_dir() {
+            return Err(Error::new(
+                "GAME_ENVIRONMENT",
+                "Windows API returned an invalid OS directory",
+            ));
+        }
+        let mut values: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+        for &key in GAME_ENVIRONMENT_ALLOWLIST {
+            let value = match key {
+                "SystemRoot" | "WINDIR" => Some(windows.as_os_str().to_owned()),
+                "PATH" => {
+                    let mut path = windows.join("System32").into_os_string();
+                    path.push(";");
+                    path.push(&windows);
+                    path.push(";");
+                    path.push(windows.join("System32/Wbem"));
+                    Some(path)
+                }
+                "LOCALAPPDATA" if fixture.is_some() => {
+                    Some(fixture_path(&fixture.unwrap().local_app_data)?.into_os_string())
+                }
+                "TEMP" | "TMP" if fixture.is_some() => {
+                    Some(fixture_path(&fixture.unwrap().temp)?.into_os_string())
+                }
+                _ => std::env::var_os(key),
+            };
+            if let Some(value) = value {
+                if value.encode_wide().any(|c| matches!(c, 0 | 10 | 13)) {
+                    return Err(Error::new(
+                        "GAME_ENVIRONMENT",
+                        format!("Invalid OS environment value: {key}"),
+                    ));
+                }
+                if key != "PATH" && !Path::new(&value).is_absolute() {
+                    return Err(Error::new(
+                        "GAME_ENVIRONMENT",
+                        format!("OS environment path is not absolute: {key}"),
+                    ));
+                }
+                values.push((key.into(), value));
+            }
+        }
+        values.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_uppercase());
+        Ok(values)
+    }
+
+    fn environment_block(fixture: Option<&FixtureEnvironment>) -> Result<Vec<u16>> {
+        let mut block = Vec::new();
+        for (key, value) in environment(fixture)? {
+            block.extend(key.encode_wide());
+            block.push(b'=' as u16);
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        block.push(0);
+        Ok(block)
+    }
+
+    struct EventHandle(EVT_HANDLE);
+    impl Drop for EventHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = EvtClose(self.0);
+            }
+        }
+    }
+
+    fn boot_evidence() -> Result<BootEvidence> {
+        let channel = wide(Path::new("System"))?;
+        let query = wide(Path::new(
+            "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12]]",
+        ))?;
+        let query = EventHandle(unsafe {
+            EvtQuery(
+                EVT_HANDLE::default(),
+                PCWSTR(channel.as_ptr()),
+                PCWSTR(query.as_ptr()),
+                EvtQueryChannelPath.0 | EvtQueryReverseDirection.0,
+            )
+            .map_err(api_error)?
+        });
+        let mut events = [0isize];
+        let mut count = 0;
+        unsafe {
+            EvtNext(query.0, &mut events, 1000, 0, &mut count).map_err(api_error)?;
+        }
+        if count != 1 {
+            return Err(Error::new("BOOT_EVIDENCE", "No startup event available"));
+        }
+        let event = EventHandle(EVT_HANDLE(events[0]));
+        let field = wide(Path::new("Event/EventData/Data[@Name='StartTime']"))?;
+        let context = EventHandle(unsafe {
+            EvtCreateRenderContext(Some(&[PCWSTR(field.as_ptr())]), EvtRenderContextValues.0)
+                .map_err(api_error)?
+        });
+        // u64 storage keeps the variant buffer aligned; rendering is bounded to 64 KiB.
+        let mut values = vec![0u64; 8192];
+        let mut used = 0;
+        let mut properties = 0;
+        unsafe {
+            EvtRender(
+                context.0,
+                event.0,
+                EvtRenderEventValues.0,
+                (values.len() * 8) as u32,
+                Some(values.as_mut_ptr().cast()),
+                &mut used,
+                &mut properties,
+            )
+            .map_err(api_error)?;
+        }
+        let value = unsafe { &*values.as_ptr().cast::<EVT_VARIANT>() };
+        if properties != 1 || value.Type != EvtVarTypeFileTime.0 as u32 {
+            return Err(Error::new(
+                "BOOT_EVIDENCE",
+                "Startup event has no typed StartTime FILETIME",
+            ));
+        }
+        let boot_utc = unsafe { value.Anonymous.FileTimeVal };
+        let mut xml = vec![0u16; 32768];
+        unsafe {
+            EvtRender(
+                EVT_HANDLE::default(),
+                event.0,
+                EvtRenderEventXml.0,
+                (xml.len() * 2) as u32,
+                Some(xml.as_mut_ptr().cast()),
+                &mut used,
+                &mut properties,
+            )
+            .map_err(api_error)?;
+        }
+        let bytes: Vec<u8> = xml[..used as usize / 2]
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        Ok(BootEvidence {
+            identity: util::sha256(&bytes),
+            boot_utc,
+            source: BOOT_SOURCE.into(),
+        })
+    }
+
+    fn reboot_proven(report: &SessionReport, current: &BootEvidence) -> bool {
+        let (Some(start), Some(previous)) = (report.session_start_utc, &report.boot) else {
+            return false;
+        };
+        previous.source == BOOT_SOURCE
+            && current.source == BOOT_SOURCE
+            && util::valid_hash(&previous.identity)
+            && util::valid_hash(&current.identity)
+            && previous.identity != current.identity
+            && current.boot_utc > start
+            && previous.boot_utc <= start
+            && current.boot_utc > previous.boot_utc
+    }
+
+    fn process_inventory(root: &Path) -> (Vec<RootProcess>, Vec<String>) {
+        let mut pids = vec![0u32; 65536];
+        let mut bytes = 0;
+        if !unsafe { K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut bytes) }
+            .as_bool()
+            || bytes as usize >= pids.len() * 4
+        {
+            return (
+                vec![],
+                vec!["K32EnumProcesses failed or exceeded the inventory bound".into()],
+            );
+        }
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        for &pid in &pids[..bytes as usize / 4] {
+            let handle = match unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                    false,
+                    pid,
+                )
+            } {
+                Ok(handle) => Handle(handle),
+                Err(error) => {
+                    errors.push(format!("PID {pid}: OpenProcess unavailable: {error}"));
+                    continue;
+                }
+            };
+            // A signalled OS handle proves this exact process exited; PID reuse is irrelevant.
+            match exit_code(handle.0) {
+                Ok(Some(_)) => continue,
+                Err(error) => {
+                    errors.push(format!("PID {pid}: process liveness unavailable: {error}"));
+                    continue;
+                }
+                Ok(None) => {}
+            }
+            let Some(image) = image(handle.0) else {
+                errors.push(format!("PID {pid}: QueryFullProcessImageNameW unavailable"));
+                continue;
+            };
+            let image = match image.canonicalize() {
+                Ok(image) => image,
+                Err(error) => {
+                    errors.push(format!(
+                        "PID {pid}: canonical full image path {image:?} unavailable: {error}"
+                    ));
+                    continue;
+                }
+            };
+            if image.starts_with(root) {
+                found.push(RootProcess { pid, image });
+            }
+        }
+        (found, errors)
+    }
 
     struct Handle(HANDLE);
     impl Drop for Handle {
@@ -650,7 +1113,7 @@ mod windows_job {
         Ok(value)
     }
 
-    pub(super) fn is_game_active(data_dir: &Path, game_root: &Path) -> Result<bool> {
+    fn records(data_dir: &Path, game_root: &Path) -> Result<Vec<(PathBuf, SessionReport)>> {
         reject_ancestors(data_dir)?;
         reject_ancestors(game_root)?;
         let root = game_root.canonicalize()?;
@@ -658,9 +1121,10 @@ mod windows_job {
         reject_ancestors(&sessions)?;
         let entries = match fs::read_dir(&sessions) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
             Err(error) => return Err(error.into()),
         };
+        let mut reports = Vec::new();
         for (index, entry) in entries.enumerate() {
             if index >= 10_000 {
                 return Err(Error::new(
@@ -698,31 +1162,178 @@ mod windows_job {
                     "Job name does not match its owned session directory",
                 ));
             }
-            let name = wide(Path::new(&report.job_name))?;
-            // JOB_OBJECT_QUERY = 0x0004; no terminate access is requested.
-            let job = match unsafe { OpenJobObjectW(0x0004, false, PCWSTR(name.as_ptr())) } {
-                Ok(handle) => Handle(handle),
-                Err(error)
-                    if error.code()
-                        == windows::core::HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) =>
-                {
-                    if report.status == SessionStatus::Finished
-                        || (report.status == SessionStatus::Failed
-                            && report.active_job_processes == Some(0))
-                        || finished_witness(&path, &report)?
-                    {
-                        continue;
-                    }
-                    return Err(Error::new(
-                        "SESSION_UNVERIFIED",
-                        "Unfinished session lost its named Job handle. Installation/restore must remain blocked until the keeper proves the whole Job empty.",
-                    ));
-                }
-                Err(error) => return Err(api_error(error)),
-            };
-            if accounting(job.0)?.ActiveProcesses != 0 {
-                return Ok(true);
+            if report.session_dir.canonicalize()? != path.canonicalize()? {
+                return Err(Error::new(
+                    "SESSION_RECORD",
+                    "Session directory identity changed",
+                ));
             }
+            reports.push((path, report));
+        }
+        Ok(reports)
+    }
+
+    fn assess(
+        path: &Path,
+        report: &SessionReport,
+        boot: Option<&BootEvidence>,
+        root: &Path,
+        inventory: &impl Fn(&Path) -> (Vec<RootProcess>, Vec<String>),
+    ) -> Result<SessionInspection> {
+        let mut inspection = SessionInspection {
+            session_dir: path.to_owned(),
+            state: RecoveryState::Finished,
+            root_processes: vec![],
+            inventory_errors: vec![],
+        };
+        let name = wide(Path::new(&report.job_name))?;
+        match unsafe { OpenJobObjectW(0x0004, false, PCWSTR(name.as_ptr())) } {
+            Ok(job) => {
+                let job = Handle(job);
+                let active = accounting(job.0)?.ActiveProcesses;
+                if active != 0 {
+                    inspection.state = RecoveryState::ActiveJob { processes: active };
+                }
+            }
+            Err(error)
+                if error.code() == windows::core::HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) =>
+            {
+                if report.status == SessionStatus::Finished
+                    || (report.status == SessionStatus::Failed
+                        && report.active_job_processes == Some(0))
+                    || finished_witness(path, report)?
+                {
+                    return Ok(inspection);
+                }
+                if boot.is_some_and(|boot| reboot_proven(report, boot)) {
+                    inspection.state = RecoveryState::RebootProven;
+                } else {
+                    let (processes, errors) = inventory(root);
+                    inspection.state = if !processes.is_empty() {
+                        RecoveryState::RootProcessesRunning
+                    } else if !errors.is_empty() {
+                        RecoveryState::InventoryUnavailable
+                    } else {
+                        RecoveryState::ConfirmationRequired
+                    };
+                    inspection.root_processes = processes;
+                    inspection.inventory_errors = errors;
+                }
+            }
+            Err(error) => return Err(api_error(error)),
+        }
+        Ok(inspection)
+    }
+
+    fn persist_recovery(
+        path: &Path,
+        report: &mut SessionReport,
+        evidence: RecoveryEvidence,
+    ) -> Result<()> {
+        report.status = SessionStatus::Finished;
+        report.active_job_processes = Some(0);
+        report.notes.push(match &evidence {
+            RecoveryEvidence::Reboot { .. } => "Finished by OS startup-event reboot proof; no process termination; unobserved exits remain unknown.".into(),
+            RecoveryEvidence::ConfirmedClosed { .. } => "Finished by explicit caller attestation of user confirmation after complete canonical full-image inventory found no game-root processes; no process termination.".into(),
+        });
+        report.recovery = Some(evidence);
+        util::atomic_write(
+            &util::safe_join(path, "session.json")?,
+            &serde_json::to_vec_pretty(report)?,
+        )?;
+        let capture = LogCapture {
+            session_dir: path.to_owned(),
+            sources: vec![],
+            baseline: vec![],
+            reports: report.logs.clone(),
+        };
+        capture.write_log("recovered finished; no process termination", Some(report))
+    }
+
+    pub(super) fn recover(
+        data_dir: &Path,
+        game_root: &Path,
+        confirmed: bool,
+        persist: bool,
+    ) -> Result<Vec<SessionInspection>> {
+        recover_using(
+            data_dir,
+            game_root,
+            confirmed,
+            persist,
+            boot_evidence().ok(),
+            &process_inventory,
+        )
+    }
+
+    // Private fact seam: production callers always use live Windows facts above.
+    fn recover_using(
+        data_dir: &Path,
+        game_root: &Path,
+        confirmed: bool,
+        persist: bool,
+        boot: Option<BootEvidence>,
+        inventory: &impl Fn(&Path) -> (Vec<RootProcess>, Vec<String>),
+    ) -> Result<Vec<SessionInspection>> {
+        let reports = records(data_dir, game_root)?;
+        let root = game_root.canonicalize()?;
+        let mut inspections = Vec::new();
+        for (path, mut report) in reports {
+            let mut inspection = assess(&path, &report, boot.as_ref(), &root, inventory)?;
+            if persist {
+                let evidence = match inspection.state {
+                    RecoveryState::RebootProven => Some(RecoveryEvidence::Reboot {
+                        previous: report
+                            .boot
+                            .clone()
+                            .expect("reboot proof requires previous boot"),
+                        current: boot.clone().expect("reboot proof requires current boot"),
+                        session_start_utc: report
+                            .session_start_utc
+                            .expect("reboot proof requires session time"),
+                    }),
+                    RecoveryState::ConfirmationRequired if confirmed => {
+                        Some(RecoveryEvidence::ConfirmedClosed {
+                            inspected_utc: utc_now()?,
+                            canonical_root: root.clone(),
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(evidence) = evidence {
+                    // ConfirmationRequired is based on a fresh inventory, not the earlier display.
+                    persist_recovery(&path, &mut report, evidence)?;
+                    inspection.state = RecoveryState::Finished;
+                }
+            }
+            inspections.push(inspection);
+        }
+        Ok(inspections)
+    }
+
+    pub(super) fn is_game_active(data_dir: &Path, game_root: &Path) -> Result<bool> {
+        let inspections = recover(data_dir, game_root, false, true)?;
+        if inspections
+            .iter()
+            .any(|item| matches!(item.state, RecoveryState::ActiveJob { .. }))
+        {
+            return Ok(true);
+        }
+        if let Some(item) = inspections.iter().find(|item| {
+            matches!(
+                item.state,
+                RecoveryState::ConfirmationRequired
+                    | RecoveryState::InventoryUnavailable
+                    | RecoveryState::RootProcessesRunning
+            )
+        }) {
+            return Err(Error::new(
+                "SESSION_UNVERIFIED",
+                format!(
+                    "Unfinished same-boot/unknown-boot session lost its named Job. Run recover_sessions(data_dir, game_root, false) to inspect; call with true only after actual user confirmation that the game is closed and complete full-image inventory. Inaccessible inventory remains blocked. Session: {:?}; live canonical images: {:?}; inventory errors: {:?}",
+                    item.session_dir, item.root_processes, item.inventory_errors
+                ),
+            ));
         }
         Ok(false)
     }
@@ -1032,7 +1643,12 @@ mod windows_job {
         request: &LaunchRequest,
         before_resume: impl FnOnce(&Path) -> Result<()>,
         require_keeper: bool,
+        fixture: Option<&FixtureEnvironment>,
     ) -> Result<SessionReport> {
+        refuse_elevated(is_elevated()?)?;
+        let environment = environment_block(fixture)?;
+        let session_start_utc = utc_now()?;
+        let boot = boot_evidence()?;
         drift_check(request)?;
         let (game, loader) = executable_paths(request)?;
         let game_lock = lock_executable(&game)?;
@@ -1076,6 +1692,7 @@ mod windows_job {
         let mut report = SessionReport {
             session_dir: capture.session_dir.clone(), game_root: root, job_name, game_image: game.clone(),
             origin_pid: std::process::id(), origin_created: process_created(unsafe { GetCurrentProcess() })?,
+            session_start_utc: Some(session_start_utc), boot: Some(boot), recovery: None,
             status: SessionStatus::Prepared, active_job_processes: Some(0), ownership: OWNERSHIP.into(),
             root_exit: None, game_exits: vec![], observed_processes: vec![], total_job_processes: 0,
             logs: capture.reports.clone(), notes: vec!["Process IDs are discovery hints; membership and exits are bound to OS handles. Short-lived descendants may exit before a handle is obtained.".into()],
@@ -1096,8 +1713,11 @@ mod windows_job {
                     None,
                     None,
                     false,
-                    CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
-                    None,
+                    CREATE_SUSPENDED
+                        | CREATE_NEW_PROCESS_GROUP
+                        | DETACHED_PROCESS
+                        | CREATE_UNICODE_ENVIRONMENT,
+                    Some(environment.as_ptr().cast()),
                     PCWSTR(cwd.as_ptr()),
                     &startup,
                     &mut info,
@@ -1256,6 +1876,152 @@ mod windows_job {
                 let _ = save_report(&capture, &report, state);
                 Err(error)
             }
+        }
+    }
+    #[cfg(test)]
+    mod recovery_tests {
+        use super::*;
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fn stale() -> (Fixture, PathBuf, PathBuf, PathBuf, BootEvidence) {
+            let fixture = Fixture(
+                std::env::temp_dir().join(format!("nosblox-recovery-{}", util::unique_id())),
+            );
+            let root = fixture.0.join("synthetic-game");
+            let data = fixture.0.join("data");
+            let session = data.join("sessions").join(util::unique_id());
+            fs::create_dir_all(&root).unwrap();
+            fs::create_dir_all(&session).unwrap();
+            let root = root.canonicalize().unwrap();
+            let boot = BootEvidence {
+                identity: util::sha256(b"fixture boot A"),
+                boot_utc: 100,
+                source: BOOT_SOURCE.into(),
+            };
+            let report = SessionReport {
+                session_dir: session.clone(),
+                game_root: root.clone(),
+                job_name: format!(
+                    "Local\\nosblox-session-{}",
+                    session.file_name().unwrap().to_str().unwrap()
+                ),
+                game_image: root.join("synthetic.exe"),
+                origin_pid: 0,
+                origin_created: 0,
+                session_start_utc: Some(200),
+                boot: Some(boot.clone()),
+                recovery: None,
+                status: SessionStatus::Running,
+                active_job_processes: Some(1),
+                ownership: OWNERSHIP.into(),
+                root_exit: None,
+                game_exits: vec![],
+                observed_processes: vec![],
+                total_job_processes: 1,
+                logs: vec![],
+                notes: vec![],
+                log_sources: vec![],
+                log_baselines: vec![],
+            };
+            fs::write(
+                session.join("session.json"),
+                serde_json::to_vec(&report).unwrap(),
+            )
+            .unwrap();
+            (fixture, data, root, session, boot)
+        }
+        #[test]
+        fn no_root_process_requires_confirmation_and_rechecks_before_persisting() {
+            let (_fixture, data, root, session, boot) = stale();
+            let bytes = fs::read(session.join("session.json")).unwrap();
+            let calls = std::cell::Cell::new(0);
+            let inventory = |_: &Path| {
+                calls.set(calls.get() + 1);
+                (vec![], vec![])
+            };
+            let result =
+                recover_using(&data, &root, false, false, Some(boot.clone()), &inventory).unwrap();
+            assert_eq!(result[0].state, RecoveryState::ConfirmationRequired);
+            assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+            let result = recover_using(&data, &root, true, true, Some(boot), &inventory).unwrap();
+            assert_eq!(calls.get(), 2);
+            assert_eq!(result[0].state, RecoveryState::Finished);
+            let report: SessionReport = util::read_json(&session.join("session.json")).unwrap();
+            assert!(matches!(
+                report.recovery,
+                Some(RecoveryEvidence::ConfirmedClosed { .. })
+            ));
+            assert_eq!(report.active_job_processes, Some(0));
+            assert!(report.root_exit.is_none()); // No invented exit code.
+        }
+        #[test]
+        fn confirmed_call_cannot_use_an_earlier_empty_inventory() {
+            let (_fixture, data, root, session, boot) = stale();
+            let bytes = fs::read(session.join("session.json")).unwrap();
+            recover_using(&data, &root, false, false, Some(boot.clone()), &|_| {
+                (vec![], vec![])
+            })
+            .unwrap();
+            let process = RootProcess {
+                pid: 123,
+                image: root.join("synthetic.exe"),
+            };
+            let result = recover_using(&data, &root, true, true, Some(boot), &|_| {
+                (vec![process.clone()], vec![])
+            })
+            .unwrap();
+            assert_eq!(result[0].state, RecoveryState::RootProcessesRunning);
+            assert_eq!(result[0].root_processes, vec![process]);
+            assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+        }
+        #[test]
+        fn inaccessible_inventory_blocks_even_explicit_confirmation() {
+            let (_fixture, data, root, session, boot) = stale();
+            let bytes = fs::read(session.join("session.json")).unwrap();
+            let result = recover_using(&data, &root, true, true, Some(boot), &|_| {
+                (vec![], vec!["OpenProcess access denied".into()])
+            })
+            .unwrap();
+            assert_eq!(result[0].state, RecoveryState::InventoryUnavailable);
+            assert!(!result[0].inventory_errors.is_empty());
+            assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+        }
+        #[test]
+        fn changed_boot_identity_and_later_time_prove_reboot_without_inventory() {
+            let (_fixture, data, root, session, mut boot) = stale();
+            boot.identity = util::sha256(b"fixture boot B");
+            boot.boot_utc = 300;
+            let result = recover_using(&data, &root, false, true, Some(boot), &|_| {
+                panic!("reboot proof must not inspect or kill processes")
+            })
+            .unwrap();
+            assert_eq!(result[0].state, RecoveryState::Finished);
+            let report: SessionReport = util::read_json(&session.join("session.json")).unwrap();
+            assert!(matches!(
+                report.recovery,
+                Some(RecoveryEvidence::Reboot {
+                    session_start_utc: 200,
+                    ..
+                })
+            ));
+        }
+        #[test]
+        fn clock_adjustment_alone_and_backwards_new_boot_are_not_reboot_proof() {
+            let (_fixture, _data, _root, session, mut boot) = stale();
+            let report: SessionReport = util::read_json(&session.join("session.json")).unwrap();
+            boot.boot_utc = 300; // Same identity even with a clock moved forward.
+            assert!(!reboot_proven(&report, &boot));
+            boot.identity = util::sha256(b"fixture boot B");
+            boot.boot_utc = 150; // New startup, clock moved back before session.
+            assert!(!reboot_proven(&report, &boot));
+            let mut legacy = report.clone();
+            legacy.boot = None;
+            boot.boot_utc = 300;
+            assert!(!reboot_proven(&legacy, &boot));
         }
     }
 }

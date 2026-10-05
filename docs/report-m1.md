@@ -14,14 +14,14 @@ Exact archive filenames, byte sizes and SHA-256 remain UNRESOLVED.
 First legitimate acquisition establishes the committed pins with acquired-by Emma / official page / real date provenance after content/runtime sanity checks.
 No agent Nexus download, scraping, account key or challenge bypass was used after that decision.
 
-The four verified, run-owned temporary harness roots remain outside Git.
+Five run-owned temporary harness/review roots remain outside Git.
 Automatic approval review rejected cleanup with **"blocked by policy"**, including the coordinator's narrower native PowerShell file/empty-directory attempt.
 No detailed reason was supplied; no workaround deletion followed.
 Exact retained roots are listed below. This is a real cleanup limitation, not a game-install cleanup failure.
 
 ## Implemented
 
-Cargo workspace: nosblox-core catalog, detect, components, cache, deploy, supervisor and common filesystem helpers; nosblox-cli.
+Cargo workspace: nosblox-core catalog, detect, components, cache, deploy, supervisor, local trust and common filesystem helpers; nosblox-cli.
 Cargo.lock is included in the reviewed local source commit; no remote/push.
 
 - Manifest v1 separates passthrough from port. Unknown operations/fields, escaping paths and UNRESOLVED values fail validation.
@@ -36,6 +36,10 @@ Cargo.lock is included in the reviewed local source commit; no remote/push.
 - Confirmation is bound to the same transaction under lock. Guarded commit verifies journaled staging identity/hash and destination identity/hash on retained handles.
 - Launch blocks game/loader drift, assigns a suspended loader to a Job, starts an ephemeral hidden keeper before resume, tracks whole-Job emptiness and collects only declared changed logs.
 - BO2Rust's source-build, separate server/client roles, readiness/launch files and multiple content-mode argument variants validate; nothing executes the port.
+- Fresh Steam discovery authorizes the canonical skycraft/skyrim-se installation before install, repair and uninstall writes; ledger roots cannot select another installation.
+- Required runtimeDownloads and source provenance, optional tipRecipients, recursive payment/self-trust rejection, local hash approval and strict local revocation checks are integrated.
+- Stable OS startup-event evidence clears proven stale sessions; same-boot loss needs complete full-image inventory, explicit confirmation and fresh inspection. Root processes/incomplete inventories remain blocked.
+- Games use an explicit environment allowlist, no inherited handles, no nosblox/secret values and real OS elevation refusal. Keeper/metadata/download helpers also inherit no handles. Deployment never elevates.
 
 No UI/Tauri, Nostr, multiplayer, catalog service, publishing, extra store/title execution or virtual filesystem was built.
 
@@ -45,32 +49,35 @@ CARGO_NET_OFFLINE=true was process-scoped for the required literal Cargo command
 
 | Command/check | Result |
 |---|---|
-| cargo test | PASS: 98 passed, 0 failed, 3 ignored child-harness entrypoints |
+| cargo test | PASS: 152 passed, 0 failed, 3 ignored child-harness entrypoints |
 | cargo clippy --all-targets -- -D warnings | PASS, clean |
-| cargo fmt --check | PASS, clean after formatting the final added negative case |
+| cargo fmt --check | PASS, clean |
 | cargo check --offline --all-targets | PASS |
 | cargo check --offline -p nosblox-core --target wasm32-unknown-unknown --lib | PASS, clean on already-installed target; no native runtime claim |
 | nosblox validate manifests/bo2rust.json | PASS, kind port, validate-only |
 | nosblox validate manifests/skycraft.json | Expected rejection: UNRESOLVED; no installation attempted |
-| Installed Python jsonschema Draft202012Validator | Schema valid; BO2Rust passes; unresolved SkyCraft rejected |
+| Installed Python jsonschema Draft202012Validator | Schema valid; BO2Rust passes; unresolved SkyCraft rejected; 47 coordinator metadata/forbidden-field cases pass (worker also ran 158 cases) |
 | nosblox games | PASS: two Steam roots, zero diagnostics; exact Skyrim fingerprint and all three policy-blocked titles; Java registered-placeholder |
 | Compiled read-only Rust archive smoke | PASS: actual approved SkyCraft ZIP decoded in memory; 5/5 member sizes/hashes matched; no game extraction/execution |
 | Targeted deploy fault matrix | PASS: 77 install + 52 restore real child-process exits, each followed by repair and verification |
 | Actual compiled CLI synthetic launch/keeper/uninstall smoke | PASS: originating CLI killed by its own child handle; game/grandchild survive; writes blocked while active; whole tree completion, root7/game23 exits, isolated latest.log capture and deep restore |
-| Seven review counterexample cases/regressions | PASS: backups, touched edits, changed confirmation, cross-data ownership, foreign temp collision, stage substitution and in-place stage edits |
-| git diff --check / git diff --cached --check and staged review | PASS: 36 deliberate source/documentation paths, no binary indicators, clean whitespace, no remote |
+| Earlier review counterexample cases/regressions | PASS: backups, touched edits, changed confirmation, cross-data ownership, foreign temp collision, stage substitution and in-place stage edits |
+| Continuation CLI regressions | PASS: missing native approval cannot be bypassed by --yes; local revocation blocks launch while restore works; redirected ledger refuses uninstall/repair |
+| Independent continuation pass 2 | PASS: 70 tests and 77/52 crash points; original deletion/confirmation probes refuse and actual CLI pre-resume revocation blocks execution |
+| git diff --check / git diff --cached --check | PASS, deliberate 27 authored paths staged/reviewed; staged source matches independent review; no binary/private evidence or remote |
 
 Test counts by Cargo target:
 
 | Target | Passed | Ignored |
 |---|---:|---:|
 | CLI unit | 2 | 0 |
-| CLI integration | 7 | 0 |
-| Core unit (includes 1 detection unit) | 22 | 1 |
+| CLI integration | 10 | 0 |
+| Core unit (includes 1 detection unit, 5 recovery units) | 41 | 1 |
 | Archive/component integration | 30 | 0 |
 | Detection integration | 19 | 0 |
-| Supervisor integration | 18 | 2 |
-| Total | **98** | **3** |
+| Supervisor integration | 23 | 2 |
+| Local trust integration | 27 | 0 |
+| Total | **152** | **3** |
 
 The ignored cases are child entrypoints, explicitly invoked by parent fault/process tests. They are not three unexecuted features.
 The 129 crash points and extra archive/runtime smokes are coverage details, not extra Cargo test-count inflation.
@@ -78,11 +85,22 @@ All game trees/programs in fixture checks contain authored synthetic data/code o
 
 ## Review and corrections
 
-Two independent high-risk review passes were completed; the declared budget is exhausted.
+Two independent high-risk review passes of the original implementation were completed.
 Pass 1 reproduced five defects. Their fixes were independently rechecked in pass 2.
 Pass 2 found staging-file substitution; the coordinator fixed it and ran direct regressions proving the original is never replaced by a substituted/edited stage.
-There was no third independent review or automatic loop.
+Emma's continuation explicitly requests integrated pass-2 coverage of the new
+authority and manifest scope. Its separate two-pass evaluation budget is complete;
+this is not an automatic review loop or a reopening of the old scope.
 See [review snapshot and coordinator closeout](review-m1.md).
+
+Continuation pass 1 independently reproduced two additional P1 defects: edited
+write entries could erase untouched files inside an otherwise detected root, and
+launch could miss a revocation written during confirmation. Both are fixed with
+durable original intent/owner Plan digest and post-confirmation/pre-resume trust
+checks. Targeted regressions pass; independent final pass is clean. See
+[continuation review](review-continuation-m1.md). The evaluator independently ran
+90 tests in pass 1 and 70 current tests plus 77/52 crash points in final pass 2.
+These are distinct from the coordinator's full-suite count, not added to it.
 
 Development checks exposed and corrected:
 - Restore mtime needed a Windows write-attributes handle.
@@ -91,6 +109,9 @@ Development checks exposed and corrected:
 - keeper.finished briefly preceded the canonical final report after takeover; final report now publishes first.
 - SKSE release 2.3.1's official numeric PE resource is **0.2.3.1**, not the initially assumed 2.3.1.0. Source proof and negative/positive synthetic resources now enforce the correct tuple.
 - A standalone archive-smoke link first missed the existing Windows binding import-library path; adding that cached path fixed it without installing anything.
+- The stray existing.ini was actually 22 synthetic bytes, rather than the reported zero bytes. It came from the earlier cwd-relative Windows rename probe; absolute destination handling was already corrected. Public mutation helpers now reject relative targets, the stray is removed, and the regression creates no cwd file.
+- Scoped supervisor Clippy missed a private test module in the middle of the Windows implementation; full all-target Clippy caught it. Moving that module to the end restored clean checks without changing behavior.
+- New CLI regression assertions initially used an uncanonicalized victim path and the wrong revocation error label. Correcting fixture setup/expectations produced passing real CLI authority/revocation checks.
 
 ## Acceptance state
 
@@ -104,6 +125,20 @@ Development checks exposed and corrected:
 | Bridgeworks parser/discovery cases ported | PASS on Windows; junction cases included |
 | Required Cargo test/clippy/fmt gates | PASS |
 | Port manifest shape/schema | PASS, Rust plus independent JSON Schema; never executed |
+| Automatic reboot proof clears stale session | PASS, simulated record and stable startup identity/time assertions |
+| Lost keeper, empty inventory, explicit confirmation | PASS through private fact seam, fresh inventory persisted; inspection is read-only |
+| Lost keeper, live canonical-root process | PASS with actual synthetic child; named sibling outside root not misclassified; neither child killed |
+| Incomplete/protected-process inventory | PASS, blocked even with confirmation; real closure override may require reboot |
+| Absolute fixture/probe targets; stray removed | PASS, relative mutation regression and exact absence check; source-tree INI search empty |
+| Edited ledger root/package and disappeared discovery | PASS before game writes, core plus actual CLI |
+| Final marker gone and post-removal restore verification | PASS, core round trip plus CLI deep verification |
+| Payment/paywall/self-trust rejection; runtime declaration | PASS, Rust and independent JSON Schema; SkyCraft declares true |
+| Native-hash approval, new-hash consent, local revocation | PASS, 27 trust tests, engine install/launch gate and actual CLI refusal; restore allowed |
+| Injected elevation refusal and environment/handle child | PASS, real OS check cannot be bypassed; synthetic child sees no sentinel/secret/internal value or parent handle |
+| Keeper/helper noninheriting spawn | PASS through actual CLI keeper smoke; metadata helper rechecked by read-only games |
+| Unelevated deployment | PASS on writable fixtures and read-only-target refusal before game writes; actual Program Files deployment permission gate NOT LIVE TESTED |
+| Local checkpoints | 6603f9f original implementation; 7905c40 continuation checkpoint; final pass-2 checkpoint is the commit containing this report (git log -1) |
+| Cleanup of leftover probes | NOT DONE: exact listed owned roots only; bounded native PowerShell cleanup rejected before execution, "blocked by policy"; no workaround |
 | Real SkyCraft install | NOT RUN: actual manual files/pins and first-write approval pending |
 | Real SKSE start / plugin load / hidden Minecraft | NOT RUN: separate launch approval and Emma playtest pending |
 | Real uninstall/baseline verification | NOT RUN: no live deployment exists |
@@ -132,8 +167,10 @@ No missing artifact value was invented.
 | Address Library compatibility | v13, All in One (1.7.104.0); [author's Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files); filename/bytes/SHA-256 **UNRESOLVED** |
 | Address Library header format | [author's binary writer](https://github.com/meh321/AddressLibraryManager/blob/main/Manager.cs); actual downloaded database pending |
 | Bundled Prism/mod versions | Prism11.1.1, Minecraft26.3, Fabric API0.161.0+26.3, e4mc6.2.2; tagged packaging source and observed inner ZIP, [package.ps1](https://github.com/chasmlol/SkyCraft/blob/v0.1.2/tools/package.ps1); no separate dependency artifact claim |
-| BO2Rust source | [actual origin](https://github.com/MarniBands/BO2Rust.git), observed HEAD9efac0eb75c7b02ce249cb9d2d39b895bab581a6, workspace0.1.0; launch shape read locally, source build untested |
-| Current architecture reference | 3039168aebe9e3fc3670615ad76d8bc8b326f29258a70d3f8726bcb0702232d9; locally re-read sections7/8 after correction; Bridgeworks unchanged by this task |
+| SkyCraft source commit | bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32; public GitHub v0.1.2 tag metadata, [source tree](https://github.com/chasmlol/SkyCraft/tree/bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32); licence MIT, notices path from actual archive |
+| BO2Rust source | [actual origin](https://github.com/MarniBands/BO2Rust.git), retained source pin9efac0eb75c7b02ce249cb9d2d39b895bab581a6, workspace0.1.0; newer local changes are not substituted into the recipe; source build untested, licence NOASSERTION |
+| BO2Rust provenance observation | e2761bd9edd7ed4c399d6176106b977803686e89, independently observed current local HEAD on 2026-10-05; distinct from the retained recipe pin, NOTICE/README evidence only; no project licence grant asserted |
+| Current architecture reference | ae47864fdac9032e3d73c32790bb945bc6767bf720ee74fabff61e368c1b77e0; locally re-read sections4.10/4.11, 5ADD, 6 and 8 items7-8; Bridgeworks unchanged by this task |
 
 Four newly fetched approved archive crates, exact bytes/checksums and official download URLs are in [dependency ADR0005](adr/0005-dependencies.md).
 Every resolved transitive version/checksum is in Cargo.lock; corresponding source URLs/licenses are in THIRD_PARTY_NOTICES.md (77 graph entries, 41 exact license/notice texts).
@@ -146,13 +183,20 @@ This is dependency provenance, not a claim that each target-specific crate is li
 - Test-owned runtime: synthetic children/keepers use explicit bounded lifetime/release gates; no ongoing service retained.
 - Run-owned temporary files remain solely because automatic cleanup review rejected deletion. No deployment-owned real-game resource exists yet.
 
-Verified retained roots:
+Retained owned roots:
+
 - C:/Users/emman/AppData/Local/Temp/nosblox-detect-harness-72c370408b4b484fba77cba311a5d896
 - C:/Users/emman/AppData/Local/Temp/nosblox-review-pass1-f784ec9da50b465cbde35dc9a6f3c315
 - C:/Users/emman/AppData/Local/Temp/nosblox-review-pass2-47a7cf6065274065b3d9378ac4c3ed6a
 - C:/Users/emman/AppData/Local/Temp/nosblox-archive-smoke-b11046f8b191417e8433a5667afcfd99
+- C:/Users/emman/AppData/Local/Temp/nosblox-continuation-review1-7f876331e35942d6a02ace52c8a2469c
 
-Each root and every descendant was checked against its exact absolute boundary; no reparse points were found.
+The earlier four roots and descendants were checked against their exact boundaries;
+no reparse points were found. The fifth is the independently owned review root,
+listed before native PowerShell cleanup with complete boundary/reparse preflight.
+Automatic review rejected that entire command before execution; do not claim its
+preflight or deletion ran. Condensed review evidence is committed; raw products
+remain only there. Both evaluation passes used the same root, and children ended.
 Do not delete other Temp folders by prefix or recreate missing workspace infrastructure.
 Parent goals index/README, validator and TASKS.md are absent and were skipped; parent Git discovery failed and was not repaired.
 
@@ -163,8 +207,10 @@ Parent goals index/README, validator and TASKS.md are absent and were skipped; p
 3. Prism/Minecraft start through Explorer and remain outside the loader Job. Short-lived owned descendants may have unavailable exit codes; whole-Job emptiness still controls completion.
 4. Loss/corruption or conflicting edits in private deployment data refuse recovery rather than overwrite unowned bytes. Preserve the original data root and game ownership record.
 5. Baseline proves paths and touched bytes, with optional full hashes; it does not assert filesystem inode/ACL/alternate-stream identity or rollback of external saves/worlds.
-6. The last review finding and subsequent source/keeper corrections have focused coordinator checks; no third independent pass was run beyond the declared budget.
-7. Four owned temporary harness folders need manual cleanup because automatic review rejected deletion.
+6. Confirmation cannot bypass inaccessible/protected process inventory. Reboot proof needs retained startup/session evidence; malformed/legacy records remain fail-closed. No recovery kills processes.
+7. Five owned temporary harness/review folders need manual cleanup because automatic review rejected deletion.
+8. Hash approval is local consent, not scanning, attestation or a malware-free claim. Same-user native code is not sandboxed; future trust/vault layers are deferred. Prism's runtime downloads escape install-time pins.
+9. CLI direct-download execution remains untested live after moving helpers to explicit no-handle creation. No unapproved artifact was downloaded to exercise it.
 
 **Next owner/action:** Emma supplies both downloaded file paths and actual acquisition date.
 Then measure/sanity-check and locally commit pins, prepare the full plan, ask for the separately backed-up first Skyrim write, then the exact loader launch and Emma playtest, and finally verify live restoration.

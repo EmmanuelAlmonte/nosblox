@@ -376,6 +376,160 @@ pub fn unique_id() -> String {
             .as_nanos()
     )
 }
+/// Internal helper processes never inherit any parent handles.
+#[cfg(windows)]
+pub struct NoHandleChild {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+#[cfg(windows)]
+impl Drop for NoHandleChild {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+#[cfg(windows)]
+impl NoHandleChild {
+    /// Only for the exact helper this instance created; never used for recovery/game trees.
+    pub fn terminate_owned_helper(&self) -> Result<()> {
+        unsafe { windows::Win32::System::Threading::TerminateProcess(self.handle, 1) }
+            .map_err(|e| Error::new("PROCESS_STOP", e.to_string()))
+    }
+    pub fn try_wait(&self) -> Result<Option<u32>> {
+        use windows::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{GetExitCodeProcess, WaitForSingleObject},
+        };
+        let result = unsafe { WaitForSingleObject(self.handle, 0) };
+        if result == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if result != WAIT_OBJECT_0 {
+            return Err(Error::new(
+                "PROCESS_WAIT",
+                "Cannot inspect owned helper exit",
+            ));
+        }
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(self.handle, &mut code) }
+            .map_err(|e| Error::new("PROCESS_WAIT", e.to_string()))?;
+        Ok(Some(code))
+    }
+    pub fn wait(&self) -> Result<u32> {
+        loop {
+            if let Some(code) = self.try_wait()? {
+                return Ok(code);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+#[cfg(windows)]
+fn quote_windows(value: &std::ffi::OsStr) -> Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let input: Vec<u16> = value.encode_wide().collect();
+    if input.contains(&0) {
+        return Err(Error::new("PROCESS_ARGUMENT", "NUL in internal argument"));
+    }
+    let mut output = vec![b'"' as u16];
+    let mut slashes = 0;
+    for ch in input {
+        if ch == b'\\' as u16 {
+            slashes += 1;
+            continue;
+        }
+        if ch == b'"' as u16 {
+            output.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2 + 1));
+        } else {
+            output.extend(std::iter::repeat_n(b'\\' as u16, slashes));
+        }
+        slashes = 0;
+        output.push(ch);
+    }
+    output.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+    output.push(b'"' as u16);
+    Ok(output)
+}
+#[cfg(windows)]
+pub fn spawn_no_handles(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Result<NoHandleChild> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
+                STARTUPINFOW,
+            },
+        },
+        core::{PCWSTR, PWSTR},
+    };
+    if !exe.is_absolute() {
+        return Err(Error::new(
+            "PROCESS_ARGUMENT",
+            "Internal executable must be absolute",
+        ));
+    }
+    reject_link(exe)?;
+    let image: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut command = quote_windows(exe.as_os_str())?;
+    for arg in args {
+        command.push(b' ' as u16);
+        command.extend(quote_windows(arg)?);
+    }
+    command.push(0);
+    let mut env = Vec::new();
+    let mut sorted = environment.iter().collect::<Vec<_>>();
+    sorted.sort_by_key(|(key, _)| key.to_string_lossy().to_ascii_uppercase());
+    for (key, value) in sorted {
+        let k: Vec<u16> = key.encode_wide().collect();
+        let v: Vec<u16> = value.encode_wide().collect();
+        if k.is_empty() || k.contains(&0) || k.contains(&(b'=' as u16)) || v.contains(&0) {
+            return Err(Error::new(
+                "PROCESS_ENVIRONMENT",
+                "Invalid internal environment",
+            ));
+        }
+        env.extend(k);
+        env.push(b'=' as u16);
+        env.extend(v);
+        env.push(0);
+    }
+    env.push(0);
+    if env.len() == 1 {
+        env.push(0);
+    }
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR(image.as_ptr()),
+            PWSTR(command.as_mut_ptr()),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            Some(env.as_ptr().cast()),
+            PCWSTR::null(),
+            &startup,
+            &mut process,
+        )
+    }
+    .map_err(|e| Error::new("PROCESS_START", e.to_string()))?;
+    unsafe {
+        let _ = CloseHandle(process.hThread);
+    }
+    Ok(NoHandleChild {
+        handle: process.hProcess,
+    })
+}
 pub fn data_dir() -> Result<PathBuf> {
     let path = if let Some(value) = std::env::var_os("NOSBLOX_DATA_DIR") {
         PathBuf::from(value)

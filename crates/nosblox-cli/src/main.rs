@@ -8,12 +8,13 @@ use nosblox_core::{
     detect, supervisor, util,
 };
 use serde_json::{Value, json};
+#[cfg(not(windows))]
+use std::process::{Command, Stdio};
 use std::{
     collections::BTreeMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -25,6 +26,8 @@ use std::{
 )]
 struct Cli {
     #[arg(long, global = true)]
+    steam_root: Vec<PathBuf>,
+    #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     #[arg(long, global = true)]
     catalog_dir: Option<PathBuf>,
@@ -33,10 +36,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    Games {
-        #[arg(long)]
-        steam_root: Vec<PathBuf>,
-    },
+    Games,
     Validate {
         file: PathBuf,
     },
@@ -61,6 +61,8 @@ enum Action {
         yes: bool,
         #[arg(long)]
         approve_download: bool,
+        #[arg(long)]
+        approve_native: bool,
     },
     Launch {
         package: String,
@@ -78,6 +80,11 @@ enum Action {
         package: Option<String>,
         #[arg(long)]
         rollback: bool,
+    },
+    RecoverSessions {
+        package: String,
+        #[arg(long)]
+        confirm_closed: bool,
     },
     Status,
     Verify {
@@ -123,7 +130,7 @@ fn run(cli: Cli) -> Result<()> {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .canonicalize()?;
     match &cli.command {
-        Action::Games { steam_root } => return games(steam_root),
+        Action::Games => return games(&cli.steam_root),
         Action::Validate { file } => {
             let package = Package::load(file)?;
             return print_json(
@@ -139,7 +146,12 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => path,
         None => util::data_dir()?,
     };
-    let engine = Engine::new(&data)?;
+    let roots = if cli.steam_root.is_empty() {
+        detect::default_steam_roots()
+    } else {
+        cli.steam_root
+    };
+    let engine = Engine::with_steam_roots(&data, roots)?;
     match cli.command {
         Action::Components {
             command:
@@ -181,6 +193,7 @@ fn run(cli: Cli) -> Result<()> {
             full_baseline,
             yes,
             approve_download,
+            approve_native,
         } => {
             let (plan, changes) = prepare(
                 &catalog,
@@ -191,6 +204,7 @@ fn run(cli: Cli) -> Result<()> {
                 approve_download,
             )?;
             display_plan(&plan);
+            approve_native_hashes(&engine, &plan, approve_native)?;
             confirm(yes, "Apply exactly this plan to the displayed game folder?")?;
             let ledger = engine.install(plan, &changes)?;
             print_json(
@@ -201,6 +215,7 @@ fn run(cli: Cli) -> Result<()> {
             require_skycraft(&package)?;
             let _lock = engine.lock()?;
             let ledger = engine.load(&package)?;
+            engine.require_installation_authority(&ledger)?;
             if ledger.state != State::Deployed {
                 return Err(Error::new(
                     "NEEDS_REPAIR",
@@ -235,6 +250,8 @@ fn run(cli: Cli) -> Result<()> {
             };
             // Drift is checked before deployed-file verification so game updates get the remedy.
             supervisor::drift_check(&request)?;
+            approve_native_hashes(&engine, &ledger.plan, false)?;
+            engine.check_execution_approval(&ledger.plan)?;
             engine.verify(&package, false)?;
             println!(
                 "Command: {}",
@@ -246,8 +263,14 @@ fn run(cli: Cli) -> Result<()> {
                 yes,
                 "Launch this exact verified SKSE loader? Prism may ask Emma to sign in and download Minecraft/Java.",
             )?;
+            // Consent/revocation may change while the confirmation prompt is open.
+            engine.check_execution_approval(&ledger.plan)?;
             let report = supervisor::launch_with_keeper(&request, |session_dir| {
-                spawn_keeper(&engine.data_dir, session_dir)
+                spawn_keeper(&engine.data_dir, session_dir)?;
+                // The assigned root is still suspended; recheck after keeper readiness.
+                engine.check_execution_approval(&ledger.plan)?;
+                engine.verify(&package, false)?;
+                Ok(())
             })?;
             print_json(&report)?;
             if report
@@ -310,6 +333,55 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Action::RecoverSessions {
+            package,
+            confirm_closed,
+        } => {
+            require_skycraft(&package)?;
+            let _lock = engine.lock()?;
+            let ledger = engine.load(&package)?;
+            engine.require_installation_authority(&ledger)?;
+            let inspections =
+                supervisor::inspect_stale_sessions(&engine.data_dir, &ledger.plan.game_root)?;
+            print_json(&inspections)?;
+            if inspections.iter().any(|i| {
+                matches!(
+                    i.state,
+                    supervisor::RecoveryState::ActiveJob { .. }
+                        | supervisor::RecoveryState::RootProcessesRunning
+                        | supervisor::RecoveryState::InventoryUnavailable
+                )
+            }) {
+                return Err(Error::new(
+                    "SESSION_UNVERIFIED",
+                    "A game-root process is running or the process inventory is incomplete; recovery remains blocked. No process was killed.",
+                ));
+            }
+            if inspections
+                .iter()
+                .any(|i| matches!(i.state, supervisor::RecoveryState::ConfirmationRequired))
+            {
+                confirm(
+                    confirm_closed,
+                    "The complete image-path inventory found no game-root process. Confirm Skyrim is closed to record this session override?",
+                )?;
+            }
+            let result =
+                supervisor::recover_sessions(&engine.data_dir, &ledger.plan.game_root, true)?;
+            print_json(&result)?;
+            if result.iter().any(|i| {
+                !matches!(
+                    i.state,
+                    supervisor::RecoveryState::Finished | supervisor::RecoveryState::RebootProven
+                )
+            }) {
+                return Err(Error::new(
+                    "SESSION_UNVERIFIED",
+                    "Fresh process inspection did not clear every session; install and restore remain blocked",
+                ));
+            }
+            Ok(())
+        }
         Action::Status => {
             let items:Vec<_>=engine.status()?.into_iter().map(|l|json!({"package":l.plan.package_id,"version":l.plan.package_version,"game_root":l.plan.game_root,"state":l.state,"sequence":l.sequence,"last_step":l.last_step,"external_state":l.plan.external_state})).collect();
             print_json(items)
@@ -340,7 +412,7 @@ fn run(cli: Cli) -> Result<()> {
             }
             supervisor::keep_session_alive(&actual)
         }
-        Action::Games { .. }
+        Action::Games
         | Action::Validate { .. }
         | Action::Components {
             command: ComponentAction::List,
@@ -362,6 +434,28 @@ fn confirm(yes: bool, message: &str) -> Result<()> {
         ));
     }
     Ok(())
+}
+fn approve_native_hashes(engine: &Engine, plan: &Plan, approved: bool) -> Result<()> {
+    engine.check_blocklist(plan)?;
+    let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
+    let missing = store.missing_approvals(&deploy::native_artifacts(plan)?)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for artifact in &missing {
+        println!(
+            "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
+            artifact.name, artifact.size, artifact.sha256, artifact.source
+        );
+    }
+    confirm(
+        approved,
+        "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
+    )?;
+    for artifact in missing {
+        store.approve(&artifact, true)?;
+    }
+    engine.check_execution_approval(plan)
 }
 fn require_skycraft(id: &str) -> Result<()> {
     if id != "skycraft" {
@@ -472,7 +566,7 @@ fn import_component(
 ) -> Result<()> {
     let _lock = engine.lock()?;
     // Re-detect the actual installation before trusting a first manual pin.
-    let detected_root = select_game(game_dir)?;
+    let detected_root = select_game(game_dir, engine.steam_roots())?;
     let detected = detect::fingerprint(&util::safe_join(&detected_root, "SkyrimSE.exe")?)?;
     let mut records = component_records(catalog)?;
     let list = records["components"]
@@ -540,7 +634,14 @@ fn import_component(
             .iter()
             .map(|operation| serde_json::to_value(operation).unwrap()),
     );
-    package["provenance"].as_array_mut().unwrap().push(json!({"source_url":pin.provenance.source_url,"checked_on":pin.provenance.acquired_on,"note":format!("Acquired by Emma; measured filename={}, bytes={}, sha256={}; archive/runtime sanity checked before first pin.",pin.filename,pin.size,pin.sha256)}));
+    let mut provenance = package["provenance"][0].clone();
+    provenance["source_url"] = pin.provenance.source_url.clone().into();
+    provenance["checked_on"] = pin.provenance.acquired_on.clone().into();
+    provenance["note"]=format!("Package source reference retained; this manual acquisition does not assert a component source/build match. Acquired by Emma; component {}, filename={}, bytes={}, sha256={}; archive/runtime sanity checked before first pin.",id,pin.filename,pin.size,pin.sha256).into();
+    package["provenance"]
+        .as_array_mut()
+        .unwrap()
+        .push(provenance);
     // Component registry is authority; a partial two-file update stays non-installable.
     util::atomic_write(
         &catalog.join("manifests/components.json"),
@@ -653,11 +754,11 @@ fn resolved_package(catalog: &Path) -> Result<Package> {
     }
     Ok(package)
 }
-fn select_game(path: Option<&Path>) -> Result<PathBuf> {
+fn select_game(path: Option<&Path>, roots: &[PathBuf]) -> Result<PathBuf> {
     let path = if let Some(path) = path {
         path.to_path_buf()
     } else {
-        let report = detect::discover_steam(&detect::default_steam_roots())?;
+        let report = detect::discover_steam(roots)?;
         let copies: Vec<_> = report
             .installations
             .into_iter()
@@ -701,8 +802,23 @@ fn prepare(
 ) -> Result<(Plan, Vec<Change>)> {
     require_skycraft(id)?;
     let package = resolved_package(catalog)?;
-    let root = select_game(path)?;
+    let root = select_game(path, engine.steam_roots())?;
     let cache = Cache::new(&engine.data_dir)?;
+    let mut known_hashes: Vec<String> =
+        package.artifacts.iter().map(|a| a.sha256.clone()).collect();
+    for operation in &package.passthrough.as_ref().unwrap().operations {
+        match operation {
+            Operation::Copy { sha256, .. } => known_hashes.push(sha256.clone()),
+            Operation::ExtractTo { members, .. } => {
+                known_hashes.extend(members.iter().map(|m| m.sha256.clone()))
+            }
+            Operation::RequireFile {
+                sha256: Some(hash), ..
+            } => known_hashes.push(hash.clone()),
+            _ => {}
+        }
+    }
+    nosblox_core::trust::TrustStore::new(&engine.data_dir)?.check_hashes(&known_hashes)?;
     let mut archives = BTreeMap::new();
     for artifact in &package.artifacts {
         let file = acquire(artifact, &cache, &engine.data_dir, approve_download)?;
@@ -716,6 +832,7 @@ fn prepare(
     }
     let spec = package.passthrough.as_ref().unwrap();
     let mut changes = Vec::new();
+    let mut native_sources = BTreeMap::new();
     for operation in &spec.operations {
         match operation {
             Operation::RequireFile { path, sha256, .. } => {
@@ -756,6 +873,16 @@ fn prepare(
                         path: format!("{destination}/{}", member.destination),
                         bytes: file.bytes.clone(),
                     });
+                    native_sources.insert(
+                        format!("{destination}/{}", member.destination),
+                        package
+                            .artifacts
+                            .iter()
+                            .find(|a| a.id == *artifact)
+                            .unwrap()
+                            .source_url
+                            .clone(),
+                    );
                 }
             }
             Operation::Copy {
@@ -781,6 +908,16 @@ fn prepare(
                     path: destination.clone(),
                     bytes: file.bytes.clone(),
                 });
+                native_sources.insert(
+                    destination.clone(),
+                    package
+                        .artifacts
+                        .iter()
+                        .find(|a| a.id == *artifact)
+                        .unwrap()
+                        .source_url
+                        .clone(),
+                );
             }
         }
     }
@@ -789,7 +926,7 @@ fn prepare(
         .iter()
         .map(|s| format!("{}\\{}: {}", s.root, s.path, s.purpose))
         .collect();
-    let plan = deploy::plan(
+    let mut plan = deploy::plan(
         PlanRequest {
             package_id: &package.id,
             package_version: &package.version,
@@ -801,6 +938,8 @@ fn prepare(
         },
         &changes,
     )?;
+    plan.source_artifacts = package.artifacts.clone();
+    plan.native_sources = native_sources;
     Ok((plan, changes))
 }
 fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Result<PathBuf> {
@@ -841,12 +980,36 @@ fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Re
     let file = util::safe_join(&directory, &artifact.filename)?;
     #[cfg(windows)]
     let curl = PathBuf::from(
-        std::env::var_os("SystemRoot")
+        supervisor::game_environment()?
+            .into_iter()
+            .find_map(|(key, value)| (key == "SystemRoot").then_some(value))
             .ok_or_else(|| Error::new("DOWNLOAD_TOOL", "SystemRoot missing"))?,
     )
     .join("System32/curl.exe");
     #[cfg(not(windows))]
     let curl = PathBuf::from("curl");
+    #[cfg(windows)]
+    let status = {
+        let args: Vec<std::ffi::OsString> = vec![
+            "--silent".into(),
+            "--show-error".into(),
+            "--fail".into(),
+            "--location".into(),
+            "--proto".into(),
+            "=https".into(),
+            "--proto-redir".into(),
+            "=https".into(),
+            "--max-time".into(),
+            "60".into(),
+            "--max-filesize".into(),
+            size.to_string().into(),
+            "--output".into(),
+            file.as_os_str().to_owned(),
+            artifact.source_url.clone().into(),
+        ];
+        util::spawn_no_handles(&curl, &args, &supervisor::game_environment()?)?.wait()? == 0
+    };
+    #[cfg(not(windows))]
     let status = Command::new(curl)
         .args([
             "--fail",
@@ -855,18 +1018,22 @@ fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Re
             "=https",
             "--proto-redir",
             "=https",
+            "--max-time",
+            "60",
             "--max-filesize",
         ])
         .arg(size.to_string())
         .arg("--output")
         .arg(&file)
         .arg(&artifact.source_url)
+        .env_clear()
         .stdin(Stdio::null())
-        .status()?;
-    if !status.success() {
+        .status()?
+        .success();
+    if !status {
         return Err(Error::new(
             "DOWNLOAD_FAILED",
-            "Approved HTTPS artifact acquisition failed; no game files changed",
+            "Approved HTTPS acquisition failed; no game files changed",
         ));
     }
     let pin = ArtifactPin {
@@ -922,22 +1089,30 @@ fn display_plan(plan: &Plan) {
     }
 }
 fn spawn_keeper(data: &Path, session: &Path) -> Result<()> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command
+    #[cfg(windows)]
+    let child = util::spawn_no_handles(
+        &std::env::current_exe()?,
+        &[
+            "--data-dir".into(),
+            data.as_os_str().to_owned(),
+            "__session-keeper".into(),
+            "--session-dir".into(),
+            session.as_os_str().to_owned(),
+        ],
+        &supervisor::game_environment()?,
+    )?;
+    #[cfg(not(windows))]
+    let mut child = Command::new(std::env::current_exe()?)
         .arg("--data-dir")
         .arg(data)
         .arg("__session-keeper")
         .arg("--session-dir")
         .arg(session)
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn()?;
+        .stderr(Stdio::null())
+        .spawn()?;
     let started = Instant::now();
     let ready = session.join("keeper.ready");
     loop {

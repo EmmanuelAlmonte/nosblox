@@ -13,7 +13,20 @@
     {
       "source_url": "https://github.com/MarniBands/BO2Rust.git",
       "checked_on": "2026-10-05",
-      "note": "Local Cargo workspace version and HEAD measured; scripts/mp/run-raid-slice.ps1 and t6-client launch contract read without copying private paths."
+      "note": "Local Cargo workspace version and HEAD measured; scripts/mp/run-raid-slice.ps1 and t6-client launch contract read without copying private paths. This entry records current read-only HEAD and NOTICE/README evidence, not a repin of the runtime recipe. NOTICE assigns no project code licence; README provides no project licence grant.",
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "e2761bd9edd7ed4c399d6176106b977803686e89",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE"
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
+      "checked_on": "2026-10-05",
+      "note": "Runtime recipe remains at the previously observed source pin. Pinned run-raid-slice.ps1 and client launch shape read without execution; NOTICE exists at this commit and assigns no project code licence. No runtime-download, build or gameplay claim."
     }
   ],
   "status": {
@@ -254,5 +267,7 @@
     },
     "contract": "none",
     "execution": "validate-only"
-  }
+  },
+  "tipRecipients": [],
+  "runtimeDownloads": false
 }

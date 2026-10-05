@@ -1,6 +1,6 @@
 # nosblox
 
-Milestone 1: **fixture implementation ready: 98 tests pass; Cargo test/clippy/fmt checks clean. Live gates remain pending**. SkyCraft is not installable until Emma supplies both legitimate Nexus archives and their initial pins are established.
+Milestone 1: **fixture implementation ready: 152 tests pass; Cargo checks and independent pass 2 clean. Live gates remain pending**. SkyCraft is not installable until Emma supplies both legitimate Nexus archives and their initial pins are established.
 
 The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust validates only; this milestone never builds or launches it.
 
@@ -12,6 +12,10 @@ The original game runs passthrough mods. Native Rust ports have separate content
 - Install/restore, touched-path pre-images, whole-tree metadata listing, repair and an opt-in deep baseline. Fault tests kill real synthetic child processes at each recorded step.
 - Game/loader drift checks, suspended shell-free launch, Windows Job tree tracking, temporary hidden session keeper, per-session logs and exit evidence.
 - Installation ownership and operation locks; conflicts preserve foreign bytes. The plan includes internal .nosblox-owner.json, removed after verified restore. Use the original data directory for uninstall/repair.
+- Fresh Steam discovery binds mutation to the package's canonical installation; edited ledger roots are refused. Absolute mutation targets prevent writes against the CLI's working directory.
+- Original transaction intent and the game owner's plan digest also bind touched paths, pre-images and cleanup; edited ledgers cannot redirect restoration within the game tree.
+- Required runtime-download declarations, source provenance and optional tip-recipient metadata. Prices/payment gates and self-declared trust/safety fields are rejected. No payment or signing behavior exists.
+- Exact native-hash approval and a local blocklist at install/replay and every launch. Approval is consent, never a safety claim; revoked artifacts can still be uninstalled/restored.
 
 ## Not verified on real games
 
@@ -40,13 +44,50 @@ nosblox install skycraft
 nosblox launch skycraft
 nosblox status
 nosblox repair skycraft [--rollback]
+nosblox recover-sessions skycraft [--confirm-closed]
 nosblox uninstall skycraft
 nosblox verify skycraft [--full]
 ```
 
---data-dir or NOSBLOX_DATA_DIR overrides LOCALAPPDATA/nosblox. Tests use temporary data roots. --catalog-dir selects the authored source catalog; its source-workspace location is the default. --game-dir selects a Skyrim copy whose version/hash must still match the registry.
+--data-dir or NOSBLOX_DATA_DIR overrides LOCALAPPDATA/nosblox. Tests use temporary data roots. --catalog-dir selects the authored source catalog; its source-workspace location is the default. --steam-root adds explicit discovery roots. --game-dir selects a Skyrim copy whose version/hash must still match the registry and whose canonical root must be freshly detected before mutation.
 
 Install/uninstall/launch show their exact target and require YES (--yes is explicit CLI consent). A missing direct artifact requires separate --approve-download after its filename/URL/size are shown. Nexus never uses this path: Emma downloads both components manually.
+
+Native artifact approval is separate: the CLI shows each name, byte size, SHA-256
+and source before asking. Install accepts --approve-native as explicit consent to
+the displayed hashes; --yes alone does not grant that consent. Approvals are
+stored under the data directory's approvals/<sha256>.json. Changed hashes require
+fresh approval. blocklist.json is local-only: {"schema_version":1,"revoked":[{"sha256":"<64 lowercase hex>","reason":"<reason>"}]}.
+Malformed records fail closed; revocations offer the restore path.
+Launch checks again after confirmation and keeper readiness before loader resume.
+
+SkyCraft declares runtime code downloads: bundled Prism downloads Minecraft,
+Fabric and Java on first run. These bytes escape install-time pins/checks.
+Native plugins execute as the current user; the current controls are not a sandbox.
+
+## Hidden keeper and session recovery
+
+__session-keeper is an internal CLI command, one hidden ephemeral process per
+session. Fixtures demonstrated that a named Job disappears when its last handle
+closes although its game descendants still run. The keeper retains a handle,
+exits when the entire Job is empty, and can finish logs/reports after CLI exit.
+It never kills anything. Hidden self-spawning can trigger antivirus heuristics;
+nosblox does not disable antivirus or change system settings.
+
+Lost Running/Prepared Jobs stay blocked. A recorded Kernel-General startup event
+later than session start automatically proves a reboot and records closure.
+Without reboot proof, recover-sessions inspects every accessible full process
+image path under the canonical game root. A running root process blocks and is
+named. Only a complete empty inventory allows explicit closed-game confirmation,
+followed by fresh inspection. Protected/inaccessible processes produce
+InventoryUnavailable; confirmation cannot bypass this and a reboot may be needed.
+No process is killed during recovery. Prism/Minecraft launched through Explorer
+remain outside this ownership check and may still need closing manually.
+
+Games receive a fixed environment allowlist and no inherited handles. Keeper and
+helper spawns also inherit no handles. Secrets and nosblox internals are not
+passed to games. Elevated launch/deployment is refused: run nosblox from an ordinary
+unelevated terminal. Unwritable installations are reported; nosblox never elevates.
 
 Opt into --full-baseline on plan/install before first write for a later deep comparison. verify --full reports unavailable if original full hashes were never recorded. Normal restore verifies path membership and every touched original hash/absence.
 
@@ -56,6 +97,6 @@ LOCALAPPDATA/SkyCraft may contain worlds and Prism account state. Preserve it by
 
 See [recon](docs/recon-m1.md), [tracker](docs/implementation-m1.md), [command/acceptance report](docs/report-m1.md), [review](docs/review-m1.md), [ADRs](docs/adr/0001-execution-models.md), and [notices](THIRD_PARTY_NOTICES.md). UI/Tauri, Nostr, multiplayer, port execution, extra stores/titles, publishing and virtual filesystems are outside this milestone.
 
-[Manual acquisition instructions](docs/manual-acquisition.md) identify both exact file-page choices. Four verified test-harness folders remain outside Git because automatic approval review blocked cleanup; the report lists their paths and ownership.
+[Manual acquisition instructions](docs/manual-acquisition.md) identify both exact file-page choices. Five owned test/review folders remain outside Git because automatic approval review blocked cleanup; the report lists their paths and ownership.
 
 Unofficial fan project, unaffiliated with Bethesda, ZeniMax, Mojang, Microsoft or referenced authors. Players provide legitimate games/accounts. AI assisted implementation and review. Untested behavior is not described as working. Local repository only: no remote or push.

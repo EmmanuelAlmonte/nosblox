@@ -317,16 +317,45 @@ fn portable_launch_returns_explicit_unsupported_without_writes() {
 
 #[cfg(windows)]
 fn synthetic_request(fixture: &Fixture) -> LaunchRequest {
+    synthetic_request_with_handle(fixture, 0)
+}
+
+#[cfg(windows)]
+fn synthetic_request_with_handle(fixture: &Fixture, probe_handle: usize) -> LaunchRequest {
     let mut request = fixture.request();
     let source = fixture.0.join("owned_helper.rs");
     fs::write(&source, r#"
 use std::{fs, process::Command, thread, time::Duration};
 use std::os::windows::process::CommandExt;
 fn main() {
-    unsafe extern "system" { fn GetConsoleWindow() -> *mut std::ffi::c_void; }
+    unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
+        fn GetFinalPathNameByHandleW(handle: *mut std::ffi::c_void, buffer: *mut u16, size: u32, flags: u32) -> u32;
+    }
     assert!(unsafe { GetConsoleWindow() }.is_null(), "fixture inherited the CLI console");
     let me = std::env::current_exe().unwrap();
     let root = me.parent().unwrap();
+    let allowed = ["SYSTEMROOT", "WINDIR", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "PATH"];
+    for (key, value) in std::env::vars_os() {
+        assert!(allowed.contains(&key.to_string_lossy().to_ascii_uppercase().as_str()), "unexpected environment key {key:?}");
+        assert!(!value.to_string_lossy().contains("SYNTHETIC_SECRET_SENTINEL"));
+    }
+    if me.file_name().unwrap() == "loader.exe" {
+        let mut contents = String::new();
+        for (key,value) in std::env::vars_os() { contents.push_str(&format!("{}={}\n", key.to_string_lossy(), value.to_string_lossy())); }
+        fs::write(root.join("environment-proof"), contents).unwrap();
+        const PROBE_HANDLE: usize = __PROBE_HANDLE__;
+        if PROBE_HANDLE != 0 {
+            let mut path = vec![0u16;32768];
+            let size = unsafe { GetFinalPathNameByHandleW(PROBE_HANDLE as *mut _,path.as_mut_ptr(),path.len() as u32,0) } as usize;
+            if size > 0 && size < path.len() {
+                use std::os::windows::ffi::OsStringExt;
+                let actual = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..size]));
+                assert_ne!(actual.canonicalize().unwrap(), root.parent().unwrap().join("private-handle").canonicalize().unwrap(), "inherited parent handle");
+            }
+            fs::write(root.join("no-inherited-handle"), b"checked").unwrap();
+        }
+    }
     assert_eq!(std::env::args_os().count(), 1, "supervisor added arguments");
     assert_eq!(std::env::current_dir().unwrap().canonicalize().unwrap(), root.canonicalize().unwrap());
     match me.file_name().unwrap().to_str().unwrap() {
@@ -349,15 +378,27 @@ fn main() {
             thread::sleep(Duration::from_millis(1700));
             fs::write(root.join("grandchild-finished"), b"yes").unwrap();
         },
+        "live.exe" => {
+            fs::write(root.join("live-started"), b"yes").unwrap();
+            for _ in 0..1000 {
+                if root.join("release-live").exists() { return; }
+                thread::sleep(Duration::from_millis(20));
+            }
+        },
         _ => panic!("unexpected fixture image"),
     }
 }
-"#).unwrap();
+"#.replace("__PROBE_HANDLE__", &probe_handle.to_string())).unwrap();
+    let compiler_temp = fixture.0.join("compiler-temp");
+    fs::create_dir_all(&compiler_temp).unwrap();
     let output = std::process::Command::new("rustc")
         .args(["--edition=2024", "--crate-name=owned_supervisor_fixture"])
         .arg(&source)
         .arg("-o")
         .arg(request.game_root.join("loader.exe"))
+        .current_dir(&fixture.0)
+        .env("TEMP", &compiler_temp)
+        .env("TMP", &compiler_temp)
         .output()
         .unwrap();
     assert!(
@@ -466,6 +507,35 @@ fn session_data_inside_game_installation_is_rejected() {
 fn fixture_supervisor_host() {
     let root =
         PathBuf::from(std::env::var_os("NOSBLOX_SUPERVISOR_FIXTURE_ROOT").expect("fixture root"));
+    if std::env::var_os("NOSBLOX_SUPERVISOR_FIXTURE_PRIVACY").is_some() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+        let fixture = std::mem::ManuallyDrop::new(Fixture(root.clone()));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(root.join("private-handle"))
+            .unwrap();
+        unsafe {
+            SetHandleInformation(
+                HANDLE(file.as_raw_handle()),
+                HANDLE_FLAG_INHERIT.0,
+                HANDLE_FLAG_INHERIT,
+            )
+            .unwrap();
+        }
+        let request = synthetic_request_with_handle(&fixture, file.as_raw_handle() as usize);
+        let environment = supervisor::FixtureEnvironment {
+            local_app_data: root.join("isolated-local"),
+            temp: root.join("isolated-temp"),
+        };
+        fs::create_dir(&environment.local_app_data).unwrap();
+        fs::create_dir(&environment.temp).unwrap();
+        let report = supervisor::launch_with_fixture_environment(&request, &environment).unwrap();
+        assert_eq!(report.root_exit.unwrap().exit_code, Some(7));
+        return;
+    }
     // This harness borrows the caller-owned fixture; it must not remove it on exit.
     let game_root = root.join("game");
     let request = LaunchRequest {
@@ -774,4 +844,257 @@ fn active_check_fails_closed_on_corrupt_session_records() {
     fs::create_dir_all(&session).unwrap();
     fs::write(session.join("session.json"), b"corrupt record").unwrap();
     assert!(supervisor::is_game_active(&request.data_dir, &request.game_root).is_err());
+}
+
+#[test]
+fn injected_elevation_refuses_before_any_session_write() {
+    let fixture = Fixture::new();
+    let request = fixture.request();
+    let error = supervisor::launch_with_elevation_check(&request, || Ok(true)).unwrap_err();
+    assert_eq!(error.code, "ELEVATED_LAUNCH");
+    assert!(error.message.contains("unelevated"));
+    assert!(!request.data_dir.exists());
+    assert!(!request.game_root.join("root-started").exists());
+    let error = supervisor::launch_with_elevation_check(&request, || {
+        Err(nosblox_core::Error::new(
+            "TOKEN_FIXTURE",
+            "token unavailable",
+        ))
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "TOKEN_FIXTURE");
+    assert!(!request.data_dir.exists());
+}
+
+#[cfg(windows)]
+fn stale_record(fixture: &Fixture) -> (LaunchRequest, PathBuf, serde_json::Value) {
+    let request = fixture.request();
+    // Synthetic non-PE bytes: creation fails without ever running a child.
+    assert!(supervisor::launch(&request).is_err());
+    let session = fs::read_dir(request.data_dir.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(session.join("session.json")).unwrap()).unwrap();
+    record["status"] = "Running".into();
+    record["active_job_processes"] = 1.into();
+    fs::write(
+        session.join("session.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    (request, session, record)
+}
+
+#[cfg(windows)]
+#[test]
+fn automatic_reboot_clears_simulated_stale_record_and_retains_both_boot_identities() {
+    let fixture = Fixture::new();
+    let (request, session, mut record) = stale_record(&fixture);
+    let current = record["boot"].clone();
+    let current_time = current["boot_utc"].as_u64().unwrap();
+    record["session_start_utc"] = (current_time - 1).into();
+    record["boot"]["boot_utc"] = (current_time - 100).into();
+    record["boot"]["identity"] = util::sha256(b"synthetic previous startup event").into();
+    fs::write(
+        session.join("session.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let bytes = fs::read(session.join("session.json")).unwrap();
+    assert_eq!(
+        supervisor::inspect_stale_sessions(&request.data_dir, &request.game_root).unwrap()[0].state,
+        supervisor::RecoveryState::RebootProven
+    );
+    assert_eq!(
+        supervisor::recover_sessions(&request.data_dir, &request.game_root, false).unwrap()[0]
+            .state,
+        supervisor::RecoveryState::RebootProven
+    );
+    assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes); // Inspection is observation only.
+    assert!(!supervisor::is_game_active(&request.data_dir, &request.game_root).unwrap());
+    let report: supervisor::SessionReport =
+        serde_json::from_slice(&fs::read(session.join("session.json")).unwrap()).unwrap();
+    assert_eq!(report.status, supervisor::SessionStatus::Finished);
+    assert_eq!(report.active_job_processes, Some(0));
+    match report.recovery.unwrap() {
+        supervisor::RecoveryEvidence::Reboot {
+            previous,
+            current: observed,
+            session_start_utc,
+        } => {
+            assert_ne!(previous.identity, observed.identity);
+            assert_eq!(serde_json::to_value(observed).unwrap(), current);
+            assert!(current_time > session_start_utc);
+        }
+        other => panic!("wrong recovery proof: {other:?}"),
+    }
+    assert!(report.root_exit.is_none());
+    assert!(!request.game_root.join("root-started").exists());
+    assert!(
+        fs::read_to_string(session.join("session.log"))
+            .unwrap()
+            .contains("reboot proof")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn same_boot_lost_keeper_stays_unverified_and_inaccessible_inventory_fails_closed() {
+    let fixture = Fixture::new();
+    let (request, session, _) = stale_record(&fixture);
+    let bytes = fs::read(session.join("session.json")).unwrap();
+    let inspection =
+        supervisor::inspect_stale_sessions(&request.data_dir, &request.game_root).unwrap();
+    assert!(matches!(
+        inspection[0].state,
+        supervisor::RecoveryState::ConfirmationRequired
+            | supervisor::RecoveryState::InventoryUnavailable
+    ));
+    assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+    let error = supervisor::is_game_active(&request.data_dir, &request.game_root).unwrap_err();
+    assert_eq!(error.code, "SESSION_UNVERIFIED");
+    assert!(error.message.contains("recover_sessions"));
+    assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+    // On hosts with protected processes, confirmation cannot override missing facts.
+    if inspection[0].state == supervisor::RecoveryState::InventoryUnavailable {
+        assert!(!inspection[0].inventory_errors.is_empty());
+        let result =
+            supervisor::recover_sessions(&request.data_dir, &request.game_root, true).unwrap();
+        assert_eq!(
+            result[0].state,
+            supervisor::RecoveryState::InventoryUnavailable
+        );
+        assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn full_canonical_image_inventory_blocks_live_fixture_and_never_terminates_it() {
+    use std::os::windows::process::CommandExt;
+    struct OwnedChild {
+        child: std::process::Child,
+        release: PathBuf,
+    }
+    impl Drop for OwnedChild {
+        fn drop(&mut self) {
+            let _ = fs::write(&self.release, b"fixture done");
+            let _ = self.child.wait();
+        }
+    }
+    let fixture = Fixture::new();
+    let (_, session, _) = stale_record(&fixture);
+    let request = synthetic_request(&fixture);
+    let live = request.game_root.join("live.exe");
+    fs::copy(request.game_root.join("loader.exe"), &live).unwrap();
+    let child = std::process::Command::new(&live)
+        .creation_flags(0x0800_0000)
+        .env_clear()
+        .envs(supervisor::game_environment().unwrap())
+        .current_dir(&request.game_root)
+        .spawn()
+        .unwrap();
+    let mut owned = OwnedChild {
+        child,
+        release: request.game_root.join("release-live"),
+    };
+    // Same basename in a sibling sharing the root's string prefix is not a match.
+    let sibling = fixture.0.join("game-sibling");
+    fs::create_dir(&sibling).unwrap();
+    fs::copy(&live, sibling.join("live.exe")).unwrap();
+    let mut foreign = OwnedChild {
+        child: std::process::Command::new(sibling.join("live.exe"))
+            .creation_flags(0x0800_0000)
+            .env_clear()
+            .envs(supervisor::game_environment().unwrap())
+            .current_dir(&sibling)
+            .spawn()
+            .unwrap(),
+        release: sibling.join("release-live"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !request.game_root.join("live-started").exists() {
+        assert!(Instant::now() < deadline && owned.child.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while !sibling.join("live-started").exists() {
+        assert!(Instant::now() < deadline && foreign.child.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bytes = fs::read(session.join("session.json")).unwrap();
+    for confirmed in [false, true] {
+        let inspections =
+            supervisor::recover_sessions(&request.data_dir, &request.game_root, confirmed).unwrap();
+        assert_eq!(
+            inspections[0].state,
+            supervisor::RecoveryState::RootProcessesRunning
+        );
+        assert!(
+            inspections[0]
+                .root_processes
+                .iter()
+                .any(|process| process.pid == owned.child.id()
+                    && process.image == live.canonicalize().unwrap())
+        );
+        assert!(
+            inspections[0]
+                .root_processes
+                .iter()
+                .all(|process| process.pid != foreign.child.id())
+        );
+        assert_eq!(fs::read(session.join("session.json")).unwrap(), bytes);
+        assert!(owned.child.try_wait().unwrap().is_none());
+    }
+    let error = supervisor::is_game_active(&request.data_dir, &request.game_root).unwrap_err();
+    assert_eq!(error.code, "SESSION_UNVERIFIED");
+    assert!(error.message.contains("live.exe"));
+    assert!(owned.child.try_wait().unwrap().is_none());
+    assert!(foreign.child.try_wait().unwrap().is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn game_child_has_only_allowlisted_environment_and_no_inheritable_parent_file_handle() {
+    let fixture = Fixture::new();
+    let malicious_path = fixture.0.join("injected-cli-path");
+    let path = format!(
+        "{};{}",
+        malicious_path.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "fixture_supervisor_host",
+            "--nocapture",
+        ])
+        .env("NOSBLOX_SUPERVISOR_FIXTURE_ROOT", &fixture.0)
+        .env("NOSBLOX_SUPERVISOR_FIXTURE_PRIVACY", "1")
+        .env("SUPERVISOR_SENTINEL", "SYNTHETIC_SECRET_SENTINEL")
+        .env("NOSBLOX_NWC_SECRET", "SYNTHETIC_SECRET_SENTINEL")
+        .env("AWS_SECRET_ACCESS_KEY", "SYNTHETIC_SECRET_SENTINEL")
+        .env("NOSTR_SECRET", "SYNTHETIC_SECRET_SENTINEL")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let game = fixture.0.join("game");
+    assert!(game.join("no-inherited-handle").exists());
+    let environment = fs::read_to_string(game.join("environment-proof")).unwrap();
+    assert!(!environment.contains("SENTINEL"));
+    assert!(!environment.contains("NOSBLOX_"));
+    assert!(!environment.contains("SECRET"));
+    assert!(!environment.contains("injected-cli-path"));
+    assert!(environment.contains(fixture.0.join("isolated-local").to_str().unwrap()));
+    assert!(environment.contains(fixture.0.join("isolated-temp").to_str().unwrap()));
 }

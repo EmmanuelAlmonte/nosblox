@@ -86,6 +86,16 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
 - minecraft-java is an account requirement delegated to bundled Prism, not an
   installation requirement. Its Store placeholder is informational only.
 - Networking only for approved artifact acquisition; no relays or Nostr keys.
+- Require repository/commit/licence/notices provenance and runtimeDownloads.
+  True requires description/sources; SkyCraft's runtime code downloads escape
+  install-time checks. tipRecipients are format-only attribution data.
+- Reject payment/paywall/unlock/licence-key fields and self-declared trust/safety
+  claims recursively. Approvals are consent, never malware-free verdicts.
+- Local native-hash approval is explicit before install/launch; new hashes require
+  new approval. Check the local blocklist before install/replay and every launch.
+  Revocations must leave the uninstall/restore path usable.
+- No payment, wallet, vault, NWC, LNURL, antivirus/capability scan or online
+  revocation implementation in M1. Preserve ADR 0006 boundaries for future work.
 
 ## Commands and transaction requirements
 
@@ -111,6 +121,15 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
   that directory may contain Minecraft worlds and account state.
 - repair: resume or roll back interrupted deploy and restore. status: show each
   deployment state. Never leave an interrupted transaction silently half applied.
+- Before install/repair/uninstall writes, freshly detect the canonical installation
+  of the package's game. A ledger cannot choose discovery roots or redirect writes.
+  Require absolute mutation targets; no fixture/probe writes against cwd.
+- Stale-session recovery uses recorded reboot proof or complete full-image
+  inventory plus explicit user confirmation and fresh inventory. Root processes
+  and incomplete inventories block; never kill a process during recovery.
+- Game environment is an explicit allowlist; no secrets/internal variables or
+  inherited handles. Keeper/helper spawns also inherit no handles. Refuse elevated
+  launch/deployment. Report unwritable installations and never elevate.
 - Port BO2Rust manifest: actual server/readiness/client launch contract and game,
   content and saves roots, no private paths, schema validation only; no execution.
 

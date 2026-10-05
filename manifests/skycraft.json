@@ -1,8 +1,12 @@
 {
   "schema_version":1,"id":"skycraft","version":"0.1.2","kind":"passthrough",
   "creator":"chasmlol (upstream); local nosblox integration by Emma","repo":"https://github.com/chasmlol/SkyCraft","license":"MIT",
+  "tipRecipients":[],
+  "runtimeDownloads":true,
+  "runtimeDownloadDescription":"Bundled Prism downloads Minecraft, Fabric Loader and Java on first run from Mojang, FabricMC and the Java vendor. Emma signs in to bundled Prism with a Microsoft account entitled to Minecraft Java; account handling is delegated to Prism. Runtime code downloads fall outside install-time checks.",
+  "runtimeDownloadSources":["https://prismlauncher.org/","https://fabricmc.net/","https://www.minecraft.net/"],
   "notices":["Preserve bundled LICENSE.txt and THIRD-PARTY-NOTICES.md."],
-  "provenance":[{"source_url":"https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2","checked_on":"2026-10-05","note":"Approved release ZIP acquired and GitHub-published digest matched; members measured from verified bytes."}],
+  "provenance":[{"source_url":"https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2","checked_on":"2026-10-05","note":"Approved release ZIP acquired and GitHub-published digest matched; members measured from verified bytes.","source_repo":"https://github.com/chasmlol/SkyCraft","commit":"bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32","licence_identifier":"MIT","notices_path":"THIRD-PARTY-NOTICES.md"}],
   "status":{"works":[],"missing":["Manual SKSE and Address Library pins; live installation, plugin loading and Emma playtest remain unverified."]},
   "requires":{"games":[{"game_id":"skyrim-se","versions":["1.7.104.0"],"role":"host"}],"components":[{"component_id":"skse64","version":"2.3.1"},{"component_id":"address-library","version":"13"}],"accounts":[{"account_id":"minecraft-java","delegated_to":"skycraft-bundled-prism","instructions":"Emma signs in to bundled Prism using her Microsoft account entitled to Minecraft Java. Store package registration is informational only."}]},
   "artifacts":[

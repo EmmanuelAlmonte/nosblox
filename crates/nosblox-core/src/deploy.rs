@@ -60,6 +60,10 @@ pub struct Plan {
     pub created_directories: Vec<String>,
     pub external_state: Vec<String>,
     pub full_baseline: bool,
+    #[serde(default)]
+    pub source_artifacts: Vec<crate::catalog::Artifact>,
+    #[serde(default)]
+    pub native_sources: BTreeMap<String, String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -299,17 +303,57 @@ pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
         created_directories,
         external_state,
         full_baseline,
+        source_artifacts: vec![],
+        native_sources: BTreeMap::new(),
     })
+}
+pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>> {
+    let mut artifacts = Vec::new();
+    for input in &plan.source_artifacts {
+        if matches!(input.id.as_str(), "skycraft" | "skse64") {
+            artifacts.push(crate::trust::NativeArtifact {
+                name: input.filename.clone(),
+                size: input.size.resolved()?,
+                sha256: input.sha256.clone(),
+                source: input.source_url.clone(),
+            });
+        }
+    }
+    for entry in &plan.writes {
+        let ext = entry
+            .path
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "exe" | "dll" | "asi") {
+            artifacts.push(crate::trust::NativeArtifact {
+                name: entry.path.clone(),
+                size: entry.size,
+                sha256: entry.post_sha256.clone(),
+                source: plan
+                    .native_sources
+                    .get(&entry.path)
+                    .cloned()
+                    .unwrap_or_else(|| crate::trust::LOCAL_FIXTURE_SOURCE.into()),
+            });
+        }
+    }
+    Ok(artifacts)
 }
 
 pub struct Engine {
     pub data_dir: PathBuf,
+    steam_roots: Vec<PathBuf>,
 }
 pub struct OperationGuard {
     _file: File,
 }
 impl Engine {
     pub fn new(data_dir: &Path) -> Result<Self> {
+        Self::with_steam_roots(data_dir, crate::detect::default_steam_roots())
+    }
+    pub fn with_steam_roots(data_dir: &Path, steam_roots: Vec<PathBuf>) -> Result<Self> {
         if !data_dir.is_absolute() {
             return Err(Error::new("DATA_DIR", "Use an absolute data directory"));
         }
@@ -317,7 +361,95 @@ impl Engine {
         util::reject_link(data_dir)?;
         Ok(Self {
             data_dir: data_dir.canonicalize()?,
+            steam_roots,
         })
+    }
+    pub fn steam_roots(&self) -> &[PathBuf] {
+        &self.steam_roots
+    }
+    pub fn check_execution_approval(&self, plan: &Plan) -> Result<()> {
+        self.check_blocklist(plan)?;
+        let store = crate::trust::TrustStore::new(&self.data_dir)?;
+        store.check_artifacts(&native_artifacts(plan)?)
+    }
+    pub fn check_blocklist(&self, plan: &Plan) -> Result<()> {
+        let store = crate::trust::TrustStore::new(&self.data_dir)?;
+        let hashes: Vec<_> = plan
+            .source_artifacts
+            .iter()
+            .map(|a| a.sha256.clone())
+            .chain(plan.writes.iter().map(|w| w.post_sha256.clone()))
+            .chain(std::iter::once(plan.game_sha256.clone()))
+            .collect();
+        store.check_hashes(&hashes)
+    }
+    pub fn require_installation_authority(&self, ledger: &Ledger) -> Result<()> {
+        self.detect_installation_authority(ledger)?;
+        self.check_plan_intent(ledger)
+    }
+    fn check_plan_intent(&self, ledger: &Ledger) -> Result<()> {
+        util::validate_rel(&ledger.plan.transaction_id)?;
+        if ledger.plan.transaction_id.contains('/') {
+            return Err(Error::new("JOURNAL_CORRUPT", "Invalid transaction id"));
+        }
+        let path = util::safe_join(
+            &self.data_dir,
+            &format!("transactions/{}/intent.json", ledger.plan.transaction_id),
+        )?;
+        let original: Plan = util::read_json(&path).map_err(|e| {
+            Error::new(
+                "JOURNAL_AUTHORITY",
+                format!(
+                    "Original transaction intent unavailable: {e}; preserve the game and backups"
+                ),
+            )
+        })?;
+        if util::sha256(&serde_json::to_vec(&original)?)
+            != util::sha256(&serde_json::to_vec(&ledger.plan)?)
+        {
+            return Err(Error::new(
+                "JOURNAL_AUTHORITY",
+                "Ledger plan differs from the original transaction intent; no mutation allowed",
+            ));
+        }
+        Ok(())
+    }
+    fn detect_installation_authority(&self, ledger: &Ledger) -> Result<()> {
+        if ledger.plan.package_id != "skycraft"
+            || ledger.plan.game_id != "skyrim-se"
+            || ledger.plan.game_executable != "SkyrimSE.exe"
+        {
+            return Err(Error::new(
+                "INSTALLATION_AUTHORITY",
+                "Ledger package/game/executable does not match the supported SkyCraft contract; no game writes allowed",
+            ));
+        }
+        let game = Registry::bundled()?;
+        let expected = game
+            .game(&ledger.plan.game_id)?
+            .steam_app_id
+            .ok_or_else(|| {
+                Error::new(
+                    "INSTALLATION_AUTHORITY",
+                    "Game has no supported detection source",
+                )
+            })?
+            .to_string();
+        let detected = crate::detect::discover_steam(&self.steam_roots)?;
+        let canonical = ledger.plan.game_root.canonicalize()?;
+        if detected.installations.iter().any(|copy| {
+            copy.app_id == expected
+                && copy
+                    .install_path
+                    .canonicalize()
+                    .is_ok_and(|path| path == canonical)
+        }) {
+            return Ok(());
+        }
+        Err(Error::new(
+            "INSTALLATION_AUTHORITY",
+            "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed",
+        ))
     }
     pub fn lock(&self) -> Result<OperationGuard> {
         let path = self.data_dir.join("operation.lock");
@@ -397,6 +529,19 @@ impl Engine {
             return Err(Error::new("JOURNAL_CORRUPT", "Invalid game fingerprint"));
         }
         let mut files = BTreeSet::new();
+        let mut baseline = BTreeMap::new();
+        for entry in &ledger.plan.baseline {
+            if baseline
+                .insert(entry.path.to_ascii_lowercase(), entry)
+                .is_some()
+                || entry.path.eq_ignore_ascii_case(OWNER_MARKER)
+            {
+                return Err(Error::new(
+                    "JOURNAL_CORRUPT",
+                    "Duplicate or internal baseline path",
+                ));
+            }
+        }
         for (index, entry) in ledger.plan.writes.iter().enumerate() {
             util::validate_rel(&entry.path)?;
             util::validate_rel(&entry.temp_path)?;
@@ -426,6 +571,20 @@ impl Engine {
                 ));
             }
             util::safe_join(&ledger.plan.game_root, &entry.path)?;
+            let before = baseline.get(&entry.path.to_ascii_lowercase());
+            if before.is_some_and(|b| b.directory)
+                || before.is_some() != entry.pre_sha256.is_some()
+                || before.map(|b| b.modified_ns) != entry.pre_modified_ns
+                || before
+                    .and_then(|b| b.sha256.as_ref())
+                    .is_some_and(|hash| Some(hash) != entry.pre_sha256.as_ref())
+                || entry.path.eq_ignore_ascii_case(OWNER_MARKER)
+            {
+                return Err(Error::new(
+                    "JOURNAL_CORRUPT",
+                    "Write pre-image does not match original baseline membership/metadata",
+                ));
+            }
         }
         for entry in &ledger.plan.baseline {
             util::validate_rel(&entry.path)?;
@@ -504,6 +663,13 @@ impl Engine {
         hook: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Ledger> {
         let _lock = self.lock()?;
+        #[cfg(windows)]
+        if crate::supervisor::is_elevated()? {
+            return Err(Error::new(
+                "ELEVATED_REFUSED",
+                "Run nosblox unelevated. Deployment never requests administrator rights.",
+            ));
+        }
         let _installation = util::installation_lock(&plan.game_root)?;
         if self.ledger_path(&plan.package_id)?.exists() {
             let existing = self.load(&plan.package_id)?;
@@ -528,6 +694,8 @@ impl Engine {
             pending_temp: None,
         };
         self.validate_ledger(&ledger)?;
+        self.detect_installation_authority(&ledger)?;
+        self.check_execution_approval(&ledger.plan)?;
         self.require_inactive(&ledger.plan.game_root)?;
         if changes.len() != ledger.plan.writes.len() {
             return Err(Error::new(
@@ -576,6 +744,10 @@ impl Engine {
         }
         // All post-images are durable before the first ledger commit. No game writes yet.
         util::atomic_write(
+            &transaction.join("intent.json"),
+            &serde_json::to_vec_pretty(&ledger.plan)?,
+        )?;
+        util::atomic_write(
             &self.ledger_path(&ledger.plan.package_id)?,
             &serde_json::to_vec_pretty(&ledger)?,
         )?;
@@ -623,6 +795,15 @@ impl Engine {
         Ok(())
     }
     fn apply(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        self.check_plan_intent(ledger)?;
+        #[cfg(windows)]
+        if crate::supervisor::is_elevated()? {
+            return Err(Error::new(
+                "ELEVATED_REFUSED",
+                "Resume deployment only from an unelevated nosblox process; never elevate.",
+            ));
+        }
+        self.check_execution_approval(&ledger.plan)?;
         if ledger.state == State::Deployed {
             self.check_owner(ledger)?;
             self.prepare(ledger, hook)?;
@@ -640,6 +821,7 @@ impl Engine {
         }
         // Replay must never overwrite originals after their backup disappeared.
         self.prepare(ledger, hook)?;
+        self.require_writable_plan(&ledger.plan)?;
         self.claim_owner(ledger, hook)?;
         ledger.state = State::Applying;
         ledger.direction = "deploy".into();
@@ -874,6 +1056,7 @@ impl Engine {
     ) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
+        self.require_installation_authority(&ledger)?;
         let _installation = util::installation_lock(&ledger.plan.game_root)?;
         self.require_inactive(&ledger.plan.game_root)?;
         self.restore(&mut ledger, hook)?;
@@ -950,6 +1133,7 @@ impl Engine {
     pub fn repair(&self, id: &str, rollback: bool) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
+        self.require_installation_authority(&ledger)?;
         let _installation = util::installation_lock(&ledger.plan.game_root)?;
         self.require_inactive(&ledger.plan.game_root)?;
         if rollback || ledger.direction == "restore" {
@@ -971,9 +1155,45 @@ impl Engine {
         let _ = root;
         Ok(())
     }
+    fn require_writable_plan(&self, plan: &Plan) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut directories = BTreeSet::new();
+            directories.insert(plan.game_root.clone());
+            for entry in &plan.writes {
+                let path = util::safe_join(&plan.game_root, &entry.path)?;
+                if path.exists() && fs::metadata(&path)?.permissions().readonly() {
+                    return Err(Error::new(
+                        "INSTALLATION_NOT_WRITABLE",
+                        format!(
+                            "{} is read-only; stop and inspect ownership. Never elevate nosblox.",
+                            entry.path
+                        ),
+                    ));
+                }
+                let mut parent = path.parent().unwrap().to_path_buf();
+                while !parent.exists() {
+                    parent = parent
+                        .parent()
+                        .ok_or_else(|| Error::new("PATH_ESCAPE", "No declared writable ancestor"))?
+                        .to_path_buf();
+                }
+                directories.insert(parent);
+            }
+            for directory in directories {
+                util::reject_link(&directory)?;
+                OpenOptions::new().access_mode(2|4|0x40).share_mode(1|2|4).custom_flags(0x0200_0000|0x0020_0000).open(&directory).map_err(|e|Error::new("INSTALLATION_NOT_WRITABLE",format!("{} is not writable with the current unelevated token: {e}. Stop; never elevate.",directory.display())))?;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = plan;
+        Ok(())
+    }
     fn owner_bytes(&self, ledger: &Ledger) -> Result<Vec<u8>> {
+        let plan_sha256 = util::sha256(&serde_json::to_vec(&ledger.plan)?);
         Ok(serde_json::to_vec(
-            &serde_json::json!({"schema_version":1,"transaction_id":ledger.plan.transaction_id,"package_id":ledger.plan.package_id,"game_root":ledger.plan.game_root,"data_dir":self.data_dir}),
+            &serde_json::json!({"schema_version":1,"transaction_id":ledger.plan.transaction_id,"package_id":ledger.plan.package_id,"game_root":ledger.plan.game_root,"data_dir":self.data_dir,"plan_sha256":plan_sha256}),
         )?)
     }
     fn check_owner(&self, ledger: &Ledger) -> Result<()> {
@@ -1038,7 +1258,7 @@ impl Engine {
                 .create_new(true)
                 .read(true)
                 .write(true)
-                .open(&path)?;
+                .open(&path).map_err(|error|if error.kind()==std::io::ErrorKind::PermissionDenied{Error::new("INSTALLATION_NOT_WRITABLE",format!("Game directory cannot be written unelevated: {error}. Stop here; never run nosblox as administrator."))}else{error.into()})?;
             ledger.owner_identity = Some(util::file_identity(&file)?);
             self.save(ledger, "owner-created", hook)?;
         }
@@ -1080,6 +1300,7 @@ impl Engine {
     pub fn uninstall_confirmed(&self, id: &str, transaction_id: &str) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
+        self.require_installation_authority(&ledger)?;
         if ledger.plan.transaction_id != transaction_id {
             return Err(Error::new(
                 "PLAN_DRIFT",
@@ -1200,9 +1421,11 @@ mod tests {
         fn new() -> Self {
             let root = std::env::temp_dir().join(format!("nosblox-fixture-{}", util::unique_id()));
             fs::create_dir(&root).unwrap();
-            let game = root.join("game");
+            let steam = root.join("steam");
+            let game = steam.join("steamapps/common/FixtureSkyrim");
             let data = root.join("data");
-            fs::create_dir(&game).unwrap();
+            fs::create_dir_all(&game).unwrap();
+            fs::write(steam.join("steamapps/appmanifest_489830.acf"),b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" \"buildid\" \"1\" }").unwrap();
             fs::create_dir(&data).unwrap();
             fs::create_dir(game.join("Data")).unwrap();
             fs::write(game.join("SkyrimSE.exe"), b"synthetic game fingerprint").unwrap();
@@ -1227,7 +1450,7 @@ mod tests {
             ]
         }
         fn plan(&self, full: bool) -> Plan {
-            plan(
+            let planned = plan(
                 PlanRequest {
                     package_id: "skycraft",
                     package_version: "fixture",
@@ -1239,10 +1462,15 @@ mod tests {
                 },
                 &Self::changes(),
             )
-            .unwrap()
+            .unwrap();
+            let store = crate::trust::TrustStore::new(&self.data).unwrap();
+            for artifact in native_artifacts(&planned).unwrap() {
+                store.approve(&artifact, true).unwrap();
+            }
+            planned
         }
         fn engine(&self) -> Engine {
-            Engine::new(&self.data).unwrap()
+            Engine::with_steam_roots(&self.data, vec![self.root.join("steam")]).unwrap()
         }
     }
     impl Drop for Fixture {
@@ -1338,7 +1566,8 @@ mod tests {
             engine.install(p, &Fixture::changes()).unwrap_err().code,
             "PLAN_DRIFT"
         );
-        let nested = Engine::new(&f.game.join("managed")).unwrap();
+        let nested =
+            Engine::with_steam_roots(&f.game.join("managed"), vec![f.root.join("steam")]).unwrap();
         assert_eq!(
             nested
                 .install(f.plan(false), &Fixture::changes())
@@ -1426,6 +1655,230 @@ mod tests {
             full_baseline: false,
         };
         assert!(plan(request, &Fixture::changes()).is_ok());
+    }
+    #[test]
+    fn edited_ledger_root_and_package_are_refused_before_writes() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let original = engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        let victim = f.root.join("victim");
+        fs::create_dir(&victim).unwrap();
+        fs::write(victim.join("SkyrimSE.exe"), b"synthetic game fingerprint").unwrap();
+        fs::write(victim.join("keep.txt"), b"untouched victim").unwrap();
+        let mut altered = original.clone();
+        altered.plan.game_root = victim.canonicalize().unwrap();
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&altered).unwrap(),
+        )
+        .unwrap();
+        let before = snapshot(&victim, true).unwrap();
+        let ledger_before = fs::read(engine.ledger_path("skycraft").unwrap()).unwrap();
+        for rollback in [true, false] {
+            assert_eq!(
+                engine.repair("skycraft", rollback).unwrap_err().code,
+                "INSTALLATION_AUTHORITY"
+            );
+        }
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        assert!(same_members(&before, &snapshot(&victim, true).unwrap()));
+        assert_eq!(
+            fs::read(victim.join("keep.txt")).unwrap(),
+            b"untouched victim"
+        );
+        assert_eq!(
+            fs::read(engine.ledger_path("skycraft").unwrap()).unwrap(),
+            ledger_before
+        );
+        altered = original.clone();
+        altered.plan.package_id = "other-package".into();
+        util::atomic_write(
+            &engine.ledger_path("other-package").unwrap(),
+            &serde_json::to_vec(&altered).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            engine.uninstall("other-package").unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        engine.uninstall("skycraft").unwrap();
+    }
+    #[test]
+    fn disappearance_from_discovery_blocks_restore() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        let metadata = f.root.join("steam/steamapps/appmanifest_489830.acf");
+        let bytes = fs::read(&metadata).unwrap();
+        fs::remove_file(&metadata).unwrap();
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        fs::write(metadata, bytes).unwrap();
+        engine.uninstall("skycraft").unwrap();
+    }
+    #[test]
+    fn edited_write_baseline_and_cleanup_intent_cannot_mutate_untouched_files() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let original = engine.install(f.plan(true), &Fixture::changes()).unwrap();
+        let before = snapshot(&f.game, true).unwrap();
+        let victim = f.game.join("untouched.bin");
+        for mode in 0..4 {
+            let mut edited = original.clone();
+            if mode <= 1 {
+                let write = &mut edited.plan.writes[1];
+                write.path = "untouched.bin".into();
+                write.temp_path = format!(".nosblox-{}-1.tmp", edited.plan.transaction_id);
+                write.post_sha256 = util::sha256_file(&victim).unwrap();
+                write.size = fs::metadata(&victim).unwrap().len();
+                if mode == 1 {
+                    edited
+                        .plan
+                        .baseline
+                        .retain(|entry| entry.path != "untouched.bin");
+                }
+            } else if mode == 2 {
+                edited.plan.created_directories.push("foreign-empty".into());
+            } else {
+                edited.plan.writes[0].pre_sha256 = Some(util::sha256(b"forged original"));
+            }
+            util::atomic_write(
+                &engine.ledger_path("skycraft").unwrap(),
+                &serde_json::to_vec(&edited).unwrap(),
+            )
+            .unwrap();
+            for rollback in [false, true] {
+                let error = engine.repair("skycraft", rollback).unwrap_err();
+                assert!(
+                    matches!(error.code, "JOURNAL_CORRUPT" | "JOURNAL_AUTHORITY"),
+                    "{error}"
+                );
+            }
+            assert!(
+                engine
+                    .uninstall_confirmed("skycraft", &original.plan.transaction_id)
+                    .is_err()
+            );
+            let after = snapshot(&f.game, true).unwrap();
+            assert!(same_members(&before, &after));
+            for (a, b) in before.iter().zip(after.iter()) {
+                assert_eq!(a.sha256, b.sha256);
+            }
+        }
+        // Even coordinated edits to both local copies cannot change a claimed game owner.
+        let mut edited = original.clone();
+        edited.plan.created_directories.push("foreign-empty".into());
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&edited).unwrap(),
+        )
+        .unwrap();
+        let intent = engine
+            .transaction_dir(&original)
+            .unwrap()
+            .join("intent.json");
+        util::atomic_write(&intent, &serde_json::to_vec(&edited.plan).unwrap()).unwrap();
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "INSTALLATION_MANAGED"
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"synthetic untouched content");
+        util::atomic_write(&intent, &serde_json::to_vec(&original.plan).unwrap()).unwrap();
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        engine.uninstall("skycraft").unwrap();
+        engine.verify("skycraft", true).unwrap();
+    }
+    #[test]
+    fn native_approval_and_revocation_gate_install_and_launch_but_not_restore() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let raw = plan(
+            PlanRequest {
+                package_id: "skycraft",
+                package_version: "fixture",
+                game_id: "skyrim-se",
+                root: &f.game,
+                game_executable: "SkyrimSE.exe",
+                external_state: vec![],
+                full_baseline: false,
+            },
+            &Fixture::changes(),
+        )
+        .unwrap();
+        assert_eq!(
+            engine
+                .install(raw.clone(), &Fixture::changes())
+                .unwrap_err()
+                .code,
+            "APPROVAL_REQUIRED"
+        );
+        assert!(!f.game.join(OWNER_MARKER).exists());
+        let store = crate::trust::TrustStore::new(&f.data).unwrap();
+        for artifact in native_artifacts(&raw).unwrap() {
+            store.approve(&artifact, true).unwrap();
+        }
+        let deployed = engine.install(raw, &Fixture::changes()).unwrap();
+        engine.check_execution_approval(&deployed.plan).unwrap();
+        let revoked = deployed
+            .plan
+            .writes
+            .iter()
+            .find(|e| e.path == "skse64_loader.exe")
+            .unwrap()
+            .post_sha256
+            .clone();
+        util::atomic_write(&f.data.join("blocklist.json"),&serde_json::to_vec(&serde_json::json!({"schema_version":1,"revoked":[{"sha256":revoked,"reason":"fixture local withdrawal"}]})).unwrap()).unwrap();
+        assert_eq!(
+            engine
+                .check_execution_approval(&deployed.plan)
+                .unwrap_err()
+                .code,
+            "REVOKED_HASH"
+        );
+        engine.uninstall("skycraft").unwrap();
+        assert_eq!(
+            engine
+                .install(deployed.plan.clone(), &Fixture::changes())
+                .unwrap_err()
+                .code,
+            "REVOKED_HASH"
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn readonly_fixture_target_stops_deploy_before_any_game_write() {
+        let f = Fixture::new();
+        let before = snapshot(&f.game, true).unwrap();
+        let target = f.game.join("Data/existing.ini");
+        let original = fs::metadata(&target).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&target, readonly).unwrap();
+        let result = f.engine().install(f.plan(false), &Fixture::changes());
+        fs::set_permissions(&target, original).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE");
+        assert!(error.message.contains("Never elevate"));
+        assert!(!f.game.join(OWNER_MARKER).exists());
+        let after = snapshot(&f.game, true).unwrap();
+        assert!(same_members(&before, &after));
+        for (before, after) in before.iter().zip(after.iter()) {
+            assert_eq!(before.sha256, after.sha256);
+        }
     }
     #[test]
     fn replay_reconstructs_missing_backup_only_from_matching_original() {
@@ -1525,7 +1978,9 @@ mod tests {
         let stale_plan = f.plan(false);
         let first = f.engine();
         first.install(f.plan(false), &Fixture::changes()).unwrap();
-        let second = Engine::new(&f.root.join("second-data")).unwrap();
+        let second =
+            Engine::with_steam_roots(&f.root.join("second-data"), vec![f.root.join("steam")])
+                .unwrap();
         assert!(second.install(stale_plan, &Fixture::changes()).is_err());
         assert_eq!(
             plan(
@@ -1690,7 +2145,7 @@ mod tests {
                 .starts_with("nosblox-fixture-")
         );
         let f = Fixture {
-            game: root.join("game"),
+            game: root.join("steam/steamapps/common/FixtureSkyrim"),
             data: root.join("data"),
             root,
         };

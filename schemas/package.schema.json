@@ -22,7 +22,9 @@
     "creator": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+      "maxLength": 256,
+      "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$",
+      "description": "Existing human attribution; format only, with no inferred Nostr identity."
     },
     "repo": {
       "type": "string",
@@ -46,7 +48,8 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/provenance"
-      }
+      },
+      "minItems": 1
     },
     "status": {
       "type": "object",
@@ -165,6 +168,38 @@
           "type": "null"
         }
       ]
+    },
+    "tipRecipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tipRecipient"
+      },
+      "description": "Optional voluntary-tip metadata only. Empty when real recipient mappings are unknown."
+    },
+    "runtimeDownloads": {
+      "type": "boolean",
+      "description": "Whether package code downloads runtime code; declaration only, not a network or safety attestation."
+    },
+    "runtimeDownloadDescription": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$"
+        },
+        {
+          "const": ""
+        }
+      ]
+    },
+    "runtimeDownloadSources": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/httpsUrl"
+      },
+      "description": "Declared official source pages or endpoints; listing them does not verify downloaded runtime code."
     }
   },
   "required": [
@@ -179,7 +214,8 @@
     "provenance",
     "status",
     "requires",
-    "artifacts"
+    "artifacts",
+    "runtimeDownloads"
   ],
   "additionalProperties": false,
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -247,24 +283,44 @@
       "type": "object",
       "properties": {
         "source_url": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+          "$ref": "#/$defs/httpsUrl"
         },
         "checked_on": {
           "type": "string",
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
         "note": {
           "type": "string",
           "minLength": 1,
           "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+        },
+        "source_repo": {
+          "$ref": "#/$defs/httpsUrl"
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{40}$"
+        },
+        "licence_identifier": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]*$",
+          "description": "Declared SPDX-style identifier. NOASSERTION means no project licence is established; it grants no rights."
+        },
+        "notices_path": {
+          "$ref": "#/$defs/safeRelative",
+          "description": "Path within source_repo at commit, not an installation path."
         }
       },
       "required": [
         "source_url",
         "checked_on",
-        "note"
+        "note",
+        "source_repo",
+        "commit",
+        "licence_identifier",
+        "notices_path"
       ],
       "additionalProperties": false
     },
@@ -818,6 +874,83 @@
         "execution"
       ],
       "additionalProperties": false
+    },
+    "httpsUrl": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^https://[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?:[/?#][^\\s\\\\\\u0000-\\u001f\\u007f]*)?$"
+    },
+    "safeRelative": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$",
+      "allOf": [
+        {
+          "not": {
+            "pattern": "(?:^|/)(?:[cC][oO][nN]|[pP][rR][nN]|[aA][uU][xX]|[nN][uU][lL]|[cC][oO][mM][1-9]|[lL][pP][tT][1-9])(?:\\.|/|$)"
+          }
+        }
+      ]
+    },
+    "tipRecipient": {
+      "type": "object",
+      "properties": {
+        "pubkey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Format-only public key; no cryptographic or attribution claim."
+        },
+        "weight": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "role": {
+          "enum": [
+            "author",
+            "porter",
+            "upstream",
+            "component"
+          ]
+        }
+      },
+      "required": [
+        "pubkey",
+        "weight",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "annotationValidator": {
+      "description": "Recursively reject author-supplied payment gates and trust claims in all objects/arrays, including arbitrary generated configuration. Trust evidence is external only.",
+      "allOf": [
+        {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "propertyNames": {
+              "not": {
+                "pattern": "^[-_]*(?:[pP][-_]*[rR][-_]*[iI][-_]*[cC][-_]*[eE]|[pP][-_]*[aA][-_]*[yY][-_]*[wW][-_]*[aA][-_]*[lL][-_]*[lL]|[uU][-_]*[nN][-_]*[lL][-_]*[oO][-_]*[cC][-_]*[kK]|[pP][-_]*[uU][-_]*[rR][-_]*[cC][-_]*[hH][-_]*[aA][-_]*[sS][-_]*[eE]|[lL][-_]*[iI][-_]*[cC][-_]*[eE][-_]*[nN][-_]*[cC][-_]*[eE][-_]*[kK][-_]*[eE][-_]*[yY]|[lL][-_]*[iI][-_]*[cC][-_]*[eE][-_]*[nN][-_]*[sS][-_]*[eE][-_]*[kK][-_]*[eE][-_]*[yY]|[vV][-_]*[eE][-_]*[rR][-_]*[iI][-_]*[fF][-_]*[iI][-_]*[eE][-_]*[dD]|[sS][-_]*[aA][-_]*[fF][-_]*[eE]|[sS][-_]*[cC][-_]*[aA][-_]*[nN][-_]*[nN][-_]*[eE][-_]*[dD]|[mM][-_]*[aA][-_]*[lL][-_]*[wW][-_]*[aA][-_]*[rR][-_]*[eE][-_]*[fF][-_]*[rR][-_]*[eE][-_]*[eE]|[tT][-_]*[rR][-_]*[uU][-_]*[sS][-_]*[tT][-_]*[lL][-_]*[eE][-_]*[vV][-_]*[eE][-_]*[lL]|[tT][-_]*[rR][-_]*[uU][-_]*[sS][-_]*[tT]|[sS][-_]*[aA][-_]*[fF][-_]*[eE][-_]*[tT][-_]*[yY])[-_]*$"
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/annotationValidator"
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/annotationValidator"
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [
@@ -864,6 +997,48 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "runtimeDownloads": {
+            "const": true
+          }
+        },
+        "required": [
+          "runtimeDownloads"
+        ]
+      },
+      "then": {
+        "required": [
+          "runtimeDownloadDescription",
+          "runtimeDownloadSources"
+        ],
+        "properties": {
+          "runtimeDownloadDescription": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$"
+          },
+          "runtimeDownloadSources": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "runtimeDownloadDescription": {
+            "const": ""
+          },
+          "runtimeDownloadSources": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "$ref": "#/$defs/annotationValidator"
     }
   ]
 }
