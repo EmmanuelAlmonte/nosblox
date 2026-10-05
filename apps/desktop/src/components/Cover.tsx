@@ -1,0 +1,76 @@
+import { useEffect, useRef } from 'react';
+
+// Procedural art only. Palette and seam anatomy follow the local prototype.
+const palettes: Record<string, string[]> = {
+  skyrim: ['#22313a', '#2f414b', '#41545d', '#5b6d73', '#8fa0a0'],
+  minecraft: ['#4f8a2b', '#6aab3d', '#7cc354', '#7a4f27', '#5e3c1e', '#8e8e8e'],
+  fallout4: ['#2f2e22', '#4d4b30', '#6f6b3f', '#9d8f51', '#c7b268'],
+  outerwilds: ['#0d1530', '#17234c', '#24356b', '#e9a23b', '#f4d58d'],
+  hl2: ['#24272b', '#33373d', '#474c53', '#e2782a'],
+  bo2: ['#1b1f22', '#2b3236', '#3d464c', '#66737a', '#c4492b'],
+  ror2: ['#221833', '#3a2856', '#5a3f7d', '#d6a23f'],
+  dide: ['#1d2a24', '#2d4237', '#45604f', '#b9a374', '#8a2f2a'],
+  gtasa: ['#3a2a1c', '#6a4a2a', '#a87537', '#e0b25c', '#2f5f45'],
+  skate3: ['#1c2430', '#2b3a4f', '#45607f', '#e8e3d4'],
+};
+const icons: Record<string, string> = { skyrim: 'SK', minecraft: 'MC', fallout4: 'F4', outerwilds: 'OW', hl2: 'HL2', bo2: 'BO2', ror2: 'RoR', dide: 'DI', gtasa: 'SA', skate3: 'S3' };
+function random(seed: string) { let s = [...seed].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0); return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
+function paint(ctx: CanvasRenderingContext2D, game: string, seed: string) {
+  const pal = palettes[game] ?? palettes.bo2!; const r = random(seed);
+  ctx.fillStyle = pal[0]!; ctx.fillRect(0, 0, 960, 480);
+  if (game === 'minecraft') {
+    for (let y = 0; y < 480; y += 32) for (let x = 0; x < 960; x += 32) {
+      ctx.fillStyle = pal[Math.floor(r() * pal.length)]!; ctx.fillRect(x, y, 32, 32);
+      ctx.fillStyle = 'rgba(0,0,0,.12)'; ctx.fillRect(x, y + 26, 32, 6);
+    }
+  } else if (game === 'outerwilds' || game === 'ror2') {
+    const gradient = ctx.createRadialGradient(720, 350, 0, 640, 260, 640);
+    gradient.addColorStop(0, pal[2]!); gradient.addColorStop(1, pal[0]!); ctx.fillStyle = gradient; ctx.fillRect(0, 0, 960, 480);
+    for (let i = 0; i < 120; i++) { ctx.fillStyle = i % 5 ? '#e6dccb' : pal[3]!; ctx.fillRect(r() * 960, r() * 480, 1 + r() * 3, 1 + r() * 3); }
+    ctx.strokeStyle = pal[3]!; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(460, 260, 290, 95, -.4, 0, Math.PI * 2); ctx.stroke();
+  } else if (game === 'skyrim' || game === 'dide') {
+    for (let layer = 0; layer < 7; layer++) {
+      ctx.fillStyle = pal[layer % pal.length]!; ctx.globalAlpha = .5;
+      ctx.beginPath(); ctx.moveTo(0, 480);
+      for (let x = 0; x <= 1000; x += 60) ctx.lineTo(x, 150 + layer * 35 + r() * 130);
+      ctx.lineTo(960, 480); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.strokeStyle = pal[2]!; ctx.lineWidth = game === 'hl2' || game === 'skate3' ? 2 : 35;
+    for (let x = -480; x < 1300; x += 70) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 480, 480); ctx.stroke(); }
+    for (let i = 0; i < 45; i++) { ctx.fillStyle = pal[3]!; ctx.globalAlpha = .2; ctx.fillRect(r() * 960, r() * 480, 20 + r() * 120, 2); }
+    ctx.globalAlpha = 1;
+  }
+}
+export function Cover({ games, port = false }: { games: string[]; port?: boolean }) {
+  const canvas = useRef<HTMLCanvasElement>(null); const seed = games.join(',');
+  useEffect(() => {
+    const ctx = canvas.current?.getContext('2d'); if (!ctx) return;
+    const [left, right] = seed.split(','); paint(ctx, left ?? 'bo2', seed);
+    if (right) {
+      ctx.save(); ctx.beginPath(); ctx.moveTo(570, 0); ctx.lineTo(960, 0); ctx.lineTo(960, 480); ctx.lineTo(400, 480); ctx.closePath(); ctx.clip(); paint(ctx, right, seed + 'right'); ctx.restore();
+      ctx.strokeStyle = '#a37bff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(570, 0); ctx.lineTo(400, 480); ctx.stroke();
+    }
+    if (port) {
+      ctx.strokeStyle = '#e0814a'; ctx.lineWidth = 3; ctx.globalAlpha = .6;
+      for (let x = -480; x < 960; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 480, 480); ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    const shade = ctx.createLinearGradient(0, 0, 0, 480); shade.addColorStop(0, 'rgba(0,0,0,0)'); shade.addColorStop(1, 'rgba(0,0,0,.35)'); ctx.fillStyle = shade; ctx.fillRect(0, 0, 960, 480);
+  }, [seed, port]);
+  return <div className="cover" aria-hidden="true"><canvas ref={canvas} width="960" height="480" /><div className="cover-stamp">{port ? 'Native runtime' : 'Two worlds. One game.'}</div><div className="icons">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus">+</span>}<span className={`gicon icon-${g}`}>{icons[g] ?? 'EX'}</span></span>)}</div></div>;
+}
+export function ExampleCode({ seed }: { seed: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const ctx = canvas.current?.getContext('2d'); if (!ctx) return; const r = random(seed);
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 148, 148); ctx.fillStyle = '#111';
+    for (let y = 0; y < 29; y++) for (let x = 0; x < 29; x++) if (r() > .5) ctx.fillRect(16 + x * 4, 16 + y * 4, 4, 4);
+    for (const [x, y] of [[16, 16], [104, 16], [16, 104]]) {
+      ctx.fillStyle = '#111'; ctx.fillRect(x!, y!, 28, 28); ctx.fillStyle = '#fff'; ctx.fillRect(x! + 4, y! + 4, 20, 20); ctx.fillStyle = '#111'; ctx.fillRect(x! + 8, y! + 8, 12, 12);
+    }
+    ctx.fillStyle = '#fff'; ctx.fillRect(44, 63, 60, 24); ctx.fillStyle = '#111'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center'; ctx.fillText('EXAMPLE', 74, 79);
+  }, [seed]);
+  return <canvas ref={canvas} className="example-code" width="148" height="148" role="img" aria-label="Example code, not a real invoice" />;
+}

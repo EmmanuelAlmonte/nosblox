@@ -33,3 +33,47 @@
 !crates/nosblox-cli/tests/*.rs
 # Do not permit generated trees, archives, binaries, local configuration,
 # credentials, pre-images, runtime evidence, or game assets.
+!apps/
+!apps/desktop/
+!apps/desktop/package.json
+!apps/desktop/package-lock.json
+!apps/desktop/tsconfig.json
+!apps/desktop/*.ts
+!apps/desktop/*.js
+!apps/desktop/*.html
+!apps/desktop/*.md
+!apps/desktop/src/
+!apps/desktop/src/**/
+!apps/desktop/src/**/*.ts
+!apps/desktop/src/**/*.tsx
+!apps/desktop/src/**/*.css
+!apps/desktop/tests/
+!apps/desktop/tests/*.ts
+!apps/desktop/public/
+!apps/desktop/public/fonts/
+!apps/desktop/public/fonts/*.ttf
+!apps/desktop/public/fonts/*.txt
+!apps/desktop/src-tauri/
+!apps/desktop/src-tauri/*.toml
+!apps/desktop/src-tauri/Cargo.lock
+!apps/desktop/src-tauri/*.rs
+!apps/desktop/src-tauri/*.json
+!apps/desktop/src-tauri/src/
+!apps/desktop/src-tauri/src/*.rs
+!apps/desktop/src-tauri/capabilities/
+!apps/desktop/src-tauri/capabilities/*.json
+!apps/desktop/src-tauri/icons/
+!apps/desktop/src-tauri/icons/icon.ico
+!apps/desktop/scripts/
+!apps/desktop/scripts/*.mjs
+!apps/desktop/docs/
+!apps/desktop/docs/*.md
+!apps/desktop/docs/screenshots/
+!apps/desktop/docs/screenshots/*.md
+!apps/desktop/docs/screenshots/*.png
+!docs/ui/
+!docs/ui/*.md
+# Explicit generated-tree denial, including nested paths.
+apps/desktop/**/node_modules/
+apps/desktop/**/dist/
+apps/desktop/**/target/

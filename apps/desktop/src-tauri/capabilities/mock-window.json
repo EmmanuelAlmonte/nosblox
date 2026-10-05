@@ -1,0 +1,6 @@
+{
+  "identifier": "mock-window",
+  "description": "The Rust host shows the window. The frontend receives no IPC permissions.",
+  "windows": ["main"],
+  "permissions": []
+}

@@ -1,0 +1,23 @@
+import { createRoot } from 'react-dom/client';
+import { App, type InitialReview, type Page } from './App';
+import { MockApi } from './api/mock';
+import type { Scenario, ReviewState } from './api/types';
+import './styles.css';
+
+const api = new MockApi();
+let initial: InitialReview | undefined;
+// Local screenshot review only; production ignores all review URL parameters.
+// No URL can confirm an install, launch, invite or payment.
+if (import.meta.env.DEV) {
+  const params = new URLSearchParams(window.location.search);
+  const page = params.get('review-view'); const scenario = params.get('review-scenario'); const review = params.get('review-state'); const modal = params.get('review-modal');
+  initial = {
+    page: (['discover', 'library', 'create', 'settings', 'package'].includes(page ?? '') ? page : 'discover') as Page,
+    packageId: params.get('review-package') ?? 'skycraft',
+    scenario: (['fresh', 'manual-needed', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
+    review: (['normal', 'loading', 'empty', 'error'].includes(review ?? '') ? review : 'normal') as ReviewState,
+    modal: modal === 'tip' || modal === 'invite' ? modal : null,
+  };
+  api.setScenario(initial.scenario, initial.review);
+}
+createRoot(document.getElementById('root')!).render(<App api={api} scenarios={api} initial={initial} />);
