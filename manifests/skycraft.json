@@ -1,0 +1,37 @@
+{
+  "schema_version":1,"id":"skycraft","version":"0.1.2","kind":"passthrough",
+  "creator":"chasmlol (upstream); local nosblox integration by Emma","repo":"https://github.com/chasmlol/SkyCraft","license":"MIT",
+  "notices":["Preserve bundled LICENSE.txt and THIRD-PARTY-NOTICES.md."],
+  "provenance":[{"source_url":"https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2","checked_on":"2026-10-05","note":"Approved release ZIP acquired and GitHub-published digest matched; members measured from verified bytes."}],
+  "status":{"works":[],"missing":["Manual SKSE and Address Library pins; live installation, plugin loading and Emma playtest remain unverified."]},
+  "requires":{"games":[{"game_id":"skyrim-se","versions":["1.7.104.0"],"role":"host"}],"components":[{"component_id":"skse64","version":"2.3.1"},{"component_id":"address-library","version":"13"}],"accounts":[{"account_id":"minecraft-java","delegated_to":"skycraft-bundled-prism","instructions":"Emma signs in to bundled Prism using her Microsoft account entitled to Minecraft Java. Store package registration is informational only."}]},
+  "artifacts":[
+    {"id":"skycraft","filename":"SkyCraft-0.1.2.zip","size":25111237,"sha256":"1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3","source_url":"https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip","checked_on":"2026-10-05","acquisition":"direct","format":"zip"},
+    {"id":"skse64","filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","source_url":"https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files","checked_on":"2026-10-05","acquisition":"manual","format":"7z"},
+    {"id":"address-library","filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","source_url":"https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files","checked_on":"2026-10-05","acquisition":"manual","format":"7z"}
+  ],
+  "passthrough":{
+    "operations":[
+      {"op":"require-file","root":"game","path":"SkyrimSE.exe","sha256":"846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f"},
+      {"op":"extract-to","artifact":"skycraft","root":"game","destination":"Data","members":[
+        {"source":"SKSE/Plugins/SkyCraft.dll","destination":"SKSE/Plugins/SkyCraft.dll","size":4036608,"sha256":"72b0d231f4632cf2268514eece90e9b7adaa2b59c648fcf14aaf55a6513eefa3"},
+        {"source":"SKSE/Plugins/SkyCraft.ini","destination":"SKSE/Plugins/SkyCraft.ini","size":920,"sha256":"c8a2960c487b6f0ac6767028fff02e23f4c0bbd98444d4f9ab063237f99c32d4"},
+        {"source":"SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip","destination":"SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip","size":23953382,"sha256":"d83b6f3168d7804dd4705b96f606304d6988cab03a995d3f7352f94d95a3159e"},
+        {"source":"SKSE/Plugins/SkyCraft/LICENSE.txt","destination":"SKSE/Plugins/SkyCraft/LICENSE.txt","size":1086,"sha256":"ddd86554d7d479eccf870d1cfeecd9480cfabe8025762776b6d784d185b21dd9"},
+        {"source":"SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md","destination":"SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md","size":1412,"sha256":"c37067d07a37ccd7ab6534cc0de1cf7c7f26d1435cc26aa4851b25cbb1c4e3cd"}
+      ]}
+    ],
+    "launch":{"via":"skse64","exe":"skse64_loader.exe","args":[],"working_dir":"game"},
+    "external_state":[
+      {"root":"localappdata","path":"SkyCraft","removal":"explicit-opt-in","purpose":"Prism account state, Java, Minecraft downloads, configuration and worlds. Preserve by default."},
+      {"root":"documents","path":"My Games/Skyrim Special Edition","removal":"explicit-opt-in","purpose":"Skyrim saves/configuration, SKSE/SkyCraft logs and optional crash dumps. Never deleted by nosblox."}
+    ],
+    "logs":[
+      {"label":"skse","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64.log","optional":false},
+      {"label":"skse-loader","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64_loader.log","optional":false},
+      {"label":"skse-steam-loader","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64_steam_loader.log","optional":true},
+      {"label":"skycraft","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/SkyCraft.log","optional":false},
+      {"label":"minecraft","root":"localappdata","path":"SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log","optional":false}
+    ]
+  },"port":null
+}

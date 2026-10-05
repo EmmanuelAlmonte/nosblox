@@ -6,9 +6,10 @@ responses concise; rigor and verification remain mandatory.
 
 ## Current state
 
-Read docs/recon-m1.md and docs/report-m1.md before continuing. Step 0 found an
-acquisition contradiction. Do not treat its suggested manual SKSE acquisition
-as approved. No implementation or live game modification has occurred.
+Read docs/recon-m1.md and docs/implementation-m1.md before continuing. Emma approved
+manual SKSE acquisition on 2026-10-05 and corrected the canonical design.
+The acquisition contradiction is resolved. Continue implementation on fixtures;
+manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
 
 ## Scope and specification
 
@@ -69,8 +70,10 @@ as approved. No implementation or live game modification has occurred.
   outside declared roots. Reject traversal, unknown operations and UNRESOLVED.
 - Never invent versions, URLs or hashes. Pin from real artifacts or official
   sources; record source URL and date checked. Unknowns remain UNRESOLVED and
-  fail validation. Computing a local untrusted file hash is not independent
-  verification of its authenticity.
+  fail validation. Emma's first legitimate manual acquisition establishes the pin:
+  record acquired-by Emma, official page, acquisition date, exact filename, measured
+  bytes and SHA-256 after archive/runtime sanity checks. Later files match exactly.
+  Do not scrape Nexus, use an API key, or bypass challenges; Emma downloads files.
 - Registry: Skyrim SE Steam 489830 / SkyrimSE.exe; Minecraft Java Store package
   and launcher detection. Determine Skyrim version from executable version and
   SHA-256; Steam build id is a hint only.
@@ -78,7 +81,10 @@ as approved. No implementation or live game modification has occurred.
   359550, Deadlock 1422450, HELLDIVERS 2 553850. Never interact with anti-cheat,
   DRM or copy protection.
 - Resolve SKSE by exact game version; fail clearly for unsupported versions.
-  Address Library remains permanent manual acquisition with an independent pin.
+  SKSE and Address Library use one generic permanent manual acquisition path with
+  official instructions and pins. Use a maintained crate for guarded .7z reading.
+- minecraft-java is an account requirement delegated to bundled Prism, not an
+  installation requirement. Its Store placeholder is informational only.
 - Networking only for approved artifact acquisition; no relays or Nostr keys.
 
 ## Commands and transaction requirements
@@ -119,11 +125,13 @@ Stop and ask Emma before each:
    guide 05. Do not visually validate gameplay yourself.
 4. Installing toolchains/system components or changing system settings.
 
-Implementation and fixture tests may proceed while a gate is pending when not
-blocked by the Step 0 stop condition. Approval for one gate does not approve another.
+Implementation and fixture tests may proceed while a gate is pending.
+Approval for one gate does not approve another.
 
-Approved so far: only SkyCraft-0.1.2.zip, 25,111,237 bytes, from the GitHub release
-URL recorded in docs/recon-m1.md. No SKSE/Address Library download, real Skyrim
+Approved so far: SkyCraft-0.1.2.zip, 25,111,237 bytes, from the GitHub release
+URL recorded in docs/recon-m1.md; fetching the maintained .7z crate; manual
+acquisition behavior for both components; the separately approved ZIP crate and
+required archive dependencies. No SKSE/Address Library agent download, real Skyrim
 write, game launch, account sign-in, toolchain installation or setting change
 has been approved.
 

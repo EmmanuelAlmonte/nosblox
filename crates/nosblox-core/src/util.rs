@@ -1,0 +1,461 @@
+use crate::{Error, Result};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileIdentity {
+    pub volume: u64,
+    pub index: u64,
+}
+pub fn file_identity(file: &File) -> Result<FileIdentity> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(|e| Error::new("FILE_IDENTITY", e.to_string()))?;
+        Ok(FileIdentity {
+            volume: info.dwVolumeSerialNumber as u64,
+            index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        })
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok(FileIdentity {
+            volume: metadata.dev(),
+            index: metadata.ino(),
+        })
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = file;
+        Err(Error::new(
+            "UNSUPPORTED_PLATFORM",
+            "Filesystem identity is required for deployment",
+        ))
+    }
+}
+pub struct InstallationGuard {
+    #[cfg(windows)]
+    handle: windows::Win32::Foundation::HANDLE,
+}
+impl Drop for InstallationGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(self.handle);
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+pub fn installation_lock(root: &Path) -> Result<InstallationGuard> {
+    #[cfg(windows)]
+    {
+        use windows::{
+            Win32::{
+                Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
+                System::Threading::{CreateMutexW, WaitForSingleObject},
+            },
+            core::PCWSTR,
+        };
+        let key = sha256(
+            root.canonicalize()?
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_bytes(),
+        );
+        let name: Vec<u16> = format!("Local\\nosblox-installation-{key}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
+            .map_err(|e| Error::new("INSTALLATION_BUSY", e.to_string()))?;
+        let result = unsafe { WaitForSingleObject(handle, 0) };
+        if result != WAIT_OBJECT_0 && result != WAIT_ABANDONED {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            return Err(Error::new(
+                "INSTALLATION_BUSY",
+                "Another nosblox operation owns this installation",
+            ));
+        }
+        Ok(InstallationGuard { handle })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(InstallationGuard {})
+    }
+}
+fn protected_read(path: &Path) -> Result<File> {
+    reject_link(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1 | 4).custom_flags(0x0020_0000);
+    }
+    Ok(options.open(path)?)
+}
+fn handle_hash(file: &mut File) -> Result<String> {
+    use std::io::{Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut digest = Sha256::new();
+    let mut bytes = [0_u8; 65536];
+    loop {
+        let n = file.read(&mut bytes)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&bytes[..n]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+/// Protect ordinary writers during commit; compare identity/hash on every retry.
+pub fn checked_replace(
+    source: &Path,
+    destination: &Path,
+    expected: Option<&str>,
+    owned_source: &FileIdentity,
+    source_sha256: &str,
+) -> Result<()> {
+    // Rename APIs may require write sharing on the replacement source. Its exact
+    // identity is still checked before commit; the destination denies writers.
+    let mut source_options = OpenOptions::new();
+    source_options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        source_options
+            .access_mode(0xc001_0000)
+            .share_mode(1 | 4)
+            .custom_flags(0x0020_0000);
+    }
+    let mut source_guard = source_options.open(source)?;
+    if file_identity(&source_guard)? != *owned_source
+        || handle_hash(&mut source_guard)? != source_sha256
+    {
+        return Err(Error::new(
+            "OWNERSHIP",
+            "Staging commit handle differs from its recorded identity or pinned image bytes",
+        ));
+    }
+    for attempt in 0..20 {
+        let mut guard = if expected.is_some() {
+            match protected_read(destination) {
+                Ok(file) => Some(file),
+                Err(error) if matches!(error.code, "IO") && attempt < 19 => {
+                    std::thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        if let Some(file) = &mut guard {
+            let expected = expected.unwrap();
+            if handle_hash(file)? != expected
+                || file_identity(file)? != file_identity(&protected_read(destination)?)?
+            {
+                return Err(Error::new(
+                    "TOUCHED_DRIFT",
+                    "Destination changed before atomic commit; preserve intervening edits",
+                ));
+            }
+        } else if destination.exists() {
+            return Err(Error::new(
+                "TOUCHED_DRIFT",
+                "Previously absent destination appeared; preserving it",
+            ));
+        }
+        if file_identity(&source_guard)? != file_identity(&File::open(source)?)? {
+            return Err(Error::new(
+                "OWNERSHIP",
+                "Staging file identity changed before commit",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+            use windows::Win32::{
+                Foundation::HANDLE,
+                Storage::FileSystem::{
+                    FILE_RENAME_INFO, FileRenameInfoEx, SetFileInformationByHandle,
+                },
+            };
+            if source.parent() != destination.parent() {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "Guarded staging replacement must stay in one directory",
+                ));
+            }
+            // SetFileInformationByHandle resolves a bare filename against the
+            // caller's cwd. Always pass the complete declared destination path.
+            let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+            let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+            let length = offset + name.len() * 2;
+            let mut buffer = vec![0_u64; (length + 2).div_ceil(8)];
+            let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+            // SAFETY: aligned storage includes the full trailing UTF-16 filename.
+            // REPLACE_IF_EXISTS | POSIX_SEMANTICS lets our atomic rename commit
+            // while the original handle denies ordinary writers.
+            let result = unsafe {
+                (*info).Anonymous.Flags = if expected.is_some() { 3 } else { 0 };
+                (*info).FileNameLength = (name.len() * 2) as u32;
+                std::ptr::copy_nonoverlapping(
+                    name.as_ptr(),
+                    info.cast::<u8>().add(offset).cast::<u16>(),
+                    name.len(),
+                );
+                SetFileInformationByHandle(
+                    HANDLE(source_guard.as_raw_handle()),
+                    FileRenameInfoEx,
+                    info.cast(),
+                    length as u32,
+                )
+            };
+            match result {
+                Ok(()) => {
+                    source_guard.sync_all()?;
+                    return Ok(());
+                }
+                Err(error)
+                    if matches!(error.code().0 as u32 & 0xffff, 5 | 32 | 33) && attempt < 19 => {}
+                Err(error) if matches!(error.code().0 as u32 & 0xffff, 80 | 183) => {
+                    return Err(Error::new(
+                        "TOUCHED_DRIFT",
+                        "Destination appeared during commit; preserving it",
+                    ));
+                }
+                Err(error) => return Err(Error::new("ATOMIC_REPLACE", error.to_string())),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if expected.is_some() {
+                fs::rename(source, destination)?;
+            } else {
+                fs::hard_link(source, destination)?;
+                fs::remove_file(source)?;
+            }
+            return Ok(());
+        }
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err(Error::new(
+        "ATOMIC_REPLACE",
+        "Sharing violation deadline expired; no unchecked overwrite occurred",
+    ))
+}
+
+pub fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = File::open(path)?;
+    let before = file.metadata()?;
+    if !before.is_file() {
+        return Err(Error::new("UNSAFE_FILE", "Expected a regular file"));
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    let after = file.metadata()?;
+    if before.len() != after.len() || before.modified()? != after.modified()? {
+        return Err(Error::new("FILE_CHANGED", "File changed while hashing"));
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+pub fn valid_hash(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+}
+pub fn validate_rel(value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 4096
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains(':')
+        || value.bytes().any(|b| b < 32 || b == 127)
+    {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            format!("Unsafe relative path: {value:?}"),
+        ));
+    }
+    for part in value.split('/') {
+        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with(['.', ' '])
+            || part.contains(['*', '?', '"', '<', '>', '|'])
+            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                && stem.len() == 4
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+        {
+            return Err(Error::new(
+                "PATH_ESCAPE",
+                format!("Unsafe path component: {part:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+pub fn reject_link(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Err(Error::new("PATH_ESCAPE", "Symbolic link is not allowed"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(Error::new("PATH_ESCAPE", "Reparse point is not allowed"));
+        }
+    }
+    Ok(())
+}
+pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
+    validate_rel(rel)?;
+    reject_link(root)?;
+    let canonical = root.canonicalize()?;
+    let mut current = root.to_path_buf();
+    for part in rel.split('/') {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(_) => {
+                reject_link(&current)?;
+                if !current.canonicalize()?.starts_with(&canonical) {
+                    return Err(Error::new("PATH_ESCAPE", "Path leaves declared root"));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(current)
+}
+pub fn unique_id() -> String {
+    format!(
+        "{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    )
+}
+pub fn data_dir() -> Result<PathBuf> {
+    let path = if let Some(value) = std::env::var_os("NOSBLOX_DATA_DIR") {
+        PathBuf::from(value)
+    } else {
+        PathBuf::from(
+            std::env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| Error::new("DATA_DIR", "Set NOSBLOX_DATA_DIR or LOCALAPPDATA"))?,
+        )
+        .join("nosblox")
+    };
+    if !path.is_absolute() {
+        return Err(Error::new("DATA_DIR", "Data directory must be absolute"));
+    }
+    Ok(path)
+}
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Error::new("PATH_ESCAPE", "Missing parent"))?;
+    fs::create_dir_all(parent)?;
+    reject_link(parent)?;
+    let temp = parent.join(format!(".nosblox-{}.tmp", unique_id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    let result = atomic_replace(&temp, path);
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result?;
+    #[cfg(not(windows))]
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{
+            Win32::Storage::FileSystem::{
+                MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            },
+            core::PCWSTR,
+        };
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        for attempt in 0..20 {
+            match unsafe {
+                MoveFileExW(
+                    PCWSTR(source.as_ptr()),
+                    PCWSTR(destination.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            } {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if matches!(error.code().0 as u32 & 0xffff, 5 | 32 | 33) && attempt < 19 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(25))
+                }
+                Err(error) => return Err(Error::new("ATOMIC_REPLACE", error.to_string())),
+            }
+        }
+        unreachable!()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(source, destination)?;
+        Ok(())
+    }
+}
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    reject_link(path)?;
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() || file.metadata()?.len() > 32 * 1024 * 1024 {
+        return Err(Error::new("INVALID_JSON", "JSON exceeds file/size bound"));
+    }
+    let mut bytes = Vec::new();
+    file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}

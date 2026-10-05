@@ -3,11 +3,20 @@
 Checked: **2026-10-05, America/New_York**. This is Step 0 evidence, not a working
 launcher or a successful live game test.
 
+**Continuation correction:** Emma approved manual SKSE acquisition on 2026-10-05.
+The canonical design's section 7 item 4 and section 8 item 4 were corrected and
+re-read. The initial acquisition blocker below is historical and resolved;
+implementation continues. Current checked architecture SHA-256:
+3039168aebe9e3fc3670615ad76d8bc8b326f29258a70d3f8726bcb0702232d9.
+See implementation-m1.md and report-m1.md for current state. No Nexus requests
+were made by the agent after the manual-acquisition decision.
+
 ## Result and specification contradiction
 
-**The installed Skyrim runtime is supported by the published compatibility
-sources. The specified direct SKSE acquisition is unresolved. Implementation
-stopped before code under Emma's Step 0 stop rule.**
+**Historical Step 0 result:** the installed runtime matched compatibility sources.
+Implementation initially stopped on direct SKSE acquisition; Emma resolved that
+decision through the permanent generic manual path. Artifact pins are still
+UNRESOLVED until Emma supplies her legitimate acquisitions.
 
 The canonical design's sections 4.4 and 7 specify direct acquisition of a matching,
 hash-pinned SKSE build. For the installed runtime, the
@@ -24,9 +33,9 @@ That is rounded website metadata, not a verified byte size. Nexus requires the
 user's download/account flow. An ordinary PowerShell page request encountered a
 browser challenge; no attempt was made to bypass it. No credentials were read.
 
-**Decision needed:** permit manual, independently hash-pinned SKSE acquisition
-for builds published only through Nexus, or provide a verified official direct
-artifact. The proposed manual route is not approved and has not been implemented.
+**Decision resolved:** manual SKSE acquisition is approved and implemented. Emma's
+first legitimate file establishes filename/size/hash/provenance after runtime
+sanity checking. Later acquisitions match that pin exactly.
 No downgrading or system change is necessary based on the compatibility evidence.
 
 Address Library's present name is also different from the older design wording:
@@ -62,6 +71,11 @@ executable. Plugin loading and gameplay on this PC remain **not tested**.
 
 The current SKSE source tag independently declares its version and release
 runtime in [skse_version.h](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.h).
+Its [resource file](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.rc)
+encodes numeric file/product version **0.2.3.1** for release **2.3.1**; this
+source correction is now enforced by the manual sanity check. The DLL filename
+convention is source-backed by [IdentifyEXE](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_loader_common/IdentifyEXE.cpp)
+and loader construction. Actual Nexus member names/resources remain to be measured.
 Do not use a 1.6.1170/2.2.6 binary for this installation merely because it has a
 public direct download.
 
@@ -285,7 +299,7 @@ Emma's explicit touched-file baseline replaces its older whole-tree-hash wording
 
 ## Remaining gates and risks
 
-- Resolve the SKSE acquisition specification before code under the Step 0 stop rule.
+- The SKSE acquisition decision is resolved; code uses the approved manual path.
 - Acquire SKSE and Address Library legitimately; establish artifact pins and exact
   sizes. No values may be invented, and no unresolved manifest may be installable.
 - Complete all fixture tests including each deploy/restore fault-injection step

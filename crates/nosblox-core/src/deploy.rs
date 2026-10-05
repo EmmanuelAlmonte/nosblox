@@ -1,0 +1,1660 @@
+//! Byte-exact copy-and-ledger deployment. No archive writes directly into a game.
+use crate::{Error, Result, catalog::Registry, util};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, FileTimes, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub path: String,
+    pub bytes: Vec<u8>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    Planned,
+    Applying,
+    Deployed,
+    Restoring,
+    Restored,
+    Failed,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TreeEntry {
+    pub path: String,
+    pub directory: bool,
+    pub size: u64,
+    pub modified_ns: u128,
+    pub sha256: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteEntry {
+    pub path: String,
+    pub size: u64,
+    pub post_sha256: String,
+    pub pre_sha256: Option<String>,
+    pub pre_modified_ns: Option<u128>,
+    pub pre_readonly: bool,
+    pub temp_path: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub schema_version: u32,
+    pub transaction_id: String,
+    pub package_id: String,
+    pub package_version: String,
+    pub game_id: String,
+    pub game_root: PathBuf,
+    pub game_executable: String,
+    pub game_sha256: String,
+    pub baseline: Vec<TreeEntry>,
+    pub writes: Vec<WriteEntry>,
+    pub created_directories: Vec<String>,
+    pub external_state: Vec<String>,
+    pub full_baseline: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ledger {
+    pub schema_version: u32,
+    pub state: State,
+    pub direction: String,
+    pub sequence: u64,
+    pub last_step: String,
+    pub plan: Plan,
+    pub owner_identity: Option<util::FileIdentity>,
+    pub owner_ready: bool,
+    pub owner_release_started: bool,
+    pub owner_creation_started: bool,
+    pub pending_temp: Option<PendingTemp>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingTemp {
+    pub index: usize,
+    pub pre: bool,
+    pub identity: Option<util::FileIdentity>,
+}
+pub const OWNER_MARKER: &str = ".nosblox-owner.json";
+#[derive(Clone, Debug, Serialize)]
+pub struct Verification {
+    pub state: State,
+    pub baseline_files: usize,
+    pub touched_paths: usize,
+    pub full: bool,
+}
+
+fn modified_ns(metadata: &fs::Metadata) -> Result<u128> {
+    Ok(metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| Error::new("TIMESTAMP", e.to_string()))?
+        .as_nanos())
+}
+pub fn snapshot(root: &Path, full: bool) -> Result<Vec<TreeEntry>> {
+    util::reject_link(root)?;
+    let mut pending = vec![(root.to_path_buf(), String::new())];
+    let mut entries = Vec::new();
+    while let Some((directory, relative)) = pending.pop() {
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| {
+                Error::new(
+                    "PATH_ESCAPE",
+                    "Non-UTF8 game path cannot be recorded safely",
+                )
+            })?;
+            let path = if relative.is_empty() {
+                name
+            } else {
+                format!("{relative}/{name}")
+            };
+            util::validate_rel(&path)?;
+            util::reject_link(&entry.path())?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if !metadata.is_file() && !metadata.is_dir() {
+                return Err(Error::new("UNSAFE_FILE", "Special file in game tree"));
+            }
+            let directory = metadata.is_dir();
+            entries.push(TreeEntry {
+                path: path.clone(),
+                directory,
+                size: if directory { 0 } else { metadata.len() },
+                modified_ns: modified_ns(&metadata)?,
+                sha256: if full && !directory {
+                    Some(util::sha256_file(&entry.path())?)
+                } else {
+                    None
+                },
+            });
+            if entries.len() > 200_000 {
+                return Err(Error::new("TREE_LIMIT", "Game tree exceeds 200000 entries"));
+            }
+            if directory {
+                pending.push((entry.path(), path));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut folded = BTreeSet::new();
+    if entries
+        .iter()
+        .any(|e| !folded.insert(e.path.to_ascii_lowercase()))
+    {
+        return Err(Error::new("PATH_ESCAPE", "Case-colliding game entries"));
+    }
+    Ok(entries)
+}
+fn file_hash(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(info) => {
+            if !info.is_file() {
+                return Err(Error::new(
+                    "UNSAFE_FILE",
+                    "Expected regular file, not directory",
+                ));
+            }
+            util::reject_link(path)?;
+            Ok(Some(util::sha256_file(path)?))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+pub struct PlanRequest<'a> {
+    pub package_id: &'a str,
+    pub package_version: &'a str,
+    pub game_id: &'a str,
+    pub root: &'a Path,
+    pub game_executable: &'a str,
+    pub external_state: Vec<String>,
+    pub full_baseline: bool,
+}
+pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
+    let PlanRequest {
+        package_id,
+        package_version,
+        game_id,
+        root,
+        game_executable,
+        external_state,
+        full_baseline,
+    } = request;
+    Registry::bundled()?.admit(game_id)?;
+    util::validate_rel(package_id)?;
+    if package_id.contains('/') || changes.is_empty() || changes.len() > 16384 {
+        return Err(Error::new(
+            "INVALID_PLAN",
+            "Invalid package identity or write count",
+        ));
+    }
+    let root = root.canonicalize()?;
+    util::reject_link(&root)?;
+    if root.join(OWNER_MARKER).exists() {
+        return Err(Error::new(
+            "INSTALLATION_MANAGED",
+            "This installation already has a nosblox owner; restore using its original data directory first",
+        ));
+    }
+    let game_path = util::safe_join(&root, game_executable)?;
+    let game_sha256 = util::sha256_file(&game_path)?;
+    let baseline = snapshot(&root, full_baseline)?;
+    let baseline_paths: BTreeMap<_, _> = baseline.iter().map(|e| (e.path.as_str(), e)).collect();
+    let transaction_id = util::unique_id();
+    let mut writes = Vec::new();
+    let mut folded = BTreeSet::new();
+    let mut directories = BTreeSet::new();
+    for (index, change) in changes.iter().enumerate() {
+        util::validate_rel(&change.path)?;
+        if change.path.eq_ignore_ascii_case(game_executable)
+            || change.path.eq_ignore_ascii_case(OWNER_MARKER)
+            || !folded.insert(change.path.to_ascii_lowercase())
+            || change.bytes.len() > 128 * 1024 * 1024
+        {
+            return Err(Error::new(
+                "INVALID_PLAN",
+                "Duplicate/oversized write or attempted game executable replacement",
+            ));
+        }
+        let path = util::safe_join(&root, &change.path)?;
+        let original = file_hash(&path)?;
+        let info = if original.is_some() {
+            Some(fs::metadata(&path)?)
+        } else {
+            None
+        };
+        let parent = change
+            .path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent)
+            .unwrap_or("");
+        let mut prefix = String::new();
+        for part in parent.split('/').filter(|s| !s.is_empty()) {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if let Some(entry) = baseline_paths.get(prefix.as_str()) {
+                if !entry.directory {
+                    return Err(Error::new("INVALID_PLAN", "A destination parent is a file"));
+                }
+            } else {
+                directories.insert(prefix.clone());
+            }
+        }
+        let temporary = format!(".nosblox-{transaction_id}-{index}.tmp");
+        let temp_path = if parent.is_empty() {
+            temporary
+        } else {
+            format!("{parent}/{temporary}")
+        };
+        if fs::symlink_metadata(root.join(&temp_path)).is_ok() {
+            return Err(Error::new(
+                "OWNERSHIP",
+                "Transaction temporary already exists",
+            ));
+        }
+        writes.push(WriteEntry {
+            path: change.path.clone(),
+            size: change.bytes.len() as u64,
+            post_sha256: util::sha256(&change.bytes),
+            pre_sha256: original,
+            pre_modified_ns: info.as_ref().map(modified_ns).transpose()?,
+            pre_readonly: info.as_ref().is_some_and(|m| m.permissions().readonly()),
+            temp_path,
+        });
+    }
+    let mut created_directories: Vec<_> = directories.into_iter().collect();
+    created_directories.sort_by(|a, b| {
+        a.matches('/')
+            .count()
+            .cmp(&b.matches('/').count())
+            .then(a.cmp(b))
+    });
+    Ok(Plan {
+        schema_version: 1,
+        transaction_id,
+        package_id: package_id.to_owned(),
+        package_version: package_version.to_owned(),
+        game_id: game_id.to_owned(),
+        game_root: root,
+        game_executable: game_executable.to_owned(),
+        game_sha256,
+        baseline,
+        writes,
+        created_directories,
+        external_state,
+        full_baseline,
+    })
+}
+
+pub struct Engine {
+    pub data_dir: PathBuf,
+}
+pub struct OperationGuard {
+    _file: File,
+}
+impl Engine {
+    pub fn new(data_dir: &Path) -> Result<Self> {
+        if !data_dir.is_absolute() {
+            return Err(Error::new("DATA_DIR", "Use an absolute data directory"));
+        }
+        fs::create_dir_all(data_dir)?;
+        util::reject_link(data_dir)?;
+        Ok(Self {
+            data_dir: data_dir.canonicalize()?,
+        })
+    }
+    pub fn lock(&self) -> Result<OperationGuard> {
+        let path = self.data_dir.join("operation.lock");
+        if path.exists() {
+            util::reject_link(&path)?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        file.try_lock().map_err(|e| {
+            Error::new(
+                "BUSY",
+                format!("Another nosblox operation owns this data directory: {e}"),
+            )
+        })?;
+        Ok(OperationGuard { _file: file })
+    }
+    fn ledger_path(&self, id: &str) -> Result<PathBuf> {
+        util::validate_rel(id)?;
+        if id.contains('/') {
+            return Err(Error::new("INVALID_PLAN", "Invalid deployment id"));
+        }
+        Ok(self.data_dir.join("ledgers").join(format!("{id}.json")))
+    }
+    fn transaction_dir(&self, ledger: &Ledger) -> Result<PathBuf> {
+        util::validate_rel(&ledger.plan.transaction_id)?;
+        if ledger.plan.transaction_id.contains('/') {
+            return Err(Error::new("JOURNAL_CORRUPT", "Invalid transaction id"));
+        }
+        let root = self.data_dir.join("transactions");
+        fs::create_dir_all(&root)?;
+        util::safe_join(&root, &ledger.plan.transaction_id)
+    }
+    fn validate_ledger(&self, ledger: &Ledger) -> Result<()> {
+        if ledger.schema_version != 1
+            || ledger.plan.schema_version != 1
+            || !matches!(ledger.direction.as_str(), "deploy" | "restore")
+            || ledger.plan.writes.is_empty()
+        {
+            return Err(Error::new(
+                "JOURNAL_CORRUPT",
+                "Invalid ledger identity/state",
+            ));
+        }
+        Registry::bundled()?.admit(&ledger.plan.game_id)?;
+        if ledger
+            .pending_temp
+            .as_ref()
+            .is_some_and(|p| p.index >= ledger.plan.writes.len())
+        {
+            return Err(Error::new(
+                "JOURNAL_CORRUPT",
+                "Staging ownership references an unknown write",
+            ));
+        }
+        if ledger.owner_ready && ledger.owner_identity.is_none() {
+            return Err(Error::new(
+                "JOURNAL_CORRUPT",
+                "Ready installation owner lacks file identity",
+            ));
+        }
+        if ledger.plan.game_root.canonicalize()? != ledger.plan.game_root
+            || self.data_dir.starts_with(&ledger.plan.game_root)
+            || ledger.plan.game_root.starts_with(&self.data_dir)
+        {
+            return Err(Error::new(
+                "PATH_ESCAPE",
+                "Managed data and game roots must be separate canonical trees",
+            ));
+        }
+        util::reject_link(&ledger.plan.game_root)?;
+        util::validate_rel(&ledger.plan.game_executable)?;
+        if !util::valid_hash(&ledger.plan.game_sha256) {
+            return Err(Error::new("JOURNAL_CORRUPT", "Invalid game fingerprint"));
+        }
+        let mut files = BTreeSet::new();
+        for (index, entry) in ledger.plan.writes.iter().enumerate() {
+            util::validate_rel(&entry.path)?;
+            util::validate_rel(&entry.temp_path)?;
+            let parent = entry
+                .path
+                .rsplit_once('/')
+                .map(|(p, _)| format!("{p}/"))
+                .unwrap_or_default();
+            if entry.temp_path
+                != format!(
+                    "{parent}.nosblox-{}-{index}.tmp",
+                    ledger.plan.transaction_id
+                )
+                || !files.insert(entry.path.to_ascii_lowercase())
+                || !util::valid_hash(&entry.post_sha256)
+                || entry
+                    .pre_sha256
+                    .as_ref()
+                    .is_some_and(|s| !util::valid_hash(s))
+                || entry
+                    .path
+                    .eq_ignore_ascii_case(&ledger.plan.game_executable)
+            {
+                return Err(Error::new(
+                    "JOURNAL_CORRUPT",
+                    "Invalid write entry or temporary ownership",
+                ));
+            }
+            util::safe_join(&ledger.plan.game_root, &entry.path)?;
+        }
+        for entry in &ledger.plan.baseline {
+            util::validate_rel(&entry.path)?;
+            if entry.sha256.as_ref().is_some_and(|s| !util::valid_hash(s)) {
+                return Err(Error::new("JOURNAL_CORRUPT", "Invalid deep baseline hash"));
+            }
+        }
+        for directory in &ledger.plan.created_directories {
+            util::validate_rel(directory)?;
+            if ledger
+                .plan
+                .baseline
+                .iter()
+                .any(|b| b.path.eq_ignore_ascii_case(directory))
+            {
+                return Err(Error::new(
+                    "JOURNAL_CORRUPT",
+                    "Cleanup directory existed in baseline",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn load(&self, id: &str) -> Result<Ledger> {
+        let ledger: Ledger = util::read_json(&self.ledger_path(id)?)?;
+        self.validate_ledger(&ledger)?;
+        if ledger.plan.package_id != id {
+            return Err(Error::new("JOURNAL_CORRUPT", "Deployment id mismatch"));
+        }
+        Ok(ledger)
+    }
+    pub fn status(&self) -> Result<Vec<Ledger>> {
+        let root = self.data_dir.join("ledgers");
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        util::reject_link(&root)?;
+        let mut result = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                let id = entry
+                    .path()
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| Error::new("JOURNAL_CORRUPT", "Invalid ledger filename"))?
+                    .to_owned();
+                result.push(self.load(&id)?);
+            }
+        }
+        result.sort_by(|a, b| a.plan.package_id.cmp(&b.plan.package_id));
+        Ok(result)
+    }
+    fn save(
+        &self,
+        ledger: &mut Ledger,
+        step: &str,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        ledger.sequence += 1;
+        ledger.last_step = step.to_owned();
+        hook(&format!("journal.{step}.before"))?;
+        util::atomic_write(
+            &self.ledger_path(&ledger.plan.package_id)?,
+            &serde_json::to_vec_pretty(ledger)?,
+        )?;
+        hook(&format!("journal.{step}.after"))
+    }
+    pub fn install(&self, plan: Plan, changes: &[Change]) -> Result<Ledger> {
+        self.install_inner(plan, changes, &mut |_| Ok(()))
+    }
+    fn install_inner(
+        &self,
+        plan: Plan,
+        changes: &[Change],
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Ledger> {
+        let _lock = self.lock()?;
+        let _installation = util::installation_lock(&plan.game_root)?;
+        if self.ledger_path(&plan.package_id)?.exists() {
+            let existing = self.load(&plan.package_id)?;
+            if existing.state != State::Restored {
+                return Err(Error::new(
+                    "ALREADY_MANAGED",
+                    "Uninstall or repair existing deployment first",
+                ));
+            }
+        }
+        let mut ledger = Ledger {
+            schema_version: 1,
+            state: State::Planned,
+            direction: "deploy".into(),
+            sequence: 1,
+            last_step: "planned".into(),
+            plan,
+            owner_identity: None,
+            owner_ready: false,
+            owner_release_started: false,
+            owner_creation_started: false,
+            pending_temp: None,
+        };
+        self.validate_ledger(&ledger)?;
+        self.require_inactive(&ledger.plan.game_root)?;
+        if changes.len() != ledger.plan.writes.len() {
+            return Err(Error::new(
+                "INVALID_PLAN",
+                "Changed file set differs from displayed plan",
+            ));
+        }
+        let current = snapshot(&ledger.plan.game_root, false)?;
+        if !same_members(&ledger.plan.baseline, &current) {
+            return Err(Error::new(
+                "PLAN_DRIFT",
+                "Game tree changed after planning; plan again",
+            ));
+        }
+        if util::sha256_file(&util::safe_join(
+            &ledger.plan.game_root,
+            &ledger.plan.game_executable,
+        )?)? != ledger.plan.game_sha256
+        {
+            return Err(Error::new(
+                "VERSION_MISMATCH",
+                "Game executable changed after planning; resolve the current runtime and components again",
+            ));
+        }
+        let transaction = self.transaction_dir(&ledger)?;
+        fs::create_dir(&transaction)?;
+        for (index, (change, entry)) in changes.iter().zip(&ledger.plan.writes).enumerate() {
+            if change.path != entry.path
+                || util::sha256(&change.bytes) != entry.post_sha256
+                || change.bytes.len() as u64 != entry.size
+            {
+                return Err(Error::new(
+                    "INVALID_PLAN",
+                    "Changed post-image differs from displayed plan",
+                ));
+            }
+            if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?
+                != entry.pre_sha256
+            {
+                return Err(Error::new(
+                    "PLAN_DRIFT",
+                    "A touched path changed after planning",
+                ));
+            }
+            util::atomic_write(&transaction.join(format!("post-{index}")), &change.bytes)?;
+        }
+        // All post-images are durable before the first ledger commit. No game writes yet.
+        util::atomic_write(
+            &self.ledger_path(&ledger.plan.package_id)?,
+            &serde_json::to_vec_pretty(&ledger)?,
+        )?;
+        hook("journal.planned.after")?;
+        self.apply(&mut ledger, hook)?;
+        Ok(ledger)
+    }
+    fn prepare(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        let transaction = self.transaction_dir(ledger)?;
+        for index in 0..ledger.plan.writes.len() {
+            let entry = ledger.plan.writes[index].clone();
+            let post = transaction.join(format!("post-{index}"));
+            if util::sha256_file(&post)? != entry.post_sha256 {
+                return Err(Error::new(
+                    "POST_IMAGE_CORRUPT",
+                    "Durable post-image hash mismatch",
+                ));
+            }
+            if let Some(pre_hash) = &entry.pre_sha256 {
+                let backup = transaction.join(format!("pre-{index}"));
+                if backup.exists() {
+                    if util::sha256_file(&backup)? != *pre_hash {
+                        return Err(Error::new("PRE_IMAGE_CORRUPT", "Backup hash mismatch"));
+                    }
+                } else {
+                    let source = util::safe_join(&ledger.plan.game_root, &entry.path)?;
+                    if file_hash(&source)?.as_ref() != Some(pre_hash) {
+                        return Err(Error::new(
+                            "PRE_IMAGE_MISSING",
+                            "Original file changed before its backup became durable",
+                        ));
+                    }
+                    let bytes = fs::read(&source)?;
+                    if util::sha256(&bytes) != *pre_hash {
+                        return Err(Error::new("FILE_CHANGED", "Pre-image changed during read"));
+                    }
+                    self.save(ledger, &format!("backup-{index}-intent"), hook)?;
+                    hook("backup.before")?;
+                    util::atomic_write(&backup, &bytes)?;
+                    hook("backup.after")?;
+                    self.save(ledger, &format!("backup-{index}-saved"), hook)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn apply(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        if ledger.state == State::Deployed {
+            self.check_owner(ledger)?;
+            self.prepare(ledger, hook)?;
+            return Ok(());
+        }
+        if util::sha256_file(&util::safe_join(
+            &ledger.plan.game_root,
+            &ledger.plan.game_executable,
+        )?)? != ledger.plan.game_sha256
+        {
+            return Err(Error::new(
+                "VERSION_MISMATCH",
+                "Game executable differs from deployment fingerprint; restore then plan for the installed version",
+            ));
+        }
+        // Replay must never overwrite originals after their backup disappeared.
+        self.prepare(ledger, hook)?;
+        self.claim_owner(ledger, hook)?;
+        ledger.state = State::Applying;
+        ledger.direction = "deploy".into();
+        self.save(ledger, "applying", hook)?;
+        for directory in ledger.plan.created_directories.clone() {
+            let path = util::safe_join(&ledger.plan.game_root, &directory)?;
+            if !path.exists() {
+                self.save(ledger, &format!("mkdir-{directory}-intent"), hook)?;
+                hook("mkdir.before")?;
+                fs::create_dir(&path)?;
+                hook("mkdir.after")?;
+                self.save(ledger, &format!("mkdir-{directory}-done"), hook)?;
+            } else if !path.is_dir() {
+                return Err(Error::new("PATH_ESCAPE", "Planned directory became a file"));
+            }
+        }
+        for index in 0..ledger.plan.writes.len() {
+            let entry = ledger.plan.writes[index].clone();
+            let destination = util::safe_join(&ledger.plan.game_root, &entry.path)?;
+            let current = file_hash(&destination)?;
+            if current.as_ref() == Some(&entry.post_sha256) {
+                self.remove_temp(ledger, index, hook)?;
+                continue;
+            }
+            if current != entry.pre_sha256 {
+                return Err(Error::new(
+                    "TOUCHED_DRIFT",
+                    format!(
+                        "{} changed outside this transaction; preserve it and resolve the conflict",
+                        entry.path
+                    ),
+                ));
+            }
+            self.write_image(ledger, index, false, hook)?;
+        }
+        for entry in &ledger.plan.writes {
+            if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
+                != Some(&entry.post_sha256)
+            {
+                return Err(Error::new("DEPLOY_VERIFY", "Post-image mismatch"));
+            }
+        }
+        hook("deploy.verified")?;
+        ledger.state = State::Deployed;
+        self.save(ledger, "deployed", hook)
+    }
+    fn write_image(
+        &self,
+        ledger: &mut Ledger,
+        index: usize,
+        pre: bool,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let entry = ledger.plan.writes[index].clone();
+        let transaction = self.transaction_dir(ledger)?;
+        let image = transaction.join(format!("{}-{index}", if pre { "pre" } else { "post" }));
+        let expected = if pre {
+            entry
+                .pre_sha256
+                .as_ref()
+                .ok_or_else(|| Error::new("PRE_IMAGE_MISSING", "Absent path has no pre-image"))?
+        } else {
+            &entry.post_sha256
+        };
+        let bytes = fs::read(&image)?;
+        if util::sha256(&bytes) != *expected {
+            return Err(Error::new("IMAGE_CORRUPT", "Durable image hash mismatch"));
+        }
+        let destination = util::safe_join(&ledger.plan.game_root, &entry.path)?;
+        let temporary = util::safe_join(&ledger.plan.game_root, &entry.temp_path)?;
+        self.remove_temp(ledger, index, hook)?;
+        ledger.pending_temp = Some(PendingTemp {
+            index,
+            pre,
+            identity: None,
+        });
+        self.save(ledger, &format!("write-{index}-intent"), hook)?;
+        hook("temp.create.before")?;
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        ledger.pending_temp.as_mut().unwrap().identity = Some(util::file_identity(&file)?);
+        self.save(ledger, &format!("temp-{index}-created"), hook)?;
+        hook("temp.create.after")?;
+        file.write_all(&bytes)?;
+        hook("temp.written")?;
+        file.sync_all()?;
+        drop(file);
+        hook("temp.synced")?;
+        self.save(ledger, &format!("write-{index}-ready"), hook)?;
+        hook("replace.before")?;
+        let expected_current = if pre {
+            Some(entry.post_sha256.as_str())
+        } else {
+            entry.pre_sha256.as_deref()
+        };
+        let source_identity = ledger
+            .pending_temp
+            .as_ref()
+            .and_then(|p| p.identity.as_ref())
+            .ok_or_else(|| {
+                Error::new(
+                    "OWNERSHIP",
+                    "Staging file has no committed ownership identity",
+                )
+            })?;
+        util::checked_replace(
+            &temporary,
+            &destination,
+            expected_current,
+            source_identity,
+            expected,
+        )?;
+        hook("replace.after")?;
+        #[cfg(not(windows))]
+        File::open(
+            destination
+                .parent()
+                .ok_or_else(|| Error::new("PATH_ESCAPE", "Missing destination parent"))?,
+        )?
+        .sync_all()?;
+        if pre {
+            self.restore_metadata(&destination, &entry, hook)?;
+        }
+        if file_hash(&destination)?.as_ref() != Some(expected) {
+            return Err(Error::new(
+                "WRITE_VERIFY",
+                "Atomic replacement hash mismatch",
+            ));
+        }
+        hook("write.verified")?;
+        ledger.pending_temp = None;
+        self.save(ledger, &format!("write-{index}-done"), hook)
+    }
+    fn restore_metadata(
+        &self,
+        path: &Path,
+        entry: &WriteEntry,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(ns) = entry.pre_modified_ns {
+            let secs = u64::try_from(ns / 1_000_000_000)
+                .map_err(|_| Error::new("TIMESTAMP", "Invalid pre-image timestamp"))?;
+            let time = UNIX_EPOCH + Duration::new(secs, (ns % 1_000_000_000) as u32);
+            hook("metadata.before")?;
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.access_mode(0x100);
+            }
+            options
+                .open(path)?
+                .set_times(FileTimes::new().set_modified(time))?;
+            if entry.pre_readonly {
+                let mut permissions = fs::metadata(path)?.permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(path, permissions)?;
+            }
+            hook("metadata.after")?;
+        }
+        Ok(())
+    }
+    fn remove_temp(
+        &self,
+        ledger: &mut Ledger,
+        index: usize,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let temporary =
+            util::safe_join(&ledger.plan.game_root, &ledger.plan.writes[index].temp_path)?;
+        if temporary.exists() {
+            util::reject_link(&temporary)?;
+            let pending = ledger
+                .pending_temp
+                .as_ref()
+                .filter(|p| p.index == index)
+                .ok_or_else(|| {
+                    Error::new(
+                        "OWNERSHIP",
+                        "Unexplained temporary-file collision; preserving foreign bytes",
+                    )
+                })?;
+            let file = File::open(&temporary)?;
+            if let Some(identity) = &pending.identity {
+                if util::file_identity(&file)? != *identity {
+                    return Err(Error::new(
+                        "OWNERSHIP",
+                        "Staging file was replaced; preserving foreign bytes",
+                    ));
+                }
+            } else {
+                // An intent is durable before exclusive creation. During that narrow
+                // creation window only an exact prefix of the pinned image can recover.
+                let image = self.transaction_dir(ledger)?.join(format!(
+                    "{}-{index}",
+                    if pending.pre { "pre" } else { "post" }
+                ));
+                let expected = fs::read(image)?;
+                let actual = fs::read(&temporary)?;
+                if !expected.starts_with(&actual) {
+                    return Err(Error::new(
+                        "OWNERSHIP",
+                        "Creating-stage bytes do not match the recorded image; preserving collision",
+                    ));
+                }
+            }
+            drop(file);
+            hook("temp.cleanup.before")?;
+            fs::remove_file(temporary)?;
+            hook("temp.cleanup.after")?;
+        }
+        if ledger
+            .pending_temp
+            .as_ref()
+            .is_some_and(|p| p.index == index)
+        {
+            ledger.pending_temp = None;
+            self.save(ledger, &format!("temp-{index}-cleared"), hook)?;
+        }
+        Ok(())
+    }
+    pub fn uninstall(&self, id: &str) -> Result<Ledger> {
+        self.uninstall_inner(id, &mut |_| Ok(()))
+    }
+    fn uninstall_inner(
+        &self,
+        id: &str,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Ledger> {
+        let _lock = self.lock()?;
+        let mut ledger = self.load(id)?;
+        let _installation = util::installation_lock(&ledger.plan.game_root)?;
+        self.require_inactive(&ledger.plan.game_root)?;
+        self.restore(&mut ledger, hook)?;
+        Ok(ledger)
+    }
+    fn restore(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        if ledger.state == State::Restored {
+            return Ok(());
+        }
+        let was_planned = ledger.state == State::Planned;
+        if !(ledger.owner_release_started && !ledger.plan.game_root.join(OWNER_MARKER).exists()) {
+            self.claim_owner(ledger, hook)?;
+        }
+        ledger.direction = "restore".into();
+        ledger.state = State::Restoring;
+        self.save(ledger, "restoring", hook)?;
+        for index in (0..ledger.plan.writes.len()).rev() {
+            let entry = ledger.plan.writes[index].clone();
+            let path = util::safe_join(&ledger.plan.game_root, &entry.path)?;
+            self.remove_temp(ledger, index, hook)?;
+            let current = file_hash(&path)?;
+            if current == entry.pre_sha256 {
+                if current.is_some() {
+                    self.restore_metadata(&path, &entry, hook)?;
+                }
+                continue;
+            }
+            if current.as_ref() != Some(&entry.post_sha256) {
+                return Err(Error::new(
+                    "TOUCHED_DRIFT",
+                    format!(
+                        "{} changed outside the deployment; refusing to erase those bytes",
+                        entry.path
+                    ),
+                ));
+            }
+            if entry.pre_sha256.is_some() {
+                if was_planned {
+                    return Err(Error::new(
+                        "JOURNAL_CORRUPT",
+                        "Planned deployment unexpectedly contains applied writes",
+                    ));
+                }
+                self.write_image(ledger, index, true, hook)?;
+            } else {
+                self.save(ledger, &format!("remove-{index}-intent"), hook)?;
+                hook("remove.before")?;
+                fs::remove_file(path)?;
+                hook("remove.after")?;
+                self.save(ledger, &format!("remove-{index}-done"), hook)?;
+            }
+        }
+        for directory in ledger.plan.created_directories.clone().into_iter().rev() {
+            let path = util::safe_join(&ledger.plan.game_root, &directory)?;
+            if path.exists() {
+                self.save(ledger, &format!("rmdir-{directory}-intent"), hook)?;
+                hook("rmdir.before")?;
+                fs::remove_dir(path).map_err(|e| {
+                    Error::new(
+                        "EXTERNAL_TREE_DRIFT",
+                        format!("Preserving nonempty/unremovable directory {directory}: {e}"),
+                    )
+                })?;
+                hook("rmdir.after")?;
+                self.save(ledger, &format!("rmdir-{directory}-done"), hook)?;
+            }
+        }
+        self.verify_restored(ledger, false)?;
+        hook("restore.verified")?;
+        self.release_owner(ledger, hook)?;
+        ledger.state = State::Restored;
+        self.save(ledger, "restored", hook)
+    }
+    pub fn repair(&self, id: &str, rollback: bool) -> Result<Ledger> {
+        let _lock = self.lock()?;
+        let mut ledger = self.load(id)?;
+        let _installation = util::installation_lock(&ledger.plan.game_root)?;
+        self.require_inactive(&ledger.plan.game_root)?;
+        if rollback || ledger.direction == "restore" {
+            self.restore(&mut ledger, &mut |_| Ok(()))?;
+        } else {
+            self.apply(&mut ledger, &mut |_| Ok(()))?;
+        }
+        Ok(ledger)
+    }
+    fn require_inactive(&self, root: &Path) -> Result<()> {
+        #[cfg(windows)]
+        if crate::supervisor::is_game_active(&self.data_dir, root)? {
+            return Err(Error::new(
+                "GAME_ACTIVE",
+                "A verified nosblox session is active; close the game before changing its files",
+            ));
+        }
+        #[cfg(not(windows))]
+        let _ = root;
+        Ok(())
+    }
+    fn owner_bytes(&self, ledger: &Ledger) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(
+            &serde_json::json!({"schema_version":1,"transaction_id":ledger.plan.transaction_id,"package_id":ledger.plan.package_id,"game_root":ledger.plan.game_root,"data_dir":self.data_dir}),
+        )?)
+    }
+    fn check_owner(&self, ledger: &Ledger) -> Result<()> {
+        let path = util::safe_join(&ledger.plan.game_root, OWNER_MARKER)?;
+        let file = File::open(&path).map_err(|e| {
+            Error::new(
+                "INSTALLATION_MANAGED",
+                format!("Installation ownership is unavailable: {e}"),
+            )
+        })?;
+        if ledger.owner_identity.as_ref() != Some(&util::file_identity(&file)?)
+            || util::sha256_file(&path)? != util::sha256(&self.owner_bytes(ledger)?)
+        {
+            return Err(Error::new(
+                "INSTALLATION_MANAGED",
+                "Installation belongs to another transaction/data directory, or its ownership record changed; preserve it",
+            ));
+        }
+        Ok(())
+    }
+    fn claim_owner(
+        &self,
+        ledger: &mut Ledger,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let path = util::safe_join(&ledger.plan.game_root, OWNER_MARKER)?;
+        let expected = self.owner_bytes(ledger)?;
+        if ledger.owner_ready {
+            return self.check_owner(ledger);
+        }
+        if path.exists() {
+            let file = File::open(&path)?;
+            let identity = util::file_identity(&file)?;
+            if ledger.owner_identity.is_none() && !ledger.owner_creation_started {
+                return Err(Error::new(
+                    "INSTALLATION_MANAGED",
+                    "Unclaimed ownership-marker collision; preserving it",
+                ));
+            }
+            if ledger
+                .owner_identity
+                .as_ref()
+                .is_some_and(|owned| owned != &identity)
+            {
+                return Err(Error::new(
+                    "INSTALLATION_MANAGED",
+                    "Installation owner was replaced",
+                ));
+            }
+            let existing = fs::read(&path)?;
+            if !expected.starts_with(&existing) {
+                return Err(Error::new(
+                    "INSTALLATION_MANAGED",
+                    "Another transaction owns this game installation",
+                ));
+            }
+            ledger.owner_identity = Some(identity);
+        } else {
+            ledger.owner_creation_started = true;
+            self.save(ledger, "owner-create-intent", hook)?;
+            let file = OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(&path)?;
+            ledger.owner_identity = Some(util::file_identity(&file)?);
+            self.save(ledger, "owner-created", hook)?;
+        }
+        self.save(ledger, "owner-write-intent", hook)?;
+        let mut file = OpenOptions::new().write(true).open(&path)?;
+        if Some(util::file_identity(&file)?) != ledger.owner_identity {
+            return Err(Error::new("OWNERSHIP", "Owner record identity changed"));
+        }
+        file.set_len(0)?;
+        file.write_all(&expected)?;
+        file.sync_all()?;
+        drop(file);
+        ledger.owner_ready = true;
+        self.save(ledger, "owner-ready", hook)
+    }
+    fn release_owner(
+        &self,
+        ledger: &mut Ledger,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let path = util::safe_join(&ledger.plan.game_root, OWNER_MARKER)?;
+        if path.exists() {
+            self.check_owner(ledger)?;
+            ledger.owner_release_started = true;
+            self.save(ledger, "owner-release-intent", hook)?;
+            hook("owner.remove.before")?;
+            fs::remove_file(&path)?;
+            hook("owner.remove.after")?;
+        } else if !ledger.owner_release_started {
+            return Err(Error::new(
+                "OWNERSHIP",
+                "Installation owner disappeared before verified restore",
+            ));
+        }
+        ledger.owner_identity = None;
+        ledger.owner_ready = false;
+        self.save(ledger, "owner-released", hook)
+    }
+    pub fn uninstall_confirmed(&self, id: &str, transaction_id: &str) -> Result<Ledger> {
+        let _lock = self.lock()?;
+        let mut ledger = self.load(id)?;
+        if ledger.plan.transaction_id != transaction_id {
+            return Err(Error::new(
+                "PLAN_DRIFT",
+                "Deployment changed during confirmation; display and confirm the new transaction",
+            ));
+        }
+        let _installation = util::installation_lock(&ledger.plan.game_root)?;
+        self.require_inactive(&ledger.plan.game_root)?;
+        self.restore(&mut ledger, &mut |_| Ok(()))?;
+        Ok(ledger)
+    }
+    pub fn verify(&self, id: &str, full: bool) -> Result<Verification> {
+        let ledger = self.load(id)?;
+        match ledger.state {
+            State::Restored => self.verify_restored(&ledger, full),
+            State::Deployed => {
+                for entry in &ledger.plan.writes {
+                    if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
+                        != Some(&entry.post_sha256)
+                    {
+                        return Err(Error::new(
+                            "DEPLOY_DRIFT",
+                            format!("{} differs from deployed image", entry.path),
+                        ));
+                    }
+                }
+                if full {
+                    self.verify_deep(&ledger, true)?;
+                }
+                Ok(Verification {
+                    state: ledger.state,
+                    baseline_files: ledger.plan.baseline.iter().filter(|e| !e.directory).count(),
+                    touched_paths: ledger.plan.writes.len(),
+                    full,
+                })
+            }
+            _ => Err(Error::new(
+                "NEEDS_REPAIR",
+                "Deployment is interrupted; run nosblox repair",
+            )),
+        }
+    }
+    fn verify_restored(&self, ledger: &Ledger, full: bool) -> Result<Verification> {
+        let mut current = snapshot(&ledger.plan.game_root, false)?;
+        if current.iter().any(|e| e.path == OWNER_MARKER) {
+            self.check_owner(ledger)?;
+            current.retain(|e| e.path != OWNER_MARKER);
+        }
+        if !same_members(&ledger.plan.baseline, &current) {
+            return Err(Error::new(
+                "RESTORE_TREE_MISMATCH",
+                "Files/directories were added or removed relative to baseline; preserving unowned changes",
+            ));
+        }
+        for entry in &ledger.plan.writes {
+            if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?
+                != entry.pre_sha256
+            {
+                return Err(Error::new(
+                    "RESTORE_HASH_MISMATCH",
+                    format!("{} differs from its original pre-image", entry.path),
+                ));
+            }
+        }
+        if full {
+            self.verify_deep(ledger, false)?;
+        }
+        Ok(Verification {
+            state: State::Restored,
+            baseline_files: ledger.plan.baseline.iter().filter(|e| !e.directory).count(),
+            touched_paths: ledger.plan.writes.len(),
+            full,
+        })
+    }
+    fn verify_deep(&self, ledger: &Ledger, deployed: bool) -> Result<()> {
+        if !ledger.plan.full_baseline {
+            return Err(Error::new(
+                "FULL_BASELINE_UNAVAILABLE",
+                "Deep comparison needs an opt-in pre-install full baseline; plan/install with --full-baseline before first write",
+            ));
+        }
+        for entry in ledger.plan.baseline.iter().filter(|e| !e.directory) {
+            if deployed && ledger.plan.writes.iter().any(|w| w.path == entry.path) {
+                continue;
+            }
+            let expected = entry
+                .sha256
+                .as_ref()
+                .ok_or_else(|| Error::new("JOURNAL_CORRUPT", "Full baseline lacks a hash"))?;
+            if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
+                != Some(expected)
+            {
+                return Err(Error::new(
+                    "FULL_HASH_MISMATCH",
+                    format!("{} differs from full baseline", entry.path),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+fn same_members(a: &[TreeEntry], b: &[TreeEntry]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.path == b.path && a.directory == b.directory)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixture {
+        root: PathBuf,
+        game: PathBuf,
+        data: PathBuf,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("nosblox-fixture-{}", util::unique_id()));
+            fs::create_dir(&root).unwrap();
+            let game = root.join("game");
+            let data = root.join("data");
+            fs::create_dir(&game).unwrap();
+            fs::create_dir(&data).unwrap();
+            fs::create_dir(game.join("Data")).unwrap();
+            fs::write(game.join("SkyrimSE.exe"), b"synthetic game fingerprint").unwrap();
+            fs::write(game.join("Data/existing.ini"), b"original bytes\r\n").unwrap();
+            fs::write(game.join("untouched.bin"), b"synthetic untouched content").unwrap();
+            Self { root, game, data }
+        }
+        fn changes() -> Vec<Change> {
+            vec![
+                Change {
+                    path: "Data/existing.ini".into(),
+                    bytes: b"synthetic mod settings".to_vec(),
+                },
+                Change {
+                    path: "Data/SKSE/Plugins/Test.dll".into(),
+                    bytes: b"synthetic plugin, not a PE".to_vec(),
+                },
+                Change {
+                    path: "skse64_loader.exe".into(),
+                    bytes: b"synthetic loader, never executed".to_vec(),
+                },
+            ]
+        }
+        fn plan(&self, full: bool) -> Plan {
+            plan(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &self.game,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec!["external worlds: preserve".into()],
+                    full_baseline: full,
+                },
+                &Self::changes(),
+            )
+            .unwrap()
+        }
+        fn engine(&self) -> Engine {
+            Engine::new(&self.data).unwrap()
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+    #[test]
+    fn roundtrip_restores_tree_and_exact_preimages() {
+        let f = Fixture::new();
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let original_mtime = fs::metadata(f.game.join("Data/existing.ini"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(
+            engine
+                .install(f.plan(true), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        engine.verify("skycraft", true).unwrap();
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        engine.verify("skycraft", true).unwrap();
+        let after = snapshot(&f.game, true).unwrap();
+        assert!(same_members(&before, &after));
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!(a.sha256, b.sha256);
+        }
+        assert_eq!(
+            fs::metadata(f.game.join("Data/existing.ini"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            original_mtime
+        );
+    }
+    #[test]
+    fn online_policy_refuses_all_flagged_titles() {
+        let f = Fixture::new();
+        for id in ["rainbow-six-siege", "deadlock", "helldivers-2"] {
+            assert_eq!(
+                plan(
+                    PlanRequest {
+                        package_id: "skycraft",
+                        package_version: "fixture",
+                        game_id: id,
+                        root: &f.game,
+                        game_executable: "SkyrimSE.exe",
+                        external_state: vec![],
+                        full_baseline: false
+                    },
+                    &Fixture::changes()
+                )
+                .unwrap_err()
+                .code,
+                "POLICY_REFUSED"
+            );
+        }
+    }
+    #[test]
+    fn baseline_deep_check_is_opt_in_and_detects_untouched_drift() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(true), &Fixture::changes()).unwrap();
+        fs::write(f.game.join("untouched.bin"), b"same path changed bytes").unwrap();
+        engine.uninstall("skycraft").unwrap();
+        assert_eq!(
+            engine.verify("skycraft", true).unwrap_err().code,
+            "FULL_HASH_MISMATCH"
+        );
+    }
+    #[test]
+    fn no_deep_claim_without_full_baseline() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        assert_eq!(
+            engine.verify("skycraft", true).unwrap_err().code,
+            "FULL_BASELINE_UNAVAILABLE"
+        );
+    }
+    #[test]
+    fn install_blocks_stale_plan_and_overlapping_data_root() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let p = f.plan(false);
+        fs::write(f.game.join("Data/existing.ini"), b"changed after plan").unwrap();
+        assert_eq!(
+            engine.install(p, &Fixture::changes()).unwrap_err().code,
+            "PLAN_DRIFT"
+        );
+        let nested = Engine::new(&f.game.join("managed")).unwrap();
+        assert_eq!(
+            nested
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap_err()
+                .code,
+            "PATH_ESCAPE"
+        );
+    }
+    #[test]
+    fn unowned_postdeploy_changes_are_preserved() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        fs::write(
+            f.game.join("Data/SKSE/Plugins/Test.dll"),
+            b"foreign replacement",
+        )
+        .unwrap();
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "TOUCHED_DRIFT"
+        );
+        assert_eq!(
+            fs::read(f.game.join("Data/SKSE/Plugins/Test.dll")).unwrap(),
+            b"foreign replacement"
+        );
+    }
+    #[test]
+    fn lock_is_exclusive() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let lock = engine.lock().unwrap();
+        assert!(engine.lock().is_err());
+        drop(lock);
+        assert!(engine.lock().is_ok());
+    }
+    #[test]
+    fn replay_reconstructs_missing_backup_only_from_matching_original() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let mut interrupted = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "journal.write-0-ready.after" && !interrupted {
+                interrupted = true;
+                return Err(Error::new("INJECTED", "fixture interruption"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        let ledger = engine.load("skycraft").unwrap();
+        let backup = engine.transaction_dir(&ledger).unwrap().join("pre-0");
+        fs::remove_file(&backup).unwrap();
+        assert_eq!(
+            engine.repair("skycraft", false).unwrap().state,
+            State::Deployed
+        );
+        assert_eq!(fs::read(backup).unwrap(), b"original bytes\r\n");
+        engine.uninstall("skycraft").unwrap();
+        engine.verify("skycraft", false).unwrap();
+    }
+    #[test]
+    fn replay_refuses_lost_backup_after_original_was_replaced() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let mut interrupted = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "replace.after" && !interrupted {
+                interrupted = true;
+                return Err(Error::new("INJECTED", "fixture interruption"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        let ledger = engine.load("skycraft").unwrap();
+        fs::remove_file(engine.transaction_dir(&ledger).unwrap().join("pre-0")).unwrap();
+        assert_eq!(
+            engine.repair("skycraft", false).unwrap_err().code,
+            "PRE_IMAGE_MISSING"
+        );
+        assert_eq!(engine.load("skycraft").unwrap().state, State::Applying);
+    }
+    #[test]
+    fn unexplained_terminal_temp_collision_is_never_deleted() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let ledger = engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        let temp = f.game.join(&ledger.plan.writes[0].temp_path);
+        fs::write(&temp, b"foreign temporary bytes").unwrap();
+        assert_eq!(engine.uninstall("skycraft").unwrap_err().code, "OWNERSHIP");
+        assert_eq!(fs::read(temp).unwrap(), b"foreign temporary bytes");
+    }
+    #[test]
+    fn substituted_or_edited_stage_never_replaces_original() {
+        for substitute in [true, false] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            let planned = f.plan(false);
+            let temporary = f.game.join(&planned.writes[0].temp_path);
+            let mut changed = false;
+            let result = engine.install_inner(planned, &Fixture::changes(), &mut |step| {
+                let point = if substitute {
+                    "temp.create.after"
+                } else {
+                    "replace.before"
+                };
+                if step == point && !changed {
+                    changed = true;
+                    if substitute {
+                        let foreign = f.root.join("foreign-stage.bin");
+                        fs::write(&foreign, b"foreign staging bytes").unwrap();
+                        fs::remove_file(&temporary).unwrap();
+                        fs::rename(foreign, &temporary).unwrap();
+                    } else {
+                        fs::write(&temporary, b"foreign staging bytes").unwrap();
+                    }
+                }
+                Ok(())
+            });
+            assert!(changed);
+            assert_eq!(result.unwrap_err().code, "OWNERSHIP");
+            assert_eq!(
+                fs::read(f.game.join("Data/existing.ini")).unwrap(),
+                b"original bytes\r\n"
+            );
+            assert_eq!(fs::read(&temporary).unwrap(), b"foreign staging bytes");
+            assert_eq!(engine.load("skycraft").unwrap().state, State::Applying);
+        }
+    }
+    #[test]
+    fn installation_owner_is_shared_across_data_directories() {
+        let f = Fixture::new();
+        let stale_plan = f.plan(false);
+        let first = f.engine();
+        first.install(f.plan(false), &Fixture::changes()).unwrap();
+        let second = Engine::new(&f.root.join("second-data")).unwrap();
+        assert!(second.install(stale_plan, &Fixture::changes()).is_err());
+        assert_eq!(
+            plan(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &f.game,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec![],
+                    full_baseline: false
+                },
+                &Fixture::changes()
+            )
+            .unwrap_err()
+            .code,
+            "INSTALLATION_MANAGED"
+        );
+        first.verify("skycraft", false).unwrap();
+        first.uninstall("skycraft").unwrap();
+        assert!(!f.game.join(OWNER_MARKER).exists());
+    }
+    #[test]
+    fn confirmation_cannot_restore_a_replacement_transaction() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let first = engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        engine.uninstall("skycraft").unwrap();
+        let second = engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        assert_ne!(first.plan.transaction_id, second.plan.transaction_id);
+        assert_eq!(
+            engine
+                .uninstall_confirmed("skycraft", &first.plan.transaction_id)
+                .unwrap_err()
+                .code,
+            "PLAN_DRIFT"
+        );
+        assert_eq!(engine.load("skycraft").unwrap().state, State::Deployed);
+        engine.uninstall("skycraft").unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn replacement_retry_preserves_intervening_writer_edits() {
+        use std::{
+            io::{Seek, SeekFrom, Write},
+            os::windows::fs::OpenOptionsExt,
+            sync::mpsc,
+        };
+        let f = Fixture::new();
+        let engine = f.engine();
+        let file = f.game.join("Data/existing.ini");
+        let mut writer = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(1 | 2)
+            .open(&file)
+            .unwrap();
+        let (send, receive) = mpsc::channel();
+        let edit = std::thread::spawn(move || {
+            receive.recv().unwrap();
+            writer.seek(SeekFrom::Start(0)).unwrap();
+            writer.write_all(b"foreign edited settings").unwrap();
+            writer.set_len(23).unwrap();
+            writer.sync_all().unwrap();
+        });
+        let mut notified = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "replace.before" && !notified {
+                send.send(()).unwrap();
+                notified = true;
+            }
+            Ok(())
+        });
+        edit.join().unwrap();
+        assert_eq!(result.unwrap_err().code, "TOUCHED_DRIFT");
+        assert_eq!(fs::read(&file).unwrap(), b"foreign edited settings");
+    }
+    #[test]
+    fn fault_at_every_install_and_restore_step_recovers() {
+        for restore in [false, true] {
+            let golden = Fixture::new();
+            let engine = golden.engine();
+            let mut labels = Vec::new();
+            if restore {
+                engine
+                    .install(golden.plan(false), &Fixture::changes())
+                    .unwrap();
+                engine
+                    .uninstall_inner("skycraft", &mut |label| {
+                        labels.push(label.to_owned());
+                        Ok(())
+                    })
+                    .unwrap();
+            } else {
+                engine
+                    .install_inner(golden.plan(false), &Fixture::changes(), &mut |label| {
+                        labels.push(label.to_owned());
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            assert!(labels.len() > 40);
+            for (fault, label) in labels.iter().enumerate() {
+                let f = Fixture::new();
+                let engine = f.engine();
+                if restore {
+                    engine.install(f.plan(false), &Fixture::changes()).unwrap();
+                }
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "deploy::tests::crash_child",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("NOSBLOX_DATA_DIR", &f.data)
+                    .env("NOSBLOX_TEST_FIXTURE", &f.root)
+                    .env("NOSBLOX_TEST_FAULT", fault.to_string())
+                    .env(
+                        "NOSBLOX_TEST_DIRECTION",
+                        if restore { "restore" } else { "deploy" },
+                    )
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .unwrap();
+                assert_eq!(
+                    status.code(),
+                    Some(81),
+                    "did not crash at {} ({})",
+                    fault,
+                    label
+                );
+                let repaired = engine
+                    .repair("skycraft", false)
+                    .unwrap_or_else(|e| panic!("recovery failed at {fault} {label}: {e}"));
+                // A crash before the first restore-intent commit legitimately stays deployed.
+                assert!(matches!(repaired.state, State::Restored | State::Deployed));
+                engine.verify("skycraft", false).unwrap();
+                if repaired.state == State::Deployed {
+                    engine.uninstall("skycraft").unwrap();
+                    engine.verify("skycraft", false).unwrap();
+                }
+            }
+            eprintln!(
+                "FAULT_COVERAGE {}: {} real child-process exits",
+                if restore { "restore" } else { "install" },
+                labels.len()
+            );
+        }
+    }
+    #[test]
+    #[ignore = "Test-only child process driven by fault matrix"]
+    fn crash_child() {
+        let root = PathBuf::from(std::env::var_os("NOSBLOX_TEST_FIXTURE").unwrap());
+        assert!(root.starts_with(std::env::temp_dir()));
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("nosblox-fixture-")
+        );
+        let f = Fixture {
+            game: root.join("game"),
+            data: root.join("data"),
+            root,
+        };
+        let engine = f.engine();
+        let fault = std::env::var("NOSBLOX_TEST_FAULT")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        let mut index = 0;
+        let mut hook = |_: &str| {
+            if index == fault {
+                std::process::exit(81);
+            }
+            index += 1;
+            Ok(())
+        };
+        if std::env::var("NOSBLOX_TEST_DIRECTION").unwrap() == "restore" {
+            engine.uninstall_inner("skycraft", &mut hook).unwrap();
+        } else {
+            engine
+                .install_inner(f.plan(false), &Fixture::changes(), &mut hook)
+                .unwrap();
+        }
+        std::process::exit(82);
+    }
+}

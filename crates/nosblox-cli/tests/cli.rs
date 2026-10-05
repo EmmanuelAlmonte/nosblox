@@ -1,0 +1,360 @@
+use nosblox_core::{
+    deploy::{self, Change, Engine, PlanRequest, State},
+    util,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+struct Fixture {
+    root: PathBuf,
+    data: PathBuf,
+    game: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("nosblox-cli-fixture-{}", util::unique_id()));
+        let data = root.join("data");
+        let game = root.join("game");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir(&game).unwrap();
+        fs::write(
+            game.join("SkyrimSE.exe"),
+            b"synthetic executable; never launched",
+        )
+        .unwrap();
+        fs::write(game.join("original.ini"), b"original settings").unwrap();
+        Self { root, data, game }
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            .env("NOSBLOX_DATA_DIR", &self.data)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn deploy(&self) {
+        let changes = vec![
+            Change {
+                path: "original.ini".into(),
+                bytes: b"synthetic modified settings".to_vec(),
+            },
+            Change {
+                path: "skse64_loader.exe".into(),
+                bytes: b"synthetic loader; never launched".to_vec(),
+            },
+        ];
+        let plan = deploy::plan(
+            PlanRequest {
+                package_id: "skycraft",
+                package_version: "fixture",
+                game_id: "skyrim-se",
+                root: &self.game,
+                game_executable: "SkyrimSE.exe",
+                external_state: vec!["external worlds preserved".into()],
+                full_baseline: true,
+            },
+            &changes,
+        )
+        .unwrap();
+        Engine::new(&self.data)
+            .unwrap()
+            .install(plan, &changes)
+            .unwrap();
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+#[test]
+fn help_exposes_requested_commands_and_hides_keeper() {
+    let f = Fixture::new();
+    let result = f.run(&["--help"]);
+    assert!(result.status.success());
+    let output = String::from_utf8(result.stdout).unwrap();
+    for command in [
+        "games",
+        "plan",
+        "install",
+        "launch",
+        "uninstall",
+        "repair",
+        "status",
+        "verify",
+        "components",
+    ] {
+        assert!(output.contains(command));
+    }
+    assert!(!output.contains("__session-keeper"));
+}
+#[test]
+fn cli_restore_roundtrip_uses_real_ledger_and_full_verification() {
+    let f = Fixture::new();
+    f.deploy();
+    let result = f.run(&["status"]);
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("deployed")
+    );
+    let result = f.run(&["uninstall", "skycraft", "--yes"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = f.run(&["verify", "skycraft", "--full"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        Engine::new(&f.data)
+            .unwrap()
+            .load("skycraft")
+            .unwrap()
+            .state,
+        State::Restored
+    );
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert!(!f.game.join("skse64_loader.exe").exists());
+}
+#[test]
+fn cli_launch_drift_fails_before_any_process_spawn() {
+    let f = Fixture::new();
+    f.deploy();
+    fs::write(f.game.join("SkyrimSE.exe"), b"changed synthetic executable").unwrap();
+    let result = f.run(&["launch", "skycraft", "--yes"]);
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("VERSION_MISMATCH"));
+    assert!(error.contains("planned SHA-256"));
+    assert!(error.contains("Re-plan"));
+    assert!(!f.data.join("sessions").exists());
+}
+#[test]
+fn unresolved_manual_components_block_before_real_game_selection() {
+    let f = Fixture::new();
+    let result = f.run(&["plan", "skycraft"]);
+    assert!(!result.status.success());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("UNRESOLVED"));
+    assert!(error.contains("nosblox never downloads"));
+    assert!(!f.data.join("transactions").exists());
+}
+#[test]
+fn port_manifest_validates_but_cannot_launch() {
+    let f = Fixture::new();
+    let port = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../manifests/bo2rust.json");
+    let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .env("NOSBLOX_DATA_DIR", &f.data)
+        .arg("validate")
+        .arg(port)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("validate-only")
+    );
+    let result = f.run(&["launch", "bo2rust", "--yes"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("UNSUPPORTED_PACKAGE")
+    );
+}
+#[test]
+fn uninstall_without_confirmation_leaves_fixture_deployed() {
+    let f = Fixture::new();
+    f.deploy();
+    let result = f.run(&["uninstall", "skycraft"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("CONFIRMATION_REQUIRED")
+    );
+    assert_eq!(
+        Engine::new(&f.data)
+            .unwrap()
+            .load("skycraft")
+            .unwrap()
+            .state,
+        State::Deployed
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn actual_cli_keeper_retains_ownership_after_cli_exit() {
+    use nosblox_core::supervisor::{self, SessionReport, SessionStatus};
+    use std::{
+        os::windows::process::CommandExt,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    fn wait_until(mut predicate: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !predicate() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "synthetic process fixture timed out"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    let f = Fixture::new();
+    let runtime = f.root.join("runtime");
+    let local = f.root.join("local");
+    fs::create_dir(&runtime).unwrap();
+    fs::create_dir(&local).unwrap();
+    struct Release {
+        root: PathBuf,
+    }
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = fs::write(self.root.join("release-game"), b"release");
+            let _ = fs::write(self.root.join("release-tree"), b"release");
+        }
+    }
+    let _release = Release {
+        root: runtime.clone(),
+    };
+    let source = f.root.join("owned_runtime.rs");
+    fs::write(&source,r#"
+use std::{fs,path::PathBuf,process::Command,thread,time::{Duration,Instant}};
+use std::os::windows::process::CommandExt;
+fn wait(path:&std::path::Path){let start=Instant::now();while !path.exists(){assert!(start.elapsed()<Duration::from_secs(15));thread::sleep(Duration::from_millis(10));}}
+fn main(){
+  unsafe extern "system" {fn GetConsoleWindow()->*mut std::ffi::c_void;}
+  assert!(unsafe{GetConsoleWindow()}.is_null());
+  let exe=std::env::current_exe().unwrap();let game=exe.parent().unwrap();let events=PathBuf::from(std::env::var_os("NOSBLOX_FIXTURE_EVENTS").unwrap());
+  assert_eq!(std::env::args_os().count(),1);
+  match exe.file_name().unwrap().to_str().unwrap(){
+    "skse64_loader.exe"=>{Command::new(game.join("SkyrimSE.exe")).creation_flags(0x08000000).spawn().unwrap();fs::write(events.join("loader-started"),b"yes").unwrap();std::process::exit(7);},
+    "SkyrimSE.exe"=>{
+      Command::new(game.join("grandchild.exe")).creation_flags(0x08000000).spawn().unwrap();
+      let log=PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log");fs::create_dir_all(log.parent().unwrap()).unwrap();fs::write(&log,b"synthetic companion start").unwrap();
+      fs::write(events.join("game-started"),b"yes").unwrap();wait(&events.join("release-game"));
+      fs::write(&log,b"synthetic companion finished").unwrap();fs::write(events.join("game-finished"),b"yes").unwrap();std::process::exit(23);
+    },
+    "grandchild.exe"=>{fs::write(events.join("grandchild-started"),b"yes").unwrap();wait(&events.join("release-tree"));fs::write(events.join("grandchild-finished"),b"yes").unwrap();},
+    _=>panic!("unexpected synthetic image")
+  }
+}
+"#).unwrap();
+    let build = Command::new("rustc")
+        .args(["--edition=2024", "--crate-name=owned_cli_fixture"])
+        .arg(&source)
+        .arg("-o")
+        .arg(f.game.join("SkyrimSE.exe"))
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let bytes = fs::read(f.game.join("SkyrimSE.exe")).unwrap();
+    fs::write(f.game.join("grandchild.exe"), &bytes).unwrap();
+    let changes = vec![Change {
+        path: "skse64_loader.exe".into(),
+        bytes,
+    }];
+    let plan = deploy::plan(
+        PlanRequest {
+            package_id: "skycraft",
+            package_version: "fixture",
+            game_id: "skyrim-se",
+            root: &f.game,
+            game_executable: "SkyrimSE.exe",
+            external_state: vec!["synthetic fixture state".into()],
+            full_baseline: true,
+        },
+        &changes,
+    )
+    .unwrap();
+    Engine::new(&f.data)
+        .unwrap()
+        .install(plan, &changes)
+        .unwrap();
+    // Test-owned synthetic processes last only until these explicit release gates.
+    let mut origin = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .arg("--data-dir")
+        .arg(&f.data)
+        .args(["launch", "skycraft", "--yes"])
+        .env("NOSBLOX_DATA_DIR", &f.data)
+        .env("LOCALAPPDATA", &local)
+        .env("NOSBLOX_FIXTURE_EVENTS", &runtime)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until(|| {
+        runtime.join("game-started").exists() && runtime.join("grandchild-started").exists()
+    });
+    let session = fs::read_dir(f.data.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    wait_until(|| {
+        session.join("keeper.ready").is_file()
+            && util::read_json::<SessionReport>(&session.join("session.json"))
+                .is_ok_and(|r| r.root_exit.is_some_and(|e| e.exit_code == Some(7)))
+    });
+    origin.kill().unwrap();
+    origin.wait().unwrap();
+    assert!(supervisor::is_game_active(&f.data, &f.game).unwrap());
+    let blocked = f.run(&["uninstall", "skycraft", "--yes"]);
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("GAME_ACTIVE"));
+    fs::write(runtime.join("release-game"), b"release").unwrap();
+    wait_until(|| runtime.join("game-finished").exists());
+    assert!(supervisor::is_game_active(&f.data, &f.game).unwrap());
+    fs::write(runtime.join("release-tree"), b"release").unwrap();
+    wait_until(|| session.join("keeper.finished").is_file());
+    let report: SessionReport = util::read_json(&session.join("session.json")).unwrap();
+    assert_eq!(report.status, SessionStatus::Finished);
+    assert_eq!(report.active_job_processes, Some(0));
+    assert_eq!(report.root_exit.unwrap().exit_code, Some(7));
+    assert!(report.game_exits.iter().any(|e| e.exit_code == Some(23)));
+    assert!(!supervisor::is_game_active(&f.data, &f.game).unwrap());
+    let captured = report
+        .logs
+        .iter()
+        .find(|l| l.label == "minecraft-latest")
+        .unwrap()
+        .copied_path
+        .as_ref()
+        .unwrap();
+    assert_eq!(fs::read(captured).unwrap(), b"synthetic companion finished");
+    let restored = f.run(&["uninstall", "skycraft", "--yes"]);
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    Engine::new(&f.data)
+        .unwrap()
+        .verify("skycraft", true)
+        .unwrap();
+}

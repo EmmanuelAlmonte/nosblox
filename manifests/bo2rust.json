@@ -1,0 +1,258 @@
+{
+  "schema_version": 1,
+  "id": "bo2rust",
+  "version": "0.1.0",
+  "kind": "port",
+  "creator": "Emma / MarniBands (local source project)",
+  "repo": "https://github.com/MarniBands/BO2Rust.git",
+  "license": "Local private validation only; upstream redistribution license not established",
+  "notices": [
+    "No retail data redistributed. No port execution in Milestone 1."
+  ],
+  "provenance": [
+    {
+      "source_url": "https://github.com/MarniBands/BO2Rust.git",
+      "checked_on": "2026-10-05",
+      "note": "Local Cargo workspace version and HEAD measured; scripts/mp/run-raid-slice.ps1 and t6-client launch contract read without copying private paths."
+    }
+  ],
+  "status": {
+    "works": [],
+    "missing": [
+      "Validation-only contract; no build, server/client execution, gameplay or visual fidelity claim."
+    ]
+  },
+  "requires": {
+    "games": [],
+    "components": [],
+    "accounts": []
+  },
+  "artifacts": [],
+  "passthrough": null,
+  "port": {
+    "content_modes": [
+      {
+        "id": "owned-fastfiles",
+        "requires": [
+          {
+            "game_id": "black-ops-2",
+            "versions": [
+              "*"
+            ],
+            "role": "content-source"
+          }
+        ],
+        "verify_files": [
+          "zone/all/mp_raid.ff"
+        ],
+        "inputs": [
+          {
+            "root": "game",
+            "path": "zone/all/mp_raid.ff"
+          },
+          {
+            "root": "assets",
+            "path": "profile.json"
+          },
+          {
+            "root": "assets",
+            "path": "transform.json"
+          }
+        ],
+        "notes": "Observed --bo2-root mode reads owned FastFiles. Source determines support; this manifest does not claim complete rendering or parity."
+      },
+      {
+        "id": "prepared-content",
+        "requires": [
+          {
+            "game_id": "black-ops-2",
+            "versions": [
+              "*"
+            ],
+            "role": "content-source"
+          }
+        ],
+        "verify_files": [],
+        "inputs": [
+          {
+            "root": "assets",
+            "path": "render-scene.json"
+          },
+          {
+            "root": "assets",
+            "path": "collision-scene.json"
+          },
+          {
+            "root": "assets",
+            "path": "profile.json"
+          },
+          {
+            "root": "assets",
+            "path": "transform.json"
+          }
+        ],
+        "notes": "Observed cached --scene/--render-scene mode uses separately prepared owned content and explicit collision provenance; preparing content is outside Milestone 1. collision_source_sha256 is computed from the declared owned source before execution; a generator binding, not a fabricated artifact pin. Generated launch fields select the matching render input. This source recipe is validation only."
+      }
+    ],
+    "runtime": {
+      "kind": "source",
+      "git": "https://github.com/MarniBands/BO2Rust.git",
+      "rev": "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
+      "build": {
+        "tool": "cargo",
+        "args": [
+          "build",
+          "--locked",
+          "--release",
+          "--target-dir",
+          "{runtime_dir}",
+          "-p",
+          "t6-session",
+          "-p",
+          "t6-client"
+        ],
+        "outputs": [
+          {
+            "root": "runtime",
+            "path": "release/t6-session.exe"
+          },
+          {
+            "root": "runtime",
+            "path": "release/t6-client.exe"
+          }
+        ]
+      }
+    },
+    "roles": [
+      {
+        "id": "server",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-session.exe"
+        },
+        "args": [
+          "server",
+          "--profile",
+          "{assets_dir}/profile.json",
+          "--transform",
+          "{assets_dir}/transform.json",
+          "--bo2-root",
+          "{game_dir}",
+          "--ready",
+          "{session_dir}/server-ready.json",
+          "--wait-clients",
+          "2"
+        ],
+        "count": 1,
+        "produces": [
+          "readiness"
+        ],
+        "consumes": [],
+        "args_by_content_mode": {
+          "owned-fastfiles": [
+            "server",
+            "--profile",
+            "{assets_dir}/profile.json",
+            "--transform",
+            "{assets_dir}/transform.json",
+            "--bo2-root",
+            "{game_dir}",
+            "--ready",
+            "{session_dir}/server-ready.json",
+            "--wait-clients",
+            "2"
+          ],
+          "prepared-content": [
+            "server",
+            "--profile",
+            "{assets_dir}/profile.json",
+            "--transform",
+            "{assets_dir}/transform.json",
+            "--scene",
+            "{assets_dir}/collision-scene.json",
+            "--render-scene",
+            "{assets_dir}/render-scene.json",
+            "--collision-source",
+            "{game_dir}/zone/all/mp_raid.ff",
+            "--collision-sha256",
+            "{collision_source_sha256}",
+            "--ready",
+            "{session_dir}/server-ready.json",
+            "--wait-clients",
+            "2"
+          ]
+        }
+      },
+      {
+        "id": "client",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-client.exe"
+        },
+        "args": [
+          "--launch",
+          "{session_dir}/client-launch.json"
+        ],
+        "count": 2,
+        "produces": [],
+        "consumes": [
+          "launch-configuration"
+        ]
+      }
+    ],
+    "generated_files": [
+      {
+        "id": "readiness",
+        "root": "session",
+        "path": "server-ready.json",
+        "schema": "t6-session/ready-v1",
+        "producer": "server",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "address": "server-selected loopback address",
+          "baseline": "server-validated scene/world/profile identities and tick duration"
+        }
+      },
+      {
+        "id": "launch-configuration",
+        "root": "session",
+        "path": "client-launch.json",
+        "schema": "t6-mp-client-launch/v1",
+        "producer": "launcher",
+        "consumers": [
+          "client"
+        ],
+        "fields": {
+          "schema": "t6-mp-client-launch/v1",
+          "server": "readiness.address",
+          "render_scene_path": "{game_dir}",
+          "render_scene_format": "fastfile-collision",
+          "coordinate_transform_path": "{assets_dir}/transform.json",
+          "authority_profile_path": "{assets_dir}/profile.json",
+          "scene_sha256": "readiness.baseline.scene_sha256",
+          "world_sha256": "readiness.baseline.world_sha256",
+          "profile_sha256": "readiness.baseline.profile_sha256",
+          "tick_duration_us": "readiness.baseline.tick_duration_us",
+          "content_mode_overrides": {
+            "owned-fastfiles": {
+              "render_scene_path": "{game_dir}",
+              "render_scene_format": "fastfile-collision"
+            },
+            "prepared-content": {
+              "render_scene_path": "{assets_dir}/render-scene.json",
+              "render_scene_format": "gfx-textured"
+            }
+          }
+        }
+      }
+    ],
+    "saves": {
+      "root": "save",
+      "path": "bo2rust"
+    },
+    "contract": "none",
+    "execution": "validate-only"
+  }
+}

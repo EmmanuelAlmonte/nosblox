@@ -1,0 +1,869 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,80}$"
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+    },
+    "kind": {
+      "enum": [
+        "passthrough",
+        "port"
+      ]
+    },
+    "creator": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+    },
+    "notices": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+      }
+    },
+    "provenance": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/provenance"
+      }
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "works": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+          }
+        }
+      },
+      "required": [
+        "works",
+        "missing"
+      ],
+      "additionalProperties": false
+    },
+    "requires": {
+      "type": "object",
+      "properties": {
+        "games": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gameRequirement"
+          }
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "component_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "version": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+              }
+            },
+            "required": [
+              "component_id",
+              "version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "account_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "delegated_to": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "instructions": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+              }
+            },
+            "required": [
+              "account_id",
+              "delegated_to",
+              "instructions"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "games",
+        "components",
+        "accounts"
+      ],
+      "additionalProperties": false
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/artifact"
+      }
+    },
+    "passthrough": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/passthrough"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "port": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/port"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "version",
+    "kind",
+    "creator",
+    "repo",
+    "license",
+    "notices",
+    "provenance",
+    "status",
+    "requires",
+    "artifacts"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "nosblox package manifest v1",
+  "description": "Data only. Rust additionally checks containment, reference integrity, runtime policy and complete component pins. UNRESOLVED pins are invalid.",
+  "$defs": {
+    "rootPath": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "enum": [
+            "game",
+            "assets",
+            "save",
+            "session",
+            "runtime",
+            "source"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+        }
+      },
+      "required": [
+        "root",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "gameRequirement": {
+      "type": "object",
+      "properties": {
+        "game_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,80}$"
+        },
+        "versions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+          },
+          "minItems": 1
+        },
+        "role": {
+          "enum": [
+            "host",
+            "companion",
+            "content-source"
+          ]
+        }
+      },
+      "required": [
+        "game_id",
+        "versions",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "source_url": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+        },
+        "checked_on": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+        }
+      },
+      "required": [
+        "source_url",
+        "checked_on",
+        "note"
+      ],
+      "additionalProperties": false
+    },
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,80}$"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!.*UNRESOLVED|.*[/\\\\:])[^\\u0000-\\u001f]+$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_url": {
+          "type": "string",
+          "pattern": "^https://"
+        },
+        "checked_on": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "acquisition": {
+          "enum": [
+            "direct",
+            "manual"
+          ]
+        },
+        "format": {
+          "enum": [
+            "zip",
+            "7z"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "filename",
+        "size",
+        "sha256",
+        "source_url",
+        "checked_on",
+        "acquisition",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "member": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      },
+      "required": [
+        "source",
+        "destination",
+        "size",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "operation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "extract-to"
+            },
+            "artifact": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,80}$"
+            },
+            "root": {
+              "const": "game"
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/member"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "op",
+            "artifact",
+            "root",
+            "destination",
+            "members"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "copy"
+            },
+            "artifact": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,80}$"
+            },
+            "member": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+            },
+            "root": {
+              "const": "game"
+            },
+            "destination": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "op",
+            "artifact",
+            "member",
+            "root",
+            "destination",
+            "sha256"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "const": "require-file"
+            },
+            "root": {
+              "const": "game"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+            },
+            "sha256": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "root",
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "passthrough": {
+      "type": "object",
+      "properties": {
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation"
+          },
+          "minItems": 1
+        },
+        "launch": {
+          "type": "object",
+          "properties": {
+            "via": {
+              "const": "skse64"
+            },
+            "exe": {
+              "const": "skse64_loader.exe"
+            },
+            "args": {
+              "type": "array",
+              "maxItems": 0
+            },
+            "working_dir": {
+              "const": "game"
+            }
+          },
+          "required": [
+            "via",
+            "exe",
+            "args",
+            "working_dir"
+          ],
+          "additionalProperties": false
+        },
+        "external_state": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "root": {
+                "enum": [
+                  "localappdata",
+                  "documents"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+              },
+              "removal": {
+                "const": "explicit-opt-in"
+              },
+              "purpose": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+              }
+            },
+            "required": [
+              "root",
+              "path",
+              "removal",
+              "purpose"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "logs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "root": {
+                "enum": [
+                  "localappdata",
+                  "documents"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+              },
+              "optional": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "label",
+              "root",
+              "path",
+              "optional"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "operations",
+        "launch",
+        "external_state",
+        "logs"
+      ],
+      "additionalProperties": false
+    },
+    "port": {
+      "type": "object",
+      "properties": {
+        "content_modes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "requires": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/gameRequirement"
+                }
+              },
+              "verify_files": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+                }
+              },
+              "inputs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rootPath"
+                }
+              },
+              "notes": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+              }
+            },
+            "required": [
+              "id",
+              "requires",
+              "verify_files",
+              "inputs",
+              "notes"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "source"
+            },
+            "git": {
+              "type": "string",
+              "pattern": "^https://"
+            },
+            "rev": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{40}$"
+            },
+            "build": {
+              "type": "object",
+              "properties": {
+                "tool": {
+                  "const": "cargo"
+                },
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+                  }
+                },
+                "outputs": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/rootPath"
+                  }
+                }
+              },
+              "required": [
+                "tool",
+                "args",
+                "outputs"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "kind",
+            "git",
+            "rev",
+            "build"
+          ],
+          "additionalProperties": false
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "exe": {
+                "$ref": "#/$defs/rootPath"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+                }
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2
+              },
+              "produces": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,80}$"
+                }
+              },
+              "consumes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,80}$"
+                }
+              },
+              "args_by_content_mode": {
+                "type": "object",
+                "propertyNames": {
+                  "pattern": "^[a-z0-9-]{1,80}$"
+                },
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+                  }
+                }
+              }
+            },
+            "required": [
+              "id",
+              "exe",
+              "args",
+              "count",
+              "produces",
+              "consumes"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "generated_files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "root": {
+                "const": "session"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
+              },
+              "schema": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+              },
+              "producer": {
+                "type": "string",
+                "pattern": "^[a-z0-9-]{1,80}$"
+              },
+              "consumers": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9-]{1,80}$"
+                }
+              },
+              "fields": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "root",
+              "path",
+              "schema",
+              "producer",
+              "consumers",
+              "fields"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "saves": {
+          "$ref": "#/$defs/rootPath"
+        },
+        "contract": {
+          "const": "none"
+        },
+        "execution": {
+          "const": "validate-only"
+        }
+      },
+      "required": [
+        "content_modes",
+        "runtime",
+        "roles",
+        "generated_files",
+        "saves",
+        "contract",
+        "execution"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "passthrough"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "passthrough"
+        ],
+        "properties": {
+          "passthrough": {
+            "$ref": "#/$defs/passthrough"
+          },
+          "port": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "port"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "$ref": "#/$defs/port"
+          },
+          "passthrough": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ]
+}

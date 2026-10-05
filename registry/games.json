@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "games": [
+    {"id":"skyrim-se","steam_app_id":489830,"store_package_family":null,"executable":"SkyrimSE.exe","versions":[{"version":"1.7.104.0","file_version":"1.7.104.0","sha256":["846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f"],"source":"local installed executable; Windows FileVersionInfo and SHA-256","checked_on":"2026-10-05"}],"policy":{"online_anti_cheat":false,"offline_modding_allowed":true,"notes":"Offline Skyrim only; version/hash admission required."}},
+    {"id":"minecraft-java","steam_app_id":null,"store_package_family":"Microsoft.MinecraftJavaEdition_8wekyb3d8bbwe","executable":null,"versions":[],"policy":{"online_anti_cheat":false,"offline_modding_allowed":false,"notes":"Informational registered placeholder. SkyCraft delegates account entitlement and content acquisition to Prism; nosblox never deploys into this package."}},
+    {"id":"rainbow-six-siege","steam_app_id":359550,"store_package_family":null,"executable":null,"versions":[],"policy":{"online_anti_cheat":true,"offline_modding_allowed":false,"notes":"Online/anti-cheat title: deployment prohibited."}},
+    {"id":"deadlock","steam_app_id":1422450,"store_package_family":null,"executable":null,"versions":[],"policy":{"online_anti_cheat":true,"offline_modding_allowed":false,"notes":"Online/anti-cheat title: deployment prohibited."}},
+    {"id":"helldivers-2","steam_app_id":553850,"store_package_family":null,"executable":null,"versions":[],"policy":{"online_anti_cheat":true,"offline_modding_allowed":false,"notes":"Online/anti-cheat title: deployment prohibited."}}
+  ]
+}

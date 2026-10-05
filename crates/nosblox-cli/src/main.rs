@@ -1,0 +1,1024 @@
+use clap::{Parser, Subcommand};
+use nosblox_core::{
+    Error, Result,
+    cache::{ArtifactPin, Cache, Provenance},
+    catalog::{Artifact, Kind, Operation, Package, Registry},
+    components::{self, ArchiveFormat, ArchiveMember, ManualCheck, ManualSpec},
+    deploy::{self, Change, Engine, Plan, PlanRequest, State},
+    detect, supervisor, util,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+#[derive(Parser)]
+#[command(
+    name = "nosblox",
+    version,
+    about = "Local hash-pinned game package deployment and restoration"
+)]
+struct Cli {
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    #[arg(long, global = true)]
+    catalog_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    Games {
+        #[arg(long)]
+        steam_root: Vec<PathBuf>,
+    },
+    Validate {
+        file: PathBuf,
+    },
+    Components {
+        #[command(subcommand)]
+        command: ComponentAction,
+    },
+    Plan {
+        package: String,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        full_baseline: bool,
+    },
+    Install {
+        package: String,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        full_baseline: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        approve_download: bool,
+    },
+    Launch {
+        package: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    Uninstall {
+        package: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        remove_external_state: bool,
+    },
+    Repair {
+        package: Option<String>,
+        #[arg(long)]
+        rollback: bool,
+    },
+    Status,
+    Verify {
+        package: Option<String>,
+        #[arg(long)]
+        full: bool,
+    },
+    #[command(name = "__session-keeper", hide = true)]
+    SessionKeeper {
+        #[arg(long)]
+        session_dir: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum ComponentAction {
+    List,
+    Import {
+        component: String,
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        establish_pin: bool,
+        #[arg(long)]
+        acquired_on: Option<String>,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+    },
+}
+fn main() {
+    if let Err(error) = run(Cli::parse()) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+}
+fn print_json(value: impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let catalog = cli
+        .catalog_dir
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .canonicalize()?;
+    match &cli.command {
+        Action::Games { steam_root } => return games(steam_root),
+        Action::Validate { file } => {
+            let package = Package::load(file)?;
+            return print_json(
+                json!({"valid":true,"package":package.id,"kind":package.kind,"execution":if package.kind==Kind::Port{"validate-only"}else{"not launched"}}),
+            );
+        }
+        Action::Components {
+            command: ComponentAction::List,
+        } => return print_json(component_records(&catalog)?),
+        _ => {}
+    }
+    let data = match cli.data_dir {
+        Some(path) => path,
+        None => util::data_dir()?,
+    };
+    let engine = Engine::new(&data)?;
+    match cli.command {
+        Action::Components {
+            command:
+                ComponentAction::Import {
+                    component,
+                    file,
+                    establish_pin,
+                    acquired_on,
+                    game_dir,
+                },
+        } => import_component(
+            &catalog,
+            &engine,
+            &component,
+            &file,
+            establish_pin,
+            acquired_on.as_deref(),
+            game_dir.as_deref(),
+        ),
+        Action::Plan {
+            package,
+            game_dir,
+            full_baseline,
+        } => {
+            let (plan, _) = prepare(
+                &catalog,
+                &engine,
+                &package,
+                game_dir.as_deref(),
+                full_baseline,
+                false,
+            )?;
+            display_plan(&plan);
+            Ok(())
+        }
+        Action::Install {
+            package,
+            game_dir,
+            full_baseline,
+            yes,
+            approve_download,
+        } => {
+            let (plan, changes) = prepare(
+                &catalog,
+                &engine,
+                &package,
+                game_dir.as_deref(),
+                full_baseline,
+                approve_download,
+            )?;
+            display_plan(&plan);
+            confirm(yes, "Apply exactly this plan to the displayed game folder?")?;
+            let ledger = engine.install(plan, &changes)?;
+            print_json(
+                json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"data_dir":engine.data_dir}),
+            )
+        }
+        Action::Launch { package, yes } => {
+            require_skycraft(&package)?;
+            let _lock = engine.lock()?;
+            let ledger = engine.load(&package)?;
+            if ledger.state != State::Deployed {
+                return Err(Error::new(
+                    "NEEDS_REPAIR",
+                    "Package is not deployed; install or repair first",
+                ));
+            }
+            if supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root)? {
+                return Err(Error::new(
+                    "GAME_ACTIVE",
+                    "A verified game session already runs",
+                ));
+            }
+            let loader = ledger
+                .plan
+                .writes
+                .iter()
+                .find(|entry| entry.path == "skse64_loader.exe")
+                .ok_or_else(|| {
+                    Error::new(
+                        "LOADER_MISSING",
+                        "Deployment does not contain the verified loader",
+                    )
+                })?;
+            let request = supervisor::LaunchRequest {
+                game_root: ledger.plan.game_root.clone(),
+                game_executable: ledger.plan.game_executable.clone(),
+                planned_game_sha256: ledger.plan.game_sha256.clone(),
+                loader_relative: loader.path.clone(),
+                loader_sha256: loader.post_sha256.clone(),
+                logs: supervisor::declared_logs()?,
+                data_dir: engine.data_dir.clone(),
+            };
+            // Drift is checked before deployed-file verification so game updates get the remedy.
+            supervisor::drift_check(&request)?;
+            engine.verify(&package, false)?;
+            println!(
+                "Command: {}",
+                util::safe_join(&request.game_root, &request.loader_relative)?.display()
+            );
+            println!("Working directory: {}", request.game_root.display());
+            println!("Ownership: {}", supervisor::OWNERSHIP);
+            confirm(
+                yes,
+                "Launch this exact verified SKSE loader? Prism may ask Emma to sign in and download Minecraft/Java.",
+            )?;
+            let report = supervisor::launch_with_keeper(&request, |session_dir| {
+                spawn_keeper(&engine.data_dir, session_dir)
+            })?;
+            print_json(&report)?;
+            if report
+                .game_exits
+                .iter()
+                .any(|exit| exit.exit_code.is_some_and(|code| code != 0))
+                || report
+                    .root_exit
+                    .as_ref()
+                    .is_some_and(|exit| exit.exit_code.is_some_and(|code| code != 0))
+            {
+                return Err(Error::new(
+                    "PROCESS_EXIT",
+                    "A supervised process exited with a nonzero status; inspect the collected session logs",
+                ));
+            }
+            Ok(())
+        }
+        Action::Uninstall {
+            package,
+            yes,
+            remove_external_state,
+        } => {
+            require_skycraft(&package)?;
+            let ledger = engine.load(&package)?;
+            println!(
+                "Restore {} touched paths in {}",
+                ledger.plan.writes.len(),
+                ledger.plan.game_root.display()
+            );
+            for state in &ledger.plan.external_state {
+                println!("External state (preserved by default): {state}");
+            }
+            confirm(
+                yes,
+                "Restore the original files exactly using this deployment ledger?",
+            )?;
+            let ledger = engine.uninstall_confirmed(&package, &ledger.plan.transaction_id)?;
+            let verified = engine.verify(&package, false)?;
+            print_json(verified)?;
+            if remove_external_state {
+                remove_skycraft_state(&engine, &ledger.plan.game_root)?;
+            }
+            Ok(())
+        }
+        Action::Repair { package, rollback } => {
+            let ids = if let Some(id) = package {
+                vec![id]
+            } else {
+                engine
+                    .status()?
+                    .into_iter()
+                    .filter(|l| !matches!(l.state, State::Deployed | State::Restored))
+                    .map(|l| l.plan.package_id)
+                    .collect()
+            };
+            for id in ids {
+                let ledger = engine.repair(&id, rollback)?;
+                print_json(json!({"package":id,"state":ledger.state}))?;
+            }
+            Ok(())
+        }
+        Action::Status => {
+            let items:Vec<_>=engine.status()?.into_iter().map(|l|json!({"package":l.plan.package_id,"version":l.plan.package_version,"game_root":l.plan.game_root,"state":l.state,"sequence":l.sequence,"last_step":l.last_step,"external_state":l.plan.external_state})).collect();
+            print_json(items)
+        }
+        Action::Verify { package, full } => {
+            let ids = if let Some(id) = package {
+                vec![id]
+            } else {
+                engine
+                    .status()?
+                    .into_iter()
+                    .map(|l| l.plan.package_id)
+                    .collect()
+            };
+            for id in ids {
+                print_json(engine.verify(&id, full)?)?;
+            }
+            Ok(())
+        }
+        Action::SessionKeeper { session_dir } => {
+            let expected = engine.data_dir.join("sessions").canonicalize()?;
+            let actual = session_dir.canonicalize()?;
+            if !actual.starts_with(&expected) || actual == expected {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "Session keeper must use a declared session directory",
+                ));
+            }
+            supervisor::keep_session_alive(&actual)
+        }
+        Action::Games { .. }
+        | Action::Validate { .. }
+        | Action::Components {
+            command: ComponentAction::List,
+        } => unreachable!(),
+    }
+}
+fn confirm(yes: bool, message: &str) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    print!("{message} Type YES: ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    if line.trim() != "YES" {
+        return Err(Error::new(
+            "CONFIRMATION_REQUIRED",
+            "No file mutation or launch approved",
+        ));
+    }
+    Ok(())
+}
+fn require_skycraft(id: &str) -> Result<()> {
+    if id != "skycraft" {
+        return Err(Error::new(
+            "UNSUPPORTED_PACKAGE",
+            "Milestone 1 executes only skycraft; ports validate only",
+        ));
+    }
+    Ok(())
+}
+fn games(roots: &[PathBuf]) -> Result<()> {
+    let roots = if roots.is_empty() {
+        detect::default_steam_roots()
+    } else {
+        roots.to_vec()
+    };
+    let report = detect::discover_steam(&roots)?;
+    let registry = Registry::bundled()?;
+    let mut games = Vec::new();
+    for installation in report.installations {
+        let entry = registry.games.iter().find(|g| {
+            g.steam_app_id.map(|id| id.to_string()).as_deref() == Some(installation.app_id.as_str())
+        });
+        let Some(entry) = entry else {
+            continue;
+        };
+        let mut item = json!({"game_id":entry.id,"store":"steam","path":installation.install_path,"build_hint":installation.build_id,"policy":entry.policy,"ownership_evidence":"store-manifest; not proof"});
+        if let Some(exe) = &entry.executable {
+            let fingerprint =
+                detect::fingerprint(&util::safe_join(&installation.install_path, exe)?)?;
+            let supported = entry.versions.iter().any(|v| {
+                Some(v.file_version.as_str()) == fingerprint.file_version.as_deref()
+                    && v.sha256.contains(&fingerprint.sha256)
+            });
+            item["fingerprint"] = serde_json::to_value(&fingerprint)?;
+            item["supported"] = supported.into();
+        }
+        games.push(item);
+    }
+    print_json(
+        json!({"games":games,"minecraft_java":detect::detect_minecraft()?,"diagnostics":report.diagnostics,"inspected_roots":report.inspected_roots}),
+    )
+}
+fn component_records(catalog: &Path) -> Result<Value> {
+    util::read_json(&catalog.join("manifests/components.json"))
+}
+fn manual_spec(value: &Value) -> Result<ManualSpec> {
+    let mut value = value.clone();
+    let pin = &value["pin"];
+    if pin.is_null()
+        || pin["filename"] == "UNRESOLVED"
+        || pin["sha256"] == "UNRESOLVED"
+        || pin["size"] == "UNRESOLVED"
+    {
+        value["pin"] = Value::Null;
+    }
+    Ok(serde_json::from_value(value)?)
+}
+fn date_valid(date: &str) -> bool {
+    let p: Vec<_> = date.split('-').collect();
+    if p.len() != 3 || p[0].len() != 4 || p[1].len() != 2 || p[2].len() != 2 {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        p[0].parse::<u32>(),
+        p[1].parse::<u32>(),
+        p[2].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    };
+    y >= 2000 && d > 0 && d <= days
+}
+fn archive_format(path: &Path) -> Result<ArchiveFormat> {
+    match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("zip") => Ok(ArchiveFormat::Zip),
+        Some("7z") => Ok(ArchiveFormat::SevenZip),
+        _ => Err(Error::new(
+            "ARCHIVE_FORMAT",
+            "Use the original ZIP or .7z file",
+        )),
+    }
+}
+fn import_component(
+    catalog: &Path,
+    engine: &Engine,
+    id: &str,
+    file: &Path,
+    establish: bool,
+    date: Option<&str>,
+    game_dir: Option<&Path>,
+) -> Result<()> {
+    let _lock = engine.lock()?;
+    // Re-detect the actual installation before trusting a first manual pin.
+    let detected_root = select_game(game_dir)?;
+    let detected = detect::fingerprint(&util::safe_join(&detected_root, "SkyrimSE.exe")?)?;
+    let mut records = component_records(catalog)?;
+    let list = records["components"]
+        .as_array_mut()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing component registry"))?;
+    let record = list
+        .iter_mut()
+        .find(|v| v["id"] == id)
+        .ok_or_else(|| Error::new("UNKNOWN_COMPONENT", id))?;
+    let mut spec = manual_spec(record)?;
+    if detected.file_version.as_deref() != Some(spec.game_version.as_str()) {
+        return Err(Error::new(
+            "UNSUPPORTED_RUNTIME",
+            "Manual component record does not match the detected game executable version",
+        ));
+    }
+    let pin = if spec.pin.is_none() {
+        if !establish {
+            return Err(Error::new(
+                "UNRESOLVED",
+                format!(
+                    "First acquisition needs --establish-pin --acquired-on YYYY-MM-DD. {}",
+                    spec.user_steps()
+                ),
+            ));
+        }
+        let date = date.filter(|d| date_valid(d)).ok_or_else(|| {
+            Error::new(
+                "MANUAL_PROVENANCE",
+                "Supply the real acquisition date in --acquired-on YYYY-MM-DD",
+            )
+        })?;
+        components::establish_manual_pin(&spec, file, date, "Emma")?
+    } else {
+        components::verify_manual(&spec, file)?;
+        spec.pin.clone().unwrap()
+    };
+    spec.pin = Some(pin.clone());
+    let members = components::verify_manual(&spec, file)?;
+    let selected = component_operations(&spec, &members)?;
+    let cached = Cache::new(&engine.data_dir)?.import(file, &pin)?;
+    record["pin"] = serde_json::to_value(&pin)?;
+    let mut package: Value = util::read_json(&catalog.join("manifests/skycraft.json"))?;
+    let artifact = package["artifacts"]
+        .as_array_mut()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing artifact records"))?
+        .iter_mut()
+        .find(|v| v["id"] == id)
+        .ok_or_else(|| Error::new("UNKNOWN_COMPONENT", "Component absent from package"))?;
+    artifact["filename"] = pin.filename.clone().into();
+    artifact["size"] = pin.size.into();
+    artifact["sha256"] = pin.sha256.clone().into();
+    artifact["checked_on"] = pin.provenance.acquired_on.clone().into();
+    artifact["format"] = match archive_format(file)? {
+        ArchiveFormat::Zip => "zip",
+        ArchiveFormat::SevenZip => "7z",
+    }
+    .into();
+    let operations = package["passthrough"]["operations"]
+        .as_array_mut()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing operations"))?;
+    operations.retain(|operation| operation["artifact"] != id);
+    operations.extend(
+        selected
+            .iter()
+            .map(|operation| serde_json::to_value(operation).unwrap()),
+    );
+    package["provenance"].as_array_mut().unwrap().push(json!({"source_url":pin.provenance.source_url,"checked_on":pin.provenance.acquired_on,"note":format!("Acquired by Emma; measured filename={}, bytes={}, sha256={}; archive/runtime sanity checked before first pin.",pin.filename,pin.size,pin.sha256)}));
+    // Component registry is authority; a partial two-file update stays non-installable.
+    util::atomic_write(
+        &catalog.join("manifests/components.json"),
+        &serde_json::to_vec_pretty(&records)?,
+    )?;
+    util::atomic_write(
+        &catalog.join("manifests/skycraft.json"),
+        &serde_json::to_vec_pretty(&package)?,
+    )?;
+    print_json(
+        json!({"component":id,"pin":pin,"cache":cached,"sanity":"passed","planned_members":selected,"note":"Pin recorded in source manifest; review and locally commit the manifest changes. Other unresolved components still block installation."}),
+    )
+}
+fn component_operations(spec: &ManualSpec, members: &[ArchiveMember]) -> Result<Vec<Operation>> {
+    let mut operations = Vec::new();
+    match spec.check {
+        ManualCheck::Skse => {
+            let loader = members
+                .iter()
+                .find(|m| {
+                    m.path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("skse64_loader.exe"))
+                })
+                .ok_or_else(|| Error::new("MANUAL_CONTENT", "Observed loader missing"))?;
+            let prefix = loader
+                .path
+                .strip_suffix(loader.path.rsplit('/').next().unwrap())
+                .unwrap();
+            for member in members {
+                let Some(relative) = member.path.strip_prefix(prefix) else {
+                    continue;
+                };
+                let lower = relative.to_ascii_lowercase();
+                let allowed = lower == "skse64_loader.exe"
+                    || (lower.starts_with("skse64_")
+                        && lower.ends_with(".dll")
+                        && !lower.contains('/'))
+                    || lower.starts_with("data/");
+                if !allowed {
+                    continue;
+                }
+                operations.push(Operation::Copy {
+                    artifact: spec.id.clone(),
+                    member: member.path.clone(),
+                    root: "game".into(),
+                    destination: relative.to_owned(),
+                    sha256: member.sha256.clone(),
+                });
+            }
+        }
+        ManualCheck::AddressLibrary => {
+            for member in members {
+                let basename = member.path.rsplit('/').next().unwrap_or("");
+                let lower = basename.to_ascii_lowercase();
+                if lower.ends_with(".bin")
+                    && (lower.starts_with("versionlib-") || lower.starts_with("version-"))
+                {
+                    operations.push(Operation::Copy {
+                        artifact: spec.id.clone(),
+                        member: member.path.clone(),
+                        root: "game".into(),
+                        destination: format!("Data/SKSE/Plugins/{basename}"),
+                        sha256: member.sha256.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if operations.is_empty() {
+        return Err(Error::new(
+            "MANUAL_CONTENT",
+            "No supported component files found",
+        ));
+    }
+    Ok(operations)
+}
+fn resolved_package(catalog: &Path) -> Result<Package> {
+    let records = component_records(catalog)?;
+    for record in records["components"]
+        .as_array()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing components"))?
+    {
+        let spec = manual_spec(record)?;
+        if spec.pin.is_none() {
+            return Err(Error::new("UNRESOLVED", spec.user_steps()));
+        }
+        spec.validate()?;
+    }
+    let package = Package::load(&catalog.join("manifests/skycraft.json"))?;
+    for record in records["components"].as_array().unwrap() {
+        let spec = manual_spec(record)?;
+        let pin = spec.pin.unwrap();
+        let artifact = package
+            .artifacts
+            .iter()
+            .find(|a| a.id == spec.id)
+            .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing resolved component artifact"))?;
+        if artifact.filename != pin.filename
+            || artifact.size.resolved()? != pin.size
+            || artifact.sha256 != pin.sha256
+            || artifact.source_url != pin.provenance.source_url
+        {
+            return Err(Error::new(
+                "PIN_MISMATCH",
+                "Package and manual component registry disagree; import the original verified file again",
+            ));
+        }
+    }
+    Ok(package)
+}
+fn select_game(path: Option<&Path>) -> Result<PathBuf> {
+    let path = if let Some(path) = path {
+        path.to_path_buf()
+    } else {
+        let report = detect::discover_steam(&detect::default_steam_roots())?;
+        let copies: Vec<_> = report
+            .installations
+            .into_iter()
+            .filter(|i| i.app_id == "489830")
+            .collect();
+        if copies.len() != 1 {
+            return Err(Error::new(
+                "GAME_PATH",
+                "Select exactly one Skyrim copy with --game-dir",
+            ));
+        }
+        copies[0].install_path.clone()
+    };
+    let path = path.canonicalize()?;
+    let registry = Registry::bundled()?;
+    registry.admit("skyrim-se")?;
+    let game = registry.game("skyrim-se")?;
+    let exe = game.executable.as_ref().unwrap();
+    let fingerprint = detect::fingerprint(&util::safe_join(&path, exe)?)?;
+    if !game.versions.iter().any(|v| {
+        Some(v.file_version.as_str()) == fingerprint.file_version.as_deref()
+            && v.sha256.contains(&fingerprint.sha256)
+    }) {
+        return Err(Error::new(
+            "UNSUPPORTED_RUNTIME",
+            format!(
+                "Skyrim executable version {:?}, SHA-256 {} is unsupported; only measured 1.7.104.0 is admitted. Resolve the exact matching game/component record; never substitute a different SKSE build.",
+                fingerprint.file_version, fingerprint.sha256
+            ),
+        ));
+    }
+    Ok(path)
+}
+fn prepare(
+    catalog: &Path,
+    engine: &Engine,
+    id: &str,
+    path: Option<&Path>,
+    full: bool,
+    approve_download: bool,
+) -> Result<(Plan, Vec<Change>)> {
+    require_skycraft(id)?;
+    let package = resolved_package(catalog)?;
+    let root = select_game(path)?;
+    let cache = Cache::new(&engine.data_dir)?;
+    let mut archives = BTreeMap::new();
+    for artifact in &package.artifacts {
+        let file = acquire(artifact, &cache, &engine.data_dir, approve_download)?;
+        let format = match artifact.format.as_str() {
+            "zip" => ArchiveFormat::Zip,
+            "7z" => ArchiveFormat::SevenZip,
+            _ => return Err(Error::new("ARCHIVE_FORMAT", "Unknown artifact archive")),
+        };
+        let members = components::read_archive(&file, format)?;
+        archives.insert(artifact.id.clone(), members);
+    }
+    let spec = package.passthrough.as_ref().unwrap();
+    let mut changes = Vec::new();
+    for operation in &spec.operations {
+        match operation {
+            Operation::RequireFile { path, sha256, .. } => {
+                let file = util::safe_join(&root, path)?;
+                let hash = util::sha256_file(&file)?;
+                if sha256.as_ref().is_some_and(|expected| expected != &hash) {
+                    return Err(Error::new(
+                        "VERSION_MISMATCH",
+                        format!("Required file {path} does not match its fingerprint"),
+                    ));
+                }
+            }
+            Operation::ExtractTo {
+                artifact,
+                destination,
+                members,
+                ..
+            } => {
+                let observed = archives.get(artifact).unwrap();
+                if observed.len() != members.len() {
+                    return Err(Error::new(
+                        "ARTIFACT_LAYOUT",
+                        "Archive file set differs from the reviewed complete member plan",
+                    ));
+                }
+                for member in members {
+                    let file = observed
+                        .iter()
+                        .find(|m| m.path == member.source)
+                        .ok_or_else(|| Error::new("ARTIFACT_LAYOUT", "Missing declared member"))?;
+                    if file.sha256 != member.sha256 || file.bytes.len() as u64 != member.size {
+                        return Err(Error::new(
+                            "PIN_MISMATCH",
+                            "Archive member differs from pinned bytes",
+                        ));
+                    }
+                    changes.push(Change {
+                        path: format!("{destination}/{}", member.destination),
+                        bytes: file.bytes.clone(),
+                    });
+                }
+            }
+            Operation::Copy {
+                artifact,
+                member,
+                destination,
+                sha256,
+                ..
+            } => {
+                let file = archives
+                    .get(artifact)
+                    .unwrap()
+                    .iter()
+                    .find(|m| m.path == *member)
+                    .ok_or_else(|| Error::new("ARTIFACT_LAYOUT", "Missing component member"))?;
+                if file.sha256 != *sha256 {
+                    return Err(Error::new(
+                        "PIN_MISMATCH",
+                        "Component member differs from reviewed hash",
+                    ));
+                }
+                changes.push(Change {
+                    path: destination.clone(),
+                    bytes: file.bytes.clone(),
+                });
+            }
+        }
+    }
+    let external = spec
+        .external_state
+        .iter()
+        .map(|s| format!("{}\\{}: {}", s.root, s.path, s.purpose))
+        .collect();
+    let plan = deploy::plan(
+        PlanRequest {
+            package_id: &package.id,
+            package_version: &package.version,
+            game_id: "skyrim-se",
+            root: &root,
+            game_executable: "SkyrimSE.exe",
+            external_state: external,
+            full_baseline: full,
+        },
+        &changes,
+    )?;
+    Ok((plan, changes))
+}
+fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Result<PathBuf> {
+    let size = artifact.size.resolved()?;
+    let cached = util::safe_join(&data.join("cache"), &artifact.sha256)?;
+    if cached.exists() {
+        if fs::metadata(&cached)?.len() != size || util::sha256_file(&cached)? != artifact.sha256 {
+            return Err(Error::new(
+                "CACHE_CORRUPT",
+                "Content-addressed cache entry differs from its pin",
+            ));
+        }
+        return Ok(cached);
+    }
+    if artifact.acquisition == "manual" {
+        return Err(Error::new(
+            "MANUAL_REQUIRED",
+            format!(
+                "Supply your original {} with nosblox components import {} --file <path>. Official source: {}",
+                artifact.filename, artifact.id, artifact.source_url
+            ),
+        ));
+    }
+    println!(
+        "Artifact: {} | {} bytes | {}",
+        artifact.filename, size, artifact.source_url
+    );
+    if !approve {
+        return Err(Error::new(
+            "DOWNLOAD_APPROVAL_REQUIRED",
+            "Artifact is not cached. Explicitly approve its filename/source/size with --approve-download, or import a verified local copy.",
+        ));
+    }
+    let downloads = data.join("downloads");
+    fs::create_dir_all(&downloads)?;
+    let directory = downloads.join(util::unique_id());
+    fs::create_dir(&directory)?;
+    let file = util::safe_join(&directory, &artifact.filename)?;
+    #[cfg(windows)]
+    let curl = PathBuf::from(
+        std::env::var_os("SystemRoot")
+            .ok_or_else(|| Error::new("DOWNLOAD_TOOL", "SystemRoot missing"))?,
+    )
+    .join("System32/curl.exe");
+    #[cfg(not(windows))]
+    let curl = PathBuf::from("curl");
+    let status = Command::new(curl)
+        .args([
+            "--fail",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-filesize",
+        ])
+        .arg(size.to_string())
+        .arg("--output")
+        .arg(&file)
+        .arg(&artifact.source_url)
+        .stdin(Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Err(Error::new(
+            "DOWNLOAD_FAILED",
+            "Approved HTTPS artifact acquisition failed; no game files changed",
+        ));
+    }
+    let pin = ArtifactPin {
+        filename: artifact.filename.clone(),
+        size,
+        sha256: artifact.sha256.clone(),
+        provenance: Provenance {
+            acquired_by: "explicitly approved direct acquisition".into(),
+            source_url: artifact.source_url.clone(),
+            acquired_on: artifact.checked_on.clone(),
+        },
+    };
+    let cached = cache.import(&file, &pin)?;
+    fs::remove_file(&file)?;
+    fs::remove_dir(&directory)?;
+    Ok(cached)
+}
+fn display_plan(plan: &Plan) {
+    println!(
+        "Package {} {} -> {}",
+        plan.package_id,
+        plan.package_version,
+        plan.game_root.display()
+    );
+    println!("Game fingerprint: {}", plan.game_sha256);
+    println!(
+        "WRITE {} | internal installation ownership record; removed after verified restore",
+        deploy::OWNER_MARKER
+    );
+    println!(
+        "Baseline: {} tree entries; deep baseline: {}",
+        plan.baseline.len(),
+        plan.full_baseline
+    );
+    for entry in &plan.writes {
+        println!(
+            "{} {} | {} bytes | sha256 {}",
+            if entry.pre_sha256.is_some() {
+                "OVERWRITE"
+            } else {
+                "WRITE"
+            },
+            entry.path,
+            entry.size,
+            entry.post_sha256
+        );
+    }
+    for path in &plan.created_directories {
+        println!("CREATE DIRECTORY {path}");
+    }
+    for state in &plan.external_state {
+        println!("EXTERNAL STATE (preserve): {state}");
+    }
+}
+fn spawn_keeper(data: &Path, session: &Path) -> Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg("--data-dir")
+        .arg(data)
+        .arg("__session-keeper")
+        .arg("--session-dir")
+        .arg(session)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    let ready = session.join("keeper.ready");
+    loop {
+        if ready.exists() {
+            util::reject_link(&ready)?;
+            return Ok(());
+        }
+        if let Some(status) = child.try_wait()? {
+            return Err(Error::new(
+                "KEEPER_FAILED",
+                format!("Session keeper exited before readiness: {status}"),
+            ));
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            return Err(Error::new(
+                "KEEPER_FAILED",
+                "Session keeper did not acquire Job handle before the resume deadline",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+fn remove_skycraft_state(engine: &Engine, game: &Path) -> Result<()> {
+    let _lock = engine.lock()?;
+    if supervisor::is_game_active(&engine.data_dir, game)? {
+        return Err(Error::new(
+            "GAME_ACTIVE",
+            "Close the owned game before deleting external worlds",
+        ));
+    }
+    let local = PathBuf::from(
+        std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| Error::new("EXTERNAL_STATE", "LOCALAPPDATA missing"))?,
+    );
+    let path = util::safe_join(&local, "SkyCraft")?;
+    if !path.exists() {
+        println!("External SkyCraft state is absent.");
+        return Ok(());
+    }
+    let canonical = path.canonicalize()?;
+    let expected = local.canonicalize()?.join("SkyCraft");
+    if canonical != expected {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "External-state target escaped LOCALAPPDATA/SkyCraft",
+        ));
+    }
+    println!(
+        "REMOVE {} — this may contain Minecraft worlds and Prism account data.",
+        canonical.display()
+    );
+    confirm(
+        false,
+        "Explicit external-state opt-in: permanently delete this exact SkyCraft directory and its worlds?",
+    )?;
+    // Refuse linked descendants; removal is confined to the explicitly selected root.
+    deploy::snapshot(&canonical, false)?;
+    fs::remove_dir_all(canonical)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn provenance_dates_are_real_dates() {
+        assert!(date_valid("2026-10-05"));
+        for date in [
+            "UNRESOLVED",
+            "2026-02-29",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-10-00",
+            "2026-1-01",
+        ] {
+            assert!(!date_valid(date));
+        }
+    }
+    #[test]
+    fn no_execution_for_ports_or_unknown_packages() {
+        assert!(require_skycraft("bo2rust").is_err());
+        assert!(require_skycraft("other").is_err());
+    }
+}

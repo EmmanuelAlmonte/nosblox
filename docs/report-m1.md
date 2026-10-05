@@ -1,146 +1,171 @@
-# Milestone 1 command and acceptance report
+# Milestone 1 implementation and gated handoff report
 
 Date: 2026-10-05, America/New_York.
-Status: **Partial deliverable; implementation blocked after Step 0 reconnaissance**.
-Work Mode: high_risk for deploy/restore; standard elsewhere.
-Minimum Win: the task's fixture checks plus approved live install/playtest/restore.
-Stop After: Milestone 1 only.
+Status: **fixture implementation ready; real component pins and live acceptance pending**.
+Work Mode: high_risk deploy/restore; standard other modules.
+Minimum Win remains incomplete until the approved live install, Emma playtest and verified uninstall.
+Stop After: Milestone 1 scope only.
 
-## Decisive result
+## Attention and next gate
 
-Skyrim's actual **1.7.104.0** executable agrees with SkyCraft **0.1.2**, SKSE
-**2.3.1** and Address Library **v13** compatibility sources. The design specifies
-direct SKSE acquisition, but the matching current build is linked through Nexus
-and no matching direct binary was found on the checked official archive/GitHub
-surfaces. Its executable artifact hash and exact size remain UNRESOLVED.
+Emma must download and supply both original Nexus archives. See [exact instructions](manual-acquisition.md).
+SKSE Steam release 2.3.1 and Address Library All in One (1.7.104.0) v13 are the source-advertised matches.
+Exact archive filenames, byte sizes and SHA-256 remain UNRESOLVED.
+First legitimate acquisition establishes the committed pins with acquired-by Emma / official page / real date provenance after content/runtime sanity checks.
+No agent Nexus download, scraping, account key or challenge bypass was used after that decision.
 
-Per the explicit Step 0 stop condition, no Rust code was written. The proposed
-exception is manual SKSE acquisition with independent artifact pinning. It needs
-Emma's decision; it has not been silently substituted into the design.
+The four verified, run-owned temporary harness roots remain outside Git.
+Automatic approval review rejected cleanup with **"blocked by policy"**, including the coordinator's narrower native PowerShell file/empty-directory attempt.
+No detailed reason was supplied; no workaround deletion followed.
+Exact retained roots are listed below. This is a real cleanup limitation, not a game-install cleanup failure.
 
-## Commands and reads performed
+## Implemented
 
-All local reconnaissance was read-only except the explicitly approved SkyCraft
-download/cache write and the requested new repository/documentation creation.
+Cargo workspace: nosblox-core catalog, detect, components, cache, deploy, supervisor and common filesystem helpers; nosblox-cli.
+Cargo.lock is included in the reviewed local source commit; no remote/push.
 
-| Command or operation | Result |
+- Manifest v1 separates passthrough from port. Unknown operations/fields, escaping paths and UNRESOLVED values fail validation.
+- Registry supports measured Skyrim 1.7.104.0 and informational Minecraft Store placeholder detection. Policy refuses the three requested online/anti-cheat titles.
+- Both manual components share exact-filename/size/hash/provenance admission and ZIP/.7z runtime sanity checking.
+- SkyCraft's five actual members are Data-relative; component file mappings are populated only from actual accepted archives.
+- Cache imports verify byte size/hash and preserve corrupt existing entries. Archive readers bound entries, headers, dictionaries and decoded bytes before writing any game path.
+- Deploy saves original touched hashes and pre-images, applies verified post-images atomically, journals intent and verifies the result.
+- Restore reverses the ledger, verifies original bytes/absence and tree membership, and removes only proven transaction additions.
+- Repair replays or rolls back interrupted deploy/restore. Lost backups are reconstructed only from matching original bytes; otherwise replay refuses.
+- Canonical-installation mutex plus .nosblox-owner.json coordinate across data roots. That internal game write is displayed in the plan and removed after verified restore.
+- Confirmation is bound to the same transaction under lock. Guarded commit verifies journaled staging identity/hash and destination identity/hash on retained handles.
+- Launch blocks game/loader drift, assigns a suspended loader to a Job, starts an ephemeral hidden keeper before resume, tracks whole-Job emptiness and collects only declared changed logs.
+- BO2Rust's source-build, separate server/client roles, readiness/launch files and multiple content-mode argument variants validate; nothing executes the port.
+
+No UI/Tauri, Nostr, multiplayer, catalog service, publishing, extra store/title execution or virtual filesystem was built.
+
+## Final commands and results
+
+CARGO_NET_OFFLINE=true was process-scoped for the required literal Cargo commands. No persistent system setting changed.
+
+| Command/check | Result |
 |---|---|
-| Get-Content on bridgeworks/docs/nosblox-architecture.md | Read canonical sections and entire document |
-| Get-Content on guide 02, 06, 08 and 09 | Read domain, legal/publishing and loader/workflow requirements |
-| Get-Content/rg on the four requested Bridgeworks leaf references and discovery test file | Read parser/tests, atomic journal, hash verification, ownership/sharing lessons; no tests run or files changed |
-| Get-ItemProperty HKCU:\Software\Valve\Steam; Get-Content libraryfolders.vdf and requested app manifests | Found two libraries, Skyrim build hint and the three installed blocked titles |
-| Get-Item SkyrimSE.exe; .VersionInfo | File/product 1.7.104.0; 37,910,440 bytes |
-| Get-FileHash SkyrimSE.exe -Algorithm SHA256 | 846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f |
-| Get-AppxPackage -Name Microsoft.MinecraftJavaEdition; Get-AppxPackageManifest | Package family/1.0.5.0 registration and helper application found |
-| Get-AppxPackage -Name '*Minecraft*'; Get-ChildItem package/Xbox content; MicrosoftGame.Config read; Test-Path APPDATA/.minecraft | Placeholder payload; Java .minecraft content absent; no separate launcher registration found |
-| Web reads: official SkyCraft README/release, SKSE site/Nexus/archive/GitHub and Address Library Nexus | Exact current advertised compatibility; direct matching SKSE artifact unresolved |
-| Invoke-RestMethod GitHub SkyCraft releases/latest and source trees | v0.1.2 release metadata, size/digest and source paths inspected |
-| Explicit approval received for SkyCraft-0.1.2.zip | Covers this artifact only |
-| Invoke-WebRequest approved SkyCraft release URL -OutFile outside repo; Get-FileHash | Artifact downloaded; expected SHA-256 matched |
-| System.IO.Compression ZIP reads in memory | Five outer members; nested bundle 52 entries; five member hashes measured; stock INI inspected |
-| Source reads at SkyCraft v0.1.2 and SKSE v2.3.1 | Verified logs, startup template, external bundle/config/crash state and Explorer launch boundary |
-| Get-Content BO2Rust script/client launch contract; private path keys/types/existence inspection | Server/readiness/client JSON shape understood; no execution or private path values saved |
-| rustup show; rustup component list --installed; Cargo cache filename inventory | Stable MSVC, clippy, rustfmt already present; no installation/download |
-| Test-Path parent goals/index/README, validator and TASKS.md | Missing; skipped rather than recreated |
-| git status --short in parent | Failed: not a Git repository; parent metadata left alone |
-| git -C bridgeworks status --short | Existing modified/untracked work observed; no modification |
-| git init -b main in requested nosblox directory | Independent local repository created; no remote/push |
-| Get-Item approved cached ZIP; exact length assertion | PASS: 25,111,237 bytes |
-| Test-Path installed SKSE loader and known-folder SKSE log directory | Both absent; no restoration attempted |
-| git diff --cached --check and exact staged diff review | PASS: six authored files; clean whitespace; reviewed exact content |
-| git check-ignore --no-index on seven generated/private/game/binary path examples | PASS: all seven ignored |
-| git remote -v / git remote | No remote configured |
+| cargo test | PASS: 98 passed, 0 failed, 3 ignored child-harness entrypoints |
+| cargo clippy --all-targets -- -D warnings | PASS, clean |
+| cargo fmt --check | PASS, clean after formatting the final added negative case |
+| cargo check --offline --all-targets | PASS |
+| cargo check --offline -p nosblox-core --target wasm32-unknown-unknown --lib | PASS, clean on already-installed target; no native runtime claim |
+| nosblox validate manifests/bo2rust.json | PASS, kind port, validate-only |
+| nosblox validate manifests/skycraft.json | Expected rejection: UNRESOLVED; no installation attempted |
+| Installed Python jsonschema Draft202012Validator | Schema valid; BO2Rust passes; unresolved SkyCraft rejected |
+| nosblox games | PASS: two Steam roots, zero diagnostics; exact Skyrim fingerprint and all three policy-blocked titles; Java registered-placeholder |
+| Compiled read-only Rust archive smoke | PASS: actual approved SkyCraft ZIP decoded in memory; 5/5 member sizes/hashes matched; no game extraction/execution |
+| Targeted deploy fault matrix | PASS: 77 install + 52 restore real child-process exits, each followed by repair and verification |
+| Actual compiled CLI synthetic launch/keeper/uninstall smoke | PASS: originating CLI killed by its own child handle; game/grandchild survive; writes blocked while active; whole tree completion, root7/game23 exits, isolated latest.log capture and deep restore |
+| Seven review counterexample cases/regressions | PASS: backups, touched edits, changed confirmation, cross-data ownership, foreign temp collision, stage substitution and in-place stage edits |
+| git diff --check / git diff --cached --check and staged review | PASS: 36 deliberate source/documentation paths, no binary indicators, clean whitespace, no remote |
 
-One attempted SKSE source URL named main.cpp returned 404; source-tree inspection
-resolved the actual core file skse64.cpp. The ordinary PowerShell Nexus page
-request hit a browser challenge. Official metadata remained available through the
-web reader; no challenge bypass or authenticated artifact download was attempted.
+Test counts by Cargo target:
 
-## Test counts and acceptance
+| Target | Passed | Ignored |
+|---|---:|---:|
+| CLI unit | 2 | 0 |
+| CLI integration | 7 | 0 |
+| Core unit (includes 1 detection unit) | 22 | 1 |
+| Archive/component integration | 30 | 0 |
+| Detection integration | 19 | 0 |
+| Supervisor integration | 18 | 2 |
+| Total | **98** | **3** |
 
-Automated tests executed: **0**. Fixture cases passed: **0**. Live checks executed:
-**0**. No game or release executable was launched.
+The ignored cases are child entrypoints, explicitly invoked by parent fault/process tests. They are not three unexecuted features.
+The 129 crash points and extra archive/runtime smokes are coverage details, not extra Cargo test-count inflation.
+All game trees/programs in fixture checks contain authored synthetic data/code only.
 
-| Acceptance item | Result | Reason |
-|---|---|---|
-| Fixture install -> uninstall restore verification | NOT RUN | Deploy/restore code not written under Step 0 stop rule |
-| Crash at every deploy/restore ledger step -> repair convergence | NOT RUN | Ledger and hooks not implemented |
-| Executable drift blocks launch with version-mismatch remedy | NOT RUN | Supervisor not implemented |
-| Path escape, unknown operation, UNRESOLVED rejection | NOT RUN | Schema/validator not implemented |
-| Online/anti-cheat deployment refusal | NOT RUN | Real installed titles confirmed; policy/engine not implemented |
-| Rust Steam VDF cases ported from Bridgeworks | NOT RUN | Reference read; no Rust port written |
-| cargo test | NOT RUN | No Cargo workspace yet |
-| cargo clippy --all-targets -- -D warnings | NOT RUN | No Cargo workspace yet |
-| cargo fmt --check | NOT RUN | No Cargo workspace yet |
-| Live SkyCraft install | NOT RUN | Fixture gate and first-write approval not reached |
-| Emma confirms SKSE start/plugin load/hidden Minecraft | NOT RUN | No game-launch approval; no playtest |
-| Live uninstall/baseline restore verification | NOT RUN | No live deploy or pre-install baseline exists |
-| verify --full | NOT RUN | CLI not implemented; no deep baseline recorded |
-| BO2Rust port manifest schema validation | NOT RUN | Contract recon complete; schema/manifest not written |
+## Review and corrections
 
-These are unexecuted checks, not passing results or observed failures. The direct
-SKSE resolver specification is the observed blocker.
+Two independent high-risk review passes were completed; the declared budget is exhausted.
+Pass 1 reproduced five defects. Their fixes were independently rechecked in pass 2.
+Pass 2 found staging-file substitution; the coordinator fixed it and ran direct regressions proving the original is never replaced by a substituted/edited stage.
+There was no third independent review or automatic loop.
+See [review snapshot and coordinator closeout](review-m1.md).
 
-## Pinned values and provenance
+Development checks exposed and corrected:
+- Restore mtime needed a Windows write-attributes handle.
+- A crash before restore intent becomes durable can legitimately repair to deployed.
+- Existing Windows rename APIs conflicted with guarded destination sharing; the final handle-based commit is fixture-tested and uses complete target paths.
+- keeper.finished briefly preceded the canonical final report after takeover; final report now publishes first.
+- SKSE release 2.3.1's official numeric PE resource is **0.2.3.1**, not the initially assumed 2.3.1.0. Source proof and negative/positive synthetic resources now enforce the correct tuple.
+- A standalone archive-smoke link first missed the existing Windows binding import-library path; adding that cached path fixed it without installing anything.
 
-All measured values and check dates are listed in [recon-m1.md](recon-m1.md):
+## Acceptance state
 
-- Local Skyrim file/product version, exact byte size and executable SHA-256:
-  actual installed file, checked 2026-10-05. Steam build 24914197 is a hint.
-- SkyCraft v0.1.2, filename, official release URL, exact size and archive digest:
-  official GitHub API plus the approved downloaded bytes, checked 2026-10-05.
-- Five installed-member candidate sizes/hashes: actual bytes of that same verified
-  release, checked 2026-10-05. No files have been installed.
-- SKSE 2.3.1 / Skyrim 1.7.104 relationship: official site and v2.3.1 source tag,
-  checked 2026-10-05. Binary URL/exact size/hash: **UNRESOLVED**.
-- Address Library v13 coverage: official Nexus file page, checked 2026-10-05.
-  Exact artifact filename/size/hash: **UNRESOLVED**.
-- Portable Prism 11.1.1 and bundled mod versions: tagged packaging source and
-  observed nested release ZIP layout, checked 2026-10-05. No separate dependency
-  artifacts were acquired or independently pinned for nosblox.
+| Requirement | Result/evidence |
+|---|---|
+| Fixture install -> uninstall original tree and touched hashes | PASS, including CLI round trip and deep fixture baseline |
+| Crash every recorded install/restore step -> repair | PASS: 77 + 52 real exits; deployed/restored convergence |
+| Changed executable blocks launch with version remedy | PASS, library and actual CLI; no process created |
+| Escaping path, unknown operation, UNRESOLVED rejection | PASS |
+| Flagged online/anti-cheat deployment refusal | PASS, all three requested entries |
+| Bridgeworks parser/discovery cases ported | PASS on Windows; junction cases included |
+| Required Cargo test/clippy/fmt gates | PASS |
+| Port manifest shape/schema | PASS, Rust plus independent JSON Schema; never executed |
+| Real SkyCraft install | NOT RUN: actual manual files/pins and first-write approval pending |
+| Real SKSE start / plugin load / hidden Minecraft | NOT RUN: separate launch approval and Emma playtest pending |
+| Real uninstall/baseline verification | NOT RUN: no live deployment exists |
+| CLI cold direct-download branch | IMPLEMENTED, NOT LIVE-RETESTED; approved SkyCraft was already cached |
+| Linux native/FIFO runtime | NOT RUN on this Windows host; portable compilation is separate evidence |
 
-No installable manifest exists. Future validators must reject all UNRESOLVED
-values rather than silently installing whatever a supplied file contains.
+## Pinned values and sources
 
-## Deliverables and limitations
+All dates checked: **2026-10-05**, unless a release publication time is explicitly shown.
+No missing artifact value was invented.
 
-Created: independent local nosblox repository; whitelist .gitignore; README;
-AGENTS; MODLOG; recon report; this command/acceptance report.
+| Item | Value/source |
+|---|---|
+| Local Skyrim executable | File/product 1.7.104.0; 37,910,440 bytes; SHA-256 846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f; actual local FileVersionInfo/hash, recon and final nosblox games |
+| Steam hint | 489830 / build24914197, read local app manifest; not runtime admission by itself |
+| SkyCraft release | v0.1.2, published2026-10-01T01:37:22Z; [official release](https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2) and [API](https://api.github.com/repos/chasmlol/SkyCraft/releases/latest) |
+| SkyCraft archive | SkyCraft-0.1.2.zip, 25,111,237 bytes, SHA-256 1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3; [actual approved asset](https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip), published digest matched downloaded bytes |
+| SkyCraft.dll | 4,036,608 bytes; 72b0d231f4632cf2268514eece90e9b7adaa2b59c648fcf14aaf55a6513eefa3; measured verified archive member |
+| SkyCraft.ini | 920 bytes; c8a2960c487b6f0ac6767028fff02e23f4c0bbd98444d4f9ab063237f99c32d4; measured verified archive member |
+| SkyCraft-Minecraft.zip | 23,953,382 bytes; d83b6f3168d7804dd4705b96f606304d6988cab03a995d3f7352f94d95a3159e; measured verified archive member |
+| Bundled LICENSE.txt | 1,086 bytes; ddd86554d7d479eccf870d1cfeecd9480cfabe8025762776b6d784d185b21dd9; measured verified archive member |
+| Bundled THIRD-PARTY-NOTICES.md | 1,412 bytes; c37067d07a37ccd7ab6534cc0de1cf7c7f26d1435cc26aa4851b25cbb1c4e3cd; measured verified archive member |
+| SKSE compatibility | Release2.3.1 -> Skyrim1.7.104; [official site](https://skse.silverlock.org/) and [source version header](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.h) |
+| SKSE numeric PE resource | 0.2.3.1 from [official RC](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.rc); actual downloaded executable still pending |
+| SKSE actual archive pin | Filename / exact bytes / SHA-256 **UNRESOLVED**; [official Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files) |
+| Address Library compatibility | v13, All in One (1.7.104.0); [author's Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files); filename/bytes/SHA-256 **UNRESOLVED** |
+| Address Library header format | [author's binary writer](https://github.com/meh321/AddressLibraryManager/blob/main/Manager.cs); actual downloaded database pending |
+| Bundled Prism/mod versions | Prism11.1.1, Minecraft26.3, Fabric API0.161.0+26.3, e4mc6.2.2; tagged packaging source and observed inner ZIP, [package.ps1](https://github.com/chasmlol/SkyCraft/blob/v0.1.2/tools/package.ps1); no separate dependency artifact claim |
+| BO2Rust source | [actual origin](https://github.com/MarniBands/BO2Rust.git), observed HEAD9efac0eb75c7b02ce249cb9d2d39b895bab581a6, workspace0.1.0; launch shape read locally, source build untested |
+| Current architecture reference | 3039168aebe9e3fc3670615ad76d8bc8b326f29258a70d3f8726bcb0702232d9; locally re-read sections7/8 after correction; Bridgeworks unchanged by this task |
 
-Not created: Rust Cargo workspace, Cargo.lock, schema, registry, package/component
-manifests, core/CLI modules, four ADRs and implemented tests. Implementation is
-stopped because reconnaissance contradicts direct matching SKSE acquisition.
-No code was reused, so THIRD_PARTY_NOTICES.md is not yet applicable.
+Four newly fetched approved archive crates, exact bytes/checksums and official download URLs are in [dependency ADR0005](adr/0005-dependencies.md).
+Every resolved transitive version/checksum is in Cargo.lock; corresponding source URLs/licenses are in THIRD_PARTY_NOTICES.md (77 graph entries, 41 exact license/notice texts).
+This is dependency provenance, not a claim that each target-specific crate is linked on every platform.
 
-No game files, archives, binaries, account data, raw private evidence or private
-BO2 configuration paths were saved in this repository. No remote, push, Nostr
-keys, relay contact, game modification, game launch, toolchain installation or
-system setting change occurred.
+## Resource ownership and retained evidence
 
-## Open risks and next authorized boundary
+- Pre-existing: original games, Bridgeworks uncommitted work/tags, BO2Rust/private configuration, toolchains/system settings preserved.
+- Product-owned cache: the explicitly approved SkyCraft ZIP retained under LOCALAPPDATA/nosblox/cache by its SHA-256; no game/credential/raw runtime evidence in Git.
+- Test-owned runtime: synthetic children/keepers use explicit bounded lifetime/release gates; no ongoing service retained.
+- Run-owned temporary files remain solely because automatic cleanup review rejected deletion. No deployment-owned real-game resource exists yet.
 
-1. Emma must resolve direct versus manual SKSE acquisition; independent pinning
-   and legitimate acquisition remain required either way.
-2. Address Library's current v13 title differs from the older AE filename wording.
-   Resolve its actual artifact, then verify its version database for the local
-   executable. No automatic Nexus acquisition is authorized.
-3. Store Java registration is a placeholder, not ownership/content proof. Emma
-   must use her entitled Microsoft account for bundled Prism; that flow is untested.
-4. Prism may run under Explorer outside the SKSE Job Object. Supervision must
-   disclose and respect this ownership boundary without killing foreign processes.
-5. Runtime writes include logs/dumps and user saves in Documents as well as the
-   SkyCraft LocalAppData tree. Preserve worlds and account state by default.
-6. All high-risk transaction guarantees and live acceptance remain unproven.
+Verified retained roots:
+- C:/Users/emman/AppData/Local/Temp/nosblox-detect-harness-72c370408b4b484fba77cba311a5d896
+- C:/Users/emman/AppData/Local/Temp/nosblox-review-pass1-f784ec9da50b465cbde35dc9a6f3c315
+- C:/Users/emman/AppData/Local/Temp/nosblox-review-pass2-47a7cf6065274065b3d9378ac4c3ed6a
+- C:/Users/emman/AppData/Local/Temp/nosblox-archive-smoke-b11046f8b191417e8433a5667afcfd99
 
-If Emma approves a specification adjustment, resume the milestone implementation.
-Do not ask for first Skyrim write until all fixture gates pass and Emma has been
-told to make an external Skyrim backup. Ask separately before the exact live
-loader launch.
+Each root and every descendant was checked against its exact absolute boundary; no reparse points were found.
+Do not delete other Temp folders by prefix or recreate missing workspace infrastructure.
+Parent goals index/README, validator and TASKS.md are absent and were skipped; parent Git discovery failed and was not repaired.
 
-## Documentation validation
+## Open risks and next action
 
-PASS: exactly six authored files staged; exact staged content reviewed; whitespace
-check clean. All seven generated/private/game/binary path examples are ignored.
-The private-path/key scan found only the intentionally recorded Windows Documents
-known-folder result; no BO2 private path values or keys are present. No remote is
-configured. This is documentation validation, not a substitute for any Cargo test.
+1. The actual Nexus archives may expose unsupported archive/layout details despite synthetic tests; pin/bootstrap must fail visibly rather than guess.
+2. Live plugin loading, first Prism sign-in/downloads, hidden Minecraft and restoration remain unproven. Emma owns gameplay verification per guide05; agent visual verification is prohibited.
+3. Prism/Minecraft start through Explorer and remain outside the loader Job. Short-lived owned descendants may have unavailable exit codes; whole-Job emptiness still controls completion.
+4. Loss/corruption or conflicting edits in private deployment data refuse recovery rather than overwrite unowned bytes. Preserve the original data root and game ownership record.
+5. Baseline proves paths and touched bytes, with optional full hashes; it does not assert filesystem inode/ACL/alternate-stream identity or rollback of external saves/worlds.
+6. The last review finding and subsequent source/keeper corrections have focused coordinator checks; no third independent pass was run beyond the declared budget.
+7. Four owned temporary harness folders need manual cleanup because automatic review rejected deletion.
+
+**Next owner/action:** Emma supplies both downloaded file paths and actual acquisition date.
+Then measure/sanity-check and locally commit pins, prepare the full plan, ask for the separately backed-up first Skyrim write, then the exact loader launch and Emma playtest, and finally verify live restoration.
+No milestone completion claim is made before those live acceptance items pass.
