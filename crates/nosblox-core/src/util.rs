@@ -132,6 +132,12 @@ pub fn checked_replace(
     owned_source: &FileIdentity,
     source_sha256: &str,
 ) -> Result<()> {
+    if !source.is_absolute() || !destination.is_absolute() {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "Commit source and destination must be absolute declared paths; cwd-relative writes are refused",
+        ));
+    }
     // Rename APIs may require write sharing on the replacement source. Its exact
     // identity is still checked before commit; the destination denies writers.
     let mut source_options = OpenOptions::new();
@@ -386,6 +392,12 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(path)
 }
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if !path.is_absolute() {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "Atomic write target must be absolute",
+        ));
+    }
     let parent = path
         .parent()
         .ok_or_else(|| Error::new("PATH_ESCAPE", "Missing parent"))?;
@@ -409,6 +421,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
+    if !source.is_absolute() || !destination.is_absolute() {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "Atomic replacement paths must be absolute",
+        ));
+    }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

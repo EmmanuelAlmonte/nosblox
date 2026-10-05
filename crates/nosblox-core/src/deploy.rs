@@ -188,6 +188,12 @@ pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
         external_state,
         full_baseline,
     } = request;
+    if !root.is_absolute() {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "Installation root must be absolute; cwd is never a game root",
+        ));
+    }
     Registry::bundled()?.admit(game_id)?;
     util::validate_rel(package_id)?;
     if package_id.contains('/') || changes.is_empty() || changes.len() > 16384 {
@@ -1262,6 +1268,7 @@ mod tests {
         );
         engine.verify("skycraft", true).unwrap();
         assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert!(!f.game.join(OWNER_MARKER).exists());
         engine.verify("skycraft", true).unwrap();
         let after = snapshot(&f.game, true).unwrap();
         assert!(same_members(&before, &after));
@@ -1367,6 +1374,58 @@ mod tests {
         assert!(engine.lock().is_err());
         drop(lock);
         assert!(engine.lock().is_ok());
+    }
+    #[test]
+    fn relative_write_targets_are_rejected_without_cwd_files() {
+        let missing = Path::new("nosblox-relative-test-must-not-exist.ini");
+        assert_eq!(
+            util::atomic_write(missing, b"synthetic").unwrap_err().code,
+            "PATH_ESCAPE"
+        );
+        assert_eq!(
+            util::atomic_replace(missing, missing).unwrap_err().code,
+            "PATH_ESCAPE"
+        );
+        assert_eq!(
+            util::checked_replace(
+                missing,
+                missing,
+                None,
+                &util::FileIdentity {
+                    volume: 0,
+                    index: 0
+                },
+                &util::sha256(b"synthetic")
+            )
+            .unwrap_err()
+            .code,
+            "PATH_ESCAPE"
+        );
+        assert!(!missing.exists());
+        let f = Fixture::new();
+        let mut request = PlanRequest {
+            package_id: "skycraft",
+            package_version: "fixture",
+            game_id: "skyrim-se",
+            root: Path::new("relative-game"),
+            game_executable: "SkyrimSE.exe",
+            external_state: vec![],
+            full_baseline: false,
+        };
+        assert_eq!(
+            plan(request, &Fixture::changes()).unwrap_err().code,
+            "PATH_ESCAPE"
+        );
+        request = PlanRequest {
+            package_id: "skycraft",
+            package_version: "fixture",
+            game_id: "skyrim-se",
+            root: &f.game,
+            game_executable: "SkyrimSE.exe",
+            external_state: vec![],
+            full_baseline: false,
+        };
+        assert!(plan(request, &Fixture::changes()).is_ok());
     }
     #[test]
     fn replay_reconstructs_missing_backup_only_from_matching_original() {

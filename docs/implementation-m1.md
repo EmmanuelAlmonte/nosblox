@@ -5,7 +5,7 @@ Minimum Win: fixture acceptance and required Cargo gates, then separately approv
 live install, Emma playtest and verified restore. Stop After: Milestone 1 scope.
 
 Canonical design re-read: section 7 item 4 and section 8 item 4. Current SHA-256:
-3039168aebe9e3fc3670615ad76d8bc8b326f29258a70d3f8726bcb0702232d9.
+ae47864fdac9032e3d73c32790bb945bc6767bf720ee74fabff61e368c1b77e0.
 The earlier direct SKSE blocker is resolved by Emma's manual-acquisition decision.
 
 ## Execution and ownership
@@ -42,3 +42,40 @@ Parent goals infrastructure is absent and will not be recreated.
   approval; separate exact-command launch approval and Emma playtest; uninstall.
 
 Do not replace untested acceptance with claims based only on code review.
+
+## Continuation: findings and forward compatibility
+
+Requested 2026-10-05. Original five review findings and the later staging finding
+are already fixed in source commit 6603f9f. Revalidate them before the next checkpoint.
+The stray crates/nosblox-core/existing.ini contains 22 synthetic bytes from the
+earlier cwd-relative Windows rename probe. Remove it and reject relative mutation
+targets, with a regression. Verify owner marker absence after restore verification.
+
+Work Mode remains high_risk deploy/restore; standard other requested additions.
+Minimum Win includes every new fixture criterion below, then all original live
+gates. Stop After: these local metadata/control safeguards only; no payment,
+Nostr, scanning, vault, UI, online revocation or port execution.
+
+Coordinator owns ledger installation authority, CLI integration, absolute targets,
+cleanup and documentation. Disjoint workers may own supervisor recovery/isolation,
+schema metadata and local hash approvals/blocklist. New integrated review budget:
+at most two passes, including detected-installation authority, edited ledgers,
+manifest rejection and restore control. Commit a checkpoint before new additions;
+commit the final reviewed continuation after pass 2. No remote or push.
+
+- Pending: automatic reboot proof and confirmed lost-keeper recovery; active
+  canonical game-root process still blocks; no process termination for recovery.
+- Pending: repair/uninstall re-detect installation and package/game identity before
+  writes; edited ledger cannot redirect an operation to another tree.
+- Pending: required runtime-download metadata, repository/commit/licence/notices
+  provenance, optional format-only tip recipients; prohibited payment/trust fields.
+- Pending: local native-hash approvals, new-hash reapproval, local blocklist checked
+  at install and every launch; revocation still permits restore.
+- Pending: explicit game environment allowlist, no inherited game/keeper handles,
+  no game secrets/internal environment, injected elevation refusal and writable
+  unelevated deployment; never elevate.
+- Pending: ADR 0006 boundaries, keeper/antivirus-heuristic disclosure and exact
+  manual-download save locations/CLI instructions.
+- Pending: list exact four run-owned Temp paths to Emma before bounded cleanup;
+  preserve/report any action automatic approval review still rejects.
+- Pending: clean final Cargo gates, new test counts, evidence and local checkpoints.
