@@ -1,0 +1,35 @@
+# Default deny. Allow only authored source and documentation.
+*
+!.gitignore
+!AGENTS.md
+!README.md
+!MODLOG.md
+!THIRD_PARTY_NOTICES.md
+!LICENSE
+!Cargo.toml
+!Cargo.lock
+!docs/
+!docs/*.md
+!docs/adr/
+!docs/adr/*.md
+!schemas/
+!schemas/*.json
+!manifests/
+!manifests/*.json
+!registry/
+!registry/*.json
+!crates/
+!crates/nosblox-core/
+!crates/nosblox-cli/
+!crates/nosblox-core/Cargo.toml
+!crates/nosblox-cli/Cargo.toml
+!crates/nosblox-core/src/
+!crates/nosblox-cli/src/
+!crates/nosblox-core/src/*.rs
+!crates/nosblox-cli/src/*.rs
+!crates/nosblox-core/tests/
+!crates/nosblox-cli/tests/
+!crates/nosblox-core/tests/*.rs
+!crates/nosblox-cli/tests/*.rs
+# Do not permit generated trees, archives, binaries, local configuration,
+# credentials, pre-images, runtime evidence, or game assets.

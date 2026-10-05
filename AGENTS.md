@@ -1,0 +1,149 @@
+# nosblox Milestone 1 project rules
+
+Follow the parent's AGENTS.md when present. Emma's current instructions and
+corrections outrank agent plans and historical evidence. Keep user-facing
+responses concise; rigor and verification remain mandatory.
+
+## Current state
+
+Read docs/recon-m1.md and docs/report-m1.md before continuing. Step 0 found an
+acquisition contradiction. Do not treat its suggested manual SKSE acquisition
+as approved. No implementation or live game modification has occurred.
+
+## Scope and specification
+
+- Milestone 1 only: original-game passthrough deployment, launch and exact
+  restoration for SkyCraft on Windows. Rust ports are manifest validation only.
+- The sibling bridgeworks/docs/nosblox-architecture.md is the canonical design,
+  especially sections 3, 4.2-4.4, 5 and 7. Report contradictory evidence; never
+  silently change the specification.
+- Read the sibling ai-game-modding-guides guides 02, 06, 08 and 09. Guide 05
+  governs Emma's live playtest reports.
+- Bridgeworks is read-only, including uncommitted work and tags. Do not archive,
+  restore, clean, commit, tag or modify it.
+- BO2Rust is read-only reference material. Inspect private/environment/paths.json
+  and scripts/mp/run-raid-slice.ps1 for shape only. Never copy private paths into
+  this repository and never execute a BO2Rust port from nosblox in this milestone.
+- The game or port owns its simulation and networking. The launcher never steps
+  simulation, relays gameplay traffic, or owns game authority.
+- Keep identity/social, signaling, optional connectivity and game data separate.
+  Do not implement Nostr, multiplayer, UI/Tauri, a catalog or publishing service,
+  port execution, additional stores/titles, or a virtual file system.
+
+## Risk and execution bounds
+
+- Work Mode: high_risk for deploy/restore, because it writes real installations;
+  standard for the other milestone work.
+- Minimum Win: all fixture acceptance and required Cargo checks, followed by
+  approved live install, Emma playtest and verified uninstall.
+- Stop After: the specified milestone. Harden only unresolved acceptance needs.
+- Use independent implementation/evaluation for high-risk work as applicable.
+  Declare a finite review iteration budget when implementation starts.
+- Do not invent approval, ownership, scope or completion from silence or history.
+- Missing parent goals/ tooling must be skipped and reported, not reconstructed.
+
+## Repository and Rust shape
+
+- This is a new local Git repository. Use git init. Do not create a remote or push.
+- Maintain a default-deny whitelist .gitignore with narrow source allow rules.
+- Never commit game files, assets, retail executables, generated game trees,
+  extracted content, accounts, logs, pre-images or private machine configuration.
+- Generate fixture trees at test time in temporary directories, synthetic bytes
+  only. Tests always override the data directory.
+- Build a Cargo workspace: nosblox-core library with catalog, detect, components,
+  cache, deploy and supervisor modules; nosblox-cli binary. Commit Cargo.lock.
+- Keep dependencies minimal: serde, serde_json, sha2, clap and windows for Job
+  Objects/version resources. Justify every added dependency in an ADR.
+- Windows is the target. Put platform code behind cfg(windows); preserve portable
+  compilation where inexpensive. No toolchain/system installation without approval.
+- Use LOCALAPPDATA/nosblox for content-addressed cache, ledgers, pre-images and
+  session logs; expose an environment variable override.
+
+## Manifest and admission
+
+- One manifest schema v1: kind passthrough or port, preserving the actual distinct
+  data models. No fake creator identity or Nostr keys.
+- Closed install vocabulary: extract-to, copy, require-file. Include ini-set only
+  if SkyCraft actually needs it. The verified stock INI currently needs no change.
+- Manifests are data. Never convert fields into shell commands or arbitrary paths
+  outside declared roots. Reject traversal, unknown operations and UNRESOLVED.
+- Never invent versions, URLs or hashes. Pin from real artifacts or official
+  sources; record source URL and date checked. Unknowns remain UNRESOLVED and
+  fail validation. Computing a local untrusted file hash is not independent
+  verification of its authenticity.
+- Registry: Skyrim SE Steam 489830 / SkyrimSE.exe; Minecraft Java Store package
+  and launcher detection. Determine Skyrim version from executable version and
+  SHA-256; Steam build id is a hint only.
+- Refuse deployment for online/anti-cheat policy entries: Rainbow Six Siege
+  359550, Deadlock 1422450, HELLDIVERS 2 553850. Never interact with anti-cheat,
+  DRM or copy protection.
+- Resolve SKSE by exact game version; fail clearly for unsupported versions.
+  Address Library remains permanent manual acquisition with an independent pin.
+- Networking only for approved artifact acquisition; no relays or Nostr keys.
+
+## Commands and transaction requirements
+
+- games: bounded Steam VDF discovery plus Minecraft Store/launcher discovery.
+  Port Bridgeworks parser bounds, containment and its test cases.
+- plan/install skycraft: resolve game/components, enumerate every write and
+  overwrite and external state, require explicit confirmation, acquire to cache,
+  verify hashes, save pre-images, atomically apply, verify and commit ledger.
+- Port durable-store's temp -> fsync -> rename pattern; handle Windows sharing
+  violations with bounded retry and preserved ownership. Commit visibility matters.
+- Record the whole tree's relative paths, sizes and mtimes before first write,
+  plus pre-image SHA-256 for every touched path. Do not repeatedly hash ~15 GB.
+- Restore must have no added/removed files relative to the baseline listing, and
+  touched paths must match pre-image hashes or be absent again. Clean up only
+  transaction-owned additions. Provide verify --full as opt-in deep checking.
+- launch skycraft: executable drift check before launch; verify the loader hash;
+  launch the reviewed command under a Job Object; CLI exit must not kill the game;
+  collect declared, source-verified logs into a per-session folder; report exit.
+- SkyCraft starts Prism through Explorer when possible. Do not claim that this
+  companion process is owned by the loader's Job Object without evidence.
+- uninstall skycraft: reverse the ledger, restore exactly and verify. Preserve
+  LOCALAPPDATA/SkyCraft unless explicit external-state removal opt-in is given;
+  that directory may contain Minecraft worlds and account state.
+- repair: resume or roll back interrupted deploy and restore. status: show each
+  deployment state. Never leave an interrupted transaction silently half applied.
+- Port BO2Rust manifest: actual server/readiness/client launch contract and game,
+  content and saves roots, no private paths, schema validation only; no execution.
+
+## Approval gates
+
+Stop and ask Emma before each:
+
+1. Any artifact download: state actual filename, official source URL and size.
+2. First write to real Skyrim: fixture tests and fault injection must pass first;
+   tell Emma to back up the Skyrim folder externally before asking.
+3. Real game launch: prepare the exact command; Emma playtests and reports per
+   guide 05. Do not visually validate gameplay yourself.
+4. Installing toolchains/system components or changing system settings.
+
+Implementation and fixture tests may proceed while a gate is pending when not
+blocked by the Step 0 stop condition. Approval for one gate does not approve another.
+
+Approved so far: only SkyCraft-0.1.2.zip, 25,111,237 bytes, from the GitHub release
+URL recorded in docs/recon-m1.md. No SKSE/Address Library download, real Skyrim
+write, game launch, account sign-in, toolchain installation or setting change
+has been approved.
+
+## Required verification and delivery
+
+- Fixture install/uninstall round trip and restore verification.
+- Test-only crash injection at every ledger step of deployment and restoration;
+  repair converges to deployed or restored without partial application.
+- Changed game executable hash blocks launch with a version-mismatch remedy.
+- Escaping paths, unknown operations and UNRESOLVED values are rejected.
+- Online/anti-cheat policy refuses deployment.
+- Bridgeworks Steam VDF parser/discovery cases pass in Rust.
+- cargo test; cargo clippy --all-targets -- -D warnings; cargo fmt --check.
+- Approved live install; Emma confirms SKSE startup, SkyCraft load line and hidden
+  Minecraft startup; uninstall passes pre-install baseline verification.
+- Never call an untested item working. Record counts, results and skipped checks.
+- Deliver README, AGENTS, MODLOG, execution-model/four-plane/manifest/ledger ADRs,
+  recon report and final command/acceptance/pin/risk report. Include third-party
+  notices if logic or code is ported or reused. Preserve licenses and credit.
+- README states exact tested versions, works/missing, unofficial fan project and
+  AI-use notes. Source compatibility is not a tested-version claim.
+- Deliberately stage source-safe files, review the exact diff and check whitespace
+  before any local commit. No remote or push.
