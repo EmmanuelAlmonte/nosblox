@@ -250,8 +250,10 @@ focus-visible during initial/programmatic focus. It is a reading landmark, not a
 interactive control; actual controls and the skip link retain visible rings.
 The initial Discover purple content frame is gone.
 
-Disabled controls retain full-opacity readable labels and a dashed border plus
-existing disabled semantics/cursor. This avoids fading text below AA. The Playing
+Disabled controls use a neutral --raised background, --muted readable labels,
+a dashed neutral border and the not-allowed cursor. Accent fills are removed.
+Playing keeps its distinct green state; Details blocked-action styling is preserved.
+This avoids fading text below AA. The Playing
 before value includes 55% opacity over the page; the invite/plan button before
 value includes opacity over the dialog panel. Text placeholders use --muted at
 full opacity. No layout or product-copy redesign was made in this wave.
@@ -311,13 +313,13 @@ readability claims. Port wordmark small text has an opaque background.
 | .card-error (transient grid launch) | `#ffb4b4` | `#16141d` | 10.80 | 10.80 |
 | .error-text, .state-box.error p | `#ff6b6b` | `#16141d` | 6.57 | 6.57 |
 | .hint inside raised confirmations | `#9b97ad` | `#1f1c29` | 5.91 | 5.91 |
-| Disabled .btn-play (Send invite / plan approval) | `#140f21 → #120a24` | `#644d99 → #a37bff` | 2.73 | 6.24 |
-| Disabled neutral .btn (Create) | `#8c8a93 → #ecebf3` | `#1b1824 → #1f1c29` | 5.13 | 14.12 |
+| Disabled .btn-play / .accept (Send invite / plan approval) | `#140f21 → #aaa5bb` | `#644d99 → #1f1c29` | 2.73 | 7.01 |
+| Disabled neutral .btn (Create / unavailable tip methods) | `#8c8a93 → #aaa5bb` | `#1b1824 → #1f1c29` | 5.13 | 7.01 |
 | textarea::placeholder (Tip comment) | `#757575 → #aaa5bb` | `#0d0c12` | 4.23 | 8.17 |
 
 The disabled Playing background before was #3a795d, after #5fd39a.
-The table’s normal button entries also cover disabled controls after the
-opacity fix. No pair measured in the final browser runs was below 4.5:1.
+The neutral disabled pair is #aaa5bb on #1f1c29 (7.01:1). No pair measured in
+the final browser runs was below 4.5:1.
 
 ### Keyboard and checks
 
@@ -435,3 +437,40 @@ These task-owned ignored paths remain in this worktree:
 
 Open questions: no UI decisions outstanding. Coordinator/Emma can remove these
 ignored leftovers manually and review/merge the local branch.
+
+
+### UI review round 1 (2026-10-06)
+
+Restored the committed screenshot script’s reusable .capture-profiles directory;
+all four added captures and the 2026-10-06 index date remain. Disabled buttons
+now use neutral --raised / --muted colors and a dashed neutral border. Disabled
+.btn-play and .accept lose accent fills. Selected disabled tip methods also stay
+neutral. .btn-play.is-playing:disabled retains green; the Details blocked-action
+rule retains its existing solid neutral border.
+
+| Disabled style | Text after | Background after | Round 1 before | After |
+|---|---|---|---:|---:|
+| .btn-play, .accept (invite/plan approval) | #aaa5bb | #1f1c29 | 6.24 | 7.01 |
+| .btn, .btn-zap-solid, .seg button (neutral disabled) | #aaa5bb | #1f1c29 | 14.12 / 11.05 | 7.01 |
+| .btn-play.is-playing | #06210f | #5fd39a | 9.15 | 9.15 |
+| Details .package-blocked-action | #aaa5bb | #1f1c29 | 7.01 | 7.01 |
+
+Updated the main contrast rows and a11y tests for the neutral disabled pair.
+Commands passed: npm run typecheck; npm run lint; npm test (246 tests, 10 files,
+including 46 a11y); npm run build (46 modules); git diff --check.
+node scripts/capture-screenshots.mjs regenerated 26/26 images. Inspected all six
+changed PNGs plus the regenerated, byte-identical tip PNG at full size. Invite
+Send invite is visibly neutral. Playing stays green on Details.
+
+Installed Edge computed-style checks passed on five screen/modal states and
+four disabled CSS-cascade variants, including selected tip-method states. Evidence:
+.review-shots/ui-a11y/round-1-disabled.json; command:
+node .review-shots/ui-a11y/round-1-disabled.mjs. Cascade-only variants were temporary
+DOM probes, not product-flow tests or screenshots.
+
+Current round screenshots are retained in .review-shots/ui-a11y/round-1-after/.
+The earlier before/after evidence is preserved. Native and touch-device checks
+remain unverified. The temporary Vite and Edge sessions are stopped at closeout.
+Previously policy-blocked cleanup still leaves ignored task profiles/build output;
+this script run additionally created apps/desktop/.capture-profiles/. Nothing
+from those folders is staged. No open UI questions.

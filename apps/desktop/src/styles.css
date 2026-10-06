@@ -69,8 +69,7 @@ button {
 }
 button:disabled {
   cursor:not-allowed;
-  opacity:1;
-  border-style:dashed
+  opacity:1
 }
 button,select,input,textarea {
   border:1px solid var(--line);
@@ -1182,6 +1181,19 @@ textarea {
 }
 .skip-link:focus {
   top:8px
+}
+/* Disabled actions lose accent fills but retain readable labels. */
+button:disabled,.btn-play:disabled,.accept:disabled,
+.seg button:disabled,.amounts button:disabled {
+  background:var(--raised);
+  color:var(--muted);
+  border:1px dashed var(--line);
+  cursor:not-allowed
+}
+.btn-play.is-playing:disabled {
+  background:var(--ok);
+  color:#06210f;
+  border:1px solid var(--ok)
 }
 @media(min-width:1600px) {
   .layout {

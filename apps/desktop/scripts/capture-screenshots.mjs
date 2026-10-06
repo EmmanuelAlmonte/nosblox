@@ -27,7 +27,7 @@ async function capture(name, page, scenario, pkg, state, modal, width, height) {
   const url = `http://127.0.0.1:1420/?${params}`;
   // Edge's Windows launcher can return before its renderer writes the image.
   // Use a unique disposable profile and wait for this one output to stabilize.
-  const profile = join(root, '.review-shots/ui-a11y/profiles', `${name}-${width}-${height}`); mkdirSync(profile, { recursive: true });
+  const profile = join(root, '.capture-profiles', `${name}-${width}-${height}`); mkdirSync(profile, { recursive: true });
   if (existsSync(target)) unlinkSync(target);
   const result = spawnSync(edge, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, '--virtual-time-budget=5000', `--screenshot=${target}`, url], { windowsHide: true, timeout: 25000, encoding: 'utf8' });
   for (let attempt = 0; attempt < 100 && !existsSync(target) && !result.error; attempt++) await new Promise(resolve => setTimeout(resolve, 100));

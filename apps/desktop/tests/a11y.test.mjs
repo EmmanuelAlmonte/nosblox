@@ -32,7 +32,7 @@ describe('rendered small text contrast', () => {
     ['.icon-skyrim', '#dbe5e6', '#3b4d56'],
     ['.icon-minecraft', '#10240a', '#6aab3d'],
     ['.b-mashup', '#bb9eff', '#2a2142'],
-    ['.b-plain, .sidebar-game-badge, .seg span, .package-blocked-action', '#aaa5bb', '#1f1c29'],
+    ['.b-plain, .sidebar-game-badge, .seg span, .package-blocked-action, neutral disabled buttons', '#aaa5bb', '#1f1c29'],
     ['.ok-text', '#5fd39a', '#16141d'],
     ['Small body text, code, inputs, toast-independent labels', '#ecebf3', '#0d0c12'],
     ['.filters[aria-pressed]', '#0d0c12', '#ecebf3'],
@@ -82,7 +82,7 @@ describe('disabled label opacity', () => {
     return '#' + [1, 3, 5].map(i => Math.round(parseInt(resolve(top).slice(i, i + 2), 16) * opacity + parseInt(resolve(below).slice(i, i + 2), 16) * (1 - opacity)).toString(16).padStart(2, '0')).join('');
   }
   it.each([
-    ['invite/plan approval', '#120a24', '#a37bff', '#16141d'],
+    ['neutral invite/plan approval', '#aaa5bb', '#1f1c29', '#16141d'],
     ['playing', '#06210f', '#5fd39a', '#0d0c12'],
   ])('%s retains AA after group opacity', (_name, text, background, parent) => {
     expect(ratio(composite(text, parent), composite(background, parent))).toBeGreaterThanOrEqual(4.5);
