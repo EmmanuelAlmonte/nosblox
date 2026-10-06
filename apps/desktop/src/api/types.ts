@@ -18,23 +18,52 @@ export interface TipRecipient {
     weight: number;
     role: string;
 }
+export type GameId = 'skyrim' | 'minecraft' | 'fallout4' | 'outerwilds' | 'gtasa' | 'skate3' | 'hl2' | 'bo2' | 'ror2' | 'dide';
+export type Maturity = 'Prototype' | 'Partial campaign';
+export interface Joinability { canJoin: boolean; label: string; }
+/** Example header identity; no account or signer is accessed. */
+export interface Profile { displayName: string; avatarInitial: string; npub: string; }
+export type PrimaryAction =
+    | { kind: 'play' }
+    | { kind: 'setup'; steps: string[] }
+    | { kind: 'get-game'; gameId: GameId; gameName: string }
+    | { kind: 'blocked'; reason: string }
+    | { kind: 'playing' };
 export interface LauncherPackage {
     id: string;
+    /** Short product name for dialogs. */
     title: string;
     kind: PackageKind;
-    creator: string;
+    /** Readable card/hero name, including the game name for ports. */
+    displayTitle: string;
+    /** Repository name only, never an inferred URL. */
+    repo: string | null;
+    /** Person/handle; unknown local authors use the example placeholder You. */
+    author: string;
+    maturity: Maturity | null;
+    featured: boolean;
+    /** ISO timestamps: example data, not measured play history. */
+    addedAt: string;
+    lastPlayedAt: string | null;
     version: string;
     licence: string;
     sha256: string | null;
     description: string;
-    games: string[];
+    games: GameId[];
+    /** Example ownership split, not an ownership grant from detection. */
+    ownedGameIds: GameId[];
+    missingGameIds: GameId[];
+    /** Ownership line only; excludes maturity and setup instructions. */
     readiness: string;
+    /** Per-release example consent; cleared by successful confirmed mock install. */
+    trustApprovalPending: boolean;
+    /** Legacy prerequisite summary, not permission to Play; use primaryAction. */
     ready: boolean;
     gamePresent: boolean;
     multiplayer: boolean;
     trust: Trust;
     example: boolean;
-    local: boolean;
+    isLocal: boolean;
     state: DeploymentState;
     components: Component[];
     runtimeDownloads: boolean;
@@ -76,12 +105,15 @@ export interface Friend {
     presence: 'playing' | 'online' | 'offline';
     activity: string;
     packageId?: string;
+    /** Computed on every mock read when packageId is present. */
+    joinability?: Joinability;
 }
 export interface Invite {
     id: string;
     friend: Friend;
     packageId: string;
     packageTitle: string;
+    joinability: Joinability;
 }
 export interface RouteRule {
     id: string;
@@ -133,6 +165,7 @@ export type PaymentResult = {
     exampleCode: string;
 };
 export interface LauncherApi {
+    getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
     detectGames(): Promise<Game[]>;

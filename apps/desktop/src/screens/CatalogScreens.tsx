@@ -22,7 +22,7 @@ function PackageCard({ pkg, open }: {
     pkg: LauncherPackage;
     open: ScreenProps['open'];
 }) {
-    return <button className="card" onClick={() => open(pkg.id)} aria-label={`${pkg.title}, ${pkg.kind === 'port' ? 'Native port' : 'Mashup'}, ${pkg.readiness}`}><Cover games={pkg.games} port={pkg.kind === 'port'}/><span className="card-body"><span className="row"><span className="card-title">{pkg.title}</span><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge></span><span className="card-sub">{pkg.creator}</span><span className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}>{pkg.readiness}</span></span></button>;
+    return <button className="card" onClick={() => open(pkg.id)} aria-label={`${pkg.title}, ${pkg.kind === 'port' ? 'Native port' : 'Mashup'}, ${pkg.readiness}`}><Cover games={pkg.games} port={pkg.kind === 'port'}/><span className="card-body"><span className="row"><span className="card-title">{pkg.title}</span><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge></span><span className="card-sub">{pkg.author}</span><span className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}>{pkg.readiness}</span></span></button>;
 }
 export function Library({ api, revision, open }: ScreenProps) {
     const [load, retry] = useLoad(async () => ({ catalog: await api.listCatalog(), games: await api.detectGames() }), revision);

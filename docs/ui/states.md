@@ -18,7 +18,7 @@ recipient names, total sats, package and comment visibility. See ADR 0006.
 | Discover | Discover tab; featured SkyCraft; All/Mashups/Native ports/Ready to play grid | Dev screen state; empty catalog or empty filter; error with Retry |
 | Passthrough package | SkyCraft Details/card; Play opens plan or launches installed mock | Dev screen state; empty fixture reports no package; error with Retry |
 | Native port package | BO2 Rust card; owned-content/build/host/server/client/save/local details | Same package loading, no-package and error states |
-| Library | Library tab; installed entries plus nine static recon games | Dev screen state; fresh scenario has no installed packages; empty inventory; Retry |
+| Library | Library tab; installed entries plus nine static recon games | Dev screen state; fresh scenario includes two installed example ports; empty inventory; Retry |
 | Settings | Settings entry or tips chip; enable/default/rules/caps/identity/privacy/trust/relays | Dev screen state; empty catalog review suppresses form; error with Retry; save validation inline |
 | Create | Create tab; future package guide/project controls disabled | Dev screen state; empty catalog review; error with Retry |
 | Friends rail | Every main screen at width ≥1100; incoming invite and presence | Dev screen state; empty friends/invites; error with Retry; action errors inline |
@@ -35,7 +35,7 @@ Reduced motion disables decorative animation and transitions.
 | Scenario | SkyCraft state / trigger | Review action |
 |---|---|---|
 | Fresh install | Fresh; both manual files missing | Play → plan → requirements; Choose file → example verification for both → Play → confirm |
-| Manual files still needed | Fresh; readiness explicitly says two files needed | Choose either file to see simulated verified result; remaining file still required |
+| Manual files still needed | Fresh; primaryAction lists both missing manual files | Choose either file to see simulated verified result; remaining file still required |
 | Installed | Completed install; manual components verified | Play → Starting game → Playing; or Uninstall → confirm |
 | Playing | Mock active session | Tip creators remains available; Uninstall confirmation returns game-still-running error |
 | Game updated | Drift-blocked completed install | Play errors before starting; remedy is uninstall/resolve new components/reinstall |
@@ -43,6 +43,26 @@ Reduced motion disables decorative animation and transitions.
 | Install failed | Rolled-back initial state, prerequisites ready; subsequent install fails | Play → confirm → Checking → Backing up → Installing → Rolling back → Rolled back; never launch |
 | Game still running | Playing, explicitly named uninstall test | Uninstall → confirm → close game then uninstall error; switch Installed to simulate exit |
 | Recovered after reboot | Completed recovered install, no session running | Page recovery message; Play allowed; restoration allowed |
+
+The new shared `primaryAction` mapping for SkyCraft is: fresh/manual-needed →
+setup with component/import and install steps; installed/recovered → play;
+playing/game-running → playing; drift → blocked with version remedy;
+game-missing → get-game naming Skyrim Special Edition; install-failed → setup
+with install confirmation. Existing screens retain their flows until the next UI
+waves consume this data; this mapping does not claim those controls were redesigned.
+
+In every scenario, the remaining catalog starts from example fixtures: Half-Life 2
+and Risk of Rain 2 installed (play), Black Ops II and Dead Island DE fresh (setup),
+FalloutCraft/GTA San AnSkateas missing required games (get-game), OWCraft blocked.
+Unverified setup adds per-release approval; blocked/busy actions expose a reason;
+starting maps to playing. Maturity is separate from the ownership line. SkyCraft is
+featured; added/last-played dates are example data for later Discover sorting.
+
+Alex still plays SkyCraft: joinability is You own both in fresh and Needs Skyrim
+Special Edition in game-missing. Added friend Casey plays FalloutCraft and has
+Needs Fallout 4 in both. Every invite uses the same scenario-aware computation.
+The example header profile is Emma / E / npub1example…emma; relay count remains
+in Settings. `gameLookup` provides full names for badge tooltips in later UI waves.
 
 Normal loading uses simulated 300 ms per API call. Loading screen state intentionally
 does not resolve until changed, allowing steady review without timing a screenshot.

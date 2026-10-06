@@ -1,4 +1,5 @@
-import type { LauncherPackage, PaymentMethod, Settings, TipPart, TipRecipient, Visibility } from './types';
+import { gameLookup } from './fixtures';
+import type { GameId, Joinability, LauncherPackage, PrimaryAction, PaymentMethod, Settings, TipPart, TipRecipient, Visibility } from './types';
 export const methodNames: Record<PaymentMethod, string> = { qr: 'Phone QR', phone: 'Send to my phone', nwc: 'Tip sub-wallet (NWC)', handoff: 'lightning: / copy' };
 export function validateAmount(value: number): void {
     if (!Number.isSafeInteger(value) || value < 1 || value > 1000000)
@@ -31,9 +32,36 @@ export function visibilityText(visibility: Visibility, context: { recipients: st
         case 'private': return 'Private: no zap request or public receipt. Check your wallet for payment status.';
     }
 }
-export function missingGameMessage(pkg: Pick<LauncherPackage, 'id' | 'readiness'>): string {
-    const game = pkg.id === 'skycraft' ? 'Skyrim Special Edition' : pkg.readiness.replace(/^Needs /, '').split(' · ')[0];
-    return `Install ${game}, then check again.`;
+/** Availability labels are example ownership data, never real ownership grants. */
+export function joinability(games: GameId[], detectedIds: string[]): Joinability {
+    const missing = games.filter(id => !detectedIds.includes(id));
+    return { canJoin: missing.length === 0, label: missing.length ? `Needs ${missing.map(id => gameLookup[id].name).join(' and ')}` : games.length === 2 ? 'You own both' : `You own ${games.map(id => gameLookup[id].name).join(' and ')}` };
+}
+/** Shared grid/hero policy; active and blocked states must never offer another launch. */
+export function primaryAction(pkg: LauncherPackage): PrimaryAction {
+    if (pkg.trust === 'Blocked')
+        return { kind: 'blocked', reason: 'This release is blocked. Choose another release.' };
+    if (pkg.state === 'drift-blocked')
+        return { kind: 'blocked', reason: 'Version mismatch. Uninstall, then resolve components for the new game version before reinstalling.' };
+    if (pkg.state === 'playing' || pkg.state === 'starting')
+        return { kind: 'playing' };
+    const missing = pkg.missingGameIds[0];
+    if (missing || !pkg.gamePresent) {
+        const gameId = missing ?? pkg.games[0]!;
+        return { kind: 'get-game', gameId, gameName: gameLookup[gameId].name };
+    }
+    if (!['fresh', 'restored', 'rolled-back', 'installed', 'recovered'].includes(pkg.state))
+        return { kind: 'blocked', reason: 'An action is in progress. Wait for it to finish.' };
+    const steps = pkg.components.filter(c => !c.verified).map(c => c.id === 'skse' ? 'Add SKSE 2.3.1 from Nexus Mods' : `Add ${c.title}`);
+    if (pkg.trustApprovalPending)
+        steps.push('Approve this release for this version');
+    if (!['installed', 'recovered'].includes(pkg.state))
+        steps.push('Review and confirm the install');
+    return steps.length ? { kind: 'setup', steps } : { kind: 'play' };
+}
+export function missingGameMessage(pkg: Pick<LauncherPackage, 'games' | 'missingGameIds'>): string {
+    const gameId = pkg.missingGameIds[0] ?? pkg.games[0]!;
+    return `Install ${gameLookup[gameId].name}, then check again.`;
 }
 export function routePayment(method: PaymentMethod, amount: number, settings: Settings): {
     method: PaymentMethod;

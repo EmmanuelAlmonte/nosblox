@@ -1,5 +1,5 @@
 import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, inviteFixtures, skycraftFiles } from './fixtures';
-import { missingGameMessage, routePayment, splitTip, validateSettings, visibilityText } from './policy';
+import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import type { Component, DeploymentState, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
 const copy = <T,>(value: T): T => structuredClone(value);
 const terminalInstall: DeploymentState[] = ['fresh', 'restored', 'rolled-back'];
@@ -43,12 +43,13 @@ export class MockApi implements LauncherApi, ScenarioControl {
         pkg.state = ({ installed: 'installed', playing: 'playing', drift: 'drift-blocked', 'game-running': 'playing', recovered: 'recovered', 'install-failed': 'rolled-back' } as Partial<Record<Scenario, DeploymentState>>)[scenario] ?? 'fresh';
         if (scenario === 'game-missing') {
             pkg.gamePresent = false;
+            pkg.ownedGameIds = ['minecraft'];
+            pkg.missingGameIds = ['skyrim'];
             pkg.readiness = 'Needs Skyrim Special Edition';
         }
-        if (scenario === 'manual-needed')
-            pkg.readiness = '2 Nexus files still needed';
         pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
     }
+    async getProfile() { await this.read(); return { displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' }; }
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
     async getPackage(id: string) { await this.read(); if (this.review === 'empty')
         throw new Error('No package available. Return to Discover.'); return copy(this.find(id)); }
@@ -113,6 +114,7 @@ export class MockApi implements LauncherApi, ScenarioControl {
             yield* this.steps(pkg, [{ state: 'rolling-back', message: 'Install failed. Putting every file back.', percent: 80 }, { state: 'rolled-back', message: 'Install failed and was rolled back. Original files restored. Try again.', percent: 0 }], generation);
             return;
         }
+        pkg.trustApprovalPending = false;
         yield* this.steps(pkg, [{ state: 'verifying', message: 'Verifying', percent: 88 }, { state: 'installed', message: 'Installed. Every change is recorded.', percent: 100 }], generation);
     }
     async *launch(id: string): AsyncIterable<ProgressStep> {
@@ -125,6 +127,8 @@ export class MockApi implements LauncherApi, ScenarioControl {
             throw new Error(missingGameMessage(pkg));
         if (!['installed', 'recovered'].includes(pkg.state))
             throw new Error('The package is not ready to launch. Install it first or wait for the current session.');
+        if (primaryAction(pkg).kind !== 'play')
+            throw new Error('Setup still needed. Verify components and approve this release before launching.');
         pkg.state = 'starting';
         yield* this.steps(pkg, [{ state: 'starting', message: 'Starting game', percent: 100 }, { state: 'playing', message: 'Playing', percent: 100 }], generation);
     }
@@ -138,8 +142,11 @@ export class MockApi implements LauncherApi, ScenarioControl {
         pkg.state = 'restoring';
         yield* this.steps(pkg, [{ state: 'restoring', message: pkg.kind === 'port' ? 'Removing the port runtime. Original game content stays in place.' : 'Restoring every original file', percent: 50 }, { state: 'restored', message: options.removeExternalState ? 'Uninstalled. AppData state removed by your choice.' : 'Uninstalled. Worlds, accounts and saves kept.', percent: 100 }], generation);
     }
-    async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures); }
-    async listInvites() { await this.read(); return this.review === 'empty' ? [] : copy(this.invites); }
+    private packageJoinability(id: string) {
+        return joinability(this.find(id).games, gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim').map(g => g.id));
+    }
+    async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures.map(friend => ({ ...friend, ...(friend.packageId ? { joinability: this.packageJoinability(friend.packageId) } : {}) }))); }
+    async listInvites() { await this.read(); return this.review === 'empty' ? [] : copy(this.invites.map(invite => ({ ...invite, joinability: this.packageJoinability(invite.packageId) }))); }
     async sendInvite(friend: string, id: string) { await this.read(); this.find(id); if (!friendFixtures.some(f => f.id === friend))
         throw new Error('Friend not found. Reload the friends list.'); return 'Invite sent.'; }
     async respondInvite(id: string, accept: boolean) { await this.read(); const invite = this.invites.find(i => i.id === id); if (!invite)
