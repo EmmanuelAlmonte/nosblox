@@ -1,0 +1,71 @@
+.hero-steps {
+  margin:0;
+  padding-left:22px;
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.7;
+}
+.hero-reason { color:var(--warn); }
+.discover-controls {
+  display:flex;
+  align-items:end;
+  flex-wrap:wrap;
+  gap:12px;
+  margin-bottom:18px;
+}
+.discover-controls .filters { flex:1 1 410px; }
+.discover-search, .discover-sort {
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  color:var(--muted);
+  font-size:12px;
+  min-width:0;
+}
+.discover-search { flex:1 1 180px; }
+.discover-sort { flex:0 1 160px; }
+.discover-controls input, .discover-controls select {
+  width:100%;
+  min-width:0;
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--panel);
+  color:var(--fg);
+  font:inherit;
+}
+.discover-controls input::placeholder { color:var(--muted); }
+.sidebar-package {
+  display:flex;
+  gap:10px;
+  align-items:center;
+  width:100%;
+  padding:10px 0;
+  background:none;
+  border:0;
+  border-radius:6px;
+  text-align:left;
+  color:var(--fg);
+}
+.sidebar-game-badge {
+  display:grid;
+  place-items:center;
+  flex:0 0 34px;
+  height:36px;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--raised);
+  color:var(--muted);
+  font:600 11px var(--font-body);
+}
+.sidebar-package-copy { min-width:0; }
+.sidebar-package-copy strong { display:block; font-size:12px; overflow-wrap:anywhere; }
+.sidebar-package-copy > span { display:block; margin-top:4px; font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
+.discover :is(button,input,select):focus-visible, .sidebar-package:focus-visible {
+  outline:2px solid var(--copper);
+  outline-offset:3px;
+}
+@media(min-width:1600px) {
+  .discover-controls .filters { flex:1 1 auto; }
+  .discover-search { flex:1 1 190px; }
+}

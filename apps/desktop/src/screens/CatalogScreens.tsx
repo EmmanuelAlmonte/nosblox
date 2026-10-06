@@ -1,5 +1,8 @@
 import { useState } from 'react';
-import type { LauncherApi } from '../api/types';
+import type { LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
+import { primaryAction } from '../api/policy';
+import { gameLookup } from '../api/fixtures';
+import './discover.css';
 import { PackageCard } from '../components/PackageCard';
 import { Cover } from '../components/Cover';
 import { Badge, Status, useLoad } from '../components/shared';
@@ -8,15 +11,63 @@ type ScreenProps = {
     revision: number;
     open: (id: string, play?: boolean) => void;
 };
+export const discoverFilters = ['All', 'Mashups', 'Native ports', 'Ready to play'] as const;
+export type DiscoverFilter = typeof discoverFilters[number];
+export type DiscoverSort = 'added' | 'name' | 'played';
+export function discoverMatches(pkg: LauncherPackage, search: string): boolean {
+    const query = search.trim().toLocaleLowerCase('en-US');
+    return [pkg.displayTitle, pkg.title, pkg.author, pkg.repo ?? '', ...pkg.games.map(id => gameLookup[id].name)]
+        .some(value => value.toLocaleLowerCase('en-US').includes(query));
+}
+export function sortPackages(packages: LauncherPackage[], sort: DiscoverSort): LauncherPackage[] {
+    return [...packages].sort((a, b) => sort === 'name' ? a.displayTitle.localeCompare(b.displayTitle, 'en-US')
+        : sort === 'played' ? (b.lastPlayedAt ? Date.parse(b.lastPlayedAt) : -Infinity) - (a.lastPlayedAt ? Date.parse(a.lastPlayedAt) : -Infinity) || 0
+        : Date.parse(b.addedAt) - Date.parse(a.addedAt));
+}
+export function discoverCards(catalog: LauncherPackage[], featuredId: string | undefined, search: string, filter: DiscoverFilter, sort: DiscoverSort): LauncherPackage[] {
+    return sortPackages(catalog.filter(pkg => pkg.id !== featuredId && discoverMatches(pkg, search)
+        && (filter === 'All' || (filter === 'Mashups' && pkg.kind === 'passthrough')
+            || (filter === 'Native ports' && pkg.kind === 'port') || (filter === 'Ready to play' && primaryAction(pkg).kind === 'play'))), sort);
+}
+export function discoverCounts(catalog: LauncherPackage[], featuredId: string | undefined, search: string): Record<DiscoverFilter, number> {
+    return Object.fromEntries(discoverFilters.map(filter => [filter, discoverCards(catalog, featuredId, search, filter, 'added').length])) as Record<DiscoverFilter, number>;
+}
+export function heroLabel(action: PrimaryAction): string {
+    switch (action.kind) {
+        case 'play': return 'Play';
+        case 'setup': return 'Set up & play';
+        case 'get-game': return `Get ${action.gameName}`;
+        case 'blocked': return 'Launch blocked';
+        case 'playing': return 'Playing';
+    }
+}
+export function DiscoverHero({ pkg, open }: { pkg: LauncherPackage; open: ScreenProps['open'] }) {
+    const action = primaryAction(pkg);
+    return <article className="feature"><Cover games={pkg.games} port={pkg.kind === 'port'}/><div className="feature-body">
+        <div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge>Free</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}</div>
+        <h1 className="display">{pkg.displayTitle}</h1><p>{pkg.description}</p>
+        <div className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}><span aria-hidden="true">{pkg.gamePresent ? '✓' : '!'}</span> {pkg.readiness}</div>
+        {action.kind === 'setup' && <ol className="hero-steps" aria-label="Setup steps">{action.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
+        {action.kind === 'blocked' && <p id="hero-blocked-reason" className="hero-reason">{action.reason}</p>}
+        <div className="actions"><button className={`btn ${action.kind === 'play' || action.kind === 'setup' ? 'btn-play' : ''}`} disabled={action.kind === 'blocked' || action.kind === 'playing'} aria-describedby={action.kind === 'blocked' ? 'hero-blocked-reason' : undefined} onClick={() => open(pkg.id, action.kind === 'play' || action.kind === 'setup')}>{heroLabel(action)}</button><button className="btn" onClick={() => open(pkg.id)}>Details</button></div>
+    </div></article>;
+}
 export function Discover({ api, revision, open }: ScreenProps) {
     const [load, retry] = useLoad(() => api.listCatalog(), revision);
-    const [filter, setFilter] = useState('All');
+    const [filter, setFilter] = useState<DiscoverFilter>('All');
+    const [search, setSearch] = useState('');
+    const [sort, setSort] = useState<DiscoverSort>('added');
     const catalog = load.status === 'ready' ? load.data : [];
-    const featured = catalog.find(p => p.id === 'skycraft');
-    const filtered = catalog.filter(p => filter === 'All' || (filter === 'Mashups' && p.kind === 'passthrough') || (filter === 'Native ports' && p.kind === 'port') || (filter === 'Ready to play' && p.ready && p.trust !== 'Blocked'));
-    return <section><Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
-    {featured && <article className="feature"><Cover games={featured.games}/><div className="feature-body"><div className="row"><Badge kind="mashup">Mashup</Badge><Badge>Multiplayer</Badge><Badge>Free</Badge></div><h1 className="display">SkyCraft</h1><p>{featured.description}</p><div className={`ready ${featured.gamePresent ? 'ok-text' : 'warn-text'}`}>{featured.readiness}</div><div className="actions"><button className="btn btn-play" onClick={() => open(featured.id, true)}>Play</button><button className="btn" onClick={() => open(featured.id)}>Details</button></div></div></article>}
-    {catalog.length > 0 && <><div className="section-head"><h2>Discover</h2><div className="filters" role="group" aria-label="Filter">{['All', 'Mashups', 'Native ports', 'Ready to play'].map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name}</button>)}</div></div><div className="grid">{filtered.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div>{filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => setFilter('All')}>Show all</button></div>}</>}
+    const featured = catalog.find(pkg => pkg.featured);
+    const filtered = discoverCards(catalog, featured?.id, search, filter, sort);
+    const counts = discoverCounts(catalog, featured?.id, search);
+    return <section className="discover"><Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
+    {featured && <DiscoverHero pkg={featured} open={open}/>}
+    {catalog.length > 0 && <><div className="section-head"><h2>All games</h2></div><div className="discover-controls">
+        <div className="filters" role="group" aria-label="Filter">{discoverFilters.map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name} ({counts[name]})</button>)}</div>
+        <label className="discover-search">Search<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Games, authors, repos"/></label>
+        <label className="discover-sort">Sort<select value={sort} onChange={event => setSort(event.target.value as DiscoverSort)}><option value="added">Recently added</option><option value="name">Name</option><option value="played">Recently played</option></select></label>
+    </div><div className="grid">{filtered.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div>{filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => { setFilter('All'); setSearch(''); }}>Clear search and filter</button></div>}</>}
   </section>;
 }
 export function Library({ api, revision, open }: ScreenProps) {

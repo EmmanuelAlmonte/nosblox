@@ -97,7 +97,7 @@ export function Friends({ api, revision, open, notify }: {
     finally {
         setBusy(false);
     } };
-    return <aside className="rail" aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0 && load.data.invites.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} invites={load.data.invites} busy={busy} respond={(id, accept) => void respond(id, accept)} open={open}/>}{error && <p className="error-text" role="alert">{error}</p>}</div></aside>;
+    return <section aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0 && load.data.invites.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} invites={load.data.invites} busy={busy} respond={(id, accept) => void respond(id, accept)} open={open}/>}{error && <p className="error-text" role="alert">{error}</p>}</div></section>;
 }
 export function InviteDialog({ api, id, revision, onClose, notify }: {
     api: LauncherApi;
