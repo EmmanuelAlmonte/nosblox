@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LauncherApi, ReviewState, Scenario, ScenarioControl } from './api/types';
-import { methodNames } from './api/policy';
+import { Header } from './components/Header';
 import { Friends, InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { Dialog, useLoad } from './components/shared';
@@ -31,6 +31,7 @@ export function App({ api, scenarios, initial }: {
     const [review, setReview] = useState<ReviewState>(initial?.review ?? 'normal');
     const [toast, setToast] = useState('');
     const [settings] = useLoad(() => api.getSettings(), settingsRevision + revision);
+    const [profile] = useLoad(() => api.getProfile(), revision);
     const stage = useRef<HTMLElement>(null);
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const refresh = () => setRevision(n => n + 1);
@@ -55,7 +56,7 @@ export function App({ api, scenarios, initial }: {
             clearTimeout(timer.current); };
     }, []);
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setAutoPlay(false); refresh(); };
-    return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><header className="topbar"><div className="wordmark"><span className="mark" aria-hidden="true"/>nosblox</div><nav className="nav" aria-label="Main">{(['discover', 'library', 'create'] as const).map(name => <button key={name} aria-current={page === name ? 'page' : undefined} onClick={() => navigate(name)}>{name.charAt(0).toUpperCase() + name.slice(1)}</button>)}</nav><div className="top-right"><button className="chip tips-chip" onClick={() => navigate('settings')}>ϟ Tips: {settings.status === 'ready' ? methodNames[settings.data.defaultMethod].replace('Phone QR', 'phone') : '…'}</button><span className="chip relay-chip"><span className="dot" aria-hidden="true"/>{settings.status === 'ready' ? settings.data.relays.length : '—'} relays</span><span className="chip profile-chip"><span className="avatar" aria-hidden="true">EA</span><span className="mono">npub1example…emma</span></span><button className="settings-link" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => navigate('settings')}>Settings</button><span className="badge mock-badge" title="Static recon fixtures; catalog, ownership, trust, friends and payments are examples. All actions are simulated.">Mock data</span>{import.meta.env.DEV && <button className="dev-button" aria-label="Open mock scenarios" title="Mock scenarios · Ctrl+Shift+D" onClick={() => setModal('dev')}>⋯</button>}</div></header>
+    return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><Header page={page} navigate={navigate} profile={profile} settings={settings} mockLabel="Mock data" openScenarios={import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
     <div className="layout"><main id="stage" ref={stage} tabIndex={-1}>
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}

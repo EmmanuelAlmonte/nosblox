@@ -1,0 +1,116 @@
+.header-tooltip-anchor {
+  position:relative;
+  display:inline-flex;
+  align-items:center
+}
+.header-tooltip {
+  position:absolute;
+  z-index:30;
+  top:calc(100% + 12px);
+  right:0;
+  width:max-content;
+  max-width:300px;
+  padding:9px 12px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--panel);
+  color:var(--fg);
+  font-size:12px;
+  visibility:hidden;
+  pointer-events:none;
+  box-shadow:0 8px 24px #0006
+}
+.header-tooltip-anchor:hover > .header-tooltip,
+.header-tooltip-anchor:focus-visible > .header-tooltip {
+  visibility:visible
+}
+.header-tooltip-anchor[data-dismissed=true] > .header-tooltip {
+  visibility:hidden
+}
+.connection-indicator {
+  padding:10px;
+  border-radius:50%
+}
+.connection-dot {
+  width:8px;
+  height:8px;
+  border-radius:50%;
+  border:1px solid var(--muted);
+  background:transparent
+}
+.connection-indicator[data-state=connected] .connection-dot {
+  background:var(--ok);
+  border-color:var(--ok)
+}
+.profile-control {
+  position:relative
+}
+.profile-button {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:5px 10px 5px 5px;
+  border-radius:999px;
+  background:var(--panel);
+  color:var(--fg);
+  font-size:13px
+}
+.profile-button[aria-current=page] {
+  border-color:var(--accent);
+  background:var(--accent-tint)
+}
+.profile-avatar {
+  display:grid;
+  place-items:center;
+  width:28px;
+  height:28px;
+  border-radius:50%;
+  background:var(--accent-tint);
+  color:var(--fg);
+  font-size:12px;
+  font-weight:600
+}
+.profile-chevron,.profile-shortcut {
+  color:var(--muted)
+}
+.profile-menu {
+  position:absolute;
+  z-index:25;
+  top:calc(100% + 10px);
+  right:0;
+  width:300px;
+  padding:6px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--panel);
+  box-shadow:0 12px 32px #0008
+}
+.profile-summary {
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  padding:9px 10px 12px;
+  margin-bottom:4px;
+  border-bottom:1px solid var(--line)
+}
+.profile-summary .mono {
+  color:var(--muted);
+  font-size:12px;
+  overflow-wrap:anywhere
+}
+.profile-menu button {
+  display:block;
+  width:100%;
+  text-align:left;
+  padding:10px;
+  border-color:transparent;
+  background:transparent;
+  color:var(--fg);
+  font-size:13px
+}
+.profile-menu button:hover,.profile-menu button[aria-current=page] {
+  background:var(--raised)
+}
+.profile-shortcut {
+  font-size:12px
+}
