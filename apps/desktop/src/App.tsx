@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LauncherApi, ReviewState, Scenario, ScenarioControl } from './api/types';
 import { Header } from './components/Header';
-import { Friends, InviteDialog } from './components/Friends';
+import { Sidebar } from './components/Sidebar';
+import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { Dialog, useLoad } from './components/shared';
 import { Create, Discover, Library } from './screens/CatalogScreens';
@@ -64,7 +65,7 @@ export function App({ api, scenarios, initial }: {
       {page === 'create' && <Create api={api} revision={revision}/>}
       {page === 'settings' && <SettingsScreen api={api} revision={revision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={() => setModal('tip')} refresh={refresh} notify={notify}/>}
-    </main><Friends api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify}/></div>
+    </main><Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'}/></div>
     {toast && <div className="global-toast" role="status"><span>{toast}</span><button aria-label="Dismiss notification" onClick={() => setToast('')}>×</button></div>}
     {modal === 'invite' && <InviteDialog api={api} id={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'tip' && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
