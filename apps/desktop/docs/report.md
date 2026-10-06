@@ -79,7 +79,7 @@ git worktree creation and read-only references/environment checks.
 | Local Vite preview on 127.0.0.1:1421 | Passed under strict production CSP |
 | Local response CSP header inspection | Passed; matches production default-deny policy |
 | Browser keyboard/state/layout checks | Passed as detailed below |
-| node scripts/capture-screenshots.mjs | Passed; 22 local PNGs, regenerated after copy fixes |
+| node scripts/capture-screenshots.mjs | Passed; 26 local PNGs, latest regeneration 2026-10-06 |
 | git diff --check / final staged whitespace check | Passed after trimming removed-copy blank lines |
 
 The native review override set only beforeDevCommand to null because the task's
@@ -159,7 +159,7 @@ Dev asset/HMR traffic is explicitly loopback-only tooling traffic.
 | Local fonts, licences and dependency notices | Passed | Bundled TTF/OFL files and licence inventory |
 | First tauri dev opening after approval | Passed | Native title/handle and Emma review |
 | Native-specific keyboard automation | Not run | Native automation unavailable; shared frontend keyboard checks passed |
-| Main screens and nine scenario screenshots | Passed | 22 PNGs under docs/screenshots; index includes capture limits |
+| Main screens and nine scenario screenshots | Passed | 26 PNGs under docs/screenshots; index includes capture limits |
 | No remote app networking / CSP verification | Passed | Config/header/source boundary checks; production UI renders without console errors |
 | Packet-level/native WebView traffic capture | Not run | Tooling unavailable; not inferred from console or source checks |
 | Prototype opened in a browser | Not run | Browser policy refused file:; source was read, no bypass attempted |
@@ -181,10 +181,10 @@ ADR 0006 document these boundaries. No payment or filesystem behavior was added.
 
 ## Screenshots and cleanup
 
-See the [22-image screenshot index](screenshots/README.md). Images are local Edge
+See the [26-image screenshot index](screenshots/README.md). Images are local Edge
 web viewport captures, not native-window/game screenshots. Native screenshots and
 transient interaction/result screenshots were not saved; the index lists the reason.
-The saved main/scenario images were regenerated after Emma's copy fixes.
+The saved main/scenario images were regenerated after the 2026-10-06 UI review.
 
 Task-owned browser previews, native review window and temporary servers were stopped
 through their owned sessions; process and listener checks found no remaining app
@@ -209,3 +209,229 @@ were not staged. This cleanup limit does not affect source, builds or acceptance
 requested only the completed copy fixes. Future trusted core/vault transport,
 confirmation tokens, real admission/ownership evidence, proof checking and daily
 cap rollover remain outside this mock task and are not implemented or claimed.
+
+
+## UI review implementation (2026-10-06)
+
+Work Mode: standard. Scope: mock UI accessibility and review evidence only, in
+`nosblox-ui-a11y` on `ui/ui-a11y`. No dependencies, native host, API, game,
+network client or other worktree changes. Minimum Win: focus/contrast/keyboard
+proof, updated images, four passing frontend checks and one local commit.
+Stop After: this wave. Implementation/evaluation budget: one integrated self-review
+with focused fixes and reruns; no separate agents.
+
+Earlier integrated waves: ui-data added typed display/author/local/maturity,
+independent ownership and maturity, featured/date/primary-action/joinability/profile
+fields, two installed port fixtures and Casey. ui-cards added focus/hover action
+overlays, grid launch, authors/chips, status text/icons, missing-game links,
+game-badge tooltips and original colored port wordmarks. ui-header moved Settings,
+tip preferences and dev scenarios into Emma’s avatar menu and consolidated the
+connection indicator. ui-friends added presence avatars, ownership/missing-game
+labels and networking/privacy tooltips. ui-discover added setup steps, Play,
+All games, featured exclusion, filter counts, search, sort and the sticky rail.
+
+### Owned review items
+
+- **Done:** “Keyboard focus rings” — shared 3px focus-visible outline with a dark
+  halo; matching 3px targeted rules for Discover, Friends and cards. Card Details
+  uses an inset ring/halo so the card’s overflow does not clip it. Purple against
+  the halo is 6.34:1; copper is 6.87:1 (both exceed 3:1).
+- **Done:** “contrast of the small grey author text (looks < 4.5:1)” — the actual
+  author pair already passes at **7.65:1**, so its token remains unchanged. GTA’s
+  badge text, disabled labels and the tip placeholder failed and were fixed.
+- **Done:** “tooltips reachable by keyboard everywhere” — 38 tooltip visits,
+  14 distinct labels; each was reached with Tab, had an aria-describedby link to
+  role=tooltip, appeared on focus and disappeared with Escape. Removed the redundant
+  native title on Mock data, leaving its existing accessible tooltip.
+
+The stage retains tabIndex=-1 and navigation’s programmatic focus move.
+main#stage suppresses its outline and shadow even when the browser assigns
+focus-visible during initial/programmatic focus. It is a reading landmark, not an
+interactive control; actual controls and the skip link retain visible rings.
+The initial Discover purple content frame is gone.
+
+Disabled controls retain full-opacity readable labels and a dashed border plus
+existing disabled semantics/cursor. This avoids fading text below AA. The Playing
+before value includes 55% opacity over the page; the invite/plan button before
+value includes opacity over the dialog panel. Text placeholders use --muted at
+full opacity. No layout or product-copy redesign was made in this wave.
+
+### Contrast measurements
+
+WCAG sRGB relative luminance, (lighter + .05)/(darker + .05), with source-over
+alpha compositing and opacity applied to text/background groups. Ratios below
+are rounded to two decimals; tests compare unrounded values. Every distinct
+measured small-text pair is represented in tests/a11y.test.mjs (38 rendered AA pairs plus four source-derived transient/raised pairs and
+two focus-halo pairs plus two disabled-opacity regressions). Existing security assertions and contrast list are unchanged.
+Shared styles are grouped by foreground/background. Decorative canvas art and
+intentionally dimmed inactive content behind modal backdrops are not text
+readability claims. Port wordmark small text has an opaque background.
+
+| Selector / shared small-text styles | Text before → after (unchanged if one value) | Background after (before → after if changed) | Before | After |
+|---|---|---|---:|---:|
+| .btn-play, .accept, .skip-link | `#120a24` | `#a37bff` | 6.24 | 6.24 |
+| .btn, .small-btn, .amounts, .seg, .friend-tooltip | `#ecebf3` | `#1f1c29` | 14.12 | 14.12 |
+| .nav button, input/textarea::placeholder | `#aaa5bb` | `#0d0c12` | 8.17 | 8.17 |
+| .profile-avatar, .seg[aria-pressed] | `#ecebf3` | `#2a2142` | 12.72 | 12.72 |
+| Small headings, .card-title, .lib-name, labels, select text, .header-tooltip | `#ecebf3` | `#16141d` | 15.40 | 15.40 |
+| .card-sub, .meta, .status-line, .lib-sub, .friend .what, .friend-joinability, .filters, search::placeholder, sidebar row meta, legend | `#aaa5bb` | `#16141d` | 7.65 | 7.65 |
+| .mock-badge, .b-warn, .ico-warn | `#f2a65a` | `#2e2216` | 7.65 | 7.65 |
+| .icon-skyrim | `#dbe5e6` | `#3b4d56` | 6.87 | 6.87 |
+| .icon-minecraft | `#10240a` | `#6aab3d` | 5.87 | 5.87 |
+| .b-mashup | `#bb9eff` | `#2a2142` | 6.77 | 6.77 |
+| .b-plain, .sidebar-game-badge, .seg span, .package-blocked-action | `#aaa5bb` | `#1f1c29` | 7.01 | 7.01 |
+| .ok-text | `#5fd39a` | `#16141d` | 9.78 | 9.78 |
+| Small body text, code, inputs, toast-independent labels | `#ecebf3` | `#0d0c12` | 16.45 | 16.45 |
+| .filters[aria-pressed] | `#0d0c12` | `#ecebf3` | 16.45 | 16.45 |
+| .icon-gtasa | `#2a1806 → #211305` | `#a87537` | 4.27 | 4.54 |
+| .icon-skate3 | `#f2efe6` | `#45607f` | 5.65 | 5.65 |
+| .warn-text, missing-game action | `#f2a65a` | `#16141d` | 9.01 | 9.01 |
+| .port-art-dide span | `#fff5e9` | `#245347` | 8.11 | 8.11 |
+| .icon-dide | `#f1e7cf` | `#45604f` | 5.62 | 5.62 |
+| .b-port | `#e0814a` | `#33231a` | 5.31 | 5.31 |
+| .icon-outerwilds | `#f4d58d` | `#24356b` | 8.21 | 8.21 |
+| .icon-fallout4 | `#1f1c0b` | `#9d8f51` | 5.27 | 5.27 |
+| .port-art-ror2 span | `#fff5e9` | `#44306b` | 10.36 | 10.36 |
+| .icon-ror2 | `#f6dfa9` | `#5a3f7d` | 6.57 | 6.57 |
+| .port-art-hl2 span | `#fff5e9` | `#71300d` | 9.15 | 9.15 |
+| .icon-hl2 | `#2a1405` | `#e2782a` | 5.79 | 5.79 |
+| .port-art-bo2 span | `#fff5e9` | `#69271d` | 10.21 | 10.21 |
+| .icon-bo2 | `#f0d3c9` | `#3d464c` | 6.82 | 6.82 |
+| .invite-card .friend-joinability, .notice, .seg[aria-pressed] span | `#aaa5bb` | `#2a2142` | 6.32 | 6.32 |
+| .hint, .eyebrow outside panels | `#9b97ad` | `#0d0c12` | 6.88 | 6.88 |
+| .hint, .eyebrow inside panels | `#9b97ad` | `#16141d` | 6.44 | 6.44 |
+| .b-ok, .ico-ok, .toast | `#5fd39a` | `#15291f` | 8.23 | 8.23 |
+| .btn-zap, .amounts[aria-pressed] | `#ffd23f` | `#1f1c29` | 11.57 | 11.57 |
+| .btn-play.is-playing:disabled | `#091810 → #06210f` | `#5fd39a` | 3.57 | 9.15 |
+| .error notice | `#ff6b6b` | `#321818` | 5.91 | 5.91 |
+| .btn-zap-solid | `#2a2100` | `#ffd23f` | 11.05 | 11.05 |
+| .game-tooltip, .card-playing | `#eeeaf7` | `#15141d` | 15.44 | 15.44 |
+| .card-details-label | `#ecebf3` | `#15141d` | 15.43 | 15.43 |
+| .card-live (transient grid launch) | `#eeeaf7` | `#16141d` | 15.41 | 15.41 |
+| .card-error (transient grid launch) | `#ffb4b4` | `#16141d` | 10.80 | 10.80 |
+| .error-text, .state-box.error p | `#ff6b6b` | `#16141d` | 6.57 | 6.57 |
+| .hint inside raised confirmations | `#9b97ad` | `#1f1c29` | 5.91 | 5.91 |
+| Disabled .btn-play (Send invite / plan approval) | `#140f21 → #120a24` | `#644d99 → #a37bff` | 2.73 | 6.24 |
+| Disabled neutral .btn (Create) | `#8c8a93 → #ecebf3` | `#1b1824 → #1f1c29` | 5.13 | 14.12 |
+| textarea::placeholder (Tip comment) | `#757575 → #aaa5bb` | `#0d0c12` | 4.23 | 8.17 |
+
+The disabled Playing background before was #3a795d, after #5fd39a.
+The table’s normal button entries also cover disabled controls after the
+opacity fix. No pair measured in the final browser runs was below 4.5:1.
+
+### Keyboard and checks
+
+Installed Edge headless was driven through its local DevTools protocol by Node 24’s
+built-in WebSocket, without installing automation dependencies. Scratch commands:
+`node .review-shots/ui-a11y/browser.mjs before`,
+`node .review-shots/ui-a11y/browser.mjs after`, and
+`node .review-shots/ui-a11y/keyboard.mjs`. The first two recorded 1,721 before
+and 1,639 after small-text samples across 19 screen/scenario/modal visits.
+The keyboard run recorded 6,107 additional text samples with zero failures,
+and **211 successful focus visits** across 15 groups:
+
+| Keyboard group | Focus visits |
+|---|---:|
+| discover/ | 51 |
+| library/ | 16 |
+| create/ | 13 |
+| settings/ | 31 |
+| package/ | 22 |
+| package/invite | 6 |
+| package/tip | 16 |
+| account-menu | 3 |
+| mock-scenarios | 5 |
+| dialog/Set up & play | 3 |
+| dialog/Choose file | 3 |
+| dialog/Uninstall | 4 |
+| tip-confirm | 3 |
+| tip-result | 3 |
+| toast | 32 |
+
+Tab and Shift+Tab stayed in modal dialogs; Escape dismissed tooltips/dialogs.
+Account menu Enter, ArrowDown, Home and End navigation was exercised. Setup,
+manual-file selection, uninstall confirmation, tip review/confirmation/QR-result,
+dev scenarios and toast dismissal controls were reached by keyboard. All 211
+checked controls had focus-visible and at least a 3px non-none outline.
+Tooltips covered all ten game labels, connection, Mock data, Friends info and
+private-list lock. Test setup reset focus to body; control selection used real
+DevTools-dispatched keyboard events, not element.click().
+
+Initial probe failures were in the scratch automation: the RGB parser omitted
+opaque alpha, the initial Play lookup used stale copy, and Enter omitted its
+character event. These were corrected; failed probes are not counted as passes.
+Shorter fixture waits explain the differing before/after sample counts. No
+accessibility verdict is inferred from sample count alone.
+
+| Command (apps/desktop) | Result |
+|---|---|
+| npm run typecheck | Passed |
+| npm run lint | Passed |
+| npm test | Passed: 246 tests in 10 files (baseline 200 in 9; +46 a11y) |
+| npm run build | Passed: 46 modules, production output generated |
+| node scripts/capture-screenshots.mjs | Passed: 26/26 PNGs |
+| git diff --check | Passed before staging/commit |
+
+### Screenshots and limits
+
+Before: apps/desktop/.review-shots/ui-a11y/before/ (22 PNGs, including all
+19 existing 1280×800 captures). After: apps/desktop/.review-shots/ui-a11y/after/
+(26 PNGs; 23 at 1280×800). Both sets used installed Edge and disposable profiles
+with the same flags and 5,000ms virtual-time budget as the capture script.
+No screenshot depicts a fabricated hover/focus state; static review URLs cannot
+select those. Actual keyboard focus/tooltip states were checked separately.
+
+Committed capture list, all personally inspected:
+
+- discover-installed-1280x800.png
+- discover-game-missing-1280x800.png
+- discover-playing-1280x800.png
+- package-hl2rs-1280x800.png
+- discover-1280x800.png
+- library-1280x800.png
+- create-1280x800.png
+- settings-1280x800.png
+- native-port-1280x800.png
+- scenario-fresh-1280x800.png
+- scenario-manual-needed-1280x800.png
+- scenario-installed-1280x800.png
+- scenario-playing-1280x800.png
+- scenario-drift-1280x800.png
+- scenario-game-missing-1280x800.png
+- scenario-install-failed-1280x800.png
+- scenario-game-running-1280x800.png
+- scenario-recovered-1280x800.png
+- invite-1280x800.png
+- tip-1280x800.png
+- discover-loading-1280x800.png
+- discover-empty-1280x800.png
+- discover-error-1280x800.png
+- discover-1920x1080.png
+- package-1920x1080.png
+- minimum-1024x640.png
+
+The index is dated 2026-10-06. Added Discover installed/game-missing/playing
+and package hl2rs. The directory matches the produced list exactly; no obsolete
+PNG needed removal. Inspection used seven labelled contact sheets covering every
+image plus the full-size before Discover view. Scrolling content remains below
+the viewport as expected.
+
+Not verified: native Tauri window, native screen-reader announcements, and real
+hover on touch devices. This task only ran the mock browser frontend. Cargo checks
+were not run because no Rust/native files changed. No real game, file picker,
+wallet or relay action was attempted. Temporary Vite and browser sessions are
+stopped; no listeners remain on 1420
+or 9333. Before/after PNGs and scratch browser evidence remain ignored in the
+requested review folder.
+
+Cleanup is **partial**. Automatic approval review rejected both the combined,
+workspace-checked cleanup and a separate literal-path recursive profile deletion,
+with only “blocked by policy” as the stated reason. No workaround was attempted.
+These task-owned ignored paths remain in this worktree:
+
+- apps/desktop/.review-shots/ui-a11y/profiles/ (disposable Edge profiles)
+- apps/desktop/apps/ (empty nested scratch directories from a corrected relative-path mistake)
+- apps/desktop/dist/ (verified production build output)
+
+Open questions: no UI decisions outstanding. Coordinator/Emma can remove these
+ignored leftovers manually and review/merge the local branch.

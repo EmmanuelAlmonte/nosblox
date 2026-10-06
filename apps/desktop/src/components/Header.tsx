@@ -84,7 +84,7 @@ export function Header({ page, navigate, profile, settings, openScenarios, mockL
           </div>}
         </div>
         <span className="header-tooltip-anchor" tabIndex={0} aria-describedby={mockId} data-dismissed={dismissedTooltip === mockId} onFocus={() => setDismissedTooltip(null)} onMouseEnter={() => setDismissedTooltip(null)} onKeyDown={event => { if (event.key === 'Escape') setDismissedTooltip(mockId); }}>
-          <span className="badge mock-badge" title="Static recon fixtures; catalog, ownership, trust, friends and payments are examples. All actions are simulated.">{mockLabel}</span>
+          <span className="badge mock-badge">{mockLabel}</span>
           <span id={mockId} className="header-tooltip" role="tooltip">Static recon fixtures; catalog, ownership, trust, friends and payments are examples. All actions are simulated.</span>
         </span>
       </div>

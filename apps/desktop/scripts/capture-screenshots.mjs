@@ -9,6 +9,8 @@ const edge = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 if (!existsSync(edge)) throw new Error('Existing Edge not found. Screenshots are not captured; do not install a browser without approval.');
 const output = join(root, 'docs/screenshots'); mkdirSync(output, { recursive: true });
 const captures = [
+  ...['installed', 'game-missing', 'playing'].map(s => [`discover-${s}`, 'discover', s]),
+  ['package-hl2rs', 'package', 'installed', 'hl2rs'],
   ['discover', 'discover', 'fresh'], ['library', 'library', 'installed'], ['create', 'create', 'fresh'], ['settings', 'settings', 'fresh'], ['native-port', 'package', 'fresh', 'bo2rust'],
   ...['fresh', 'manual-needed', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].map(s => [`scenario-${s}`, 'package', s]),
   ['invite', 'package', 'installed', 'skycraft', 'normal', 'invite'], ['tip', 'package', 'installed', 'skycraft', 'normal', 'tip'],
@@ -25,7 +27,7 @@ async function capture(name, page, scenario, pkg, state, modal, width, height) {
   const url = `http://127.0.0.1:1420/?${params}`;
   // Edge's Windows launcher can return before its renderer writes the image.
   // Use a unique disposable profile and wait for this one output to stabilize.
-  const profile = join(root, '.capture-profiles', `${name}-${width}-${height}`); mkdirSync(profile, { recursive: true });
+  const profile = join(root, '.review-shots/ui-a11y/profiles', `${name}-${width}-${height}`); mkdirSync(profile, { recursive: true });
   if (existsSync(target)) unlinkSync(target);
   const result = spawnSync(edge, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, '--virtual-time-budget=5000', `--screenshot=${target}`, url], { windowsHide: true, timeout: 25000, encoding: 'utf8' });
   for (let attempt = 0; attempt < 100 && !existsSync(target) && !result.error; attempt++) await new Promise(resolve => setTimeout(resolve, 100));
@@ -35,7 +37,7 @@ async function capture(name, page, scenario, pkg, state, modal, width, height) {
   process.stdout.write(`${file}: ${captured ? 'captured' : 'NOT CAPTURED'}\n`);
 }
 writeFileSync(join(output, 'README.md'), [
-  '# Screenshot index', '', 'Captured 2026-10-05 from the local Vite frontend with the installed Edge headless renderer.',
+  '# Screenshot index', '', 'Captured 2026-10-06 from the local Vite frontend with the installed Edge headless renderer.',
   'These are web viewport images, not captures of the native Tauri window or game content.',
   'Dev-only review URLs select fixture/screen state and never confirm actions or payments.',
   'Actual keyboard/interactions are verified separately; images alone do not establish behavior.', '',

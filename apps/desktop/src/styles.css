@@ -60,12 +60,17 @@ button,input,select,textarea {
   font:inherit;
   color:inherit
 }
+input::placeholder,textarea::placeholder {
+  color:var(--muted);
+  opacity:1
+}
 button {
   cursor:pointer
 }
 button:disabled {
   cursor:not-allowed;
-  opacity:.55
+  opacity:1;
+  border-style:dashed
 }
 button,select,input,textarea {
   border:1px solid var(--line);
@@ -76,15 +81,15 @@ button:hover:not(:disabled) {
   border-color:var(--faint)
 }
 :focus-visible {
-  outline:2px solid var(--accent);
-  outline-offset:3px
+  outline:3px solid var(--accent);
+  outline-offset:3px;
+  box-shadow:0 0 0 6px var(--bg)
 }
-main:focus {
-  outline:none
-}
-main:focus-visible {
-  outline:2px solid var(--accent);
-  outline-offset:-2px
+/* The navigation landmark is a focus destination, not an interactive control.
+   Keep screen-reader focus without framing the whole scrollable stage. */
+main#stage:focus {
+  outline:none;
+  box-shadow:none
 }
 p {
   margin:0 0 12px;
@@ -516,7 +521,7 @@ main {
 }
 .icon-gtasa {
   background:#a87537;
-  color:#2a1806
+  color:#211305
 }
 .icon-skate3 {
   background:#45607f;

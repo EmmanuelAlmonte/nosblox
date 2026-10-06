@@ -27,8 +27,8 @@ Bundle/installer generation is disabled.
 
 ## Review scenarios
 
-In development, open `⋯` at the top right or press **Ctrl+Shift+D** while the window
-has focus. Choose fresh install, manual files still needed, installed, playing,
+In development, open **Emma’s avatar menu → Mock scenarios…** at the top right
+or press **Ctrl+Shift+D** while the window has focus. Choose fresh install, manual files still needed, installed, playing,
 game updated/version mismatch, required game missing, failed/rolled back,
 game still running/uninstall blocked, or recovered after reboot. “Review SkyCraft”
 opens the package. Scenarios reset package/invite fixtures but preserve preferences.
