@@ -8,7 +8,7 @@ responses concise; rigor and verification remain mandatory.
 
 nosblox here means the Nostr game launcher started on 2026-10-05 in this repo.
 An earlier, unrelated project used the same name: GitHub
-`EmmanuelAlmonte/nosblox` (created 2026-04-02), formerly checked out at
+`EmmanuelAlmonte/nosblox-legacy` (created 2026-04-02 as `nosblox`; renamed and archived 2026-10-05), formerly checked out at
 `C:\Users\emman\QBitNostrW\nosblox`. Never apply that project's memories, paths,
 skills, goals or data to this one. If a memory or note mentions nosblox and
 predates 2026-10-05, or refers to QBitNostrW, treat it as the old project and
