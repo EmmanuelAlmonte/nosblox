@@ -8,6 +8,8 @@ use nosblox_core::{
     detect, supervisor, util,
 };
 use serde_json::{Value, json};
+mod bridge;
+use bridge::{cached_pin, check_digest, plan_digest, preview};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::{
@@ -37,6 +39,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Games,
+    Catalog {
+        package: Option<String>,
+    },
     Validate {
         file: PathBuf,
     },
@@ -50,6 +55,8 @@ enum Action {
         game_dir: Option<PathBuf>,
         #[arg(long)]
         full_baseline: bool,
+        #[arg(long)]
+        json: bool,
     },
     Install {
         package: String,
@@ -63,11 +70,17 @@ enum Action {
         approve_download: bool,
         #[arg(long)]
         approve_native: bool,
+        #[arg(long)]
+        expect_plan: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
     Launch {
         package: String,
         #[arg(long)]
         yes: bool,
+        #[arg(long)]
+        json: bool,
     },
     Uninstall {
         package: String,
@@ -75,6 +88,8 @@ enum Action {
         yes: bool,
         #[arg(long)]
         remove_external_state: bool,
+        #[arg(long)]
+        json: bool,
     },
     Repair {
         package: Option<String>,
@@ -86,7 +101,10 @@ enum Action {
         #[arg(long)]
         confirm_closed: bool,
     },
-    Status,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
     Verify {
         package: Option<String>,
         #[arg(long)]
@@ -100,7 +118,10 @@ enum Action {
 }
 #[derive(Subcommand)]
 enum ComponentAction {
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     Import {
         component: String,
         #[arg(long)]
@@ -131,6 +152,17 @@ fn run(cli: Cli) -> Result<()> {
         .canonicalize()?;
     match &cli.command {
         Action::Games => return games(&cli.steam_root),
+        Action::Catalog { package } => {
+            if let Some(id) = package {
+                require_skycraft(id)?;
+            }
+            let value: Value = util::read_json(&catalog.join("manifests/skycraft.json"))?;
+            return print_json(if package.is_some() {
+                value
+            } else {
+                json!([value])
+            });
+        }
         Action::Validate { file } => {
             let package = Package::load(file)?;
             return print_json(
@@ -138,7 +170,7 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
         Action::Components {
-            command: ComponentAction::List,
+            command: ComponentAction::List { json: false },
         } => return print_json(component_records(&catalog)?),
         _ => {}
     }
@@ -175,7 +207,20 @@ fn run(cli: Cli) -> Result<()> {
             package,
             game_dir,
             full_baseline,
+            json,
         } => {
+            if json {
+                return print_json(
+                    preview(
+                        &catalog,
+                        &engine,
+                        &package,
+                        game_dir.as_deref(),
+                        full_baseline,
+                    )?
+                    .0,
+                );
+            }
             let (plan, _) = prepare(
                 &catalog,
                 &engine,
@@ -183,6 +228,7 @@ fn run(cli: Cli) -> Result<()> {
                 game_dir.as_deref(),
                 full_baseline,
                 false,
+                true,
             )?;
             display_plan(&plan);
             Ok(())
@@ -194,7 +240,20 @@ fn run(cli: Cli) -> Result<()> {
             yes,
             approve_download,
             approve_native,
+            expect_plan,
+            json,
         } => {
+            // Compare before acquisition or approval writes, then compare the actual byte plan.
+            if let Some(expected) = &expect_plan {
+                let (view, _) = preview(
+                    &catalog,
+                    &engine,
+                    &package,
+                    game_dir.as_deref(),
+                    full_baseline,
+                )?;
+                check_digest(expected, view["digest"].as_str())?;
+            }
             let (plan, changes) = prepare(
                 &catalog,
                 &engine,
@@ -202,16 +261,26 @@ fn run(cli: Cli) -> Result<()> {
                 game_dir.as_deref(),
                 full_baseline,
                 approve_download,
+                !json,
             )?;
-            display_plan(&plan);
-            approve_native_hashes(&engine, &plan, approve_native)?;
-            confirm(yes, "Apply exactly this plan to the displayed game folder?")?;
-            let ledger = engine.install(plan, &changes)?;
+            if let Some(expected) = &expect_plan {
+                check_digest(expected, Some(&plan_digest(&plan)?))?;
+            }
+            if !json {
+                display_plan(&plan);
+            }
+            approve_native_hashes_output(&engine, &plan, approve_native, !json)?;
+            confirm_output(
+                yes,
+                "Apply exactly this plan to the displayed game folder?",
+                !json,
+            )?;
+            let ledger = install_with_rollback(&engine, plan, &changes, json)?;
             print_json(
                 json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"data_dir":engine.data_dir}),
             )
         }
-        Action::Launch { package, yes } => {
+        Action::Launch { package, yes, json } => {
             require_skycraft(&package)?;
             let _lock = engine.lock()?;
             let ledger = engine.load(&package)?;
@@ -250,18 +319,21 @@ fn run(cli: Cli) -> Result<()> {
             };
             // Drift is checked before deployed-file verification so game updates get the remedy.
             supervisor::drift_check(&request)?;
-            approve_native_hashes(&engine, &ledger.plan, false)?;
+            approve_native_hashes_output(&engine, &ledger.plan, false, !json)?;
             engine.check_execution_approval(&ledger.plan)?;
             engine.verify(&package, false)?;
-            println!(
-                "Command: {}",
-                util::safe_join(&request.game_root, &request.loader_relative)?.display()
-            );
-            println!("Working directory: {}", request.game_root.display());
-            println!("Ownership: {}", supervisor::OWNERSHIP);
-            confirm(
+            if !json {
+                println!(
+                    "Command: {}",
+                    util::safe_join(&request.game_root, &request.loader_relative)?.display()
+                );
+                println!("Working directory: {}", request.game_root.display());
+                println!("Ownership: {}", supervisor::OWNERSHIP);
+            }
+            confirm_output(
                 yes,
                 "Launch this exact verified SKSE loader? Prism may ask Emma to sign in and download Minecraft/Java.",
+                !json,
             )?;
             // Consent/revocation may change while the confirmation prompt is open.
             engine.check_execution_approval(&ledger.plan)?;
@@ -293,26 +365,30 @@ fn run(cli: Cli) -> Result<()> {
             package,
             yes,
             remove_external_state,
+            json,
         } => {
             require_skycraft(&package)?;
             let ledger = engine.load(&package)?;
-            println!(
-                "Restore {} touched paths in {}",
-                ledger.plan.writes.len(),
-                ledger.plan.game_root.display()
-            );
-            for state in &ledger.plan.external_state {
-                println!("External state (preserved by default): {state}");
+            if !json {
+                println!(
+                    "Restore {} touched paths in {}",
+                    ledger.plan.writes.len(),
+                    ledger.plan.game_root.display()
+                );
+                for state in &ledger.plan.external_state {
+                    println!("External state (preserved by default): {state}");
+                }
             }
-            confirm(
+            confirm_output(
                 yes,
                 "Restore the original files exactly using this deployment ledger?",
+                !json,
             )?;
             let ledger = engine.uninstall_confirmed(&package, &ledger.plan.transaction_id)?;
             let verified = engine.verify(&package, false)?;
             print_json(verified)?;
             if remove_external_state {
-                remove_skycraft_state(&engine, &ledger.plan.game_root)?;
+                remove_skycraft_state(&engine, &ledger.plan.game_root, json && yes, !json)?;
             }
             Ok(())
         }
@@ -382,9 +458,44 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Action::Status => {
+        Action::Status { json: false } => {
             let items:Vec<_>=engine.status()?.into_iter().map(|l|json!({"package":l.plan.package_id,"version":l.plan.package_version,"game_root":l.plan.game_root,"state":l.state,"sequence":l.sequence,"last_step":l.last_step,"external_state":l.plan.external_state})).collect();
             print_json(items)
+        }
+        Action::Status { json: true } => {
+            let mut items = Vec::new();
+            for ledger in engine.status()? {
+                let active = supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root);
+                let approval = engine.check_execution_approval(&ledger.plan);
+                // An unreadable or missing executable reports drift instead of failing status.
+                let observed =
+                    util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)
+                        .and_then(|path| util::sha256_file(&path));
+                let drift = observed
+                    .as_ref()
+                    .map_or(true, |hash| *hash != ledger.plan.game_sha256);
+                let drift_error = observed.err().map(|e| e.to_string());
+                items.push(json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string())}));
+            }
+            print_json(items)
+        }
+        Action::Components {
+            command: ComponentAction::List { json: true },
+        } => {
+            let mut records = component_records(&catalog)?;
+            for record in records["components"]
+                .as_array_mut()
+                .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing components"))?
+            {
+                let spec = manual_spec(record)?;
+                record["verified"] = match spec.pin {
+                    Some(ref pin) => cached_pin(&engine.data_dir, &pin.sha256, pin.size)?
+                        .is_some()
+                        .into(),
+                    None => false.into(),
+                };
+            }
+            print_json(records)
         }
         Action::Verify { package, full } => {
             let ids = if let Some(id) = package {
@@ -413,15 +524,29 @@ fn run(cli: Cli) -> Result<()> {
             supervisor::keep_session_alive(&actual)
         }
         Action::Games
+        | Action::Catalog { .. }
         | Action::Validate { .. }
         | Action::Components {
-            command: ComponentAction::List,
+            command: ComponentAction::List { json: false },
         } => unreachable!(),
     }
 }
 fn confirm(yes: bool, message: &str) -> Result<()> {
+    confirm_output(yes, message, true)
+}
+// JSON mode is non-interactive: stdout stays one JSON document and a missing
+// explicit confirmation flag is a refusal instead of a stdin prompt.
+fn confirm_output(yes: bool, message: &str, interactive: bool) -> Result<()> {
     if yes {
         return Ok(());
+    }
+    if !interactive {
+        return Err(Error::new(
+            "CONFIRMATION_REQUIRED",
+            format!(
+                "{message} Pass the explicit confirmation flag; nothing was changed by this step"
+            ),
+        ));
     }
     print!("{message} Type YES: ");
     io::stdout().flush()?;
@@ -435,7 +560,12 @@ fn confirm(yes: bool, message: &str) -> Result<()> {
     }
     Ok(())
 }
-fn approve_native_hashes(engine: &Engine, plan: &Plan, approved: bool) -> Result<()> {
+fn approve_native_hashes_output(
+    engine: &Engine,
+    plan: &Plan,
+    approved: bool,
+    display: bool,
+) -> Result<()> {
     engine.check_blocklist(plan)?;
     let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
     let missing = store.missing_approvals(&deploy::native_artifacts(plan)?)?;
@@ -443,14 +573,28 @@ fn approve_native_hashes(engine: &Engine, plan: &Plan, approved: bool) -> Result
         return Ok(());
     }
     for artifact in &missing {
-        println!(
-            "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
-            artifact.name, artifact.size, artifact.sha256, artifact.source
-        );
+        if display {
+            println!(
+                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
+                artifact.name, artifact.size, artifact.sha256, artifact.source
+            );
+        }
     }
-    confirm(
+    let listed: Vec<_> = missing
+        .iter()
+        .map(|a| format!("{} sha256 {}", a.name, a.sha256))
+        .collect();
+    confirm_output(
         approved,
-        "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
+        &if display {
+            "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.".to_owned()
+        } else {
+            format!(
+                "Native artifact approval required ({}). Approval is consent, not a safety claim.",
+                listed.join("; ")
+            )
+        },
+        display,
     )?;
     for artifact in missing {
         store.approve(&artifact, true)?;
@@ -583,7 +727,8 @@ fn import_component(
             "Manual component record does not match the detected game executable version",
         ));
     }
-    let pin = if spec.pin.is_none() {
+    let establishing = spec.pin.is_none();
+    let pin = if establishing {
         if !establish {
             return Err(Error::new(
                 "UNRESOLVED",
@@ -607,8 +752,31 @@ fn import_component(
     spec.pin = Some(pin.clone());
     let members = components::verify_manual(&spec, file)?;
     let selected = component_operations(&spec, &members)?;
+    let format = archive_format(file)?;
     let cached = Cache::new(&engine.data_dir)?.import(file, &pin)?;
     record["pin"] = serde_json::to_value(&pin)?;
+    let recorded = record_pin(catalog, &records, id, &pin, format, &selected, establishing)?;
+    let note = if recorded {
+        "Pin recorded in source manifest; review and locally commit the manifest changes. Other unresolved components still block installation."
+    } else {
+        "File matches the recorded pin and is in the cache. Source manifests were not changed."
+    };
+    print_json(
+        json!({"component":id,"pin":pin,"cache":cached,"sanity":"passed","planned_members":selected,"manifests_changed":recorded,"note":note}),
+    )
+}
+/// Writes a pin into the source manifests. A check against an existing pin is
+/// read-only for the catalog: it writes only when the package record does not
+/// yet carry this pin (a first pin, or an interrupted two-file update).
+fn record_pin(
+    catalog: &Path,
+    records: &Value,
+    id: &str,
+    pin: &ArtifactPin,
+    format: ArchiveFormat,
+    selected: &[Operation],
+    establishing: bool,
+) -> Result<bool> {
     let mut package: Value = util::read_json(&catalog.join("manifests/skycraft.json"))?;
     let artifact = package["artifacts"]
         .as_array_mut()
@@ -616,11 +784,17 @@ fn import_component(
         .iter_mut()
         .find(|v| v["id"] == id)
         .ok_or_else(|| Error::new("UNKNOWN_COMPONENT", "Component absent from package"))?;
+    let already_recorded = artifact["filename"] == pin.filename.as_str()
+        && artifact["size"] == pin.size
+        && artifact["sha256"] == pin.sha256.as_str();
+    if !establishing && already_recorded {
+        return Ok(false);
+    }
     artifact["filename"] = pin.filename.clone().into();
     artifact["size"] = pin.size.into();
     artifact["sha256"] = pin.sha256.clone().into();
     artifact["checked_on"] = pin.provenance.acquired_on.clone().into();
-    artifact["format"] = match archive_format(file)? {
+    artifact["format"] = match format {
         ArchiveFormat::Zip => "zip",
         ArchiveFormat::SevenZip => "7z",
     }
@@ -640,20 +814,18 @@ fn import_component(
     provenance["note"]=format!("Package source reference retained; this manual acquisition does not assert a component source/build match. Acquired by Emma; component {}, filename={}, bytes={}, sha256={}; archive/runtime sanity checked before first pin.",id,pin.filename,pin.size,pin.sha256).into();
     package["provenance"]
         .as_array_mut()
-        .unwrap()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing provenance"))?
         .push(provenance);
     // Component registry is authority; a partial two-file update stays non-installable.
     util::atomic_write(
         &catalog.join("manifests/components.json"),
-        &serde_json::to_vec_pretty(&records)?,
+        &serde_json::to_vec_pretty(records)?,
     )?;
     util::atomic_write(
         &catalog.join("manifests/skycraft.json"),
         &serde_json::to_vec_pretty(&package)?,
     )?;
-    print_json(
-        json!({"component":id,"pin":pin,"cache":cached,"sanity":"passed","planned_members":selected,"note":"Pin recorded in source manifest; review and locally commit the manifest changes. Other unresolved components still block installation."}),
-    )
+    Ok(true)
 }
 fn component_operations(spec: &ManualSpec, members: &[ArchiveMember]) -> Result<Vec<Operation>> {
     let mut operations = Vec::new();
@@ -799,6 +971,7 @@ fn prepare(
     path: Option<&Path>,
     full: bool,
     approve_download: bool,
+    display: bool,
 ) -> Result<(Plan, Vec<Change>)> {
     require_skycraft(id)?;
     let package = resolved_package(catalog)?;
@@ -821,7 +994,13 @@ fn prepare(
     nosblox_core::trust::TrustStore::new(&engine.data_dir)?.check_hashes(&known_hashes)?;
     let mut archives = BTreeMap::new();
     for artifact in &package.artifacts {
-        let file = acquire(artifact, &cache, &engine.data_dir, approve_download)?;
+        let file = acquire(
+            artifact,
+            &cache,
+            &engine.data_dir,
+            approve_download,
+            display,
+        )?;
         let format = match artifact.format.as_str() {
             "zip" => ArchiveFormat::Zip,
             "7z" => ArchiveFormat::SevenZip,
@@ -942,7 +1121,13 @@ fn prepare(
     plan.native_sources = native_sources;
     Ok((plan, changes))
 }
-fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Result<PathBuf> {
+fn acquire(
+    artifact: &Artifact,
+    cache: &Cache,
+    data: &Path,
+    approve: bool,
+    display: bool,
+) -> Result<PathBuf> {
     let size = artifact.size.resolved()?;
     let cached = util::safe_join(&data.join("cache"), &artifact.sha256)?;
     if cached.exists() {
@@ -963,10 +1148,17 @@ fn acquire(artifact: &Artifact, cache: &Cache, data: &Path, approve: bool) -> Re
             ),
         ));
     }
-    println!(
-        "Artifact: {} | {} bytes | {}",
-        artifact.filename, size, artifact.source_url
-    );
+    if display {
+        println!(
+            "Artifact: {} | {} bytes | {}",
+            artifact.filename, size, artifact.source_url
+        );
+    } else {
+        eprintln!(
+            "Artifact: {} | {} bytes | {}",
+            artifact.filename, size, artifact.source_url
+        );
+    }
     if !approve {
         return Err(Error::new(
             "DOWNLOAD_APPROVAL_REQUIRED",
@@ -1135,7 +1327,12 @@ fn spawn_keeper(data: &Path, session: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
-fn remove_skycraft_state(engine: &Engine, game: &Path) -> Result<()> {
+fn remove_skycraft_state(
+    engine: &Engine,
+    game: &Path,
+    confirmed: bool,
+    display: bool,
+) -> Result<()> {
     let _lock = engine.lock()?;
     if supervisor::is_game_active(&engine.data_dir, game)? {
         return Err(Error::new(
@@ -1149,7 +1346,9 @@ fn remove_skycraft_state(engine: &Engine, game: &Path) -> Result<()> {
     );
     let path = util::safe_join(&local, "SkyCraft")?;
     if !path.exists() {
-        println!("External SkyCraft state is absent.");
+        if display {
+            println!("External SkyCraft state is absent.");
+        }
         return Ok(());
     }
     let canonical = path.canonicalize()?;
@@ -1160,13 +1359,16 @@ fn remove_skycraft_state(engine: &Engine, game: &Path) -> Result<()> {
             "External-state target escaped LOCALAPPDATA/SkyCraft",
         ));
     }
-    println!(
-        "REMOVE {} — this may contain Minecraft worlds and Prism account data.",
-        canonical.display()
-    );
-    confirm(
-        false,
+    if display {
+        println!(
+            "REMOVE {} — this may contain Minecraft worlds and Prism account data.",
+            canonical.display()
+        );
+    }
+    confirm_output(
+        confirmed,
         "Explicit external-state opt-in: permanently delete this exact SkyCraft directory and its worlds?",
+        display,
     )?;
     // Refuse linked descendants; removal is confined to the explicitly selected root.
     deploy::snapshot(&canonical, false)?;
@@ -1174,9 +1376,131 @@ fn remove_skycraft_state(engine: &Engine, game: &Path) -> Result<()> {
     Ok(())
 }
 
+fn install_with_rollback(
+    engine: &Engine,
+    plan: Plan,
+    changes: &[Change],
+    rollback_on_error: bool,
+) -> Result<deploy::Ledger> {
+    let id = plan.package_id.clone();
+    let transaction = plan.transaction_id.clone();
+    match engine.install(plan, changes) {
+        Ok(ledger) => Ok(ledger),
+        Err(error) => {
+            if rollback_on_error
+                && engine.load(&id).is_ok_and(|ledger| {
+                    ledger.plan.transaction_id == transaction
+                        && !matches!(ledger.state, State::Deployed | State::Restored)
+                })
+            {
+                return match engine.repair(&id, true) {
+                    Ok(_) => Err(Error::new(
+                        error.code,
+                        format!("{}; rolled back and restore verified", error.message),
+                    )),
+                    Err(rollback) => Err(Error::new(
+                        error.code,
+                        format!(
+                            "{}; rollback failed: {rollback}. Preserve backups and use repair.",
+                            error.message
+                        ),
+                    )),
+                };
+            }
+            Err(error)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    struct FixtureCleanup(PathBuf);
+    impl Drop for FixtureCleanup {
+        fn drop(&mut self) {
+            if self.0.exists()
+                && let Err(error) = fs::remove_dir_all(&self.0)
+            {
+                eprintln!("Fixture cleanup failed: {}: {error}", self.0.display());
+                assert!(std::thread::panicking(), "Fixture cleanup failed");
+            }
+        }
+    }
+    #[test]
+    fn checking_a_file_against_an_existing_pin_leaves_source_manifests_byte_identical() {
+        let root = std::env::temp_dir().join(format!("nosblox-pin-check-{}", util::unique_id()));
+        let _cleanup = FixtureCleanup(root.clone());
+        let manifests = root.join("manifests");
+        fs::create_dir_all(&manifests).unwrap();
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let records = component_records(&repo).unwrap();
+        let mut package: Value = util::read_json(&repo.join("manifests/skycraft.json")).unwrap();
+        let pin = ArtifactPin {
+            filename: "synthetic-skse.7z".into(),
+            size: 42,
+            sha256: "ab".repeat(32),
+            provenance: Provenance {
+                acquired_by: "Emma".into(),
+                source_url: "https://skse.silverlock.org/".into(),
+                acquired_on: "2026-10-05".into(),
+            },
+        };
+        let artifact = package["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|v| v["id"] == "skse64")
+            .unwrap();
+        artifact["filename"] = pin.filename.clone().into();
+        artifact["size"] = pin.size.into();
+        artifact["sha256"] = pin.sha256.clone().into();
+        let components_bytes = serde_json::to_vec_pretty(&records).unwrap();
+        let package_bytes = serde_json::to_vec_pretty(&package).unwrap();
+        fs::write(manifests.join("components.json"), &components_bytes).unwrap();
+        fs::write(manifests.join("skycraft.json"), &package_bytes).unwrap();
+        for _ in 0..2 {
+            let wrote = record_pin(
+                &root,
+                &records,
+                "skse64",
+                &pin,
+                ArchiveFormat::SevenZip,
+                &[],
+                false,
+            )
+            .unwrap();
+            assert!(!wrote);
+            assert_eq!(
+                fs::read(manifests.join("components.json")).unwrap(),
+                components_bytes
+            );
+            assert_eq!(
+                fs::read(manifests.join("skycraft.json")).unwrap(),
+                package_bytes
+            );
+        }
+        // A package record that does not yet carry the pin is completed once.
+        let other = ArtifactPin {
+            sha256: "cd".repeat(32),
+            ..pin.clone()
+        };
+        assert!(
+            record_pin(
+                &root,
+                &records,
+                "skse64",
+                &other,
+                ArchiveFormat::SevenZip,
+                &[],
+                false
+            )
+            .unwrap()
+        );
+        assert_ne!(
+            fs::read(manifests.join("skycraft.json")).unwrap(),
+            package_bytes
+        );
+    }
     #[test]
     fn provenance_dates_are_real_dates() {
         assert!(date_valid("2026-10-05"));
@@ -1195,5 +1519,118 @@ mod tests {
     fn no_execution_for_ports_or_unknown_packages() {
         assert!(require_skycraft("bo2rust").is_err());
         assert!(require_skycraft("other").is_err());
+    }
+    #[test]
+    fn confirmation_digest_binds_stable_intent_and_excludes_random_names() {
+        let root = std::env::temp_dir().join(format!("nosblox-plan-digest-{}", util::unique_id()));
+        let _cleanup = FixtureCleanup(root.clone());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("SkyrimSE.exe"), b"synthetic executable").unwrap();
+        fs::write(root.join("original.ini"), b"original").unwrap();
+        let changes = vec![Change {
+            path: "original.ini".into(),
+            bytes: b"replacement".to_vec(),
+        }];
+        let make = || {
+            deploy::plan(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &root,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec!["worlds preserved".into()],
+                    full_baseline: false,
+                },
+                &changes,
+            )
+            .unwrap()
+        };
+        let plan = make();
+        let digest = plan_digest(&plan).unwrap();
+        assert_eq!(digest, plan_digest(&make()).unwrap());
+        let mut changed = plan.clone();
+        changed.writes[0].post_sha256 = util::sha256(b"different");
+        assert_ne!(digest, plan_digest(&changed).unwrap());
+        let mut changed = plan.clone();
+        changed.external_state.push("new state".into());
+        assert_ne!(digest, plan_digest(&changed).unwrap());
+        fs::write(root.join("original.ini"), b"changed original").unwrap();
+        assert_ne!(digest, plan_digest(&make()).unwrap());
+        assert!(check_digest(&digest, Some(&digest)).is_ok());
+        assert!(check_digest(&digest, None).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn confirmed_byte_plan_uses_cli_install_wrapper_and_restores_fixture() {
+        let fixture =
+            std::env::temp_dir().join(format!("nosblox-confirmed-install-{}", util::unique_id()));
+        let _cleanup = FixtureCleanup(fixture.clone());
+        let steam = fixture.join("steam");
+        let root = steam.join("steamapps/common/FixtureSkyrim");
+        let data = fixture.join("data");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            steam.join("steamapps/appmanifest_489830.acf"),
+            b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" }",
+        )
+        .unwrap();
+        fs::write(
+            root.join("SkyrimSE.exe"),
+            b"synthetic executable; never launched",
+        )
+        .unwrap();
+        fs::write(root.join("original.ini"), b"original settings").unwrap();
+        let changes = vec![Change {
+            path: "original.ini".into(),
+            bytes: b"modified settings".to_vec(),
+        }];
+        let make = || {
+            deploy::plan(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &root,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec!["preserve worlds".into()],
+                    full_baseline: false,
+                },
+                &changes,
+            )
+            .unwrap()
+        };
+        let confirmed = plan_digest(&make()).unwrap();
+        let actual = make();
+        check_digest(&confirmed, Some(&plan_digest(&actual).unwrap())).unwrap();
+        let engine = Engine::with_steam_roots(&data, vec![steam]).unwrap();
+        let ledger = install_with_rollback(&engine, actual, &changes, true).unwrap();
+        assert_eq!(ledger.state, State::Deployed);
+        engine.verify("skycraft", false).unwrap();
+        // A failure in a different transaction must never roll back this install.
+        let mut other_plan = ledger.plan.clone();
+        other_plan.transaction_id = util::unique_id();
+        assert!(install_with_rollback(&engine, other_plan, &changes, true).is_err());
+        assert_eq!(engine.load("skycraft").unwrap().state, State::Deployed);
+        // Model an interrupted applying ledger using this test-owned synthetic tree.
+        // The error path delegates rollback and verification to the existing engine.
+        let mut interrupted = ledger.clone();
+        interrupted.state = State::Applying;
+        util::atomic_write(
+            &data.join("ledgers/skycraft.json"),
+            &serde_json::to_vec_pretty(&interrupted).unwrap(),
+        )
+        .unwrap();
+        let error = install_with_rollback(&engine, ledger.plan, &changes, true).unwrap_err();
+        assert!(error.message.contains("rolled back and restore verified"));
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap().state,
+            State::Restored
+        );
+        assert_eq!(
+            fs::read(root.join("original.ini")).unwrap(),
+            b"original settings"
+        );
+        fs::remove_dir_all(&fixture).unwrap();
     }
 }

@@ -1,0 +1,516 @@
+use super::*;
+use std::{
+    fs,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+struct Fixture {
+    root: PathBuf,
+    game: PathBuf,
+    bridge: CliBridge,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "nosblox-desktop-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let steam = root.join("steam");
+        let data = root.join("data");
+        let game = steam.join("steamapps/common/FixtureSkyrim");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir(&data).unwrap();
+        fs::write(steam.join("steamapps/appmanifest_489830.acf"), b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" }").unwrap();
+        fs::write(
+            game.join("SkyrimSE.exe"),
+            b"synthetic executable; never launched",
+        )
+        .unwrap();
+        fs::write(game.join("original.ini"), b"original settings").unwrap();
+        let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .canonicalize()
+            .unwrap();
+        let bridge = CliBridge {
+            binary: repository.join(if cfg!(windows) {
+                "target/debug/nosblox.exe"
+            } else {
+                "target/debug/nosblox"
+            }),
+            catalog: repository,
+            steam: Some(steam),
+            data: Some(data),
+        };
+        assert!(bridge.binary.is_file(), "Build the root CLI offline first");
+        Self { root, game, bridge }
+    }
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        self.bridge.run(args.iter().map(OsString::from).collect())
+    }
+    fn seed(&self) {
+        // Production admission deliberately rejects synthetic executable fingerprints.
+        // Seed via the already-built core fixture engine, then test the real CLI
+        // restore path through the host. No test admission switch ships in the CLI.
+        let source = self.root.join("seed.rs");
+        fs::write(&source, r#"
+extern crate nosblox_core;
+use nosblox_core::{deploy::{self, Change, Engine, PlanRequest}, trust::TrustStore};
+use std::path::PathBuf;
+fn main() {
+ let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+ let changes = vec![Change { path: "original.ini".into(), bytes: b"replacement".to_vec() }, Change { path: "skse64_loader.exe".into(), bytes: b"synthetic loader; never launched".to_vec() }];
+ let plan = deploy::plan(PlanRequest { package_id:"skycraft", package_version:"fixture", game_id:"skyrim-se", root:&args[0], game_executable:"SkyrimSE.exe", external_state:vec!["worlds preserved".into()], full_baseline:true }, &changes).unwrap();
+ let store = TrustStore::new(&args[1]).unwrap();
+ for artifact in deploy::native_artifacts(&plan).unwrap() { store.approve(&artifact, true).unwrap(); }
+ let engine = Engine::with_steam_roots(&args[1], vec![args[2].clone()]).unwrap();
+ engine.install(plan, &changes).unwrap(); engine.verify("skycraft", true).unwrap();
+}
+"#).unwrap();
+        let deps = self.bridge.catalog.join("target/debug/deps");
+        let library = fs::read_dir(&deps)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("libnosblox_core-")
+                    && p.extension().is_some_and(|e| e == "rlib")
+            })
+            // Several builds can leave stale rlibs; link the most recent one.
+            .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+            .expect("root core rlib from cargo build");
+        let binary = self
+            .root
+            .join(if cfg!(windows) { "seed.exe" } else { "seed" });
+        let mut compiler = Command::new("rustc");
+        // Cargo's native link-search metadata is required for cached Windows libs.
+        for entry in fs::read_dir(self.bridge.catalog.join("target/debug/build")).unwrap() {
+            if let Ok(output) = fs::read_to_string(entry.unwrap().path().join("output")) {
+                for line in output.lines() {
+                    if let Some(search) = line.strip_prefix("cargo:rustc-link-search=") {
+                        compiler.arg("-L").arg(search);
+                    }
+                }
+            }
+        }
+        let output = compiler
+            .args(["--edition=2024", "--crate-name=desktop_fixture_seed"])
+            .arg(&source)
+            .arg("-L")
+            .arg(format!("dependency={}", deps.display()))
+            .arg("--extern")
+            .arg(format!("nosblox_core={}", library.display()))
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output = Command::new(binary)
+            .arg(&self.game)
+            .arg(self.bridge.data.as_ref().unwrap())
+            .arg(self.bridge.steam.as_ref().unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root)
+            .unwrap_or_else(|e| panic!("Fixture cleanup failed: {}: {e}", self.root.display()));
+    }
+}
+#[test]
+fn fixture_detect_plan_and_digest_refusal_through_real_cli() {
+    let f = Fixture::new();
+    assert!(f.run(&["games"]).unwrap().contains("skyrim-se"));
+    let preview = f.run(&["plan", "skycraft", "--json"]).unwrap();
+    assert!(preview.contains("missing_components"));
+    assert!(preview.contains("pin unresolved"));
+    let error = f
+        .run(&[
+            "install",
+            "skycraft",
+            "--json",
+            "--yes",
+            "--approve-download",
+            "--approve-native",
+            "--expect-plan",
+            &"0".repeat(64),
+        ])
+        .unwrap_err();
+    assert!(error.contains("PLAN_CHANGED"));
+    assert!(error.contains("CLI exit 1"));
+    assert_eq!(fs::read_dir(&f.game).unwrap().count(), 2);
+    assert_eq!(
+        fs::read_dir(f.bridge.data.as_ref().unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
+}
+#[test]
+fn fixture_status_verify_restore_roundtrip_through_real_cli() {
+    let f = Fixture::new();
+    f.seed();
+    assert!(f.run(&["status", "--json"]).unwrap().contains("deployed"));
+    assert!(f.run(&["verify", "skycraft"]).unwrap().contains("deployed"));
+    assert!(f
+        .run(&["uninstall", "skycraft", "--yes", "--json"])
+        .unwrap()
+        .contains("restored"));
+    assert!(f
+        .run(&["verify", "skycraft", "--full"])
+        .unwrap()
+        .contains("restored"));
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert!(!f.game.join("skse64_loader.exe").exists());
+    assert!(!f.game.join(".nosblox-owner.json").exists());
+}
+#[test]
+fn fixture_launch_json_blocks_drift_without_spawning() {
+    let f = Fixture::new();
+    f.seed();
+    fs::write(f.game.join("SkyrimSE.exe"), b"changed synthetic bytes").unwrap();
+    assert!(f
+        .run(&["launch", "skycraft", "--yes", "--json"])
+        .unwrap_err()
+        .contains("VERSION_MISMATCH"));
+    assert!(!f.bridge.data.as_ref().unwrap().join("sessions").exists());
+}
+#[test]
+fn argument_admission_requires_confirmation_and_only_skycraft() {
+    assert!(confirmed_args("install", "skycraft".into(), false).is_err());
+    assert!(confirmed_args("launch", "skycraft".into(), false).is_err());
+    assert!(confirmed_args("uninstall", "skycraft".into(), false).is_err());
+    assert!(package_args("launch", "bo2rust".into()).is_err());
+    let args = confirmed_args("install", "skycraft".into(), true).unwrap();
+    assert_eq!(
+        args,
+        vec![
+            OsString::from("install"),
+            "skycraft".into(),
+            "--yes".into(),
+            "--json".into()
+        ]
+    );
+}
+#[test]
+fn fixture_overrides_are_debug_only() {
+    let root = std::env::temp_dir().join("nosblox-desktop-locate");
+    let lookup = |name: &str| {
+        let leaf = match name {
+            "NOSBLOX_CLI" => "nosblox.exe",
+            "NOSBLOX_CATALOG_DIR" => "catalog",
+            "NOSBLOX_STEAM_ROOT" => "steam",
+            "NOSBLOX_DATA_DIR" => "data",
+            _ => return None,
+        };
+        Some(root.join(leaf).into_os_string())
+    };
+    let bridge = CliBridge::locate_with(lookup).unwrap();
+    assert_eq!(bridge.binary, root.join("nosblox.exe"));
+    assert_eq!(bridge.catalog, root.join("catalog"));
+    // Release builds (no debug_assertions) never honour the fixture overrides.
+    let expected = |leaf: &str| cfg!(debug_assertions).then(|| root.join(leaf));
+    assert_eq!(bridge.steam, expected("steam"));
+    assert_eq!(bridge.data, expected("data"));
+}
+
+/// Probes the shipped Windows transport with a small first-party program built
+/// from source at test time (synthetic, read-only, never a game binary).
+#[cfg(windows)]
+mod windows_transport {
+    use super::*;
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        os::windows::ffi::OsStringExt,
+        sync::mpsc,
+        time::Duration,
+    };
+
+    const PROBE: &str = r#"
+use std::ffi::{c_void, OsStr, OsString};
+use std::io::{Read, Write};
+use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+#[repr(C)]
+#[derive(Default)]
+struct FileInfo { attributes: u32, times: [u32; 6], volume: u32, size: [u32; 2], links: u32, index: [u32; 2] }
+#[link(name = "kernel32")]
+extern "system" { fn GetFileInformationByHandle(handle: *mut c_void, info: *mut FileInfo) -> i32; }
+/// Volume serial plus file index: the identity of the file object a handle refers to.
+fn identity(handle: *mut c_void) -> Option<(u32, [u32; 2])> {
+    let mut info = FileInfo::default();
+    (unsafe { GetFileInformationByHandle(handle, &mut info) } != 0).then(|| (info.volume, info.index))
+}
+fn hex(value: &OsStr) -> String {
+    format!("\"{}\"", value.encode_wide().map(|u| format!("{u:04x}")).collect::<String>())
+}
+fn list(items: impl IntoIterator<Item = String>) -> String {
+    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(","))
+}
+fn after<'a>(args: &'a [OsString], flag: &str) -> Option<&'a [OsString]> {
+    args.iter().position(|a| a == flag).map(|at| &args[at + 1..])
+}
+fn main() {
+    let mut all = std::env::args_os();
+    let argv0 = all.next().unwrap();
+    let args: Vec<OsString> = all.collect();
+    // Query the parent's handle values before this process opens any file, so a
+    // recycled handle value cannot alias the sentinel this probe opens below.
+    let sentinel = after(&args, "--sentinel");
+    let seen: Vec<_> = sentinel.map_or(Vec::new(), |rest| rest[1..].iter().map(|value| {
+        identity(usize::from_str_radix(value.to_str().unwrap(), 16).unwrap() as *mut c_void)
+    }).collect());
+    let inherited: Vec<String> = sentinel.map_or(Vec::new(), |rest| {
+        let own = std::fs::File::open(&rest[0]).unwrap();
+        let expected = identity(own.as_raw_handle()).unwrap();
+        seen.iter().map(|object| format!("\"{}\"", *object == Some(expected))).collect()
+    });
+    let mut input = Vec::new();
+    let stdin = std::io::stdin().read_to_end(&mut input).map_or("error".to_string(), |n| n.to_string());
+    // Fill stderr first: a parent that drained stdout before stderr would deadlock here.
+    let flood: usize = after(&args, "--flood").map_or(0, |rest| rest[0].to_str().unwrap().parse().unwrap());
+    let mut err = std::io::stderr().lock();
+    for _ in 0..flood { err.write_all(&[b'e'; 1023]).unwrap(); err.write_all(b"\n").unwrap(); }
+    drop(err);
+    let env = std::env::vars_os().map(|(key, value)| { let mut entry = key; entry.push("="); entry.push(value); hex(&entry) });
+    let report = format!(
+        "{{\"argv0\":[{}],\"args\":{},\"env\":{},\"inherited\":{},\"stdin\":[\"{}\"],\"pad\":[\"{}\"]}}\n",
+        hex(&argv0), list(args.iter().map(|a| hex(a))), list(env), list(inherited), stdin, "o".repeat(flood * 1024)
+    );
+    let mut out = std::io::stdout().lock();
+    out.write_all(report.as_bytes()).unwrap();
+    out.flush().unwrap();
+    std::process::exit(after(&args, "--exit").map_or(0, |rest| rest[0].to_str().unwrap().parse().unwrap()));
+}
+"#;
+
+    type Report = BTreeMap<String, Vec<String>>;
+
+    struct Probe {
+        root: PathBuf,
+        exe: PathBuf,
+    }
+    impl Probe {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "nosblox-desktop-probe-{label}-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            // Spaces and non-ASCII in the application path exercise argv[0] quoting.
+            let dir = root.join("probe dir Zoë 日本");
+            fs::create_dir_all(&dir).unwrap();
+            let source = root.join("probe.rs");
+            fs::write(&source, PROBE).unwrap();
+            let exe = dir.join("probe.exe");
+            let output = Command::new("rustc")
+                .args(["--edition=2021", "--crate-name=desktop_spawn_probe"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Self { root, exe }
+        }
+        fn bridge(&self) -> CliBridge {
+            CliBridge {
+                binary: self.exe.clone(),
+                // Trailing backslash, spaces and non-ASCII in a bridge-supplied path.
+                catalog: self.root.join("catalog dir Zoë 日本\\"),
+                steam: None,
+                data: None,
+            }
+        }
+        /// The shipped transport, bounded so a pipe deadlock fails instead of hanging.
+        fn run(&self, args: &[OsString]) -> Result<String, String> {
+            let (bridge, args) = (self.bridge(), args.to_vec());
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || sender.send(bridge.run(args)));
+            receiver
+                .recv_timeout(Duration::from_secs(120))
+                .expect("CLI transport stalled: stdout/stderr were not drained concurrently")
+        }
+        fn report(&self, args: &[OsString]) -> Report {
+            parse(self.run(args).unwrap())
+        }
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root)
+                .unwrap_or_else(|e| panic!("Probe cleanup failed: {}: {e}", self.root.display()));
+        }
+    }
+    fn parse(json: String) -> Report {
+        InvokeResponseBody::Json(json).deserialize().unwrap()
+    }
+    fn unhex(value: &str) -> OsString {
+        let units: Vec<u16> = (0..value.len())
+            .step_by(4)
+            .map(|at| u16::from_str_radix(&value[at..at + 4], 16).unwrap())
+            .collect();
+        OsString::from_wide(&units)
+    }
+
+    #[test]
+    fn windows_spawn_inherits_only_its_own_stdio_handles() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+        };
+        let probe = Probe::new("handles");
+        let path = probe.root.join("sentinel.bin");
+        fs::write(&path, b"inheritable sentinel").unwrap();
+        // Deliberately inheritable handles held by the parent across both spawns.
+        let sentinels: Vec<fs::File> = (0..2).map(|_| fs::File::open(&path).unwrap()).collect();
+        let mut args: Vec<OsString> = vec!["--sentinel".into(), path.clone().into()];
+        for file in &sentinels {
+            let raw = file.as_raw_handle();
+            assert_ne!(
+                unsafe { SetHandleInformation(raw, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
+                0
+            );
+            let mut flags = 0;
+            assert_ne!(unsafe { GetHandleInformation(raw, &mut flags) }, 0);
+            assert_eq!(flags & HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+            args.push(format!("{:x}", raw as usize).into());
+        }
+        // Positive control: std::process::Command passes bInheritHandles=TRUE with
+        // no handle list, so the same probe must find both sentinels. Without this
+        // the negative result below could be vacuous.
+        let control = Command::new(&probe.exe).args(&args).output().unwrap();
+        assert!(control.status.success());
+        let control = parse(String::from_utf8(control.stdout).unwrap());
+        assert_eq!(
+            control["inherited"],
+            ["true", "true"],
+            "probe could not observe handle inheritance"
+        );
+        // The shipped transport: the child shares no object with the sentinels.
+        let report = probe.report(&args);
+        assert_eq!(report["inherited"], ["false", "false"]);
+        assert_eq!(report["stdin"], ["0"], "stdin must be the NUL device");
+        drop(sentinels);
+    }
+
+    #[test]
+    fn windows_spawn_round_trips_hostile_arguments_through_the_child_parser() {
+        let probe = Probe::new("args");
+        let mut args: Vec<OsString> = [
+            "",
+            "two words",
+            "  padded  ",
+            "tab\there",
+            "new\nline",
+            "say \"hi\"",
+            "\"",
+            "trailing\\",
+            "two\\\\",
+            "C:\\Program Files\\Some Dir\\",
+            "back\\\"quote",
+            "two\\\\\"quote",
+            "\\\\server\\share\\",
+            "C:\\Users\\Zoë\\日本語 フォルダ\\🎮 game.exe",
+            "%PATH% & | > < ^ !",
+            "--json",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        args.push(OsString::from_wide(&[0xD800, b'x' as u16]));
+        let report = probe.report(&args);
+        assert_eq!(unhex(&report["argv0"][0]), probe.exe.as_os_str());
+        let bridge = probe.bridge();
+        let expected: Vec<OsString> = [OsString::from("--catalog-dir"), bridge.catalog.into()]
+            .into_iter()
+            .chain(args)
+            .collect();
+        let received: Vec<OsString> = report["args"].iter().map(|arg| unhex(arg)).collect();
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn windows_spawn_drains_large_stdout_and_stderr_and_reports_exit_codes() {
+        let probe = Probe::new("flood");
+        // 1 MiB on stderr before any stdout, far beyond the pipe buffer.
+        let args = |exit: &str| -> Vec<OsString> {
+            ["--flood", "1024", "--exit", exit]
+                .map(OsString::from)
+                .to_vec()
+        };
+        let json = probe.run(&args("0")).unwrap();
+        assert_eq!(parse(json)["pad"][0].len(), 1024 * 1024);
+        let error = probe.run(&args("3")).unwrap_err();
+        assert!(
+            error.ends_with("(CLI exit 3)"),
+            "{}",
+            &error[error.len() - 40..]
+        );
+        assert_eq!(error.matches(&"e".repeat(1023)).count(), 1024);
+    }
+
+    #[test]
+    fn windows_spawn_strips_fixture_overrides_and_keeps_other_environment() {
+        struct Restore(&'static [&'static str]);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for name in self.0 {
+                    std::env::remove_var(name);
+                }
+            }
+        }
+        let probe = Probe::new("env");
+        // Only this test sets these names. Every bridge child strips them, and the
+        // fixture tests pass explicit --steam-root/--data-dir flags instead.
+        let names: &'static [&'static str] = &[
+            "nosblox_data_dir",
+            "NOSBLOX_STEAM_ROOT",
+            "NOSBLOX_BRIDGE_TEST_KEPT",
+        ];
+        let _restore = Restore(names);
+        for name in &names[..2] {
+            std::env::set_var(name, probe.root.join("must-not-be-read"));
+        }
+        std::env::set_var("NOSBLOX_BRIDGE_TEST_KEPT", "kept Zoë 日本");
+        let report = probe.report(&[]);
+        let received: BTreeSet<OsString> = report["env"].iter().map(|entry| unhex(entry)).collect();
+        let expected: BTreeSet<OsString> = spawn::child_environment(std::env::vars_os())
+            .into_iter()
+            .map(|(mut entry, value)| {
+                entry.push("=");
+                entry.push(value);
+                entry
+            })
+            .collect();
+        assert!(received.contains(&OsString::from("NOSBLOX_BRIDGE_TEST_KEPT=kept Zoë 日本")));
+        assert!(!received.iter().any(|entry| {
+            let entry = entry.to_string_lossy().to_ascii_uppercase();
+            entry.starts_with("NOSBLOX_DATA_DIR=") || entry.starts_with("NOSBLOX_STEAM_ROOT=")
+        }));
+        assert_eq!(received, expected);
+    }
+}

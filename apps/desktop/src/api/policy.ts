@@ -41,6 +41,12 @@ export function joinability(games: GameId[], detectedIds: string[]): Joinability
 export function primaryAction(pkg: LauncherPackage): PrimaryAction {
     if (pkg.trust === 'Blocked')
         return { kind: 'blocked', reason: 'This release is blocked. Choose another release.' };
+    // Real ledger only; mock fixtures never set these. The CLI refuses every mutation
+    // until the session is recovered, so offer nothing that would only fail.
+    if (pkg.sessionError)
+        return { kind: 'blocked', reason: `The last game session could not be verified. Close the game, then run "nosblox recover-sessions ${pkg.id} --confirm-closed" in a terminal.` };
+    if (pkg.interrupted)
+        return { kind: 'blocked', reason: 'An interrupted install or uninstall needs repair. Use Repair before anything else.' };
     if (pkg.state === 'drift-blocked')
         return { kind: 'blocked', reason: 'Version mismatch. Uninstall, then resolve components for the new game version before reinstalling.' };
     if (pkg.state === 'playing' || pkg.state === 'starting')

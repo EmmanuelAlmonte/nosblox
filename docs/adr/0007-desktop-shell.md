@@ -42,6 +42,7 @@ palettes with an accent seam; ports use copper hatching, without game assets.
 | vitest | 4.0.18 | Required contract/lifecycle/tip/routing/visibility tests |
 | tauri (crate) | 2.12.1 | Decided native host and desktop Wry runtime |
 | tauri-build (crate) | 2.7.1 | Generate Tauri config/capability/resources at compile time |
+| windows-sys (crate, Windows only) | 0.61.2 | CLI transport: CreateProcessW with a PROC_THREAD_ATTRIBUTE_HANDLE_LIST so the CLI child inherits only its own stdio handles (AGENTS.md: helper spawns inherit no handles). Already resolved in this lock through tauri's graph; added offline, no download. Features: Win32_Foundation, Win32_Security, Win32_System_Pipes, Win32_System_Threading |
 
 No icon, component, router, styling, QR or animation dependency. React JSX compiles
 through Vite's built-in transformation; no additional React Vite plugin is needed.

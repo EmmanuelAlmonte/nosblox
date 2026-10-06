@@ -12,3 +12,8 @@ tauri-build = { version = "=2.7.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.1", features = [] }
+
+# Windows-only CLI transport: CreateProcessW with a PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+# Exact version already resolved in this lock through tauri's graph (ADR 0007).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Pipes", "Win32_System_Threading"] }
