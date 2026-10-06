@@ -1,8 +1,18 @@
 //! LOCAL REAL-ARTIFACT CHECKS. These read Emma's own manual downloads of the
 //! proprietary SKSE and Address Library archives from D:\nosblox-test\downloads.
 //! The archives are never copied into this repository, extracted to disk or
-//! committed. When a file is absent (any other machine, CI), its test prints
-//! SKIPPED and passes without checking anything.
+//! committed.
+//!
+//! Every test here is `#[ignore]`d, so a normal `cargo test` lists them as
+//! "ignored" and never as passed. Run them deliberately on Emma's machine:
+//!
+//! ```text
+//! cargo test --locked --offline -p nosblox-core --test real_artifacts -- --ignored
+//! ```
+//!
+//! An explicit run fails, not skips, when a download is absent or differs from
+//! the measured file, so it can never pass without checking the real bytes.
+//! Reports must say whether these checks ran.
 //!
 //! Expected member manifests were measured independently: libarchive
 //! (Windows tar.exe) for the .7z and Python's zipfile for the .zip.
@@ -17,23 +27,22 @@ const SKSE_SHA256: &str = "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e
 const ADDRESS_ARCHIVE: &str = r"D:\nosblox-test\downloads\Address Library All in One (1.7.104.0) v13 32444 13 2026-08-27T15-29Z Ae46W7Fw2.zip";
 const ADDRESS_SHA256: &str = "be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f";
 
-/// Returns the path, or None (skip) when the local file is absent.
-fn local_artifact(path: &'static str, expected_sha256: &str) -> Option<&'static Path> {
+/// Returns the path after checking the download is Emma's measured file.
+/// Panics when the file is absent: these tests only run when asked for.
+fn local_artifact(path: &'static str, expected_sha256: &str) -> &'static Path {
     let path = Path::new(path);
-    if !path.is_file() {
-        eprintln!(
-            "SKIPPED local real-artifact check: {} is absent",
-            path.display()
-        );
-        return None;
-    }
+    assert!(
+        path.is_file(),
+        "local real-artifact check needs {}; it is absent, so nothing was checked",
+        path.display()
+    );
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(
         sha256(&bytes),
         expected_sha256,
         "Local artifact differs from Emma's measured download"
     );
-    Some(path)
+    path
 }
 
 /// SHA-256 of the sorted "path<TAB>sha256<LF>" list of every file member.
@@ -53,10 +62,9 @@ fn member<'a>(members: &'a [ArchiveMember], path: &str) -> &'a ArchiveMember {
 }
 
 #[test]
+#[ignore = "local real-artifact check: needs D:\\nosblox-test\\downloads; run with -- --ignored"]
 fn local_real_artifact_skse_7z_reads_every_member_exactly() {
-    let Some(path) = local_artifact(SKSE_ARCHIVE, SKSE_SHA256) else {
-        return;
-    };
+    let path = local_artifact(SKSE_ARCHIVE, SKSE_SHA256);
     let members = read_archive(path, ArchiveFormat::SevenZip).unwrap();
     assert_eq!(members.len(), 129);
     for m in &members {
@@ -82,10 +90,9 @@ fn local_real_artifact_skse_7z_reads_every_member_exactly() {
 
 #[cfg(windows)]
 #[test]
+#[ignore = "local real-artifact check: needs D:\\nosblox-test\\downloads; run with -- --ignored"]
 fn local_real_artifact_skse_7z_passes_manual_sanity() {
-    let Some(path) = local_artifact(SKSE_ARCHIVE, SKSE_SHA256) else {
-        return;
-    };
+    let path = local_artifact(SKSE_ARCHIVE, SKSE_SHA256);
     let spec = ManualSpec {
         id: "skse64".into(),
         version: "2.3.1".into(),
@@ -101,10 +108,9 @@ fn local_real_artifact_skse_7z_passes_manual_sanity() {
 }
 
 #[test]
+#[ignore = "local real-artifact check: needs D:\\nosblox-test\\downloads; run with -- --ignored"]
 fn local_real_artifact_address_library_zip_passes_format_5_sanity() {
-    let Some(path) = local_artifact(ADDRESS_ARCHIVE, ADDRESS_SHA256) else {
-        return;
-    };
+    let path = local_artifact(ADDRESS_ARCHIVE, ADDRESS_SHA256);
     let members = read_archive(path, ArchiveFormat::Zip).unwrap();
     assert_eq!(members.len(), 24);
     assert_eq!(
