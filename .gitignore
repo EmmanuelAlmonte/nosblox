@@ -12,6 +12,11 @@
 !docs/*.md
 !docs/adr/
 !docs/adr/*.md
+!docs/design/
+!docs/design/*.md
+!docs/design/*.html
+!docs/handoffs/
+!docs/handoffs/*.md
 !schemas/
 !schemas/*.json
 !manifests/

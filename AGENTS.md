@@ -15,7 +15,7 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
   restoration for SkyCraft on Windows. Rust ports are manifest validation only.
-- The sibling bridgeworks/docs/nosblox-architecture.md is the canonical design,
+- docs/design/architecture.md is the canonical design (moved from Bridgeworks),
   especially sections 3, 4.2-4.4, 5 and 7. Report contradictory evidence; never
   silently change the specification.
 - Read the sibling ai-game-modding-guides guides 02, 06, 08 and 09. Guide 05

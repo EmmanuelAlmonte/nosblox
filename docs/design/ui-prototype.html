@@ -1,0 +1,587 @@
+<title>nosblox Launcher</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700&family=Onest:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: launcher window. Top bar, main stage (discover grid, game page, library), right rail for Nostr friends. Covers are generated: mashups fuse two game palettes along a seam; ports carry a copper hatch. */
+:root {
+  color-scheme: dark;
+  --bg: #0d0c12;
+  --panel: #16141d;
+  --raised: #1f1c29;
+  --line: #2c2838;
+  --fg: #ecebf3;
+  --muted: #9b97ad;
+  --faint: #6c6880;
+  --accent: #a37bff;
+  --accent-ink: #120a24;
+  --accent-tint: #2a2142;
+  --copper: #e0814a;
+  --copper-tint: #33231a;
+  --zap: #ffd23f;
+  --zap-ink: #2a2100;
+  --ok: #5fd39a;
+  --ok-tint: #15291f;
+  --warn: #f2a65a;
+  --warn-tint: #2e2216;
+  --bad: #ff6b6b;
+  --bad-tint: #321818;
+  --font-display: "Unbounded", "Arial Black", system-ui, sans-serif;
+  --font-body: "Onest", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+}
+* { box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); }
+body { font-family: var(--font-body); font-size: 15px; line-height: 1.55; padding-inline: 16px; padding-block: 0 32px; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
+
+.app { max-width: 1320px; margin-inline: auto; }
+.proto-note { font-size: 12px; color: var(--faint); padding-block: 10px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.proto-note b { color: var(--muted); font-weight: 500; }
+
+.topbar { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; padding-block: 14px; border-bottom: 1px solid var(--line); }
+.wordmark { font-family: var(--font-display); font-weight: 700; font-size: 20px; letter-spacing: -0.02em; display: flex; align-items: center; gap: 10px; }
+.wordmark .mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); position: relative; overflow: hidden; }
+.wordmark .mark::after { content: ""; position: absolute; inset: 0; background: var(--copper); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+.nav { display: flex; gap: 4px; flex-wrap: wrap; }
+.nav button { background: none; border: 0; padding: 8px 14px; border-radius: 999px; color: var(--muted); font-weight: 500; }
+.nav button[aria-current="page"] { background: var(--raised); color: var(--fg); }
+.nav button:hover { color: var(--fg); }
+.top-right { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.chip { display: inline-flex; align-items: center; gap: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px 6px 8px; font-size: 13px; color: var(--muted); }
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.avatar { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 600; color: var(--accent-ink); background: var(--accent); flex: none; }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 28px; padding-block: 24px; }
+@media (max-width: 1040px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+.display { font-family: var(--font-display); font-weight: 700; letter-spacing: -0.03em; line-height: 1.02; }
+.eyebrow { font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+
+.feature { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+@media (max-width: 760px) { .feature { grid-template-columns: minmax(0, 1fr); } }
+.feature .cover { aspect-ratio: 16 / 10; max-width: 100%; min-height: 260px; height: 100%; }
+.feature-body { padding: 28px; display: flex; flex-direction: column; gap: 14px; justify-content: center; min-width: 0; }
+.feature-body h1 { font-size: clamp(30px, 4vw, 46px); }
+.feature-body p { margin: 0; color: var(--muted); max-width: 46ch; }
+
+.cover { position: relative; width: 100%; background: var(--raised); }
+.cover canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.cover .icons { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 4px; }
+.gicon { width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; font-family: var(--font-display); font-size: 10px; font-weight: 700; letter-spacing: -0.02em; border: 2px solid rgba(0,0,0,0.35); }
+.icons .plus { font-weight: 700; color: var(--fg); font-size: 13px; text-shadow: 0 1px 2px #000; }
+
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.badge { font-size: 12px; font-weight: 500; padding: 3px 9px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.b-mashup { background: var(--accent-tint); color: var(--accent); }
+.b-port { background: var(--copper-tint); color: var(--copper); }
+.b-ok { background: var(--ok-tint); color: var(--ok); }
+.b-warn { background: var(--warn-tint); color: var(--warn); }
+.b-bad { background: var(--bad-tint); color: var(--bad); }
+.b-plain { background: var(--raised); color: var(--muted); }
+
+.btn { border: 1px solid var(--line); background: var(--raised); padding: 10px 16px; border-radius: var(--r-md); font-weight: 500; display: inline-flex; align-items: center; gap: 8px; }
+.btn:hover { border-color: var(--faint); }
+.btn-play { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; padding: 12px 22px; font-size: 16px; min-width: 150px; justify-content: center; }
+.btn-play:hover { filter: brightness(1.08); border-color: var(--accent); }
+.btn-play[data-state="busy"] { background: var(--raised); color: var(--fg); border-color: var(--line); }
+.btn-play[data-state="playing"] { background: var(--ok); border-color: var(--ok); color: #06210f; }
+.btn-zap { color: var(--zap); }
+.btn-zap svg { fill: var(--zap); }
+.btn-zap-solid { background: var(--zap); color: var(--zap-ink); border-color: var(--zap); font-weight: 600; }
+
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-block: 32px 14px; }
+.section-head h2 { font-family: var(--font-display); font-size: 20px; font-weight: 500; letter-spacing: -0.02em; }
+.filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.filters button { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 5px 12px; font-size: 13px; color: var(--muted); }
+.filters button[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); overflow: hidden; text-align: left; padding: 0; display: flex; flex-direction: column; transition: transform .15s ease, border-color .15s ease; }
+.card:hover { transform: translateY(-2px); border-color: var(--faint); }
+.card .cover { aspect-ratio: 16 / 9; }
+.card-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.card-title { font-weight: 600; font-size: 15px; }
+.card-sub { font-size: 13px; color: var(--muted); }
+.ready { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.ready::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+
+.rail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px; }
+.panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+.friend { display: flex; gap: 10px; align-items: center; padding-block: 8px; border-top: 1px solid var(--line); }
+.friend:first-of-type { border-top: 0; }
+.friend .who { flex: 1; min-width: 0; }
+.friend .name { font-weight: 500; font-size: 14px; }
+.friend .what { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.friend .avatar { position: relative; }
+.friend .avatar[data-p]::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--panel); background: var(--faint); }
+.friend .avatar[data-p="playing"]::after { background: var(--ok); }
+.friend .avatar[data-p="online"]::after { background: var(--accent); }
+.small-btn { font-size: 12px; padding: 5px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--raised); }
+.invite-card { background: var(--accent-tint); border: 1px solid #3f3166; border-radius: var(--r-md); padding: 12px; display: grid; gap: 8px; }
+.invite-card p { margin: 0; font-size: 13px; }
+.rail-note { font-size: 12px; color: var(--faint); margin: 10px 0 0; }
+
+.game-hero { position: relative; border-radius: var(--r-lg); overflow: hidden; border: 1px solid var(--line); }
+.game-hero .cover { aspect-ratio: 21 / 8; max-width: 100%; }
+@media (max-width: 640px) { .game-hero .cover { aspect-ratio: 16 / 9; } }
+.game-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px; align-items: end; margin-block: 20px; }
+@media (max-width: 760px) { .game-head { grid-template-columns: minmax(0, 1fr); } }
+.game-head h1 { font-size: clamp(32px, 5vw, 54px); }
+.game-head .meta { color: var(--muted); font-size: 14px; margin-top: 8px; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.progress { height: 4px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 10px; width: 100%; }
+.progress i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .35s ease; }
+.status-line { font-size: 13px; color: var(--muted); min-height: 20px; margin-top: 6px; }
+
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 760px) { .two { grid-template-columns: minmax(0, 1fr); } }
+.req { display: flex; gap: 12px; align-items: flex-start; padding-block: 10px; border-top: 1px solid var(--line); }
+.req:first-of-type { border-top: 0; }
+.req .ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; flex: none; margin-top: 1px; }
+.ico-ok { background: var(--ok-tint); color: var(--ok); }
+.ico-warn { background: var(--warn-tint); color: var(--warn); }
+.ico-info { background: var(--raised); color: var(--muted); }
+.req .txt { flex: 1; min-width: 0; }
+.req .t1 { font-weight: 500; font-size: 14px; }
+.req .t2 { font-size: 13px; color: var(--muted); }
+.list { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; display: grid; gap: 4px; }
+.cap { font-size: 13px; color: var(--muted); display: grid; gap: 6px; }
+.cap div { display: flex; gap: 8px; align-items: baseline; }
+.cap b { color: var(--fg); font-weight: 500; }
+
+.lib-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 14px; border-top: 1px solid var(--line); }
+.lib-row:first-child { border-top: 0; }
+.lib-row .gicon { width: 40px; height: 40px; font-size: 12px; }
+.lib-name { font-weight: 500; }
+.lib-sub { font-size: 13px; color: var(--muted); }
+.lib-table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+
+.overlay { background: rgba(5, 4, 9, 0.72); border-radius: var(--r-lg); padding: 24px 16px; display: grid; place-items: center; margin-block: 16px; }
+.modal { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); width: min(560px, 100%); padding: 22px; display: grid; gap: 14px; }
+.modal h2 { font-family: var(--font-display); font-size: 20px; font-weight: 500; letter-spacing: -0.02em; }
+.modal p { margin: 0; color: var(--muted); font-size: 14px; }
+.amounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.amounts button, .seg button { border: 1px solid var(--line); background: var(--raised); border-radius: var(--r-md); padding: 10px 6px; font-weight: 500; }
+.amounts button[aria-pressed="true"] { border-color: var(--zap); color: var(--zap); }
+.seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.seg button { font-size: 13px; text-align: left; padding: 10px; display: grid; gap: 2px; }
+.seg button span { color: var(--muted); font-size: 12px; font-weight: 400; }
+.seg button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); }
+@media (max-width: 520px) { .seg { grid-template-columns: minmax(0, 1fr); } .amounts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.recip { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding-block: 6px; border-top: 1px solid var(--line); }
+.recip:first-child { border-top: 0; }
+.confirm-box { background: var(--raised); border-radius: var(--r-md); padding: 12px 14px; font-size: 13px; display: grid; gap: 4px; }
+.confirm-box .k { color: var(--muted); }
+.qr-wrap { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.qr-wrap canvas { width: 132px; height: 132px; border-radius: 8px; background: #fff; flex: none; }
+input[type="text"] { width: 100%; background: var(--bg); border: 1px solid var(--line); color: var(--fg); border-radius: var(--r-md); padding: 10px 12px; font: inherit; font-size: 14px; }
+.hint { font-size: 12px; color: var(--faint); }
+.toast { font-size: 13px; padding: 10px 12px; border-radius: var(--r-md); background: var(--ok-tint); color: var(--ok); }
+</style>
+
+<div class="app">
+  <div class="proto-note"><b>Prototype</b> Example catalog, friends and statuses are illustrative. SkyCraft, BO2Rust and the detected games come from this PC's real recon.</div>
+
+  <header class="topbar">
+    <div class="wordmark"><span class="mark" aria-hidden="true"></span>nosblox</div>
+    <nav class="nav" aria-label="Main">
+      <button data-view="discover" aria-current="page">Discover</button>
+      <button data-view="library">Library</button>
+      <button data-view="create">Create</button>
+    </nav>
+    <div class="top-right">
+      <span class="chip" title="Payments go to your phone unless you set a rule"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:var(--zap)"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Tips: phone</span>
+      <span class="chip"><span class="dot" aria-hidden="true"></span>3 relays</span>
+      <span class="chip"><span class="avatar" aria-hidden="true">EA</span><span class="mono">npub1q8…k7d2</span></span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main id="stage" aria-live="polite">
+
+      <section id="view-discover">
+        <article class="feature">
+          <div class="cover" data-cover="skyrim,minecraft" data-icons="SK,MC"></div>
+          <div class="feature-body">
+            <div class="row"><span class="badge b-mashup">Mashup</span><span class="badge b-plain">Multiplayer</span><span class="badge b-plain">Free</span></div>
+            <h1 class="display">SkyCraft</h1>
+            <p>Play Skyrim as a Minecraft player. Skyrim draws the world while a hidden Minecraft runs your movement, blocks and combat.</p>
+            <div class="ready" style="color:var(--ok)">You own both games · 2 quick steps before first play</div>
+            <div class="actions">
+              <button class="btn btn-play" data-open="skycraft">Play</button>
+              <button class="btn" data-open="skycraft">Details</button>
+            </div>
+          </div>
+        </article>
+
+        <div class="section-head">
+          <h2>Discover</h2>
+          <div class="filters" role="group" aria-label="Filter">
+            <button aria-pressed="true" data-filter="all">All</button>
+            <button aria-pressed="false" data-filter="mashup">Mashups</button>
+            <button aria-pressed="false" data-filter="port">Native ports</button>
+            <button aria-pressed="false" data-filter="ready">Ready to play</button>
+          </div>
+        </div>
+        <div class="grid" id="grid"></div>
+      </section>
+
+      <section id="view-game" hidden>
+        <button class="btn" data-view="discover" style="margin-bottom:14px">← Discover</button>
+        <div class="game-hero"><div class="cover" data-cover="skyrim,minecraft" data-icons="SK,MC"></div></div>
+        <div class="game-head">
+          <div>
+            <div class="row"><span class="badge b-mashup">Mashup</span><span class="badge b-plain">Multiplayer</span><span class="badge b-ok">Scanned</span></div>
+            <h1 class="display" style="margin-top:12px">SkyCraft</h1>
+            <div class="meta">by chasmlol · version 0.1.2 · MIT · <span class="mono">sha256 1133ecde…92c3</span></div>
+          </div>
+          <div style="display:grid;gap:4px;justify-items:start">
+            <div class="actions">
+              <button class="btn btn-play" id="play" data-state="idle">Play</button>
+              <button class="btn" id="invite">Invite</button>
+              <button class="btn btn-zap" id="tip"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Tip creators</button>
+            </div>
+            <div class="progress" aria-hidden="true"><i id="bar"></i></div>
+            <div class="status-line" id="status">Uninstalling puts every file back.</div>
+          </div>
+        </div>
+
+        <div id="modal-slot"></div>
+
+        <div class="two">
+          <div class="panel">
+            <h3>What you need</h3>
+            <div class="req"><span class="ico ico-ok">✓</span><div class="txt"><div class="t1">Skyrim Special Edition</div><div class="t2">Found on Steam · version <span class="mono">1.7.104.0</span></div></div></div>
+            <div class="req" id="req-skse"><span class="ico ico-warn">!</span><div class="txt"><div class="t1">SKSE 2.3.1 for 1.7.104</div><div class="t2">Download from Nexus Mods, then choose the file. nosblox checks it before use.</div></div><button class="small-btn" data-manual="skse">Choose file</button></div>
+            <div class="req" id="req-addr"><span class="ico ico-warn">!</span><div class="txt"><div class="t1">Address Library v13</div><div class="t2">The "All in One (1.7.104.0)" file from Nexus Mods.</div></div><button class="small-btn" data-manual="addr">Choose file</button></div>
+            <div class="req"><span class="ico ico-info">i</span><div class="txt"><div class="t1">Minecraft account</div><div class="t2">SkyCraft's launcher asks you to sign in the first time, then downloads Minecraft and Java.</div></div></div>
+          </div>
+          <div class="panel">
+            <h3>Before you play</h3>
+            <ul class="list">
+              <li>Back up your Skyrim saves. Early mods can break them.</li>
+              <li>Budget about 3 GB of RAM for the hidden Minecraft.</li>
+              <li>Friends join your Minecraft world over SkyCraft's link. Each keeps their own Skyrim.</li>
+            </ul>
+            <h3 style="margin-top:16px">What this mod's code can do</h3>
+            <div class="cap">
+              <div><b>Network</b> Prism downloads Minecraft, Fabric and Java on first run. That download is not checked by nosblox.</div>
+              <div><b>Start programs</b> Launches its bundled Prism launcher.</div>
+              <div><b>Files</b> Writes to its own folder in AppData. Your worlds are kept on uninstall unless you choose otherwise.</div>
+            </div>
+            <p class="rail-note">Something look wrong? Report it from this page.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-library" hidden>
+        <div class="section-head" style="margin-top:0"><h2>Installed</h2><span class="hint">Every install is recorded so uninstall can restore the original files.</span></div>
+        <div class="lib-table" id="lib-installed"></div>
+        <div class="section-head"><h2>Games on this PC</h2><span class="hint">Found on Steam and the Microsoft Store.</span></div>
+        <div class="lib-table" id="lib-games"></div>
+      </section>
+
+      <section id="view-create" hidden>
+        <div class="panel" style="display:grid;gap:12px;max-width:640px">
+          <span class="eyebrow">Create</span>
+          <h2 class="display" style="font-size:28px">Build a mod with your coding agent</h2>
+          <p style="margin:0;color:var(--muted)">Copy the nosblox package guide into Claude Code or Codex, say which games you want to combine, and test your build here with live logs. Publishing signs your release with your Nostr key. Packages never contain game files.</p>
+          <div class="actions"><button class="btn">Copy package guide</button><button class="btn">Open a local project</button></div>
+          <p class="hint">Later phase. Shown to place it in the navigation.</p>
+        </div>
+      </section>
+    </main>
+
+    <aside class="rail" aria-label="Friends">
+      <div class="panel">
+        <h3>Friends <span class="hint">private list</span></h3>
+        <div class="invite-card">
+          <p><b>Jordan</b> invited you to SkyCraft</p>
+          <div class="row"><button class="small-btn" style="background:var(--accent);color:var(--accent-ink);border-color:var(--accent)">Accept</button><button class="small-btn">Not now</button></div>
+        </div>
+        <div style="margin-top:8px" id="friends"></div>
+        <p class="rail-note">Friends and invites travel over Nostr. Game traffic goes through the game's own networking.</p>
+      </div>
+      <div class="panel">
+        <h3>Recent tips</h3>
+        <div class="cap">
+          <div><b>500 sats</b> to chasmlol for SkyCraft</div>
+          <div><b>1,000 sats</b> to a BO2 Rust contributor</div>
+        </div>
+
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+const GAMES = {
+  skyrim: { label: "SK", pal: ["#22313a", "#2f414b", "#41545d", "#5b6d73", "#8fa0a0"], style: "mist", icon: ["#3b4d56", "#dbe5e6"] },
+  minecraft: { label: "MC", pal: ["#4f8a2b", "#6aab3d", "#7cc354", "#7a4f27", "#5e3c1e", "#8e8e8e"], style: "pixel", icon: ["#6aab3d", "#10240a"] },
+  fallout4: { label: "F4", pal: ["#2f2e22", "#4d4b30", "#6f6b3f", "#9d8f51", "#c7b268"], style: "stripe", icon: ["#9d8f51", "#1f1c0b"] },
+  outerwilds: { label: "OW", pal: ["#0d1530", "#17234c", "#24356b", "#e9a23b", "#f4d58d"], style: "space", icon: ["#24356b", "#f4d58d"] },
+  hl2: { label: "HL2", pal: ["#24272b", "#33373d", "#474c53", "#e2782a"], style: "grid", icon: ["#e2782a", "#2a1405"] },
+  bo2: { label: "BO2", pal: ["#1b1f22", "#2b3236", "#3d464c", "#66737a", "#c4492b"], style: "stripe", icon: ["#3d464c", "#f0d3c9"] },
+  ror2: { label: "RoR", pal: ["#221833", "#3a2856", "#5a3f7d", "#d6a23f"], style: "space", icon: ["#5a3f7d", "#f6dfa9"] },
+  dide: { label: "DI", pal: ["#1d2a24", "#2d4237", "#45604f", "#b9a374", "#8a2f2a"], style: "mist", icon: ["#45604f", "#f1e7cf"] },
+  gtasa: { label: "SA", pal: ["#3a2a1c", "#6a4a2a", "#a87537", "#e0b25c", "#2f5f45"], style: "stripe", icon: ["#a87537", "#2a1806"] },
+  skate3: { label: "S3", pal: ["#1c2430", "#2b3a4f", "#45607f", "#e8e3d4"], style: "grid", icon: ["#45607f", "#f2efe6"] }
+};
+
+const CATALOG = [
+  { id: "skycraft", title: "SkyCraft", kind: "mashup", games: ["skyrim", "minecraft"], by: "chasmlol", ready: "ok", readyText: "You own both · 2 quick steps", mp: true },
+  { id: "bo2rust", title: "BO2 Rust", kind: "port", games: ["bo2"], by: "Only on this PC", ready: "ok", readyText: "You own Black Ops II · prototype", mp: true },
+  { id: "hl2rs", title: "hl2-rs", kind: "port", games: ["hl2"], by: "kvalls", ready: "ok", readyText: "You own Half-Life 2 · partial campaign", mp: false },
+  { id: "ror2l", title: "ror2l", kind: "port", games: ["ror2"], by: "Only on this PC", ready: "ok", readyText: "You own Risk of Rain 2 · prototype", mp: false },
+  { id: "falloutcraft", title: "FalloutCraft", kind: "mashup", games: ["fallout4", "minecraft"], by: "zeyvu", ready: "warn", readyText: "Needs Fallout 4", mp: false },
+  { id: "owcraft", title: "OWCraft", kind: "mashup", games: ["outerwilds", "minecraft"], by: "Yaekai", ready: "warn", readyText: "Needs Outer Wilds", mp: false },
+  { id: "dide", title: "DIDE Rust", kind: "port", games: ["dide"], by: "Only on this PC", ready: "ok", readyText: "You own Dead Island DE · prototype", mp: false },
+  { id: "skateas", title: "GTA San AnSkateas", kind: "mashup", games: ["gtasa", "skate3"], by: "ryglizzy", ready: "warn", readyText: "Needs GTA San Andreas 1.0 US", mp: false }
+];
+
+const FRIENDS = [
+  { n: "Alex", i: "AL", p: "playing", w: "Playing SkyCraft", join: true },
+  { n: "Sam", i: "SM", p: "online", w: "In nosblox" },
+  { n: "Riley", i: "RI", p: "offline", w: "Last seen yesterday" }
+];
+
+function rng(seed) { let s = 0; for (const c of seed) s = (s * 31 + c.charCodeAt(0)) >>> 0; return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function paint(ctx, w, h, g, r) {
+  const p = g.pal;
+  ctx.fillStyle = p[0]; ctx.fillRect(0, 0, w, h);
+  if (g.style === "pixel") {
+    const s = Math.max(8, Math.round(w / 34));
+    for (let y = 0; y < h; y += s) for (let x = 0; x < w; x += s) { const band = y / h; ctx.fillStyle = band < 0.35 ? p[Math.floor(r() * 3)] : p[3 + Math.floor(r() * 3)]; ctx.fillRect(x, y, s - 1, s - 1); }
+  } else if (g.style === "mist") {
+    for (let i = 0; i < 260; i++) { ctx.fillStyle = p[1 + Math.floor(r() * (p.length - 1))]; ctx.globalAlpha = 0.05 + r() * 0.12; const x = r() * w, y = r() * h, rad = 20 + r() * w / 6; ctx.beginPath(); ctx.arc(x, y, rad, 0, 7); ctx.fill(); }
+    ctx.globalAlpha = 1; ctx.fillStyle = p[1]; ctx.beginPath(); ctx.moveTo(0, h);
+    for (let x = 0; x <= w; x += w / 9) ctx.lineTo(x, h * (0.45 + r() * 0.25)); ctx.lineTo(w, h); ctx.fill();
+    ctx.fillStyle = p[p.length - 1]; ctx.globalAlpha = 0.18; ctx.fillRect(0, h * 0.82, w, h * 0.18); ctx.globalAlpha = 1;
+  } else if (g.style === "stripe") {
+    const s = Math.max(10, w / 22);
+    for (let x = -h; x < w; x += s) { ctx.fillStyle = p[1 + Math.floor(r() * (p.length - 1))]; ctx.globalAlpha = 0.5 + r() * 0.5; ctx.beginPath(); ctx.moveTo(x, h); ctx.lineTo(x + h, 0); ctx.lineTo(x + h + s * 0.6, 0); ctx.lineTo(x + s * 0.6, h); ctx.fill(); }
+    ctx.globalAlpha = 1;
+  } else if (g.style === "space") {
+    for (let i = 0; i < 5; i++) { ctx.fillStyle = p[1 + (i % 2)]; ctx.globalAlpha = 0.6; ctx.beginPath(); ctx.arc(r() * w, r() * h, w / 5 + r() * w / 4, 0, 7); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    for (let i = 0; i < 140; i++) { ctx.fillStyle = r() > 0.85 ? p[3] : p[4]; const sz = r() * 2.2 + 0.4; ctx.fillRect(r() * w, r() * h, sz, sz); }
+    ctx.fillStyle = p[3]; ctx.beginPath(); ctx.arc(w * (0.2 + r() * 0.6), h * (0.3 + r() * 0.4), w / 14, 0, 7); ctx.fill();
+  } else {
+    const s = Math.max(14, w / 16);
+    ctx.strokeStyle = p[2]; ctx.lineWidth = 1;
+    for (let x = 0; x < w; x += s) { ctx.beginPath(); ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, h); ctx.stroke(); }
+    for (let y = 0; y < h; y += s) { ctx.beginPath(); ctx.moveTo(0, y + .5); ctx.lineTo(w, y + .5); ctx.stroke(); }
+    for (let i = 0; i < 18; i++) { ctx.fillStyle = r() > 0.8 ? p[3] : p[1]; ctx.fillRect(Math.floor(r() * w / s) * s + 1, Math.floor(r() * h / s) * s + 1, s - 1, s - 1); }
+  }
+}
+function drawCover(el) {
+  const keys = el.dataset.cover.split(",");
+  let canvas = el.querySelector("canvas");
+  if (!canvas) { canvas = document.createElement("canvas"); el.prepend(canvas); }
+  const w = el.clientWidth, h = el.clientHeight; if (!w || !h) return;
+  const d = window.devicePixelRatio || 1; canvas.width = w * d; canvas.height = h * d;
+  const ctx = canvas.getContext("2d"); ctx.setTransform(d, 0, 0, d, 0, 0);
+  const r = rng(el.dataset.cover);
+  paint(ctx, w, h, GAMES[keys[0]], r);
+  if (keys[1]) {
+    ctx.save(); ctx.beginPath(); ctx.moveTo(w * 0.58, 0); ctx.lineTo(w, 0); ctx.lineTo(w, h); ctx.lineTo(w * 0.38, h); ctx.closePath(); ctx.clip();
+    paint(ctx, w, h, GAMES[keys[1]], r); ctx.restore();
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent"); ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(w * 0.58, 0); ctx.lineTo(w * 0.38, h); ctx.stroke();
+  } else {
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--copper"); ctx.globalAlpha = 0.55; ctx.lineWidth = 2;
+    for (let i = 0; i < 9; i++) { const o = i * 9; ctx.beginPath(); ctx.moveTo(w - 70 + o, h); ctx.lineTo(w, h - 70 + o); ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  }
+  if (el.dataset.icons && !el.querySelector(".icons")) {
+    const box = document.createElement("div"); box.className = "icons";
+    keys.forEach((k, i) => { if (i) box.insertAdjacentHTML("beforeend", '<span class="plus" aria-hidden="true">+</span>'); const g = GAMES[k]; box.insertAdjacentHTML("beforeend", `<span class="gicon" style="background:${g.icon[0]};color:${g.icon[1]}">${g.label}</span>`); });
+    el.append(box);
+  }
+}
+
+function renderGrid(filter) {
+  const grid = document.getElementById("grid");
+  const items = CATALOG.filter(c => filter === "all" || (filter === "ready" ? c.ready === "ok" : c.kind === filter));
+  grid.innerHTML = items.map(c => `
+    <button class="card" data-open="${c.id}">
+      <div class="cover" data-cover="${c.games.join(",")}" data-icons="1"></div>
+      <div class="card-body">
+        <div class="row" style="justify-content:space-between"><span class="card-title">${c.title}</span><span class="badge ${c.kind === "port" ? "b-port" : "b-mashup"}">${c.kind === "port" ? "Native port" : "Mashup"}</span></div>
+        <div class="card-sub">${c.by}${c.mp ? " · Multiplayer" : ""}</div>
+        <div class="ready" style="color:var(${c.ready === "ok" ? "--ok" : "--warn"})">${c.readyText}</div>
+      </div>
+    </button>`).join("");
+  grid.querySelectorAll(".cover").forEach(drawCover);
+}
+
+function renderFriends() {
+  document.getElementById("friends").innerHTML = FRIENDS.map(f => `
+    <div class="friend"><span class="avatar" data-p="${f.p}" style="background:var(--raised);color:var(--fg)">${f.i}</span>
+      <div class="who"><div class="name">${f.n}</div><div class="what">${f.w}</div></div>
+      ${f.join ? '<button class="small-btn">Join</button>' : ""}</div>`).join("");
+}
+
+function renderLibrary() {
+  const g = GAMES;
+  const icon = k => `<span class="gicon" style="background:${g[k].icon[0]};color:${g[k].icon[1]}">${g[k].label}</span>`;
+  document.getElementById("lib-installed").innerHTML = `
+    <div class="lib-row">${icon("skyrim")}<div><div class="lib-name">SkyCraft 0.1.2</div><div class="lib-sub">Not installed yet · will add files to Skyrim's Data folder and record them first</div></div><button class="small-btn" data-open="skycraft">Open</button></div>`;
+  const rows = [
+    ["skyrim", "Skyrim Special Edition", "Version 1.7.104.0 · 1 mashup available", "b-ok", "Ready"],
+    ["minecraft", "Minecraft: Java Edition", "Microsoft Store placeholder · SkyCraft signs in through its own launcher", "b-plain", "Account"],
+    ["bo2", "Call of Duty: Black Ops II", "1 native port on this PC", "b-ok", "Ready"],
+    ["hl2", "Half-Life 2", "1 native port", "b-ok", "Ready"],
+    ["ror2", "Risk of Rain 2", "1 native port on this PC", "b-ok", "Ready"],
+    ["dide", "Dead Island Definitive Edition", "1 native port on this PC", "b-ok", "Ready"]
+  ].map(r => `<div class="lib-row">${icon(r[0])}<div><div class="lib-name">${r[1]}</div><div class="lib-sub">${r[2]}</div></div><span class="badge ${r[3]}">${r[4]}</span></div>`).join("");
+  const blocked = ["Rainbow Six Siege", "Deadlock", "HELLDIVERS 2"].map(n => `<div class="lib-row"><span class="gicon" style="background:var(--bad-tint);color:var(--bad)">AC</span><div><div class="lib-name">${n}</div><div class="lib-sub">Online anti-cheat. nosblox never installs mods into this game.</div></div><span class="badge b-bad">Mods off</span></div>`).join("");
+  document.getElementById("lib-games").innerHTML = rows + blocked;
+}
+
+function show(view) {
+  ["discover", "game", "library", "create"].forEach(v => { document.getElementById("view-" + v).hidden = v !== view; });
+  document.querySelectorAll(".nav button").forEach(b => b.setAttribute("aria-current", b.dataset.view === view || (view === "game" && b.dataset.view === "discover") ? "page" : "false"));
+  requestAnimationFrame(() => document.querySelectorAll(`#view-${view} .cover`).forEach(drawCover));
+  window.scrollTo({ top: 0 });
+}
+
+const manual = { skse: false, addr: false };
+function markManual(key) {
+  const row = document.getElementById(key === "skse" ? "req-skse" : "req-addr");
+  const btn = row.querySelector("button"); btn.textContent = "Checking…";
+  setTimeout(() => {
+    manual[key] = true;
+    row.querySelector(".ico").className = "ico ico-ok"; row.querySelector(".ico").textContent = "✓";
+    row.querySelector(".t2").innerHTML = key === "skse" ? 'Checked · loader 2.3.1, runtime DLL for 1.7.104 · <span class="mono">pinned</span>' : 'Checked · version database for 1.7.104 · <span class="mono">pinned</span>';
+    btn.remove();
+  }, 700);
+}
+
+const slot = () => document.getElementById("modal-slot");
+function closeModal() { slot().innerHTML = ""; }
+
+function openPlan() {
+  const missing = Object.entries(manual).filter(([, v]) => !v).length;
+  slot().innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-label="Install SkyCraft">
+    <h2>Install SkyCraft</h2>
+    <p>nosblox adds SkyCraft, SKSE and Address Library to your Skyrim folder. Nothing is overwritten. Every change is recorded, so uninstall puts every file back.</p>
+    <div class="confirm-box">
+      <div><span class="k">Adds</span> 5 SkyCraft files in <span class="mono">Data\\SKSE\\Plugins</span>, the SKSE loader and Address Library</div>
+      <div><span class="k">Outside Skyrim</span> SkyCraft keeps its Minecraft in <span class="mono">AppData\\Local\\SkyCraft</span></div>
+      <div><span class="k">First launch</span> Minecraft sign-in, then a download of about 1.5 GB</div>
+    </div>
+    ${missing ? `<p style="color:var(--warn)">${missing} file${missing > 1 ? "s" : ""} from Nexus Mods still needed. Choose them in "What you need" first.</p>` : ""}
+    <div class="actions"><button class="btn btn-play" id="confirm-install">${missing ? "Go to requirements" : "Install and play"}</button><button class="btn" id="cancel">Cancel</button></div>
+  </div></div>`;
+  document.getElementById("cancel").onclick = closeModal;
+  document.getElementById("confirm-install").onclick = () => { closeModal(); if (missing) { document.getElementById("req-skse").scrollIntoView({ behavior: "smooth", block: "center" }); return; } runInstall(); };
+}
+
+function runInstall() {
+  const play = document.getElementById("play"), bar = document.getElementById("bar"), status = document.getElementById("status");
+  const steps = [["Checking files", 15], ["Backing up", 35], ["Installing 7 files", 70], ["Verifying", 88], ["Starting Skyrim", 100]];
+  play.dataset.state = "busy"; let i = 0;
+  const tick = () => {
+    if (i < steps.length) { play.textContent = steps[i][0] + "…"; bar.style.width = steps[i][1] + "%"; status.textContent = i === 4 ? "Launching through SKSE. Minecraft starts hidden in the background." : "Every change is recorded before it happens."; i++; setTimeout(tick, 650); }
+    else { play.dataset.state = "playing"; play.textContent = "Playing"; status.textContent = "Tip creators any time with Ctrl+Shift+T, even mid-game."; }
+  };
+  tick();
+}
+
+function drawQR(canvas, seed) {
+  const n = 29, d = 4, ctx = canvas.getContext("2d"); canvas.width = n * d + 16; canvas.height = n * d + 16;
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height); ctx.fillStyle = "#111"; const r = rng(seed);
+  const finder = (x, y) => { ctx.fillRect(8 + x * d, 8 + y * d, 7 * d, 7 * d); ctx.fillStyle = "#fff"; ctx.fillRect(8 + (x + 1) * d, 8 + (y + 1) * d, 5 * d, 5 * d); ctx.fillStyle = "#111"; ctx.fillRect(8 + (x + 2) * d, 8 + (y + 2) * d, 3 * d, 3 * d); };
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const inF = (x < 8 && y < 8) || (x > n - 9 && y < 8) || (x < 8 && y > n - 9); if (!inF && r() > 0.52) ctx.fillRect(8 + x * d, 8 + y * d, d, d); }
+  finder(0, 0); finder(n - 7, 0); finder(0, n - 7);
+}
+
+function openTip() {
+  let amount = 500, method = "phone", mode = "public";
+  slot().innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-label="Tip creators">
+    <h2>Tip SkyCraft's creators</h2>
+    <p>Recipients come from SkyCraft's signed package, not from the game. Also opens over your game with Ctrl+Shift+T.</p>
+    <div>
+      <div class="recip"><span>chasmlol · author</span><span class="mono" id="r1">400 sats</span></div>
+      <div class="recip"><span>SKSE team · component</span><span class="mono" id="r2">100 sats</span></div>
+    </div>
+    <div class="amounts" role="group" aria-label="Amount">${[100, 500, 1000, 5000].map(a => `<button data-amt="${a}" aria-pressed="${a === 500}">${a.toLocaleString()}</button>`).join("")}</div>
+    <input type="text" id="tip-comment" placeholder="Thanks for SkyCraft" aria-label="Comment">
+    <div><div class="eyebrow" style="margin-bottom:6px">Pay with</div>
+      <div class="seg" role="group" aria-label="Payment method">
+        <button data-m="phone" aria-pressed="true">Phone<span>Scan a QR code</span></button>
+        <button data-m="send" aria-pressed="false">Send to my phone<span>Tap a notification</span></button>
+        <button data-m="nwc" aria-pressed="false">Tip wallet<span>Sub-wallet · 8,200 sats left</span></button>
+      </div></div>
+    <div><div class="eyebrow" style="margin-bottom:6px">Visibility</div>
+      <div class="seg" role="group" aria-label="Visibility">
+        <button data-v="public" aria-pressed="true">Public zap<span>Anyone can see it</span></button>
+        <button data-v="anon" aria-pressed="false">Anonymous<span>Throwaway key</span></button>
+        <button data-v="private" aria-pressed="false">Private tip<span>No public receipt</span></button>
+      </div></div>
+    <div class="confirm-box" id="tip-summary"></div>
+    <div id="tip-result"></div>
+    <div class="actions"><button class="btn btn-zap-solid" id="tip-go">Continue</button><button class="btn" id="tip-cancel">Cancel</button></div>
+  </div></div>`;
+  const summary = () => {
+    const a = Math.round(amount * 0.8), b = amount - a;
+    document.getElementById("r1").textContent = a.toLocaleString() + " sats"; document.getElementById("r2").textContent = b.toLocaleString() + " sats";
+    const vis = { public: "Public. Anyone can see that your npub tipped this package.", anon: "Anonymous. Signed with a one-time key.", private: "Private. No zap receipt is published." }[mode];
+    const how = { phone: "Scan with any Lightning wallet. nosblox never touches your wallet.", send: "Sent encrypted to your phone. Pay it there.", nwc: "Paid from your tip sub-wallet after a Windows Hello check." }[method];
+    document.getElementById("tip-summary").innerHTML = `<div><span class="k">Total</span> <b>${amount.toLocaleString()} sats</b> to 2 recipients</div><div><span class="k">How</span> ${how}</div><div><span class="k">Visibility</span> ${vis}</div>`;
+  };
+  summary();
+  const modal = slot().querySelector(".modal");
+  modal.querySelectorAll("[data-amt]").forEach(b => b.onclick = () => { amount = +b.dataset.amt; modal.querySelectorAll("[data-amt]").forEach(x => x.setAttribute("aria-pressed", x === b)); summary(); });
+  modal.querySelectorAll("[data-m]").forEach(b => b.onclick = () => { method = b.dataset.m; modal.querySelectorAll("[data-m]").forEach(x => x.setAttribute("aria-pressed", x === b)); summary(); });
+  modal.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { mode = b.dataset.v; modal.querySelectorAll("[data-v]").forEach(x => x.setAttribute("aria-pressed", x === b)); summary(); });
+  document.getElementById("tip-cancel").onclick = closeModal;
+  document.getElementById("tip-go").onclick = () => {
+    const out = document.getElementById("tip-result");
+    if (method === "phone") {
+      out.innerHTML = `<div class="qr-wrap"><canvas id="qr" aria-label="Example payment code"></canvas><div class="cap"><div><b>Invoice 1 of 2</b> chasmlol · ${Math.round(amount * 0.8).toLocaleString()} sats</div><div>Your wallet shows the amount. Check it matches before paying.</div><div class="hint">Example code, not a real invoice.</div></div></div>`;
+      drawQR(document.getElementById("qr"), "invoice" + amount);
+    } else if (method === "send") {
+      out.innerHTML = '<div class="toast">Sent to your phone. Open the notification to pay both invoices.</div>';
+    } else {
+      out.innerHTML = '<div class="confirm-box">Waiting for Windows Hello. The prompt names the amount and recipients.</div>';
+      setTimeout(() => { out.innerHTML = '<div class="toast">Paid. Payment proof checked for both recipients.</div>'; }, 1200);
+    }
+  };
+}
+
+document.addEventListener("click", e => {
+  const v = e.target.closest("[data-view]"); if (v) { show(v.dataset.view); return; }
+  const o = e.target.closest("[data-open]"); if (o) { show("game"); return; }
+  const f = e.target.closest("[data-filter]");
+  if (f) { document.querySelectorAll("[data-filter]").forEach(b => b.setAttribute("aria-pressed", b === f)); renderGrid(f.dataset.filter); return; }
+  const m = e.target.closest("[data-manual]"); if (m) { markManual(m.dataset.manual); return; }
+});
+document.getElementById("play").addEventListener("click", e => { if (e.currentTarget.dataset.state === "idle") openPlan(); });
+document.getElementById("tip").addEventListener("click", openTip);
+document.getElementById("invite").addEventListener("click", () => {
+  slot().innerHTML = `<div class="overlay"><div class="modal" role="dialog" aria-label="Invite friends">
+    <h2>Invite to SkyCraft</h2>
+    <p>Friends get a private, encrypted invite over Nostr. When they accept, nosblox installs what they need and shares your Minecraft world's join link with them only.</p>
+    <div>${FRIENDS.map(f => `<div class="friend"><span class="avatar" data-p="${f.p}" style="background:var(--raised);color:var(--fg)">${f.i}</span><div class="who"><div class="name">${f.n}</div><div class="what">${f.w}</div></div><button class="small-btn" data-sent>Invite</button></div>`).join("")}</div>
+    <div class="actions"><button class="btn" id="inv-close">Done</button></div></div></div>`;
+  document.getElementById("inv-close").onclick = closeModal;
+  slot().querySelectorAll("[data-sent]").forEach(b => b.onclick = () => { b.textContent = "Invited"; });
+});
+
+const coverObserver = "ResizeObserver" in window ? new ResizeObserver(entries => entries.forEach(entry => drawCover(entry.target))) : null;
+function watchCovers() { document.querySelectorAll(".cover").forEach(el => { if (coverObserver && !el.dataset.watched) { el.dataset.watched = "1"; coverObserver.observe(el); } else drawCover(el); }); }
+const baseRenderGrid = renderGrid;
+renderGrid = filter => { baseRenderGrid(filter); watchCovers(); };
+renderGrid("all"); renderFriends(); renderLibrary(); watchCovers();
+</script>
