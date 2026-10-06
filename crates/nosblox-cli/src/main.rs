@@ -1633,4 +1633,110 @@ mod tests {
         );
         fs::remove_dir_all(&fixture).unwrap();
     }
+    /// A permission refusal through the JSON install path leaves no ledger, so the
+    /// automatic rollback never runs and never writes into the refused game folder.
+    #[cfg(windows)]
+    #[test]
+    fn refused_install_through_cli_wrapper_writes_nothing_and_stays_installable() {
+        let fixture =
+            std::env::temp_dir().join(format!("nosblox-refused-install-{}", util::unique_id()));
+        let _cleanup = FixtureCleanup(fixture.clone());
+        let steam = fixture.join("steam");
+        let root = steam.join("steamapps/common/FixtureSkyrim");
+        let data = fixture.join("data");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            steam.join("steamapps/appmanifest_489830.acf"),
+            b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" }",
+        )
+        .unwrap();
+        fs::write(
+            root.join("SkyrimSE.exe"),
+            b"synthetic executable; never launched",
+        )
+        .unwrap();
+        let target = root.join("original.ini");
+        fs::write(&target, b"original settings").unwrap();
+        let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let icacls = |args: &[&str]| {
+            assert!(target.starts_with(std::env::temp_dir()));
+            std::process::Command::new(system32.join("icacls.exe"))
+                .arg(&target)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        /// Restores inherited permissions before the fixture is deleted, also after a
+        /// failed assertion.
+        struct Reset<F: Fn(&[&str]) -> std::process::Output>(F);
+        impl<F: Fn(&[&str]) -> std::process::Output> Drop for Reset<F> {
+            fn drop(&mut self) {
+                let output = (self.0)(&["/reset", "/Q"]);
+                if !output.status.success() {
+                    eprintln!("could not reset fixture ACL: {output:?}");
+                }
+            }
+        }
+        let reset = Reset(icacls);
+        let whoami = std::process::Command::new(system32.join("whoami.exe"))
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&whoami.stdout);
+        let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"');
+        assert!(sid.starts_with("S-1-5-"), "{text}");
+        // The folder keeps the %TEMP% ACL; only the overwrite target forbids writes.
+        let user = format!("*{sid}:(R)");
+        let output = (reset.0)(&["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"]);
+        assert!(output.status.success(), "{output:?}");
+        let mtime = fs::metadata(&target).unwrap().modified().unwrap();
+        let listing = || {
+            let mut names: Vec<_> = fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let names = listing();
+        let changes = vec![Change {
+            path: "original.ini".into(),
+            bytes: b"modified settings".to_vec(),
+        }];
+        let make = || {
+            deploy::plan(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &root,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec!["preserve worlds".into()],
+                    full_baseline: false,
+                },
+                &changes,
+            )
+            .unwrap()
+        };
+        let engine = Engine::with_steam_roots(&data, vec![steam]).unwrap();
+        let error = install_with_rollback(&engine, make(), &changes, true).unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE", "{error}");
+        assert!(!error.message.contains("rolled back"), "{error}");
+        assert!(!error.message.contains("rollback failed"), "{error}");
+        assert!(engine.load("skycraft").is_err());
+        assert_eq!(listing(), names);
+        assert!(!root.join(deploy::OWNER_MARKER).exists());
+        assert_eq!(fs::read(&target).unwrap(), b"original settings");
+        assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), mtime);
+        // Once the permissions are fixed nothing blocks a fresh install.
+        let output = (reset.0)(&["/reset", "/Q"]);
+        assert!(output.status.success(), "{output:?}");
+        let ledger = install_with_rollback(&engine, make(), &changes, true).unwrap();
+        assert_eq!(ledger.state, State::Deployed);
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_eq!(fs::read(&target).unwrap(), b"original settings");
+        assert_eq!(listing(), names);
+        drop(reset);
+        fs::remove_dir_all(&fixture).unwrap();
+    }
 }

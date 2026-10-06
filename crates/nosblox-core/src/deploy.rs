@@ -720,6 +720,9 @@ impl Engine {
                 "Game executable changed after planning; resolve the current runtime and components again",
             ));
         }
+        // Refuse before any ledger or transaction exists, so a refusal leaves nothing
+        // to roll back and no rollback can write to the game folder.
+        self.require_writable_plan(&ledger.plan)?;
         let transaction = self.transaction_dir(&ledger)?;
         fs::create_dir(&transaction)?;
         for (index, (change, entry)) in changes.iter().zip(&ledger.plan.writes).enumerate() {
@@ -821,6 +824,8 @@ impl Engine {
         }
         // Replay must never overwrite originals after their backup disappeared.
         self.prepare(ledger, hook)?;
+        // Checked again for resumed deploys and for permission changes since
+        // install_inner checked them.
         self.require_writable_plan(&ledger.plan)?;
         self.claim_owner(ledger, hook)?;
         ledger.state = State::Applying;
@@ -964,6 +969,15 @@ impl Engine {
         hook: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         if let Some(ns) = entry.pre_modified_ns {
+            // An original that was never replaced already carries its recorded
+            // metadata. Opening it for FILE_WRITE_ATTRIBUTES would then be a needless
+            // game write that a restrictive file ACL can refuse.
+            let current = fs::symlink_metadata(path)?;
+            if modified_ns(&current)? == ns
+                && current.permissions().readonly() == entry.pre_readonly
+            {
+                return Ok(());
+            }
             let secs = u64::try_from(ns / 1_000_000_000)
                 .map_err(|_| Error::new("TIMESTAMP", "Invalid pre-image timestamp"))?;
             let time = UNIX_EPOCH + Duration::new(secs, (ns % 1_000_000_000) as u32);
@@ -1067,6 +1081,30 @@ impl Engine {
             return Ok(());
         }
         let was_planned = ledger.state == State::Planned;
+        // A planned deployment that never started creating its ownership marker has
+        // not written to the game folder: its backups live in the data directory.
+        // Verify that read-only and finish, instead of creating and deleting a marker
+        // in a folder that may have just refused writes.
+        let marker_absent =
+            match fs::symlink_metadata(util::safe_join(&ledger.plan.game_root, OWNER_MARKER)?) {
+                Ok(_) => false,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => return Err(error.into()),
+            };
+        if was_planned
+            && marker_absent
+            && !ledger.owner_creation_started
+            && !ledger.owner_ready
+            && !ledger.owner_release_started
+            && ledger.owner_identity.is_none()
+            && ledger.pending_temp.is_none()
+        {
+            self.verify_restored(ledger, false)?;
+            hook("restore.verified")?;
+            ledger.direction = "restore".into();
+            ledger.state = State::Restored;
+            return self.save(ledger, "restored", hook);
+        }
         if !(ledger.owner_release_started && !ledger.plan.game_root.join(OWNER_MARKER).exists()) {
             self.claim_owner(ledger, hook)?;
         }
@@ -1166,7 +1204,7 @@ impl Engine {
     ///   restore and is finally deleted: FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE.
     /// - each folder nosblox creates is removed on restore: DELETE.
     /// - an existing file is replaced by a rename with REPLACE_IF_EXISTS, which
-    ///   deletes the replaced file, and a rollback rewrites its timestamps:
+    ///   deletes the replaced file, and a rollback may rewrite its timestamps:
     ///   DELETE | FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES and no read-only attribute.
     ///
     /// DELETE comes from the object's own ACL (Modify includes it) or from
@@ -1174,6 +1212,10 @@ impl Engine {
     /// so a Steam library's inherited "Modify" passes. Existing objects are opened
     /// with exactly these rights; objects not created yet are checked against the
     /// descriptor they would inherit, so a rollback can always remove them.
+    ///
+    /// install_inner calls this before it creates a ledger or transaction, so a
+    /// refusal there leaves nothing to roll back. apply calls it again before the
+    /// ownership marker for resumed deploys.
     fn require_writable_plan(&self, plan: &Plan) -> Result<()> {
         #[cfg(windows)]
         {
@@ -1193,7 +1235,7 @@ impl Engine {
                 Error::new(
                     "INSTALLATION_NOT_WRITABLE",
                     format!(
-                        "{what}. Stopped before writing to the game folder. Inspect its permissions and ownership. Never elevate nosblox."
+                        "{what}. Stopped before any further write to the game folder. Inspect its permissions and ownership. Never elevate nosblox."
                     ),
                 )
             };
@@ -1210,10 +1252,13 @@ impl Engine {
                 FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                 true,
             )?)?;
-            // An open with exactly `rights` lets the file system decide. Another
-            // program's handle without delete/write sharing fails that open with a
-            // sharing violation although the rights are held, and the commit retries
-            // sharing violations, so then the object's actual descriptor decides.
+            // An open with exactly `rights` lets the file system decide, and a missing
+            // right fails that open with access denied. NTFS checks access before
+            // sharing, so a sharing violation (another program's handle without
+            // delete/write sharing) means the rights were granted, and the commit
+            // retries sharing violations. The descriptor read after a sharing
+            // violation is only a cross-check: it can refuse if AccessCheck disagrees
+            // with the file system, but a missing right never reaches it on NTFS.
             let holds = |path: &Path, rights: u32, directory: bool, parent_delete_child: bool| {
                 let error = match open_with(path, rights, directory) {
                     Ok(_) => return Ok(()),
@@ -2238,8 +2283,10 @@ mod tests {
         assert_tree_unchanged(&before, &f.game);
     }
     /// Another program holding an overwrite target open without delete sharing is
-    /// not a permission problem: the commit retries sharing violations. The probe
-    /// then decides from the target's descriptor and still refuses missing rights.
+    /// not a permission problem: the commit retries sharing violations. NTFS checks
+    /// access before sharing, so a held target with every right fails the probe's
+    /// open with a sharing violation and passes the descriptor cross-check, while a
+    /// held target missing a right is refused by the open itself with access denied.
     #[cfg(windows)]
     #[test]
     fn overwrite_target_held_open_is_judged_by_its_permissions() {
@@ -2271,7 +2318,12 @@ mod tests {
                 assert_eq!(sharing, Some(32));
                 result.unwrap();
             } else {
-                assert_eq!(result.unwrap_err().code, "INSTALLATION_NOT_WRITABLE");
+                assert_eq!(sharing, Some(5));
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE");
+                // Refused by the direct open, not by the descriptor cross-check.
+                assert!(error.message.contains("(os error 5)"), "{error}");
+                assert!(!error.message.contains("Cannot read"), "{error}");
             }
         }
     }
@@ -2314,6 +2366,147 @@ mod tests {
             assert!(error.message.contains("Never elevate"), "{error}");
             assert_tree_unchanged(&before, &f.game);
         }
+    }
+    /// A probe refusal must leave no ledger and no transaction. The CLI's JSON
+    /// install rolls back any unfinished ledger of its transaction, and that
+    /// rollback would write the ownership marker into the refused game folder.
+    #[cfg(windows)]
+    #[test]
+    fn refused_install_leaves_nothing_to_roll_back() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        // The folders keep the %TEMP% ACL with FILE_DELETE_CHILD; only the
+        // overwrite target forbids writes.
+        let target = f.game.join("Data/existing.ini");
+        let user = format!("*{}:(R)", current_user_sid());
+        set_acl(
+            &target,
+            &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+        );
+        assert!(
+            util::access::open_with(&f.game.join("Data"), util::access::FILE_DELETE_CHILD, true)
+                .is_ok()
+        );
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let planned = f.plan(false);
+        let transaction = f.data.join("transactions").join(&planned.transaction_id);
+        let error = engine.install(planned, &Fixture::changes()).unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE", "{error}");
+        assert!(error.message.contains("existing.ini"), "{error}");
+        assert!(engine.load("skycraft").is_err());
+        assert!(!f.data.join("ledgers/skycraft.json").exists());
+        assert!(!transaction.exists());
+        assert_tree_unchanged(&before, &f.game);
+        // Once the permissions are fixed nothing blocks a fresh install.
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// When the probe in apply refuses after the ledger was saved (the permissions
+    /// changed since install_inner checked them), the rollback the CLI starts must
+    /// finish without a game write: the folder may not even accept the marker.
+    #[cfg(windows)]
+    #[test]
+    fn rollback_of_a_refused_planned_deploy_writes_nothing() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let read_execute = format!("*{}:(OI)(CI)RX", current_user_sid());
+        let mut restricted = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "journal.planned.after" && !restricted {
+                restricted = true;
+                set_acl(
+                    &f.game,
+                    &[
+                        "/inheritance:r",
+                        "/grant:r",
+                        &read_execute,
+                        "*S-1-5-18:(OI)(CI)F",
+                    ],
+                );
+            }
+            Ok(())
+        });
+        assert!(restricted);
+        assert_eq!(result.unwrap_err().code, "INSTALLATION_NOT_WRITABLE");
+        let ledger = engine.load("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Planned);
+        assert!(!ledger.owner_creation_started);
+        // What install_with_rollback in the CLI does next.
+        assert_eq!(
+            engine.repair("skycraft", true).unwrap().state,
+            State::Restored
+        );
+        engine.verify("skycraft", false).unwrap();
+        assert_tree_unchanged(&before, &f.game);
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// A rollback must not open an original it never replaced for writing: its
+    /// recorded metadata already matches, and its own ACL may forbid attribute writes.
+    #[cfg(windows)]
+    #[test]
+    fn rollback_leaves_metadata_of_untouched_originals_alone() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let target = f.game.join("Data/existing.ini");
+        let user = format!("*{}:(R)", current_user_sid());
+        let mut injected = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "journal.owner-ready.after" && !injected {
+                injected = true;
+                set_acl(
+                    &target,
+                    &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+                );
+                return Err(Error::new("INJECTED", "fixture interruption"));
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code, "INJECTED");
+        let ledger = engine.load("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Planned);
+        assert!(ledger.owner_ready);
+        assert!(f.game.join(OWNER_MARKER).exists());
+        assert!(
+            util::access::open_with(&target, util::access::FILE_WRITE_ATTRIBUTES, false).is_err()
+        );
+        assert_eq!(
+            engine.repair("skycraft", true).unwrap().state,
+            State::Restored
+        );
+        engine.verify("skycraft", false).unwrap();
+        assert_tree_unchanged(&before, &f.game);
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
     }
     /// The descriptor computed for a not-yet-created entry must predict what the
     /// file system really grants once that entry exists.
