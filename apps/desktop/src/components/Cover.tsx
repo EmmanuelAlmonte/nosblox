@@ -1,4 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { gameLookup } from '../api/fixtures';
+import type { GameId } from '../api/types';
+import './cards.css';
 // Procedural art only. Palette and seam anatomy follow the local prototype.
 const palettes: Record<string, string[]> = {
     skyrim: ['#22313a', '#2f414b', '#41545d', '#5b6d73', '#8fa0a0'],
@@ -12,7 +15,12 @@ const palettes: Record<string, string[]> = {
     gtasa: ['#3a2a1c', '#6a4a2a', '#a87537', '#e0b25c', '#2f5f45'],
     skate3: ['#1c2430', '#2b3a4f', '#45607f', '#e8e3d4'],
 };
-const icons: Record<string, string> = { skyrim: 'SK', minecraft: 'MC', fallout4: 'F4', outerwilds: 'OW', hl2: 'HL2', bo2: 'BO2', ror2: 'RoR', dide: 'DI', gtasa: 'SA', skate3: 'S3' };
+function GameBadge({ game }: { game: GameId }) {
+    const id = useId();
+    const [dismissed, setDismissed] = useState(false);
+    const info = gameLookup[game];
+    return <span className={`gicon game-badge icon-${game}${dismissed ? ' tooltip-dismissed' : ''}`} role="img" tabIndex={0} aria-label={info.name} aria-describedby={id} onFocus={() => setDismissed(false)} onMouseEnter={() => setDismissed(false)} onKeyDown={event => { if (event.key === 'Escape') setDismissed(true); }}>{info.badge}<span id={id} role="tooltip" className="game-tooltip">{info.name}</span></span>;
+}
 function random(seed: string) { let s = [...seed].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0); return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; }
 function paint(ctx: CanvasRenderingContext2D, game: string, seed: string) {
     const pal = palettes[game] ?? palettes.bo2!;
@@ -75,7 +83,7 @@ function paint(ctx: CanvasRenderingContext2D, game: string, seed: string) {
     }
 }
 export function Cover({ games, port = false }: {
-    games: string[];
+    games: GameId[];
     port?: boolean;
 }) {
     const canvas = useRef<HTMLCanvasElement>(null);
@@ -104,25 +112,13 @@ export function Cover({ games, port = false }: {
             ctx.lineTo(400, 480);
             ctx.stroke();
         }
-        if (port) {
-            ctx.strokeStyle = '#e0814a';
-            ctx.lineWidth = 3;
-            ctx.globalAlpha = .6;
-            for (let x = -480; x < 960; x += 32) {
-                ctx.beginPath();
-                ctx.moveTo(x, 0);
-                ctx.lineTo(x + 480, 480);
-                ctx.stroke();
-            }
-            ctx.globalAlpha = 1;
-        }
         const shade = ctx.createLinearGradient(0, 0, 0, 480);
         shade.addColorStop(0, 'rgba(0,0,0,0)');
         shade.addColorStop(1, 'rgba(0,0,0,.35)');
         ctx.fillStyle = shade;
         ctx.fillRect(0, 0, 960, 480);
     }, [seed, port]);
-    return <div className="cover" aria-hidden="true"><canvas ref={canvas} width="960" height="480"/><div className="cover-stamp">{port ? 'Native runtime' : 'Two worlds. One game.'}</div><div className="icons">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus">+</span>}<span className={`gicon icon-${g}`}>{icons[g] ?? 'EX'}</span></span>)}</div></div>;
+    return <div className="cover"><canvas aria-hidden="true" ref={canvas} width="960" height="480"/>{port && <div aria-hidden="true" className={`port-wordmark port-art-${games[0]}`}><strong>{gameLookup[games[0]!].name.toUpperCase()}</strong><span>RUST PORT</span></div>}<div className="icons game-badges">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus" aria-hidden="true">+</span>}<GameBadge game={g}/></span>)}</div></div>;
 }
 export function ExampleCode({ seed }: {
     seed: string;
