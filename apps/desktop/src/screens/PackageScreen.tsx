@@ -1,8 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
-import type { Component, InstallPlan, LauncherApi, LauncherPackage, ProgressStep } from '../api/types';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { Component, InstallPlan, LauncherApi, LauncherPackage, PrimaryAction, ProgressStep } from '../api/types';
 import { missingGameMessage, primaryAction } from '../api/policy';
 import { Cover } from '../components/Cover';
 import { Badge, Dialog, messageOf, Status, useLoad } from '../components/shared';
+export function PackagePrimaryAction({ action, driftBlocked, reasonId, busy, planning, onClick }: {
+    action: PrimaryAction;
+    driftBlocked: boolean;
+    reasonId: string;
+    busy: boolean;
+    planning: boolean;
+    onClick: () => void;
+}) {
+    const blocked = action.kind === 'blocked';
+    const label = action.kind === 'setup' ? 'Set up & play' : action.kind === 'get-game' ? `Get ${action.gameName}` : blocked ? driftBlocked ? 'Launch blocked' : 'Blocked' : action.kind === 'playing' ? 'Playing' : 'Play';
+    return <button className={`btn ${blocked ? 'package-blocked-action' : 'btn-play'} ${action.kind === 'playing' ? 'is-playing' : ''}`} disabled={busy || planning || blocked || action.kind === 'playing'} aria-describedby={blocked ? reasonId : undefined} onClick={onClick}>{blocked ? label : busy ? 'Working…' : planning ? 'Planning…' : label}</button>;
+}
+
 export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, refresh, notify }: {
     api: LauncherApi;
     id: string;
@@ -26,6 +39,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     const [manual, setManual] = useState<Component | null>(null);
     const [verification, setVerification] = useState('');
     const [manualBusy, setManualBusy] = useState(false);
+    const blockedReasonId = useId();
     const played = useRef(false);
     const requirements = useRef<HTMLDivElement>(null);
     const mounted = useRef(true);
@@ -107,14 +121,15 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     const state = progress?.state ?? pkg?.state;
     const playing = state === 'playing';
     const action = pkg ? primaryAction({ ...pkg, state: state ?? pkg.state }) : null;
-    const actionLabel = action?.kind === 'setup' ? 'Set up & play' : action?.kind === 'get-game' ? `Get ${action.gameName}` : action?.kind === 'blocked' ? action.reason : action?.kind === 'playing' ? 'Playing' : 'Play';
+    const hasDriftNotice = pkg?.state === 'drift-blocked' && pkg.trust !== 'Blocked';
     return <section><button className="btn back" onClick={back}>← Discover</button><Status state={load} retry={retry}/>
     {pkg && <>
       <div className="game-hero"><Cover games={pkg.games} port={pkg.kind === 'port'}/></div>
-      <div className="game-head"><div><div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge kind={pkg.trust === 'Blocked' ? 'bad' : pkg.trust === 'Unverified' ? 'warn' : 'ok'}>{pkg.trust}</Badge>{pkg.isLocal && <Badge>Local</Badge>}</div><h1 className="display">{pkg.displayTitle}</h1><div className="meta">by {pkg.author}{pkg.repo && ` · ${pkg.repo}`} · version {pkg.version} · {pkg.licence}</div></div><div className="game-action-box"><div className="actions"><button className={`btn btn-play ${playing ? 'is-playing' : ''}`} disabled={busy || planning || action?.kind === 'blocked' || action?.kind === 'playing'} onClick={() => { if (action?.kind === 'get-game') { requirements.current?.focus(); requirements.current?.scrollIntoView({ block: 'center' }); } else void play(pkg); }}>{busy ? 'Working…' : planning ? 'Planning…' : actionLabel}</button><button className="btn" onClick={invite}>Invite</button><button className="btn btn-zap" onClick={tip}>ϟ Tip creators</button></div><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label="Install and session progress"/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? 'Recovered after a reboot. Ready to play.' : state === 'rolled-back' ? 'Install failed and was rolled back. Every original file is in place.' : playing ? 'Playing' : 'Uninstall puts every file back.')}</div></div></div>
+      <div className="game-head"><div><div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge kind={pkg.trust === 'Blocked' ? 'bad' : pkg.trust === 'Unverified' ? 'warn' : 'ok'}>{pkg.trust}</Badge>{pkg.isLocal && <Badge>Local</Badge>}</div><h1 className="display">{pkg.displayTitle}</h1><div className="meta">by {pkg.author}{pkg.repo && ` · ${pkg.repo}`} · version {pkg.version} · {pkg.licence}</div></div><div className="game-action-box"><div className="actions">{action && <PackagePrimaryAction action={action} driftBlocked={hasDriftNotice} reasonId={blockedReasonId} busy={busy} planning={planning} onClick={() => { if (action.kind === 'get-game') { requirements.current?.focus(); requirements.current?.scrollIntoView({ block: 'center' }); } else void play(pkg); }}/>}<button className="btn" onClick={invite}>Invite</button><button className="btn btn-zap" onClick={tip}>ϟ Tip creators</button></div><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label="Install and session progress"/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? 'Recovered after a reboot. Ready to play.' : state === 'rolled-back' ? 'Install failed and was rolled back. Every original file is in place.' : playing ? 'Playing' : 'Uninstall puts every file back.')}</div></div></div>
       {error && <div className="notice error" role="alert">{error}</div>}
-      {pkg.state === 'drift-blocked' && <div className="notice error"><b>Launch blocked: version mismatch</b><p>Skyrim updated after this install. Uninstall to restore, then resolve components for the new game version before reinstalling.</p></div>}
+      {pkg.state === 'drift-blocked' && <div className="notice error" id={hasDriftNotice ? blockedReasonId : undefined}><b>Launch blocked: version mismatch</b><p>Skyrim updated after this install. Uninstall to restore, then resolve components for the new game version before reinstalling.</p></div>}
       {!pkg.gamePresent && <div className="notice warn-text" ref={requirements} tabIndex={-1}><b>Required game missing</b><p>{missingGameMessage(pkg)}</p></div>}
+      {action?.kind === 'blocked' && !hasDriftNotice && <span className="package-blocked-reason" id={blockedReasonId}>{action.reason}</span>}
       {verification && <p className="toast" role="status">{verification}</p>}
 
       {pkg.id === 'skycraft' ? <div className="two"><div className="panel" ref={pkg.gamePresent ? requirements : undefined} tabIndex={-1}><h2>What you need</h2><div className="req"><span className={`ico ${pkg.gamePresent ? 'ico-ok' : 'ico-warn'}`}>{pkg.gamePresent ? '✓' : '!'}</span><div><b>Skyrim Special Edition</b><p>{pkg.gamePresent ? 'Found on Steam · version 1.7.104.0' : 'Required game missing'}</p></div></div>{pkg.components.map(component => <div className="req" key={component.id}><span className={`ico ${component.verified ? 'ico-ok' : 'ico-warn'}`}>{component.verified ? '✓' : '!'}</span><div className="req-text"><b>{component.title}</b><p>{component.verified ? 'File checked.' : component.instructions}</p></div><button className="small-btn" disabled={busy} onClick={() => setManual(component)}>{component.verified ? 'Choose again' : 'Choose file'}</button></div>)}<div className="req"><span className="ico">i</span><div><b>Minecraft account</b><p>Sign in with your Microsoft account in bundled Prism 11.1.1 on first launch.</p></div></div></div>

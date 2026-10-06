@@ -6,6 +6,7 @@ import { MockApi } from '../src/api/mock';
 import { primaryAction } from '../src/api/policy';
 import type { LauncherPackage, ProgressStep } from '../src/api/types';
 import { PackageCard, cardActionLabel, launchFromCard } from '../src/components/PackageCard';
+import { PackagePrimaryAction } from '../src/screens/PackageScreen';
 import { Cover } from '../src/components/Cover';
 
 const render = (pkg: LauncherPackage) => renderToStaticMarkup(React.createElement(PackageCard, { pkg, api: new MockApi(0), open: () => {} }));
@@ -69,5 +70,23 @@ describe('new cover and card text contrast', () => {
     ])('%s on %s meets AA', (text, background) => {
         const a = luminance(text), b = luminance(background);
         expect((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toBeGreaterThanOrEqual(4.5);
+    });
+});
+
+describe('blocked Details action', () => {
+    it.each([
+        ['skycraft', true, 'Launch blocked'],
+        ['owcraft', false, 'Blocked'],
+    ] as const)('%s uses a short, disabled label and a linked reason', (id, driftBlocked, label) => {
+        const pkg = catalogFixtures.find(p => p.id === id)!;
+        const action = primaryAction(driftBlocked ? { ...pkg, state: 'drift-blocked' } : pkg);
+        expect(action.kind).toBe('blocked');
+        const html = renderToStaticMarkup(React.createElement(PackagePrimaryAction, { action, driftBlocked, reasonId: 'blocked-reason', busy: false, planning: false, onClick: () => {} }));
+        expect(html).toContain(`>${label}</button>`);
+        expect(html).toContain('disabled=""');
+        expect(html).toContain('aria-describedby="blocked-reason"');
+        expect(html).toContain('package-blocked-action');
+        expect(html).not.toContain('btn-play');
+        if (action.kind === 'blocked') expect(html).not.toContain(action.reason);
     });
 });
