@@ -1,7 +1,7 @@
 # Screens and review states
 
-Dev menu: top-right `⋯` or Ctrl+Shift+D inside the focused window. Fixtures and
-screen-state selectors are independent. All social/payment/trust/ownership state
+Dev menu: top-right avatar menu → Mock scenarios… or Ctrl+Shift+D inside the
+focused window. Fixtures and screen-state selectors are independent. All social/payment/trust/ownership state
 is example data. Settings are memory-only. No real lifecycle or payment occurs.
 
 Product rules are enforced by code and tests, not repeated as UI disclaimers:

@@ -75,7 +75,7 @@
 .friend-info:focus-visible,.friend-visibility:focus-visible,
 .friend-row button:focus-visible,.invite-card button:focus-visible,
 .friend-invite-row input:focus-visible {
-  outline:2px solid var(--accent);
+  outline:3px solid var(--accent);
   outline-offset:3px;
 }
 .friend-tooltip {
