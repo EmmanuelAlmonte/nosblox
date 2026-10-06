@@ -60,6 +60,23 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
 - Use LOCALAPPDATA/nosblox for content-addressed cache, ledgers, pre-images and
   session logs; expose an environment variable override.
 
+## Checkouts, worktrees and cleanup
+
+- This checkout (`nosblox`, branch `main`) is the base. One coordinator owns it at
+  a time; other agents never edit it directly.
+- Every other task gets its own sibling worktree and new branch:
+  `git -C nosblox worktree add ..\nosblox-<task> -b <area>/<task> <base-branch>`.
+  A branch can be checked out in only one worktree. `nosblox-ui` holds
+  `ui/mock-shell`; further UI work branches from it.
+- Reviewed branches merge into `main` through the coordinator. No remote or push
+  without Emma's approval.
+- Remove worktrees with `git worktree remove`, never by deleting the folder.
+- Tests and probes write only inside their own temporary directories and delete
+  them when they finish. Report any leftover path you could not remove.
+- Do not keep files because they already exist. Build output, caches and scratch
+  data are disposable; anything worth keeping is committed with a reason.
+- Bridgeworks is frozen at tag `bridgeworks-final` and is reference only.
+
 ## Manifest and admission
 
 - One manifest schema v1: kind passthrough or port, preserving the actual distinct
