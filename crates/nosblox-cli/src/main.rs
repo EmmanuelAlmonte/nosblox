@@ -1535,7 +1535,7 @@ mod tests {
             (first.id.as_str(), first.acquisition.as_str()),
             ("skycraft", "direct")
         );
-        let error = acquire(first, &cache, &data.0, false).unwrap_err();
+        let error = acquire(first, &cache, &data.0, false, true).unwrap_err();
         assert_eq!(error.code, "DOWNLOAD_APPROVAL_REQUIRED");
         let manual: Vec<_> = package
             .artifacts
@@ -1544,7 +1544,7 @@ mod tests {
             .collect();
         assert_eq!(manual.len(), 2);
         for artifact in manual {
-            let error = acquire(artifact, &cache, &data.0, false).unwrap_err();
+            let error = acquire(artifact, &cache, &data.0, false, true).unwrap_err();
             assert_eq!(error.code, "MANUAL_REQUIRED", "{}", artifact.id);
             assert!(error.message.contains(&artifact.filename));
         }
