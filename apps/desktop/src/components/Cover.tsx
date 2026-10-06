@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { gameLookup } from '../api/fixtures';
 import type { GameId } from '../api/types';
 import './cards.css';
-// Procedural art only. Palette and seam anatomy follow the local prototype.
+// The procedural palette is used only when a bundled illustration fails.
 const palettes: Record<string, string[]> = {
     skyrim: ['#22313a', '#2f414b', '#41545d', '#5b6d73', '#8fa0a0'],
     minecraft: ['#4f8a2b', '#6aab3d', '#7cc354', '#7a4f27', '#5e3c1e', '#8e8e8e'],
@@ -82,43 +82,32 @@ function paint(ctx: CanvasRenderingContext2D, game: string, seed: string) {
         ctx.globalAlpha = 1;
     }
 }
-export function Cover({ games, port = false }: {
+function CoverArt({ game, side, lazy }: { game: GameId; side: string; lazy: boolean }) {
+    const [failed, setFailed] = useState(false);
+    const canvas = useRef<HTMLCanvasElement>(null);
+    useEffect(() => {
+        if (!failed) return;
+        const ctx = canvas.current?.getContext('2d');
+        if (ctx) paint(ctx, game, game);
+    }, [failed, game]);
+    return <div className={`cover-art cover-art-${side}`}>{failed
+        ? <canvas aria-hidden="true" ref={canvas} width="960" height="480"/>
+        : <img src={`/art/${game}.webp`} alt="" loading={lazy ? 'lazy' : 'eager'} width="1920" height="960" onError={() => setFailed(true)}/>}</div>;
+}
+export function Cover({ games, port = false, lazy = true }: {
     games: GameId[];
     port?: boolean;
+    lazy?: boolean;
 }) {
-    const canvas = useRef<HTMLCanvasElement>(null);
-    const seed = games.join(',');
-    useEffect(() => {
-        const ctx = canvas.current?.getContext('2d');
-        if (!ctx)
-            return;
-        const [left, right] = seed.split(',');
-        paint(ctx, left ?? 'bo2', seed);
-        if (right) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(570, 0);
-            ctx.lineTo(960, 0);
-            ctx.lineTo(960, 480);
-            ctx.lineTo(400, 480);
-            ctx.closePath();
-            ctx.clip();
-            paint(ctx, right, seed + 'right');
-            ctx.restore();
-            ctx.strokeStyle = '#a37bff';
-            ctx.lineWidth = 5;
-            ctx.beginPath();
-            ctx.moveTo(570, 0);
-            ctx.lineTo(400, 480);
-            ctx.stroke();
-        }
-        const shade = ctx.createLinearGradient(0, 0, 0, 480);
-        shade.addColorStop(0, 'rgba(0,0,0,0)');
-        shade.addColorStop(1, 'rgba(0,0,0,.35)');
-        ctx.fillStyle = shade;
-        ctx.fillRect(0, 0, 960, 480);
-    }, [seed, port]);
-    return <div className="cover"><canvas aria-hidden="true" ref={canvas} width="960" height="480"/>{port && <div aria-hidden="true" className={`port-wordmark port-art-${games[0]}`}><strong>{gameLookup[games[0]!].name.toUpperCase()}</strong><span>RUST PORT</span></div>}<div className="icons game-badges">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus" aria-hidden="true">+</span>}<GameBadge game={g}/></span>)}</div></div>;
+    const mashup = games.length > 1;
+    return <div className={`cover${mashup ? ' cover-mashup' : ''}`}>
+        {games.slice(0, 2).map((game, i) => <CoverArt key={game} game={game} side={i ? 'right' : 'left'} lazy={lazy}/>)}
+        {mashup && <div className="cover-seam" aria-hidden="true"/>}
+        <div className="cover-shade" aria-hidden="true"/>
+        {port ? <div aria-hidden="true" className={`port-wordmark port-art-${games[0]}`}><strong>{gameLookup[games[0]!].name.toUpperCase()}</strong><span>RUST PORT</span></div>
+            : <div className="cover-names" aria-hidden="true">{games.slice(0, 2).map(game => <span key={game}>{gameLookup[game].name}</span>)}</div>}
+        <div className="icons game-badges">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus" aria-hidden="true">+</span>}<GameBadge game={g}/></span>)}</div>
+    </div>;
 }
 export function ExampleCode({ seed }: {
     seed: string;
