@@ -1,7 +1,51 @@
 {
-  "schema_version":1,
-  "components":[
-    {"id":"skse64","version":"2.3.1","game_version":"1.7.104.0","source_page":"https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files","instructions":["Sign in to Nexus yourself and open the official SKSE Team file page linked by https://skse.silverlock.org/.","Under Main files choose Skyrim Script Extender (SKSE64) Steam, version 2.3.1, explicitly compatible with Skyrim 1.7.104. Do not choose GOG or old 2.2.6.","Choose Manual download and keep the original .7z archive and filename unchanged. Do not install it into Skyrim yourself for this test.","Supply the file with nosblox components import skse64 --file <downloaded.7z> --establish-pin --acquired-on <YYYY-MM-DD>."],"check":"skse","pin":{"filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","provenance":null}},
-    {"id":"address-library","version":"13","game_version":"1.7.104.0","source_page":"https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files","instructions":["Sign in to Nexus yourself and open meh321's official Address Library for SKSE Plugins page.","Under Main files choose Address Library All in One (1.7.104.0) v13. This is the current all-in-one file covering the installed runtime, replacing the older Anniversary Edition label.","Choose Manual download and keep the original archive and filename unchanged. Do not choose Offsets lookup files or the old 1.7.99 file.","Supply the file with nosblox components import address-library --file <downloaded archive> --establish-pin --acquired-on <YYYY-MM-DD>."],"check":"address-library","pin":{"filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","provenance":null}}
-  ]
+  "components": [
+    {
+      "check": "skse",
+      "game_version": "1.7.104.0",
+      "id": "skse64",
+      "instructions": [
+        "Sign in to Nexus yourself and open the official SKSE Team file page linked by https://skse.silverlock.org/.",
+        "Under Main files choose Skyrim Script Extender (SKSE64) Steam, version 2.3.1, explicitly compatible with Skyrim 1.7.104. Do not choose GOG or old 2.2.6.",
+        "Choose Manual download and keep the original .7z archive and filename unchanged. Do not install it into Skyrim yourself for this test.",
+        "Supply the file with nosblox components import skse64 --file <downloaded.7z> --establish-pin --acquired-on <YYYY-MM-DD>."
+      ],
+      "pin": {
+        "filename": "Skyrim Script Extender (SKSE64) Steam 30379 2.3.1 2026-08-27T16-52Z s6Og0dG94.7z",
+        "provenance": {
+          "acquired_by": "Emma",
+          "acquired_on": "2026-10-06",
+          "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files"
+        },
+        "sha256": "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250",
+        "size": 952607
+      },
+      "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files",
+      "version": "2.3.1"
+    },
+    {
+      "check": "address-library",
+      "game_version": "1.7.104.0",
+      "id": "address-library",
+      "instructions": [
+        "Sign in to Nexus yourself and open meh321's official Address Library for SKSE Plugins page.",
+        "Under Main files choose Address Library All in One (1.7.104.0) v13. This is the current all-in-one file covering the installed runtime, replacing the older Anniversary Edition label.",
+        "Choose Manual download and keep the original archive and filename unchanged. Do not choose Offsets lookup files or the old 1.7.99 file.",
+        "Supply the file with nosblox components import address-library --file <downloaded archive> --establish-pin --acquired-on <YYYY-MM-DD>."
+      ],
+      "pin": {
+        "filename": "Address Library All in One (1.7.104.0) v13 32444 13 2026-08-27T15-29Z Ae46W7Fw2.zip",
+        "provenance": {
+          "acquired_by": "Emma",
+          "acquired_on": "2026-10-06",
+          "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files"
+        },
+        "sha256": "be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f",
+        "size": 6640552
+      },
+      "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files",
+      "version": "13"
+    }
+  ],
+  "schema_version": 1
 }
