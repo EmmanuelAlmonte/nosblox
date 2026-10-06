@@ -67,7 +67,7 @@ cargo fmt --check
 See [the report](docs/report.md), [dependency approval](docs/dependency-review.md),
 [API mapping](../../docs/ui/api-boundary.md), [state index](../../docs/ui/states.md)
 and [ADR 0007](../../docs/adr/0007-desktop-shell.md). Visual source: the read-only
-Bridgeworks `docs/nosblox-ui-prototype.html`; fonts/tokens/cards/seam/copper hatch
+`docs/design/ui-prototype.html` (on main); fonts/tokens/cards/seam/copper hatch
 retain its identity. Faint text is brighter to meet AA. No Melty assets or code.
 
 ## Network boundary
