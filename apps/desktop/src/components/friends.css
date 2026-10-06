@@ -1,0 +1,109 @@
+/* Friends-only variants leave the header avatar and shared layout untouched. */
+.friend.friend-row {
+  display:grid;
+  grid-template-columns:36px minmax(0,1fr) auto;
+  column-gap:10px;
+  row-gap:5px;
+}
+.friend-row .what {
+  overflow-wrap:anywhere;
+}
+.friend-avatar {
+  width:36px;
+  height:36px;
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  border-radius:50%;
+  background:var(--raised);
+  color:var(--fg);
+  font-size:15px;
+  font-weight:600;
+  border:1px dashed var(--muted);
+}
+.friend-avatar.presence-playing {
+  border:3px solid var(--ok);
+}
+.friend-avatar.presence-online {
+  border:1px solid var(--accent);
+}
+.friend-avatar.presence-offline {
+  color:var(--muted);
+}
+.friend-join-support {
+  grid-column:2 / -1;
+}
+.friend-joinability,.friend-invite-presence {
+  font-size:12px;
+  line-height:1.5;
+  color:var(--muted);
+}
+.friend-invite-presence {
+  display:block;
+}
+.friends-heading {
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+}
+.friend-tooltip-anchor {
+  position:relative;
+  display:inline-flex;
+  font:400 12px/1.5 var(--font-body);
+}
+.friend-info,.friend-visibility {
+  display:inline-flex;
+  width:24px;
+  height:24px;
+  align-items:center;
+  justify-content:center;
+  color:var(--muted);
+}
+.friend-info {
+  border:1px solid var(--muted);
+  border-radius:50%;
+  background:transparent;
+  width:20px;
+  height:20px;
+  padding:0;
+}
+.friend-visibility-icon {
+  width:18px;
+  height:18px;
+}
+.friend-info:focus-visible,.friend-visibility:focus-visible,
+.friend-row button:focus-visible,.invite-card button:focus-visible,
+.friend-invite-row input:focus-visible {
+  outline:2px solid var(--accent);
+  outline-offset:3px;
+}
+.friend-tooltip {
+  position:absolute;
+  z-index:5;
+  top:calc(100% + 8px);
+  right:0;
+  width:210px;
+  padding:10px;
+  background:var(--raised);
+  color:var(--fg);
+  border:1px solid var(--line);
+  border-radius:8px;
+  box-shadow:0 6px 20px #0006;
+}
+.friends-heading .friend-tooltip {
+  right:auto;
+  left:-70px;
+}
+.friend-tooltip[hidden] {
+  display:none;
+}
+
+.friend-tooltip::before {
+  content:'';
+  position:absolute;
+  left:0;
+  right:0;
+  bottom:100%;
+  height:8px;
+}
