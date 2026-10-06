@@ -2,6 +2,34 @@
 
 Checked 2026-10-05. Cargo.lock pins the dependency graph. This repository contains authored launcher code and metadata only, no retail content.
 
+## Desktop UI mock shell (ADR 0007)
+
+The separate `apps/desktop/` shell also contains bundled fonts and an authored
+procedural seam icon. No game artwork or Melty assets/code are included. The
+read-only nosblox visual prototype supplied the palette, type, card anatomy and
+flow/copy reference. It is owner-local reference material, not Melty code.
+
+Unbounded, Onest and JetBrains Mono are bundled as unmodified variable TTFs from
+the official [Google Fonts repository](https://github.com/google/fonts). All are
+under **SIL Open Font License 1.1**. Copyright, reserved-name and full licence
+texts are preserved separately in `apps/desktop/public/fonts/unbounded-OFL.txt`,
+`onest-OFL.txt` and `jetbrainsmono-OFL.txt`. Fonts are served locally; no runtime
+font-service request. A downloaded JetBrains Mono italic variant was overwritten
+by the regular variant and is not distributed. No font file has been modified.
+
+Pinned direct npm packages: React and React DOM 19.2.4; @types/react and
+@types/react-dom 19.3.0; Vite 7.3.1; TypeScript 5.9.3; @tauri-apps/cli 2.12.1;
+ESLint and @eslint/js 9.39.2; typescript-eslint 8.71.1; Vitest 4.0.18. The desktop
+crate uses Tauri 2.12.1 and tauri-build 2.7.1, with no plugins. Exact dependency
+versions/checksums are in the separate npm and desktop Cargo lockfiles.
+
+The [desktop licence inventory](apps/desktop/docs/third-party-licences.md) records
+153 installed npm packages and 246 packages in the resolved Windows Cargo graph,
+declared licences, and 220 distinct discovered root licence/NOTICE texts with
+copyright attribution. Includes dev/build dependencies. The all-platform locks
+contain additional uninstalled platform packages; inclusion is not a linked-runtime
+claim. No root Milestone 1 dependency or implementation has changed.
+
 ## Bridgeworks reference logic
 
 Steam parser/discovery cases, durable temp/fsync/rename behavior, executable hash gates and Windows process/file-sharing lessons were ported or adapted at Emma's explicit request from [MarniBands/bridgeworks](https://github.com/MarniBands/bridgeworks.git), observed HEAD 8e1a004298810a8e8d34bb665aa7aefdf305e5e2. References include uncommitted source; it was read-only. No original-code LICENSE was present. Local reuse is owner-authorized; no public upstream license or redistribution grant is asserted. No Nostr dependency/code was ported.

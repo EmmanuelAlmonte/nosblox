@@ -1,0 +1,187 @@
+import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, inviteFixtures, skycraftFiles } from './fixtures';
+import { missingGameMessage, routePayment, splitTip, validateSettings, visibilityText } from './policy';
+import type { Component, DeploymentState, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
+const copy = <T,>(value: T): T => structuredClone(value);
+const terminalInstall: DeploymentState[] = ['fresh', 'restored', 'rolled-back'];
+export class MockApi implements LauncherApi, ScenarioControl {
+    private packages = copy(catalogFixtures);
+    private settings = copy(defaultSettings);
+    private invites = copy(inviteFixtures);
+    private scenario: Scenario = 'fresh';
+    private review: ReviewState = 'normal';
+    private tipTarget: string | null = null;
+    private prepared: PreparedTip | null = null;
+    private spent = 0;
+    private generation = 0;
+    constructor(private latency = 300) { }
+    private async wait(): Promise<void> { if (this.latency)
+        await new Promise(resolve => setTimeout(resolve, this.latency)); }
+    private async read(): Promise<void> {
+        await this.wait();
+        if (this.review === 'error')
+            throw new Error('Could not load. Try again.');
+        if (this.review === 'loading')
+            await new Promise(() => { });
+    }
+    private find(id: string): LauncherPackage {
+        const pkg = this.packages.find(p => p.id === id);
+        if (!pkg)
+            throw new Error('Package not found. Return to Discover.');
+        return pkg;
+    }
+    setScenario(scenario: Scenario, review: ReviewState): void {
+        this.generation++;
+        this.scenario = scenario;
+        this.review = review;
+        this.packages = copy(catalogFixtures);
+        this.invites = copy(inviteFixtures);
+        this.tipTarget = null;
+        this.prepared = null;
+        const pkg = this.find('skycraft');
+        if (!['fresh', 'manual-needed'].includes(scenario))
+            pkg.components.forEach(c => c.verified = true);
+        pkg.state = ({ installed: 'installed', playing: 'playing', drift: 'drift-blocked', 'game-running': 'playing', recovered: 'recovered', 'install-failed': 'rolled-back' } as Partial<Record<Scenario, DeploymentState>>)[scenario] ?? 'fresh';
+        if (scenario === 'game-missing') {
+            pkg.gamePresent = false;
+            pkg.readiness = 'Needs Skyrim Special Edition';
+        }
+        if (scenario === 'manual-needed')
+            pkg.readiness = '2 Nexus files still needed';
+        pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
+    }
+    async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
+    async getPackage(id: string) { await this.read(); if (this.review === 'empty')
+        throw new Error('No package available. Return to Discover.'); return copy(this.find(id)); }
+    async detectGames() { await this.read(); return this.review === 'empty' ? [] : copy(gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim')); }
+    async planInstall(id: string): Promise<InstallPlan> {
+        await this.read();
+        const pkg = this.find(id);
+        this.checkTrust(pkg);
+        if (!pkg.gamePresent)
+            throw new Error(missingGameMessage(pkg));
+        return {
+            packageId: id, adds: pkg.kind === 'passthrough' ? (id === 'skycraft' ? copy(skycraftFiles) : ['Package files']) : ['Port runtime and prepared assets in nosblox data'],
+            overwrites: [], externalState: pkg.kind === 'passthrough' ? ['%LOCALAPPDATA%\\SkyCraft · worlds, account data and bundled Prism', 'Documents\\My Games\\Skyrim Special Edition · saves, configuration and SKSE logs'] : [pkg.port!.saveLocation],
+            firstLaunch: pkg.kind === 'passthrough' ? ['Bundled Prism 11.1.1 asks for Microsoft sign-in.', 'Prism downloads Minecraft, Fabric and Java.'] : ['Prepare owned assets. Start the server role, then the client role.'],
+            missing: pkg.components.filter(c => !c.verified).map(c => c.title), trustApprovalRequired: pkg.trust === 'Unverified',
+        };
+    }
+    async importManualFile(componentId: string): Promise<Component> {
+        await this.read();
+        const pkg = this.find('skycraft');
+        const component = pkg.components.find(c => c.id === componentId);
+        if (!component)
+            throw new Error('Unknown component. Choose a listed manual file.');
+        component.verified = true;
+        pkg.ready = pkg.gamePresent && pkg.components.every(c => c.verified);
+        return copy(component);
+    }
+    private checkTrust(pkg: LauncherPackage) {
+        if (pkg.trust === 'Blocked')
+            throw new Error('This release is blocked. Choose another release.');
+        if (this.settings.trustPolicy === 'reviewed-only' && pkg.trust !== 'Reviewed')
+            throw new Error('Your trust policy allows Reviewed releases only. Choose a reviewed release or change the policy in Settings.');
+    }
+    private guardGeneration(generation: number) { if (generation !== this.generation)
+        throw new Error('The review scenario changed. Start this action again.'); }
+    private async *steps(pkg: LauncherPackage, steps: ProgressStep[], generation: number): AsyncIterable<ProgressStep> {
+        for (const step of steps) {
+            await this.wait();
+            this.guardGeneration(generation);
+            pkg.state = step.state;
+            yield copy(step);
+        }
+    }
+    async *install(id: string): AsyncIterable<ProgressStep> {
+        const pkg = this.find(id);
+        const generation = this.generation;
+        this.checkTrust(pkg);
+        if (!terminalInstall.includes(pkg.state))
+            throw new Error('This package is already installed or busy. Wait for the current action.');
+        if (!pkg.gamePresent)
+            throw new Error(missingGameMessage(pkg));
+        if (pkg.components.some(c => !c.verified))
+            throw new Error('Manual files still needed. Choose both Nexus files in What you need.');
+        pkg.state = 'checking';
+        const steps: ProgressStep[] = [
+            { state: 'checking', message: 'Checking', percent: 15 },
+            { state: 'backing-up', message: 'Backing up', percent: 35 },
+            { state: 'installing', message: pkg.kind === 'passthrough' ? 'Installing 5 SkyCraft files · manual components staged separately' : 'Preparing port runtime and assets', percent: 70 },
+        ];
+        yield* this.steps(pkg, steps, generation);
+        if (this.scenario === 'install-failed' && id === 'skycraft') {
+            yield* this.steps(pkg, [{ state: 'rolling-back', message: 'Install failed. Putting every file back.', percent: 80 }, { state: 'rolled-back', message: 'Install failed and was rolled back. Original files restored. Try again.', percent: 0 }], generation);
+            return;
+        }
+        yield* this.steps(pkg, [{ state: 'verifying', message: 'Verifying', percent: 88 }, { state: 'installed', message: 'Installed. Every change is recorded.', percent: 100 }], generation);
+    }
+    async *launch(id: string): AsyncIterable<ProgressStep> {
+        const pkg = this.find(id);
+        this.checkTrust(pkg);
+        const generation = this.generation;
+        if (pkg.state === 'drift-blocked')
+            throw new Error('Version mismatch: Skyrim updated after install. Uninstall to restore, then resolve components for the new game version before reinstalling.');
+        if (!pkg.gamePresent)
+            throw new Error(missingGameMessage(pkg));
+        if (!['installed', 'recovered'].includes(pkg.state))
+            throw new Error('The package is not ready to launch. Install it first or wait for the current session.');
+        pkg.state = 'starting';
+        yield* this.steps(pkg, [{ state: 'starting', message: 'Starting game', percent: 100 }, { state: 'playing', message: 'Playing', percent: 100 }], generation);
+    }
+    async *uninstall(id: string, options = { removeExternalState: false }): AsyncIterable<ProgressStep> {
+        const pkg = this.find(id);
+        const generation = this.generation;
+        if (['playing', 'starting'].includes(pkg.state))
+            throw new Error('The game is still running. Close the game, then uninstall.');
+        if (!['installed', 'drift-blocked', 'recovered'].includes(pkg.state))
+            throw new Error('There is no completed install to restore. Wait for the current action.');
+        pkg.state = 'restoring';
+        yield* this.steps(pkg, [{ state: 'restoring', message: pkg.kind === 'port' ? 'Removing the port runtime. Original game content stays in place.' : 'Restoring every original file', percent: 50 }, { state: 'restored', message: options.removeExternalState ? 'Uninstalled. AppData state removed by your choice.' : 'Uninstalled. Worlds, accounts and saves kept.', percent: 100 }], generation);
+    }
+    async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures); }
+    async listInvites() { await this.read(); return this.review === 'empty' ? [] : copy(this.invites); }
+    async sendInvite(friend: string, id: string) { await this.read(); this.find(id); if (!friendFixtures.some(f => f.id === friend))
+        throw new Error('Friend not found. Reload the friends list.'); return 'Invite sent.'; }
+    async respondInvite(id: string, accept: boolean) { await this.read(); const invite = this.invites.find(i => i.id === id); if (!invite)
+        throw new Error('Invite no longer available. Reload the list.'); this.invites = this.invites.filter(i => i.id !== id); return accept ? invite.packageId : null; }
+    async resolveTipRecipients(id: string): Promise<TipRecipient[]> { await this.read(); this.prepared = null; this.tipTarget = id; return this.review === 'empty' ? [] : copy(this.find(id).recipients); }
+    async prepareTip(input: TipInput): Promise<PreparedTip> {
+        await this.read();
+        this.prepared = null;
+        if (!this.tipTarget)
+            throw new Error('Choose a package before preparing a tip.');
+        if (input.comment.length > 280)
+            throw new Error('Keep the comment to 280 characters.');
+        const recipients = splitTip(input.amount, this.find(this.tipTarget).recipients);
+        if (recipients.some(r => r.amount < 1))
+            throw new Error('The amount is too small for this split. Increase it so each recipient gets at least 1 sat.');
+        this.prepared = { ...input, packageId: this.tipTarget, recipients, visibilityText: visibilityText(input.visibility, { recipients: recipients.map(r => r.name).join(' and '), amount: input.amount, package: this.find(this.tipTarget).title }) };
+        return copy(this.prepared);
+    }
+    async payTip(method: PaymentMethod): Promise<PaymentResult> {
+        // Consume synchronously: concurrent clicks cannot pay the same preparation twice.
+        const tip = this.prepared;
+        this.prepared = null;
+        if (!tip)
+            throw new Error('Review and confirm the recipients and amount before paying.');
+        const route = routePayment(method, tip.amount, this.settings);
+        if (route.method !== method)
+            throw new Error('A routing rule changed the method. Review the phone method and confirm again.');
+        if (method === 'nwc') {
+            if (!this.settings.nwcConnected)
+                throw new Error('The tip wallet is disconnected. Choose a phone method.');
+            if (tip.amount > this.settings.perZapCap || this.spent + tip.amount > this.settings.perDayCap)
+                throw new Error('This tip exceeds the local wallet cap. Choose a phone method or lower the amount.');
+            this.spent += tip.amount;
+        }
+        await this.read();
+        switch (method) {
+            case 'qr': return { kind: 'qr', invoices: tip.recipients.map((r, i) => ({ recipient: r.name, amount: r.amount, exampleCode: `EXAMPLE-NOT-AN-INVOICE-${i + 1}-${r.amount}` })) };
+            case 'phone': return { kind: 'phone', message: 'Invoices sent to your phone. Pay each recipient there.' };
+            case 'nwc': return { kind: 'nwc', message: 'Paid. Payment proof checked.' };
+            case 'handoff': return { kind: 'handoff', message: 'Invoice ready for lightning: / copy.', exampleCode: 'EXAMPLE-NOT-AN-INVOICE' };
+        }
+    }
+    async getSettings() { await this.read(); return copy(this.settings); }
+    async saveSettings(settings: Settings) { await this.read(); validateSettings(settings); this.settings = copy(settings); return copy(this.settings); }
+}

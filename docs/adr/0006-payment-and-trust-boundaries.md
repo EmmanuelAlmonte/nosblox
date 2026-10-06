@@ -18,6 +18,14 @@ Routing and allowance rules cannot skip that confirmation. The launcher holds no
 funds. Zaps cannot determine catalog ranking, trust, friendships, invite rights or
 recommendations; any totals are only clearly labelled social information.
 
+Desktop copy follows these boundaries without repeating product rules on screen.
+Friends-list privacy copy describes the selected visibility. Public-tip disclosure
+names the recipients, amount and package; it makes no friendship claim. Detection
+records describe installations, never verify ownership or grant entitlements.
+The mock shell keeps these rules in API/policy tests and
+[its state documentation](../ui/states.md), with mock explanations confined to
+the persistent badge and development scenario controls. No M1 behavior changes.
+
 No payment or wallet API may be reachable from games, mods, ports, port-sdk or
 deep links. Games cannot open a payment panel or supply recipients. Deep links may
 open records, never payment dialogs. A future tip panel belongs to nosblox's own
