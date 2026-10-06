@@ -76,8 +76,8 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
   a time; other agents never edit it directly.
 - Every other task gets its own sibling worktree and new branch:
   `git -C nosblox worktree add ..\nosblox-<task> -b <area>/<task> <base-branch>`.
-  A branch can be checked out in only one worktree. `nosblox-ui` holds
-  `ui/mock-shell`; further UI work branches from it.
+  A branch can be checked out in only one worktree. The desktop UI (mock data)
+  lives in `apps/desktop` on `main`; branch new UI work from `main`.
 - Reviewed branches merge into `main` through the coordinator. No remote or push
   without Emma's approval.
 - Remove worktrees with `git worktree remove`, never by deleting the folder.
