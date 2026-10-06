@@ -720,6 +720,9 @@ impl Engine {
                 "Game executable changed after planning; resolve the current runtime and components again",
             ));
         }
+        // Refuse before any ledger or transaction exists, so a refusal leaves nothing
+        // to roll back and no rollback can write to the game folder.
+        self.require_writable_plan(&ledger.plan)?;
         let transaction = self.transaction_dir(&ledger)?;
         fs::create_dir(&transaction)?;
         for (index, (change, entry)) in changes.iter().zip(&ledger.plan.writes).enumerate() {
@@ -821,6 +824,8 @@ impl Engine {
         }
         // Replay must never overwrite originals after their backup disappeared.
         self.prepare(ledger, hook)?;
+        // Checked again for resumed deploys and for permission changes since
+        // install_inner checked them.
         self.require_writable_plan(&ledger.plan)?;
         self.claim_owner(ledger, hook)?;
         ledger.state = State::Applying;
@@ -964,6 +969,15 @@ impl Engine {
         hook: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<()> {
         if let Some(ns) = entry.pre_modified_ns {
+            // An original that was never replaced already carries its recorded
+            // metadata. Opening it for FILE_WRITE_ATTRIBUTES would then be a needless
+            // game write that a restrictive file ACL can refuse.
+            let current = fs::symlink_metadata(path)?;
+            if modified_ns(&current)? == ns
+                && current.permissions().readonly() == entry.pre_readonly
+            {
+                return Ok(());
+            }
             let secs = u64::try_from(ns / 1_000_000_000)
                 .map_err(|_| Error::new("TIMESTAMP", "Invalid pre-image timestamp"))?;
             let time = UNIX_EPOCH + Duration::new(secs, (ns % 1_000_000_000) as u32);
@@ -1067,6 +1081,30 @@ impl Engine {
             return Ok(());
         }
         let was_planned = ledger.state == State::Planned;
+        // A planned deployment that never started creating its ownership marker has
+        // not written to the game folder: its backups live in the data directory.
+        // Verify that read-only and finish, instead of creating and deleting a marker
+        // in a folder that may have just refused writes.
+        let marker_absent =
+            match fs::symlink_metadata(util::safe_join(&ledger.plan.game_root, OWNER_MARKER)?) {
+                Ok(_) => false,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(error) => return Err(error.into()),
+            };
+        if was_planned
+            && marker_absent
+            && !ledger.owner_creation_started
+            && !ledger.owner_ready
+            && !ledger.owner_release_started
+            && ledger.owner_identity.is_none()
+            && ledger.pending_temp.is_none()
+        {
+            self.verify_restored(ledger, false)?;
+            hook("restore.verified")?;
+            ledger.direction = "restore".into();
+            ledger.state = State::Restored;
+            return self.save(ledger, "restored", hook);
+        }
         if !(ledger.owner_release_started && !ledger.plan.game_root.join(OWNER_MARKER).exists()) {
             self.claim_owner(ledger, hook)?;
         }
@@ -1155,15 +1193,125 @@ impl Engine {
         let _ = root;
         Ok(())
     }
+    /// Refuses before the first game write unless the current unelevated token holds
+    /// every right this transaction uses in the game tree. Audit of deploy, restore
+    /// and repair:
+    /// - staging files, the ownership marker and new files are created in their
+    ///   parent folder: FILE_ADD_FILE there. Planned folders: FILE_ADD_SUBDIRECTORY
+    ///   on their parent.
+    /// - each file nosblox creates is written, flushed, reopened for reading and
+    ///   hashing, renamed (a rename source needs DELETE), has its timestamps set on
+    ///   restore and is finally deleted: FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE.
+    /// - each folder nosblox creates is removed on restore: DELETE.
+    /// - an existing file is replaced by a rename with REPLACE_IF_EXISTS, which
+    ///   deletes the replaced file, and a rollback may rewrite its timestamps:
+    ///   DELETE | FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES and no read-only attribute.
+    ///
+    /// DELETE comes from the object's own ACL (Modify includes it) or from
+    /// FILE_DELETE_CHILD on its parent. FILE_DELETE_CHILD itself is never required,
+    /// so a Steam library's inherited "Modify" passes. Existing objects are opened
+    /// with exactly these rights; objects not created yet are checked against the
+    /// descriptor they would inherit, so a rollback can always remove them.
+    ///
+    /// install_inner calls this before it creates a ledger or transaction, so a
+    /// refusal there leaves nothing to roll back. apply calls it again before the
+    /// ownership marker for resumed deploys.
     fn require_writable_plan(&self, plan: &Plan) -> Result<()> {
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            let mut directories = BTreeSet::new();
-            directories.insert(plan.game_root.clone());
+            use util::access::{
+                DELETE, Descriptor, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD,
+                FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_WRITE_ATTRIBUTES,
+                SYNCHRONIZE, Token, describe, open_with, persistent_acls,
+            };
+            const NEW_FILE: u32 = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
+            const NEW_DIRECTORY: u32 = DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+            const REPLACED_FILE: u32 = DELETE | FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES;
+            struct Checked {
+                descriptor: Option<Descriptor>,
+                delete_child: bool,
+            }
+            let refuse = |what: String| {
+                Error::new(
+                    "INSTALLATION_NOT_WRITABLE",
+                    format!(
+                        "{what}. Stopped before any further write to the game folder. Inspect its permissions and ownership. Never elevate nosblox."
+                    ),
+                )
+            };
+            let lacking = |granted: u32, needed: u32, parent_delete_child: bool| {
+                let mut missing = needed & !granted;
+                if parent_delete_child {
+                    missing &= !DELETE;
+                }
+                missing
+            };
+            let token = Token::current()?;
+            let keeps_acls = persistent_acls(&open_with(
+                &plan.game_root,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                true,
+            )?)?;
+            // An open with exactly `rights` lets the file system decide, and a missing
+            // right fails that open with access denied. NTFS checks access before
+            // sharing, so a sharing violation (another program's handle without
+            // delete/write sharing) means the rights were granted, and the commit
+            // retries sharing violations. The descriptor read after a sharing
+            // violation is only a cross-check: it can refuse if AccessCheck disagrees
+            // with the file system, but a missing right never reaches it on NTFS.
+            let holds = |path: &Path, rights: u32, directory: bool, parent_delete_child: bool| {
+                let error = match open_with(path, rights, directory) {
+                    Ok(_) => return Ok(()),
+                    Err(error) => error,
+                };
+                if !matches!(error.raw_os_error(), Some(32 | 33)) {
+                    return Err(refuse(format!(
+                        "{} does not grant {} to the current unelevated token: {error}",
+                        path.display(),
+                        describe(rights, directory)
+                    )));
+                }
+                if !keeps_acls {
+                    return Ok(());
+                }
+                let granted = Descriptor::of(path)
+                    .and_then(|descriptor| descriptor.granted(&token))
+                    .map_err(|error| {
+                        refuse(format!(
+                            "Cannot read the permissions of {}: {}",
+                            path.display(),
+                            error.message
+                        ))
+                    })?;
+                match lacking(granted, rights, parent_delete_child) {
+                    0 => Ok(()),
+                    missing => Err(refuse(format!(
+                        "{} does not grant {} to the current unelevated token",
+                        path.display(),
+                        describe(missing, directory)
+                    ))),
+                }
+            };
+            let parent_of = |path: &str| {
+                path.rsplit_once('/')
+                    .map_or_else(String::new, |(parent, _)| parent.to_owned())
+            };
+            // Relative folder ("" is the root) -> rights needed on that folder itself.
+            let mut needs = BTreeMap::<String, u32>::new();
+            needs.insert(String::new(), FILE_ADD_FILE);
+            for directory in &plan.created_directories {
+                *needs.entry(parent_of(directory)).or_default() |= FILE_ADD_SUBDIRECTORY;
+                *needs.entry(directory.clone()).or_default() |= NEW_DIRECTORY;
+            }
             for entry in &plan.writes {
+                *needs.entry(parent_of(&entry.path)).or_default() |= FILE_ADD_FILE;
                 let path = util::safe_join(&plan.game_root, &entry.path)?;
-                if path.exists() && fs::metadata(&path)?.permissions().readonly() {
+                let metadata = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.permissions().readonly() {
                     return Err(Error::new(
                         "INSTALLATION_NOT_WRITABLE",
                         format!(
@@ -1172,18 +1320,100 @@ impl Engine {
                         ),
                     ));
                 }
-                let mut parent = path.parent().unwrap().to_path_buf();
-                while !parent.exists() {
-                    parent = parent
-                        .parent()
-                        .ok_or_else(|| Error::new("PATH_ESCAPE", "No declared writable ancestor"))?
-                        .to_path_buf();
-                }
-                directories.insert(parent);
+                let parent_delete_child = path
+                    .parent()
+                    .is_some_and(|parent| open_with(parent, FILE_DELETE_CHILD, true).is_ok());
+                holds(&path, REPLACED_FILE, false, parent_delete_child)?;
             }
-            for directory in directories {
-                util::reject_link(&directory)?;
-                OpenOptions::new().access_mode(2|4|0x40).share_mode(1|2|4).custom_flags(0x0200_0000|0x0020_0000).open(&directory).map_err(|e|Error::new("INSTALLATION_NOT_WRITABLE",format!("{} is not writable with the current unelevated token: {e}. Stop; never elevate.",directory.display())))?;
+            // Parents sort before their children, so each parent is checked first.
+            let mut checked = BTreeMap::<String, Checked>::new();
+            for (relative, rights) in &needs {
+                let path = if relative.is_empty() {
+                    plan.game_root.clone()
+                } else {
+                    util::safe_join(&plan.game_root, relative)?
+                };
+                let exists = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => {
+                        util::reject_link(&path)?;
+                        if !metadata.is_dir() {
+                            return Err(Error::new(
+                                "PATH_ESCAPE",
+                                "Planned directory became a file",
+                            ));
+                        }
+                        true
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error.into()),
+                };
+                let state = if exists {
+                    let parent_delete_child = checked
+                        .get(&parent_of(relative))
+                        .is_some_and(|parent| parent.delete_child);
+                    holds(&path, *rights, true, parent_delete_child)?;
+                    let descriptor = if keeps_acls {
+                        Some(Descriptor::of(&path).map_err(|error| {
+                            refuse(format!(
+                                "Cannot read the permissions of {} to confirm that new files there stay removable: {}",
+                                path.display(),
+                                error.message
+                            ))
+                        })?)
+                    } else {
+                        None
+                    };
+                    Checked {
+                        descriptor,
+                        delete_child: open_with(&path, FILE_DELETE_CHILD, true).is_ok(),
+                    }
+                } else {
+                    if !plan.created_directories.contains(relative) {
+                        return Err(Error::new(
+                            "PLAN_DRIFT",
+                            format!("{relative} disappeared after planning; plan again"),
+                        ));
+                    }
+                    let parent = checked.get(&parent_of(relative)).ok_or_else(|| {
+                        Error::new("JOURNAL_CORRUPT", "Planned folder has no checked parent")
+                    })?;
+                    match &parent.descriptor {
+                        Some(inheritable) => {
+                            let descriptor = inheritable.inherited(true, &token)?;
+                            let granted = descriptor.granted(&token)?;
+                            let missing = lacking(granted, *rights, parent.delete_child);
+                            if missing != 0 {
+                                return Err(refuse(format!(
+                                    "The new folder {} would not grant {} to the current unelevated token, so a rollback could not complete",
+                                    path.display(),
+                                    describe(missing, true)
+                                )));
+                            }
+                            Checked {
+                                descriptor: Some(descriptor),
+                                delete_child: granted & FILE_DELETE_CHILD != 0,
+                            }
+                        }
+                        None => Checked {
+                            descriptor: None,
+                            delete_child: true,
+                        },
+                    }
+                };
+                if rights & FILE_ADD_FILE != 0
+                    && let Some(inheritable) = &state.descriptor
+                {
+                    let granted = inheritable.inherited(false, &token)?.granted(&token)?;
+                    let missing = lacking(granted, NEW_FILE, state.delete_child);
+                    if missing != 0 {
+                        return Err(refuse(format!(
+                            "New files in {} would not grant {} to the current unelevated token, so a rollback could not complete",
+                            path.display(),
+                            describe(missing, false)
+                        )));
+                    }
+                }
+                checked.insert(relative.clone(), state);
             }
         }
         #[cfg(not(windows))]
@@ -1878,6 +2108,494 @@ mod tests {
         assert!(same_members(&before, &after));
         for (before, after) in before.iter().zip(after.iter()) {
             assert_eq!(before.sha256, after.sha256);
+        }
+    }
+    /// Runs the system icacls on a folder inside a fixture this test created.
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(path.to_string_lossy().contains("nosblox-fixture-"));
+        let exe =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\icacls.exe");
+        std::process::Command::new(exe)
+            .arg(path)
+            .args(args)
+            .output()
+    }
+    #[cfg(windows)]
+    fn set_acl(path: &Path, args: &[&str]) -> String {
+        let output = icacls(path, args).unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "icacls {args:?} failed: {text}");
+        text
+    }
+    #[cfg(windows)]
+    fn current_user_sid() -> String {
+        let exe =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\whoami.exe");
+        let output = std::process::Command::new(exe)
+            .args(["/user", "/fo", "csv", "/nh"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let sid = text.trim().rsplit(',').next().unwrap().trim_matches('"');
+        assert!(sid.starts_with("S-1-5-"), "{text}");
+        sid.to_owned()
+    }
+    /// Restores inherited permissions on drop, also after a failed assertion, so the
+    /// fixture can always delete its temporary tree.
+    #[cfg(windows)]
+    struct AclReset(PathBuf);
+    #[cfg(windows)]
+    impl Drop for AclReset {
+        fn drop(&mut self) {
+            match icacls(&self.0, &["/reset", "/T", "/Q"]) {
+                Ok(output) if output.status.success() => {}
+                other => eprintln!("could not reset ACL on {}: {other:?}", self.0.display()),
+            }
+        }
+    }
+    #[cfg(windows)]
+    fn assert_tree_unchanged(before: &[TreeEntry], game: &Path) {
+        assert!(!game.join(OWNER_MARKER).exists());
+        let after = snapshot(game, true).unwrap();
+        assert!(same_members(before, &after));
+        for (before, after) in before.iter().zip(after.iter()) {
+            assert_eq!(before.sha256, after.sha256, "{}", before.path);
+            if !before.directory {
+                assert_eq!(before.modified_ns, after.modified_ns, "{}", before.path);
+            }
+        }
+    }
+    /// The ACL shape of a Steam library folder: no inherited entries, the user holds
+    /// "Modify" (which has DELETE but not FILE_DELETE_CHILD), SYSTEM holds Full control.
+    #[cfg(windows)]
+    fn steam_library_acl(f: &Fixture) -> AclReset {
+        let reset = AclReset(f.game.clone());
+        let user = format!("*{}:(OI)(CI)M", current_user_sid());
+        set_acl(
+            &f.game,
+            &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:(OI)(CI)F"],
+        );
+        for folder in [f.game.clone(), f.game.join("Data")] {
+            assert!(
+                util::access::open_with(&folder, util::access::FILE_DELETE_CHILD, true).is_err(),
+                "fixture must lack FILE_DELETE_CHILD like a Steam library"
+            );
+        }
+        reset
+    }
+    #[cfg(windows)]
+    #[test]
+    fn steam_library_modify_acl_passes_probe_and_round_trips_exactly() {
+        let f = Fixture::new();
+        let _reset = steam_library_acl(&f);
+        let touched = f.game.join("Data/existing.ini");
+        let acl_before = set_acl(&touched, &[]);
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let planned = f.plan(true);
+        engine.require_writable_plan(&planned).unwrap();
+        assert_eq!(
+            engine.install(planned, &Fixture::changes()).unwrap().state,
+            State::Deployed
+        );
+        assert!(f.game.join(OWNER_MARKER).exists());
+        assert_eq!(
+            fs::read(f.game.join("Data/SKSE/Plugins/Test.dll")).unwrap(),
+            b"synthetic plugin, not a PE"
+        );
+        engine.verify("skycraft", true).unwrap();
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        let verified = engine.verify("skycraft", true).unwrap();
+        assert!(verified.full);
+        assert_tree_unchanged(&before, &f.game);
+        assert_eq!(set_acl(&touched, &[]), acl_before);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn steam_library_modify_acl_rolls_back_an_interrupted_deploy() {
+        let f = Fixture::new();
+        let _reset = steam_library_acl(&f);
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let mut synced = 0;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "temp.synced" {
+                synced += 1;
+                if synced == 2 {
+                    return Err(Error::new("INJECTED", "fixture interruption"));
+                }
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code, "INJECTED");
+        let ledger = engine.load("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Applying);
+        // A staging file inside a folder this transaction created is still present.
+        assert!(f.game.join(&ledger.plan.writes[1].temp_path).exists());
+        assert_eq!(
+            engine.repair("skycraft", true).unwrap().state,
+            State::Restored
+        );
+        engine.verify("skycraft", false).unwrap();
+        assert_tree_unchanged(&before, &f.game);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn read_execute_acl_refuses_before_any_game_write() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        let user = format!("*{}:(OI)(CI)RX", current_user_sid());
+        set_acl(
+            &f.game,
+            &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:(OI)(CI)F"],
+        );
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let planned = f.plan(false);
+        let probe = engine.require_writable_plan(&planned).unwrap_err();
+        assert_eq!(probe.code, "INSTALLATION_NOT_WRITABLE");
+        let error = engine.install(planned, &Fixture::changes()).unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE");
+        assert!(error.message.contains("Never elevate"), "{error}");
+        assert_tree_unchanged(&before, &f.game);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn overwrite_target_without_delete_refuses_before_any_game_write() {
+        let f = Fixture::new();
+        let _reset = steam_library_acl(&f);
+        let target = f.game.join("Data/existing.ini");
+        let user = format!("*{}:(RX,W)", current_user_sid());
+        set_acl(
+            &target,
+            &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+        );
+        let before = snapshot(&f.game, true).unwrap();
+        let error = f
+            .engine()
+            .install(f.plan(false), &Fixture::changes())
+            .unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE");
+        assert!(error.message.contains("existing.ini"), "{error}");
+        assert!(error.message.contains("Never elevate"), "{error}");
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// Another program holding an overwrite target open without delete sharing is
+    /// not a permission problem: the commit retries sharing violations. NTFS checks
+    /// access before sharing, so a held target with every right fails the probe's
+    /// open with a sharing violation and passes the descriptor cross-check, while a
+    /// held target missing a right is refused by the open itself with access denied.
+    #[cfg(windows)]
+    #[test]
+    fn overwrite_target_held_open_is_judged_by_its_permissions() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for deletable in [true, false] {
+            let f = Fixture::new();
+            let _reset = steam_library_acl(&f);
+            let target = f.game.join("Data/existing.ini");
+            if !deletable {
+                let user = format!("*{}:(RX,W)", current_user_sid());
+                set_acl(
+                    &target,
+                    &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+                );
+            }
+            let planned = f.plan(false);
+            let holder = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(1 | 2)
+                .open(&target)
+                .unwrap();
+            let sharing = util::access::open_with(&target, util::access::DELETE, false)
+                .unwrap_err()
+                .raw_os_error();
+            let result = f.engine().require_writable_plan(&planned);
+            drop(holder);
+            if deletable {
+                assert_eq!(sharing, Some(32));
+                result.unwrap();
+            } else {
+                assert_eq!(sharing, Some(5));
+                let error = result.unwrap_err();
+                assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE");
+                // Refused by the direct open, not by the descriptor cross-check.
+                assert!(error.message.contains("(os error 5)"), "{error}");
+                assert!(!error.message.contains("Cannot read"), "{error}");
+            }
+        }
+    }
+    /// A folder may let the user create entries that the user then cannot delete.
+    /// The probe must refuse that before the first write, because a rollback or
+    /// uninstall could never remove what the transaction added.
+    #[cfg(windows)]
+    #[test]
+    fn unremovable_new_entries_refuse_before_any_game_write() {
+        let sid = current_user_sid();
+        let cases = [
+            // New files inherit only read & execute.
+            (format!("*{sid}:(OI)(CI)(IO)(RX)"), "New files in"),
+            // New files inherit Modify, but new folders inherit nothing for the user.
+            (format!("*{sid}:(OI)(IO)M"), "The new folder"),
+        ];
+        for (inheritable, expected) in cases {
+            let f = Fixture::new();
+            let _reset = AclReset(f.game.clone());
+            let data = f.game.join("Data");
+            let this_folder = format!("*{sid}:M");
+            set_acl(
+                &data,
+                &[
+                    "/inheritance:r",
+                    "/grant:r",
+                    &this_folder,
+                    "*S-1-5-18:(OI)(CI)F",
+                ],
+            );
+            set_acl(&data, &["/grant", &inheritable]);
+            set_acl(&data.join("existing.ini"), &["/grant", &this_folder]);
+            let before = snapshot(&f.game, true).unwrap();
+            let error = f
+                .engine()
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap_err();
+            assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE", "{error}");
+            assert!(error.message.contains(expected), "{error}");
+            assert!(error.message.contains("Never elevate"), "{error}");
+            assert_tree_unchanged(&before, &f.game);
+        }
+    }
+    /// A probe refusal must leave no ledger and no transaction. The CLI's JSON
+    /// install rolls back any unfinished ledger of its transaction, and that
+    /// rollback would write the ownership marker into the refused game folder.
+    #[cfg(windows)]
+    #[test]
+    fn refused_install_leaves_nothing_to_roll_back() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        // The folders keep the %TEMP% ACL with FILE_DELETE_CHILD; only the
+        // overwrite target forbids writes.
+        let target = f.game.join("Data/existing.ini");
+        let user = format!("*{}:(R)", current_user_sid());
+        set_acl(
+            &target,
+            &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+        );
+        assert!(
+            util::access::open_with(&f.game.join("Data"), util::access::FILE_DELETE_CHILD, true)
+                .is_ok()
+        );
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let planned = f.plan(false);
+        let transaction = f.data.join("transactions").join(&planned.transaction_id);
+        let error = engine.install(planned, &Fixture::changes()).unwrap_err();
+        assert_eq!(error.code, "INSTALLATION_NOT_WRITABLE", "{error}");
+        assert!(error.message.contains("existing.ini"), "{error}");
+        assert!(engine.load("skycraft").is_err());
+        assert!(!f.data.join("ledgers/skycraft.json").exists());
+        assert!(!transaction.exists());
+        assert_tree_unchanged(&before, &f.game);
+        // Once the permissions are fixed nothing blocks a fresh install.
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// When the probe in apply refuses after the ledger was saved (the permissions
+    /// changed since install_inner checked them), the rollback the CLI starts must
+    /// finish without a game write: the folder may not even accept the marker.
+    #[cfg(windows)]
+    #[test]
+    fn rollback_of_a_refused_planned_deploy_writes_nothing() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let read_execute = format!("*{}:(OI)(CI)RX", current_user_sid());
+        let mut restricted = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "journal.planned.after" && !restricted {
+                restricted = true;
+                set_acl(
+                    &f.game,
+                    &[
+                        "/inheritance:r",
+                        "/grant:r",
+                        &read_execute,
+                        "*S-1-5-18:(OI)(CI)F",
+                    ],
+                );
+            }
+            Ok(())
+        });
+        assert!(restricted);
+        assert_eq!(result.unwrap_err().code, "INSTALLATION_NOT_WRITABLE");
+        let ledger = engine.load("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Planned);
+        assert!(!ledger.owner_creation_started);
+        // What install_with_rollback in the CLI does next.
+        assert_eq!(
+            engine.repair("skycraft", true).unwrap().state,
+            State::Restored
+        );
+        engine.verify("skycraft", false).unwrap();
+        assert_tree_unchanged(&before, &f.game);
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// A rollback must not open an original it never replaced for writing: its
+    /// recorded metadata already matches, and its own ACL may forbid attribute writes.
+    #[cfg(windows)]
+    #[test]
+    fn rollback_leaves_metadata_of_untouched_originals_alone() {
+        let f = Fixture::new();
+        let _reset = AclReset(f.game.clone());
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let target = f.game.join("Data/existing.ini");
+        let user = format!("*{}:(R)", current_user_sid());
+        let mut injected = false;
+        let result = engine.install_inner(f.plan(false), &Fixture::changes(), &mut |step| {
+            if step == "journal.owner-ready.after" && !injected {
+                injected = true;
+                set_acl(
+                    &target,
+                    &["/inheritance:r", "/grant:r", &user, "*S-1-5-18:F"],
+                );
+                return Err(Error::new("INJECTED", "fixture interruption"));
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().code, "INJECTED");
+        let ledger = engine.load("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Planned);
+        assert!(ledger.owner_ready);
+        assert!(f.game.join(OWNER_MARKER).exists());
+        assert!(
+            util::access::open_with(&target, util::access::FILE_WRITE_ATTRIBUTES, false).is_err()
+        );
+        assert_eq!(
+            engine.repair("skycraft", true).unwrap().state,
+            State::Restored
+        );
+        engine.verify("skycraft", false).unwrap();
+        assert_tree_unchanged(&before, &f.game);
+        set_acl(&f.game, &["/reset", "/T", "/Q"]);
+        assert_eq!(
+            engine
+                .install(f.plan(false), &Fixture::changes())
+                .unwrap()
+                .state,
+            State::Deployed
+        );
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_tree_unchanged(&before, &f.game);
+    }
+    /// The descriptor computed for a not-yet-created entry must predict what the
+    /// file system really grants once that entry exists.
+    #[cfg(windows)]
+    #[test]
+    fn computed_child_rights_match_the_file_system() {
+        use util::access::*;
+        let sid = current_user_sid();
+        let user = |grant: &str| format!("*{sid}:{grant}");
+        let system = "*S-1-5-18:(OI)(CI)F".to_owned();
+        let shapes = [
+            // Steam library: inherited Modify only.
+            vec![user("(OI)(CI)M"), system.clone()],
+            // New entries inherit read & execute only.
+            vec![user("M"), system.clone(), user("(OI)(CI)(IO)(RX)")],
+            // New files inherit Modify, new folders nothing.
+            vec![user("M"), system.clone(), user("(OI)(IO)M")],
+            // Inheritable entries exist, none for the user.
+            vec![user("M"), system.clone()],
+            // No inheritable entry at all: the token's default DACL applies.
+            vec![user("M"), "*S-1-5-18:F".to_owned()],
+            // Users may add entries; CREATOR OWNER gives the creator Full control.
+            vec![
+                "*S-1-5-32-545:(OI)(CI)RX".to_owned(),
+                system.clone(),
+                "*S-1-5-32-545:(CI)(WD,AD)".to_owned(),
+                "*S-1-3-0:(OI)(CI)(IO)F".to_owned(),
+            ],
+        ];
+        let token = Token::current().unwrap();
+        for (index, grants) in shapes.iter().enumerate() {
+            let f = Fixture::new();
+            let folder = f.root.join(format!("probe-{index}"));
+            fs::create_dir(&folder).unwrap();
+            let _reset = AclReset(folder.clone());
+            set_acl(
+                &folder,
+                &["/inheritance:r", "/grant:r", &grants[0], &grants[1]],
+            );
+            for grant in &grants[2..] {
+                set_acl(&folder, &["/grant", grant]);
+            }
+            let parent = Descriptor::of(&folder).unwrap();
+            let predicted_file = parent
+                .inherited(false, &token)
+                .unwrap()
+                .granted(&token)
+                .unwrap();
+            let predicted_folder = parent
+                .inherited(true, &token)
+                .unwrap()
+                .granted(&token)
+                .unwrap();
+            // The shapes really differ: (new file deletable, new folder deletable).
+            let expected = [(true, true), (false, false), (true, false), (false, false)];
+            let deletable = expected.get(index).copied().unwrap_or((true, true));
+            assert_eq!(
+                (predicted_file & DELETE != 0, predicted_folder & DELETE != 0),
+                deletable,
+                "shape {index}"
+            );
+            fs::write(folder.join("child.bin"), b"synthetic").unwrap();
+            fs::create_dir(folder.join("child")).unwrap();
+            for right in [
+                FILE_READ_DATA,
+                FILE_ADD_FILE,
+                FILE_WRITE_ATTRIBUTES,
+                DELETE,
+                FILE_GENERIC_READ,
+                FILE_GENERIC_WRITE,
+            ] {
+                assert_eq!(
+                    open_with(&folder.join("child.bin"), right, false).is_ok(),
+                    predicted_file & right == right,
+                    "file right {right:#x} for {grants:?}"
+                );
+            }
+            for right in [
+                FILE_ADD_FILE,
+                FILE_ADD_SUBDIRECTORY,
+                FILE_DELETE_CHILD,
+                DELETE,
+            ] {
+                assert_eq!(
+                    open_with(&folder.join("child"), right, true).is_ok(),
+                    predicted_folder & right == right,
+                    "folder right {right:#x} for {grants:?}"
+                );
+            }
         }
     }
     #[test]
