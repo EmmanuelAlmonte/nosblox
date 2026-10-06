@@ -178,6 +178,7 @@ mod windows_transport {
                 CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
                 INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+                STARTUPINFOW,
             },
         },
     };
@@ -188,9 +189,11 @@ mod windows_transport {
 
     /// A one-entry attribute list naming exactly the handles the child may inherit.
     /// The list stores a pointer to `handles`, so both live and die together.
+    /// `handles` is a raw pointer from `Box::into_raw`, not a `Box`: moving a `Box`
+    /// retags it, which could invalidate the pointer held inside the list.
     struct HandleList {
         buffer: Vec<usize>,
-        handles: Box<[HANDLE; 3]>,
+        handles: *mut [HANDLE; 3],
     }
     impl HandleList {
         fn new(handles: [HANDLE; 3]) -> Result<Self, String> {
@@ -207,17 +210,17 @@ mod windows_transport {
             {
                 return Err(os_error("CLI_START", "attribute list"));
             }
-            // Initialized: from here Drop deletes the list on every path.
+            // Initialized: from here Drop deletes the list and frees `handles` on every path.
             let mut list = Self {
                 buffer,
-                handles: Box::new(handles),
+                handles: Box::into_raw(Box::new(handles)),
             };
             let ok = unsafe {
                 UpdateProcThreadAttribute(
                     list.as_ptr(),
                     0,
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                    list.handles.as_ptr().cast(),
+                    list.handles.cast_const().cast(),
                     std::mem::size_of::<[HANDLE; 3]>(),
                     null_mut(),
                     null(),
@@ -235,6 +238,9 @@ mod windows_transport {
     impl Drop for HandleList {
         fn drop(&mut self) {
             unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
+            // SAFETY: `handles` came from `Box::into_raw` in `new` and is freed only
+            // here, after the list that points to it has been deleted.
+            drop(unsafe { Box::from_raw(self.handles) });
         }
     }
 
@@ -322,7 +328,10 @@ mod windows_transport {
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                     environment.as_ptr().cast(),
                     null(),
-                    &startup.StartupInfo,
+                    // Derive the pointer from the whole STARTUPINFOEXW, as std does:
+                    // CreateProcessW reads lpAttributeList past the inner STARTUPINFOW,
+                    // so a pointer to that field alone would not cover it.
+                    (&raw const startup).cast::<STARTUPINFOW>(),
                     &mut info,
                 )
             };
