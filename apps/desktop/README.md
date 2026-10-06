@@ -80,4 +80,12 @@ with dev-only inline style permission; this is tooling traffic, not app networki
 Production browser preview on port 1421 sets the strict production CSP header.
 No provider is contacted even when opening a tip or browsing a profile.
 
+## Credits and AI use
+
+Unofficial fan project, unaffiliated with the games' developers or publishers.
+Codex helped implement and verify this mock UI. Ten original environment covers
+were made with Codex image generation and individually reviewed; no official
+logos, characters or game assets are used. Titles use our bundled Unbounded font.
+See [art prompts, review notes and hashes](docs/art-provenance.md).
+
 The report records browser keyboard/state/layout checks, native-window launch and Emma’s native review. Native automation and packet-level network capture were not available.

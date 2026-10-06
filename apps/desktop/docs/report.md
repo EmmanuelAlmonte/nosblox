@@ -474,3 +474,54 @@ remain unverified. The temporary Vite and Edge sessions are stopped at closeout.
 Previously policy-blocked cleanup still leaves ignored task profiles/build output;
 this script run additionally created apps/desktop/.capture-profiles/. Nothing
 from those folders is staged. No open UI questions.
+
+### Cover art (2026-10-06)
+
+Ten original scene illustrations were generated with Codex `image_gen.imagegen`,
+individually inspected and accepted on the first output. No rejected/regenerated
+images. The tool did not report an underlying model. Installed Edge canvas encoded
+1920×960 WebP files at quality 0.84, 132,394–236,146 bytes each, below the 400,000-byte
+cap. Exact prompts, individual sizes and final SHA-256 hashes:
+[art provenance](art-provenance.md).
+
+Covers use same-origin decorative images, bundled Unbounded titles, preserved
+badges/tooltips and the purple diagonal seam. Grid art is lazy; hero art is eager.
+Canvas appears only after an image error. Browser request-blocking verified both
+port fallback and one failed mashup half while the other image remained loaded.
+All ten game images decoded at 1920×960 (12 rendered images in Discover).
+
+Contrast from installed Edge computed styles and WCAG luminance calculations:
+
+| Cover text | Minimum ratio | Method |
+|---|---:|---|
+| Large port name | 7.42:1 | Conservative translucent plate over a pure white image pixel; exceeds 3:1 |
+| Small mashup names | 16.95:1 | Solid rendered pair |
+| RUST PORT | 8.11:1 | Minimum across all four solid plates |
+| Game badges | 4.54:1 | Minimum across all ten badges |
+| Plus separator | 15.43:1 | Solid rendered pair |
+
+Passed: `npm run typecheck`; `npm run lint` (0 warnings); `npm test`
+(274 tests, 11 files, including 28 new art tests and 18 security tests);
+`npm run build` (46 modules); `git diff --check`. The initial lint run found a
+missing URL import in the new test; it was fixed and lint rerun successfully.
+
+Before/after evidence: `.review-shots/ui-art/{before,after}/`, four 1280×800 PNGs
+each: discover, discover-grid, package-hl2rs, package-skycraft. Grid capture used
+actual DOM scrolling. All eight views were inspected. The standard script
+regenerated 26/26 [documented screenshots](screenshots/README.md); all were
+inspected in seven labelled contact sheets. Browser evidence is retained in
+`.review-shots/ui-art/browser-evidence.json`; full branch diff statistics in
+`.review-shots/ui-art/diff-main-stat.txt`.
+
+Skipped: native Tauri/gameplay and Cargo checks (no native/core changes).
+No new dependencies, downloads, CSP changes, real-game actions, remote or push.
+No open art/UI questions. Temporary Vite servers and Edge review sessions stopped;
+no listeners remain on 1420, 1435 or 9345.
+
+Cleanup is partial: automatic approval review rejected deletion with only
+“blocked by policy” as its reason. Ignored leftovers are
+`apps/desktop/.review-shots/ui-art/profile/`, `apps/desktop/.capture-profiles/`,
+`apps/desktop/dist/`, and the accidental task scratch `.review-shots/ui-art/`
+at the worktree root. Requested originals/screenshots and review scripts remain
+under `apps/desktop/.review-shots/ui-art/`; generator originals also remain in
+Codex's generated_images directory as required by the tool. None are staged.

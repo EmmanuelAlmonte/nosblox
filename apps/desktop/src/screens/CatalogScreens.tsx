@@ -43,7 +43,7 @@ export function heroLabel(action: PrimaryAction): string {
 }
 export function DiscoverHero({ pkg, open }: { pkg: LauncherPackage; open: ScreenProps['open'] }) {
     const action = primaryAction(pkg);
-    return <article className="feature"><Cover games={pkg.games} port={pkg.kind === 'port'}/><div className="feature-body">
+    return <article className="feature"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/><div className="feature-body">
         <div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge>Free</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}</div>
         <h1 className="display">{pkg.displayTitle}</h1><p>{pkg.description}</p>
         <div className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}><span aria-hidden="true">{pkg.gamePresent ? '✓' : '!'}</span> {pkg.readiness}</div>

@@ -1,5 +1,7 @@
 # Desktop dependency licence inventory
 
+Original AI-generated environment covers: [art provenance, prompts and hashes](art-provenance.md); no third-party game artwork is included.
+
 Generated from the installed npm manifests and offline Cargo metadata on 2026-10-05.
 Includes build/dev dependencies; not every dependency is part of the shipped UI.
 The all-platform lockfiles can include uninstalled target-specific packages.
