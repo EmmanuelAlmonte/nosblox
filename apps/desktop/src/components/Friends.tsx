@@ -49,7 +49,7 @@ export function FriendsHeading({ visibility }: { visibility?: Settings['friendsV
 }
 
 export function FriendAvatar({ friend }: { friend: Friend }) {
-    return <span className={`friend-avatar presence-${friend.presence}`} aria-hidden="true"><span>{friend.name.slice(0, 1).toUpperCase()}</span>{friend.presence === 'playing' && <span className="friend-play-glyph">▶</span>}</span>;
+    return <span className={`friend-avatar presence-${friend.presence}`} aria-hidden="true"><span>{friend.name.slice(0, 1).toUpperCase()}</span></span>;
 }
 
 function JoinabilityLabel({ value }: { value: Joinability }) {

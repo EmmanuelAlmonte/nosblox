@@ -36,14 +36,15 @@ describe('Friends rail', () => {
         expect(casey).not.toContain('>Join</button>');
         expect(markup).toContain('Join Alex’s package: You own both');
     });
-    it('uses one-letter avatars and presence rings with text and a play glyph', async () => {
+    it('uses one letter alone inside presence rings and keeps presence text', async () => {
         const markup = await rail();
         for (const presence of ['playing', 'online', 'offline']) {
             expect(markup).toContain(`friend-avatar presence-${presence}`);
             expect(markup).toContain(`· ${presence}`);
         }
-        for (const initial of ['A', 'C', 'S', 'R']) expect(markup).toContain(`<span>${initial}</span>`);
-        expect(markup).toContain('friend-play-glyph');
+        for (const initial of ['A', 'C', 'S', 'R']) expect(markup).toContain(`<span>${initial}</span></span>`);
+        expect(markup).not.toContain('▶');
+        expect(markup).not.toContain('friend-play-glyph');
         expect(markup).not.toMatch(/<span>(AL|CA|SA|RI)<\/span>/);
         expect(markup).not.toContain('class="avatar');
     });
@@ -75,7 +76,8 @@ describe('Invite dialog rows', () => {
         const friend: Friend = { id: 'alex', name: 'Alex', npub: 'npub1examplealex', presence, activity: 'In nosblox' };
         const markup = renderToStaticMarkup(React.createElement(InviteFriendRow, { friend, checked: false, busy: false, select: noop }));
         expect(markup).toContain(`friend-avatar presence-${presence}`);
-        expect(markup).toContain('<span>A</span>');
+        expect(markup).toContain('<span>A</span></span>');
+        expect(markup).not.toContain('▶');
         expect(markup).toContain(`${presence} · npub1example…`);
         expect(markup).toContain('type="checkbox"');
         expect(markup).not.toContain('class="avatar');

@@ -15,7 +15,6 @@
   display:flex;
   align-items:center;
   justify-content:center;
-  gap:2px;
   border-radius:50%;
   background:var(--raised);
   color:var(--fg);
@@ -31,9 +30,6 @@
 }
 .friend-avatar.presence-offline {
   color:var(--muted);
-}
-.friend-play-glyph {
-  font-size:8px;
 }
 .friend-join-support {
   grid-column:2 / -1;
