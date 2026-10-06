@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { LauncherApi, LauncherPackage } from '../api/types';
+import type { LauncherApi } from '../api/types';
+import { PackageCard } from '../components/PackageCard';
 import { Cover } from '../components/Cover';
 import { Badge, Status, useLoad } from '../components/shared';
 type ScreenProps = {
@@ -15,14 +16,8 @@ export function Discover({ api, revision, open }: ScreenProps) {
     const filtered = catalog.filter(p => filter === 'All' || (filter === 'Mashups' && p.kind === 'passthrough') || (filter === 'Native ports' && p.kind === 'port') || (filter === 'Ready to play' && p.ready && p.trust !== 'Blocked'));
     return <section><Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
     {featured && <article className="feature"><Cover games={featured.games}/><div className="feature-body"><div className="row"><Badge kind="mashup">Mashup</Badge><Badge>Multiplayer</Badge><Badge>Free</Badge></div><h1 className="display">SkyCraft</h1><p>{featured.description}</p><div className={`ready ${featured.gamePresent ? 'ok-text' : 'warn-text'}`}>{featured.readiness}</div><div className="actions"><button className="btn btn-play" onClick={() => open(featured.id, true)}>Play</button><button className="btn" onClick={() => open(featured.id)}>Details</button></div></div></article>}
-    {catalog.length > 0 && <><div className="section-head"><h2>Discover</h2><div className="filters" role="group" aria-label="Filter">{['All', 'Mashups', 'Native ports', 'Ready to play'].map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name}</button>)}</div></div><div className="grid">{filtered.map(pkg => <PackageCard key={pkg.id} pkg={pkg} open={open}/>)}</div>{filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => setFilter('All')}>Show all</button></div>}</>}
+    {catalog.length > 0 && <><div className="section-head"><h2>Discover</h2><div className="filters" role="group" aria-label="Filter">{['All', 'Mashups', 'Native ports', 'Ready to play'].map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name}</button>)}</div></div><div className="grid">{filtered.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div>{filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => setFilter('All')}>Show all</button></div>}</>}
   </section>;
-}
-function PackageCard({ pkg, open }: {
-    pkg: LauncherPackage;
-    open: ScreenProps['open'];
-}) {
-    return <button className="card" onClick={() => open(pkg.id)} aria-label={`${pkg.title}, ${pkg.kind === 'port' ? 'Native port' : 'Mashup'}, ${pkg.readiness}`}><Cover games={pkg.games} port={pkg.kind === 'port'}/><span className="card-body"><span className="row"><span className="card-title">{pkg.title}</span><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge></span><span className="card-sub">{pkg.author}</span><span className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}>{pkg.readiness}</span></span></button>;
 }
 export function Library({ api, revision, open }: ScreenProps) {
     const [load, retry] = useLoad(async () => ({ catalog: await api.listCatalog(), games: await api.detectGames() }), revision);

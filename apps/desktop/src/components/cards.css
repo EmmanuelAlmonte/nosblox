@@ -1,0 +1,41 @@
+.package-card { position:relative; }
+.package-card .card-body { flex:1; }
+.package-card .card-title { line-height:1.45; }
+.card-tags { display:flex; flex-wrap:wrap; gap:5px; }
+.card-details { position:absolute; inset:0; z-index:1; border:0; background:transparent; color:var(--fg); border-radius:9px; cursor:pointer; }
+.card-details-label { position:absolute; top:12px; right:12px; background:#15141d; border:1px solid var(--line); padding:8px 12px; border-radius:6px; }
+.card-overlay { position:absolute; top:12px; left:12px; z-index:2; pointer-events:none; }
+.card-overlay button { pointer-events:auto; }
+.card-overlay, .card-details-label { opacity:0; transition:opacity .15s; }
+.package-card:hover .card-overlay, .package-card:focus-within .card-overlay,
+.package-card:hover .card-details-label, .package-card:focus-within .card-details-label { opacity:1; }
+.card-playing { display:block; padding:10px 12px; border-radius:6px; background:#15141d; color:#eeeaf7; }
+.package-card button:focus-visible, .game-badge:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+.card-details:focus-visible { outline-offset:-4px !important; }
+.card-readiness::before { display:none; }
+.card-get-game { position:static; align-self:flex-start; border:0; padding:0; background:none; font:inherit; font-size:12px; text-align:left; cursor:pointer; }
+.card-error { color:#ffb4b4; font-size:12px; position:relative; z-index:2; }
+.card-live:empty { display:none; }
+.card-live { font-size:12px; color:#eeeaf7; }
+.game-badges { z-index:3; }
+.game-badge { position:relative; cursor:help; }
+.game-tooltip { display:none; position:absolute; bottom:calc(100% + 8px); right:0; width:max-content; max-width:190px; padding:7px 10px; border:1px solid #787184; border-radius:6px; background:#15141d; color:#eeeaf7; font:12px var(--font-body); text-align:left; }
+.game-badge:hover .game-tooltip, .game-badge:focus .game-tooltip { display:block; }
+.game-badge.tooltip-dismissed .game-tooltip { display:none; }
+.port-wordmark { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; padding:24px; color:#fff5e9; background:var(--port-color); }
+.port-wordmark strong { font:700 clamp(18px, 2.3vw, 32px)/1.25 var(--font-display); letter-spacing:-.04em; max-width:85%; }
+.port-wordmark span { font:12px var(--font-mono); margin-top:12px; letter-spacing:.14em; }
+.port-art-hl2 { --port-color:#71300d; }
+.port-art-bo2 { --port-color:#69271d; }
+.port-art-ror2 { --port-color:#44306b; }
+.port-art-dide { --port-color:#245347; }
+.game-hero .port-wordmark strong { font-size:clamp(28px,4vw,48px); }
+@media (hover:none) { .card-overlay, .card-details-label { opacity:1; } }
+@media (prefers-reduced-motion:reduce) { .card-overlay, .card-details-label { transition:none; } }
+.card-get-status { position:relative; z-index:2; }
+.card-get-overlay { position:absolute; top:12px; left:12px; z-index:2; padding:10px 13px; border-radius:6px; background:var(--accent); color:var(--accent-ink); font-size:15px; font-weight:600; opacity:0; }
+.package-card:hover .card-get-overlay, .package-card:focus-within .card-get-overlay { opacity:1; }
+@media (hover:none) { .card-get-overlay { opacity:1; } }
+
+.game-head .package-blocked-action:disabled { background:var(--raised); color:var(--muted); border:1px solid var(--line); opacity:1; cursor:not-allowed; }
+.package-blocked-reason { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; border:0; }
