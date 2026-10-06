@@ -26,7 +26,7 @@ describe('product rules stay independent of UI disclosure copy', () => {
     const api = new MockApi(0); const settings = await api.getSettings();
     settings.nwcConnected = false; settings.enabled.nwc = false;
     await api.saveSettings(settings);
-    await api.importManualFile('skse'); await api.importManualFile('address-library');
+    await api.importManualFile('skse', 'C:\\Downloads\\fixture.7z'); await api.importManualFile('address-library', 'C:\\Downloads\\fixture.7z');
     expect((await finish(api.install('skycraft')))?.state).toBe('installed');
     expect((await finish(api.launch('skycraft')))?.state).toBe('playing');
   });

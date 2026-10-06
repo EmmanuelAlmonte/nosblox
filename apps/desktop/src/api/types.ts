@@ -66,6 +66,14 @@ export interface LauncherPackage {
     isLocal: boolean;
     state: DeploymentState;
     components: Component[];
+    /** Real API only: the CLI ledger reports an unfinished deploy or restore that needs repair. */
+    interrupted?: boolean;
+    /** Real API only: the CLI could not verify the last game session (for example SESSION_UNVERIFIED). Recovery is a CLI action. */
+    sessionError?: string;
+    /** Real API only: measured executable file version of the detected game. */
+    gameVersion?: string;
+    /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */
+    launchCommand?: string;
     runtimeDownloads: boolean;
     recipients: TipRecipient[];
     port?: {
@@ -92,7 +100,16 @@ export interface InstallPlan {
     firstLaunch: string[];
     missing: string[];
     trustApprovalRequired: boolean;
+    /** Real API only: CLI plan digest that install must match; null while the plan is incomplete. */
+    digest?: string | null;
+    gameRoot?: string;
+    downloadApprovalRequired?: boolean;
+    downloads?: { filename: string; size: number; source_url: string; sha256: string }[];
+    nativeApprovals?: { name: string; size: number; sha256: string; source: string }[];
 }
+/** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
+export interface InstallConfirmation { confirmed: boolean; expectPlan: string; approveDownload: boolean; approveNative: boolean; }
+export interface ActionConfirmation { confirmed: boolean; }
 export interface ProgressStep {
     state: DeploymentState;
     message: string;
@@ -170,12 +187,17 @@ export interface LauncherApi {
     getPackage(id: string): Promise<LauncherPackage>;
     detectGames(): Promise<Game[]>;
     planInstall(id: string): Promise<InstallPlan>;
-    importManualFile(componentId: string): Promise<Component>;
-    install(id: string): AsyncIterable<ProgressStep>;
-    launch(id: string): AsyncIterable<ProgressStep>;
+    importManualFile(componentId: string, path: string): Promise<Component>;
+    install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep>;
+    launch(id: string, confirmation?: ActionConfirmation): AsyncIterable<ProgressStep>;
     uninstall(id: string, options?: {
         removeExternalState: boolean;
+        confirmed?: boolean;
     }): AsyncIterable<ProgressStep>;
+    /** Real API only: resume or roll back an interrupted transaction. */
+    repair?(id: string, rollback: boolean, confirmed: boolean): AsyncIterable<ProgressStep>;
+    /** Real API only: CLI restore/deploy verification summary. */
+    verify?(id: string): Promise<string>;
     listFriends(): Promise<Friend[]>;
     listInvites(): Promise<Invite[]>;
     sendInvite(friend: string, id: string): Promise<string>;

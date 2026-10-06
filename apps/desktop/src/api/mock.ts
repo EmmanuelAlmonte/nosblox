@@ -67,8 +67,11 @@ export class MockApi implements LauncherApi, ScenarioControl {
             missing: pkg.components.filter(c => !c.verified).map(c => c.title), trustApprovalRequired: pkg.trust === 'Unverified',
         };
     }
-    async importManualFile(componentId: string): Promise<Component> {
+    async importManualFile(componentId: string, path: string): Promise<Component> {
         await this.read();
+        // Mock mode reads no file; it only requires an absolute Windows-looking path (drive or UNC).
+        if (!/^(?:[a-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\).+/i.test(typeof path === 'string' ? path.trim() : ''))
+            throw new Error('Enter a non-empty absolute Windows file path.');
         const pkg = this.find('skycraft');
         const component = pkg.components.find(c => c.id === componentId);
         if (!component)

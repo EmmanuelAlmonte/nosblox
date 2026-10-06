@@ -1,6 +1,6 @@
 {
   "identifier": "mock-window",
-  "description": "The Rust host shows the window. The frontend receives no IPC permissions.",
+  "description": "Local window IPC and progress channels only; no plugins or remote access.",
   "windows": ["main"],
-  "permissions": []
+  "permissions": ["core:default"]
 }

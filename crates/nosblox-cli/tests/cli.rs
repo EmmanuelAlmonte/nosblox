@@ -34,6 +34,8 @@ impl Fixture {
             .env("NOSBLOX_DATA_DIR", &self.data)
             .arg("--steam-root")
             .arg(self.root.join("steam"))
+            .arg("--data-dir")
+            .arg(&self.data)
             .args(args)
             .output()
             .unwrap()
@@ -668,4 +670,257 @@ fn approve_fixture(data: &std::path::Path, plan: &nosblox_core::deploy::Plan) {
     for artifact in nosblox_core::deploy::native_artifacts(plan).unwrap() {
         store.approve(&artifact, true).unwrap();
     }
+}
+
+#[test]
+fn plan_json_displays_unresolved_pins_without_installable_digest() {
+    let f = Fixture::new();
+    let result = f.run(&["plan", "skycraft", "--json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(plan["digest"].is_null());
+    assert_eq!(plan["adds"].as_array().unwrap().len(), 6);
+    assert_eq!(plan["overwrites"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        std::path::Path::new(plan["game_root"].as_str().unwrap()),
+        f.game.canonicalize().unwrap()
+    );
+    assert!(!plan["external_state"].as_array().unwrap().is_empty());
+    assert_eq!(
+        plan["required_approvals"]["download"][0]["filename"],
+        "SkyCraft-0.1.2.zip"
+    );
+    assert!(plan["required_approvals"]["native"].is_array());
+    // Read-only preview: no cache, approval or ledger writes.
+    assert_eq!(fs::read_dir(&f.data).unwrap().count(), 0);
+    assert!(
+        plan["missing_components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("pin unresolved"))
+    );
+    assert!(!f.game.join(deploy::OWNER_MARKER).exists());
+}
+
+#[test]
+fn mismatched_plan_refuses_before_acquisition_approval_or_game_writes() {
+    let f = Fixture::new();
+    let before = deploy::snapshot(&f.game, true).unwrap();
+    let result = f.run(&[
+        "install",
+        "skycraft",
+        "--json",
+        "--yes",
+        "--approve-download",
+        "--approve-native",
+        "--expect-plan",
+        &"0".repeat(64),
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("PLAN_CHANGED"));
+    assert_eq!(
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(deploy::snapshot(&f.game, true).unwrap()).unwrap()
+    );
+    assert_eq!(fs::read_dir(&f.data).unwrap().count(), 0);
+}
+
+#[test]
+fn json_uninstall_is_one_parseable_verified_result() {
+    let f = Fixture::new();
+    f.deploy();
+    let result = f.run(&["status", "--json"]);
+    let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(result.status.success());
+    assert_eq!(status[0]["native_approved"], true);
+    let result = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let verified: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(verified["state"], "restored");
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert!(!f.game.join("skse64_loader.exe").exists());
+}
+
+#[test]
+fn launch_json_preserves_drift_remedy_without_running_synthetic_bytes() {
+    let f = Fixture::new();
+    f.deploy();
+    fs::write(f.game.join("SkyrimSE.exe"), b"changed synthetic executable").unwrap();
+    let result = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("VERSION_MISMATCH"));
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn json_mode_never_prompts_and_keeps_stdout_clean_on_refusal() {
+    let f = Fixture::new();
+    f.deploy();
+    let hash = util::sha256_file(&f.game.join("skse64_loader.exe")).unwrap();
+    fs::remove_file(f.data.join("approvals").join(format!("{hash}.json"))).unwrap();
+    let result = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("CONFIRMATION_REQUIRED"), "{error}");
+    assert!(error.contains(&hash), "{error}");
+    assert!(result.stdout.is_empty());
+    assert!(!f.data.join("sessions").exists());
+    assert!(
+        !f.data
+            .join("approvals")
+            .join(format!("{hash}.json"))
+            .exists()
+    );
+    let result = f.run(&["uninstall", "skycraft", "--json"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("CONFIRMATION_REQUIRED"));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        Engine::with_steam_roots(&f.data, vec![f.root.join("steam")])
+            .unwrap()
+            .load("skycraft")
+            .unwrap()
+            .state,
+        State::Deployed
+    );
+}
+
+fn run_with_local(f: &Fixture, local: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .env("NOSBLOX_DATA_DIR", &f.data)
+        .env("LOCALAPPDATA", local)
+        .arg("--steam-root")
+        .arg(f.root.join("steam"))
+        .arg("--data-dir")
+        .arg(&f.data)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn external_state_removal_stays_interactive_without_json() {
+    let f = Fixture::new();
+    f.deploy();
+    let local = f.root.join("local");
+    fs::create_dir_all(local.join("SkyCraft/worlds")).unwrap();
+    fs::write(local.join("SkyCraft/worlds/level.dat"), b"synthetic world").unwrap();
+    let result = run_with_local(
+        &f,
+        &local,
+        &["uninstall", "skycraft", "--yes", "--remove-external-state"],
+    );
+    // --yes restores the game but never covers deleting external worlds interactively.
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("CONFIRMATION_REQUIRED"));
+    assert!(local.join("SkyCraft/worlds/level.dat").exists());
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+}
+
+#[test]
+fn json_uninstall_removes_only_opted_in_external_state() {
+    let f = Fixture::new();
+    f.deploy();
+    let local = f.root.join("local");
+    fs::create_dir_all(local.join("SkyCraft/worlds")).unwrap();
+    fs::write(local.join("SkyCraft/worlds/level.dat"), b"synthetic world").unwrap();
+    fs::write(local.join("unrelated.txt"), b"keep").unwrap();
+    let result = run_with_local(&f, &local, &["uninstall", "skycraft", "--yes", "--json"]);
+    assert!(result.status.success());
+    assert!(local.join("SkyCraft/worlds/level.dat").exists());
+    let f = Fixture::new();
+    f.deploy();
+    let local = f.root.join("local");
+    fs::create_dir_all(local.join("SkyCraft/worlds")).unwrap();
+    fs::write(local.join("SkyCraft/worlds/level.dat"), b"synthetic world").unwrap();
+    fs::write(local.join("unrelated.txt"), b"keep").unwrap();
+    let result = run_with_local(
+        &f,
+        &local,
+        &[
+            "uninstall",
+            "skycraft",
+            "--yes",
+            "--json",
+            "--remove-external-state",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let verified: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(verified["state"], "restored");
+    assert!(!local.join("SkyCraft").exists());
+    assert_eq!(fs::read(local.join("unrelated.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn malformed_expected_plan_refuses_without_writes() {
+    let f = Fixture::new();
+    let before = deploy::snapshot(&f.game, true).unwrap();
+    for digest in ["not-a-digest", &"A".repeat(64)] {
+        let result = f.run(&[
+            "install",
+            "skycraft",
+            "--json",
+            "--yes",
+            "--expect-plan",
+            digest,
+        ]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("PLAN_CHANGED"));
+        assert!(result.stdout.is_empty());
+    }
+    assert_eq!(
+        serde_json::to_value(before).unwrap(),
+        serde_json::to_value(deploy::snapshot(&f.game, true).unwrap()).unwrap()
+    );
+    assert_eq!(fs::read_dir(&f.data).unwrap().count(), 0);
+}
+
+#[test]
+fn status_json_reports_drift_without_failing_when_executable_changes_or_vanishes() {
+    let f = Fixture::new();
+    f.deploy();
+    let status: serde_json::Value =
+        serde_json::from_slice(&f.run(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(status[0]["state"], "deployed");
+    assert_eq!(status[0]["game_drift"], false);
+    assert!(status[0]["drift_error"].is_null());
+    assert_eq!(status[0]["session_active"], false);
+    fs::write(f.game.join("SkyrimSE.exe"), b"changed synthetic executable").unwrap();
+    let status: serde_json::Value =
+        serde_json::from_slice(&f.run(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(status[0]["game_drift"], true);
+    assert!(status[0]["drift_error"].is_null());
+    fs::remove_file(f.game.join("SkyrimSE.exe")).unwrap();
+    let result = f.run(&["status", "--json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(status[0]["game_drift"], true);
+    assert!(status[0]["drift_error"].is_string());
+    // Plain status output keeps its original fields.
+    let plain: serde_json::Value = serde_json::from_slice(&f.run(&["status"]).stdout).unwrap();
+    assert!(plain[0].get("game_drift").is_none());
 }

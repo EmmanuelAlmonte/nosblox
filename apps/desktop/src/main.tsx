@@ -1,13 +1,15 @@
 import { createRoot } from 'react-dom/client';
 import { App, type InitialReview, type Page } from './App';
 import { MockApi } from './api/mock';
+import { TauriApi } from './api/tauri';
+import { mockMode } from './features';
 import type { Scenario, ReviewState } from './api/types';
 import './styles.css';
-const api = new MockApi();
+const api = mockMode ? new MockApi() : new TauriApi();
 let initial: InitialReview | undefined;
 // Local screenshot review only; production ignores all review URL parameters.
 // No URL can confirm an install, launch, invite or payment.
-if (import.meta.env.DEV) {
+if (import.meta.env.DEV && api instanceof MockApi) {
     const params = new URLSearchParams(window.location.search);
     const page = params.get('review-view');
     const scenario = params.get('review-scenario');
@@ -22,4 +24,4 @@ if (import.meta.env.DEV) {
     };
     api.setScenario(initial.scenario, initial.review);
 }
-createRoot(document.getElementById('root')!).render(<App api={api} scenarios={api} initial={initial}/>);
+createRoot(document.getElementById('root')!).render(<App api={api} scenarios={api instanceof MockApi ? api : { setScenario() { throw new Error('Mock scenarios are unavailable in the desktop app.'); } }} initial={initial}/>);

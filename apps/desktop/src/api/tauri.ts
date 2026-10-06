@@ -1,24 +1,192 @@
-import type { Component, Friend, Game, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, Settings, TipInput, TipRecipient } from './types';
-// Never constructed in the mock shell. No invoke import or core dependency.
+import type { ActionConfirmation, Component, DeploymentState, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, Settings, TipInput, TipRecipient } from './types';
+// Real API for the Tauri window only. It talks to the Rust host through the global
+// window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
+interface ProgressEvent { event: 'start' | 'finished' | 'failed' }
+interface IpcChannel { onmessage: (event: ProgressEvent) => void }
+interface TauriCore {
+    invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+    Channel: new () => IpcChannel;
+}
+declare global { interface Window { __TAURI__?: { core?: TauriCore } } }
+/** `nosblox catalog skycraft`: manifests/skycraft.json as written. */
+interface Manifest {
+    id: string; version: string; creator: string; repo: string; license: string;
+    runtimeDownloads: boolean; runtimeDownloadDescription?: string;
+    artifacts: { id: string; sha256: string; checked_on?: string }[];
+    passthrough: { launch: { exe: string } } | null;
+}
+/** `nosblox status --json` item. */
+export interface CliStatus {
+    package: string; state: string; game_root?: string; native_approved?: boolean;
+    game_drift?: boolean; session_active?: boolean; session_error?: string | null;
+    approval_error?: string | null;
+}
+/** `nosblox games`. */
+interface CliGames {
+    games: { game_id: string; store: string; policy: { offline_modding_allowed: boolean; online_anti_cheat: boolean }; path: string; fingerprint?: { file_version: string | null }; ownership_evidence: string }[];
+    minecraft_java: { registered: boolean; note?: string };
+}
+/** `nosblox components list --json`. */
+interface CliComponents { components: { id: string; version: string; instructions: string[]; verified: boolean }[] }
+/** `nosblox plan skycraft --json`. */
+interface CliPlan {
+    package: string; digest: string | null; game_root: string;
+    adds: string[]; overwrites: string[]; created_directories: string[]; external_state: string[]; missing_components: string[];
+    required_approvals: { download: NonNullable<InstallPlan['downloads']>; native: NonNullable<InstallPlan['nativeApprovals']> };
+}
+/** `nosblox verify skycraft`. */
+interface CliVerification { state: string; baseline_files: number; touched_paths: number; full: boolean }
+/** Final JSON of install/uninstall/repair; launch returns a session report without a state. */
+interface CliResult { state?: string }
+const unsupported = (): never => { throw new Error('This feature has no real backend in Milestone 1.'); };
+const names: Record<string, string> = { 'skyrim-se': 'Skyrim Special Edition', 'rainbow-six-siege': 'Rainbow Six Siege', deadlock: 'Deadlock', 'helldivers-2': 'HELLDIVERS 2' };
+const componentNames: Record<string, string> = { skse64: 'SKSE', 'address-library': 'Address Library' };
+const component = (c: CliComponents['components'][number]): Component => ({ id: c.id, title: `${componentNames[c.id] ?? c.id} ${c.version}`, instructions: c.instructions.join(' '), verified: c.verified });
+/** Ledger states other than deployed/restored are unfinished; the CLI's repair handles exactly these. */
+const settled = ['deployed', 'restored'];
+const messages: Record<string, { start: string; end: string }> = {
+    install: { start: 'Installing through the nosblox CLI. Changes roll back if any step fails.', end: 'Installed and verified. Every change is recorded.' },
+    launch: { start: 'Launching through the nosblox CLI. This stays active until the game exits.', end: 'Session ended. The CLI collected the available logs.' },
+    uninstall: { start: 'Restoring the original files through the nosblox CLI.', end: 'Uninstalled. Original files restored and verified.' },
+    repair: { start: 'Repairing the interrupted transaction through the nosblox CLI.', end: 'Repair finished.' },
+};
 export class TauriApi implements LauncherApi {
-    getProfile(): Promise<Profile> { throw new Error('not wired yet'); }
-    listCatalog(): Promise<LauncherPackage[]> { throw new Error('not wired yet'); }
-    getPackage(_id: string): Promise<LauncherPackage> { throw new Error('not wired yet'); }
-    detectGames(): Promise<Game[]> { throw new Error('not wired yet'); }
-    planInstall(_id: string): Promise<InstallPlan> { throw new Error('not wired yet'); }
-    importManualFile(_componentId: string): Promise<Component> { throw new Error('not wired yet'); }
-    install(_id: string): AsyncIterable<ProgressStep> { throw new Error('not wired yet'); }
-    launch(_id: string): AsyncIterable<ProgressStep> { throw new Error('not wired yet'); }
-    uninstall(_id: string, _options?: {
-        removeExternalState: boolean;
-    }): AsyncIterable<ProgressStep> { throw new Error('not wired yet'); }
-    listFriends(): Promise<Friend[]> { throw new Error('not wired yet'); }
-    listInvites(): Promise<Invite[]> { throw new Error('not wired yet'); }
-    sendInvite(_friend: string, _id: string): Promise<string> { throw new Error('not wired yet'); }
-    respondInvite(_id: string, _accept: boolean): Promise<string | null> { throw new Error('not wired yet'); }
-    resolveTipRecipients(_id: string): Promise<TipRecipient[]> { throw new Error('not wired yet'); }
-    prepareTip(_input: TipInput): Promise<PreparedTip> { throw new Error('not wired yet'); }
-    payTip(_method: PaymentMethod): Promise<PaymentResult> { throw new Error('not wired yet'); }
-    getSettings(): Promise<Settings> { throw new Error('not wired yet'); }
-    saveSettings(_settings: Settings): Promise<Settings> { throw new Error('not wired yet'); }
+    private core(): TauriCore {
+        const core = typeof window === 'undefined' ? undefined : window.__TAURI__?.core;
+        if (!core) throw new Error('Tauri IPC is unavailable.');
+        return core;
+    }
+    /** Host errors arrive as strings such as "PLAN_CHANGED: … (CLI exit 1)"; keep them verbatim. */
+    private async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+        try { return await this.core().invoke<T>(command, args); }
+        catch (error) { throw error instanceof Error ? error : new Error(typeof error === 'string' ? error : JSON.stringify(error)); }
+    }
+    async getProfile(): Promise<Profile> { return { displayName: 'Local user', avatarInitial: 'L', npub: '' }; }
+    async listCatalog(): Promise<LauncherPackage[]> {
+        const manifests = await this.invoke<Manifest[]>('catalog_list');
+        return Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
+    }
+    async getPackage(id: string): Promise<LauncherPackage> { return this.mapPackage(await this.invoke<Manifest>('package_get', { package: id })); }
+    private async mapPackage(m: Manifest): Promise<LauncherPackage> {
+        const [inventory, records, statuses] = await Promise.all([this.invoke<CliGames>('games_detect'), this.invoke<CliComponents>('components_list'), this.status()]);
+        const game = inventory.games.find(g => g.game_id === 'skyrim-se');
+        const status = statuses.find(s => s.package === m.id);
+        const interrupted = !!status && !settled.includes(status.state);
+        const state: DeploymentState = status?.session_active ? 'playing'
+            : interrupted ? (status.state === 'restoring' ? 'restoring' : 'installing')
+                : status?.state === 'deployed' ? (status.game_drift ? 'drift-blocked' : 'installed')
+                    : status?.state === 'restored' ? 'restored' : 'fresh';
+        const artifact = m.artifacts.find(a => a.id === m.id);
+        const repo = m.repo.split('/').filter(Boolean).at(-1) ?? null;
+        return {
+            id: m.id, title: repo ?? m.id, displayTitle: repo ?? m.id, kind: 'passthrough', repo, author: m.creator,
+            maturity: null, featured: true,
+            // SkyCraft 0.1.2 GitHub release publication time, recorded in docs/recon-m1.md; other versions use the manifest check date.
+            addedAt: m.version === '0.1.2' ? '2026-10-01T01:37:22Z' : artifact?.checked_on ?? '',
+            lastPlayedAt: null, version: m.version, licence: m.license,
+            sha256: artifact?.sha256 ?? null, description: m.runtimeDownloadDescription ?? '', games: ['skyrim'],
+            // Detection is a store record, not proof of ownership.
+            ownedGameIds: game ? ['skyrim'] : [], missingGameIds: game ? [] : ['skyrim'],
+            readiness: game ? 'Skyrim Special Edition found in a Steam library.' : 'Needs Skyrim Special Edition',
+            // Local native-hash approval is consent for these hashes, never a trust verdict.
+            trustApprovalPending: !status?.native_approved, ready: !!game && records.components.every(c => c.verified), gamePresent: !!game,
+            multiplayer: false, trust: status?.approval_error?.startsWith('REVOKED_HASH') ? 'Blocked' : 'Unverified', example: false, isLocal: false,
+            state, components: records.components.map(component), runtimeDownloads: m.runtimeDownloads, recipients: [], interrupted,
+            // status --json reports session_active=false when the session cannot be verified; never show that as idle.
+            sessionError: status?.session_error || undefined,
+            gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
+            launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
+        };
+    }
+    async detectGames(): Promise<Game[]> {
+        const report = await this.invoke<CliGames>('games_detect');
+        const games: Game[] = report.games.map(g => ({ id: g.game_id === 'skyrim-se' ? 'skyrim' : g.game_id, title: names[g.game_id] ?? g.game_id, version: g.fingerprint?.file_version ?? 'Unknown', source: g.store === 'steam' ? 'Steam' : g.store, policy: g.policy.offline_modding_allowed && !g.policy.online_anti_cheat ? 'allowed' : 'mods-off', note: `${g.ownership_evidence} · ${g.path}` }));
+        if (report.minecraft_java.registered) games.push({ id: 'minecraft', title: 'Minecraft Java', version: 'Not checked', source: 'Microsoft Store', policy: 'allowed', note: report.minecraft_java.note ?? 'Store registration is informational only.' });
+        return games;
+    }
+    async planInstall(id: string): Promise<InstallPlan> {
+        const p = await this.invoke<CliPlan>('install_plan', { package: id });
+        return {
+            packageId: p.package, digest: p.digest, gameRoot: p.game_root,
+            adds: [...p.adds, ...p.created_directories.map(d => `${d}/ (new folder)`)], overwrites: p.overwrites, externalState: p.external_state,
+            firstLaunch: ['Bundled Prism may ask for Microsoft sign-in and download Minecraft, Fabric and Java.'], missing: p.missing_components,
+            trustApprovalRequired: p.required_approvals.native.length > 0, downloadApprovalRequired: p.required_approvals.download.length > 0,
+            downloads: p.required_approvals.download, nativeApprovals: p.required_approvals.native,
+        };
+    }
+    /** Checks the user's own downloaded file against the recorded pin. Never establishes a pin. */
+    async importManualFile(componentId: string, path: string): Promise<Component> {
+        const file = typeof path === 'string' ? path.trim() : '';
+        if (!file) throw new Error('Enter the absolute path of the downloaded file.');
+        const progress = new (this.core().Channel)();
+        progress.onmessage = () => {};
+        await this.invoke('component_import', { component: componentId, path: file, progress });
+        const records = await this.invoke<CliComponents>('components_list');
+        const found = records.components.find(c => c.id === componentId);
+        if (!found) throw new Error('The CLI did not report this component.');
+        return component(found);
+    }
+    install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep> {
+        if (!confirmation?.confirmed || !confirmation.expectPlan) throw new Error('Review and explicitly confirm a complete installation plan first.');
+        return this.stream('install', { package: id, expectPlan: confirmation.expectPlan, confirmed: true, approveDownload: confirmation.approveDownload === true, approveNative: confirmation.approveNative === true }, 'installing', 'installed');
+    }
+    launch(id: string, confirmation?: ActionConfirmation): AsyncIterable<ProgressStep> {
+        if (!confirmation?.confirmed) throw new Error('Review and explicitly confirm the launch command first.');
+        return this.stream('launch', { package: id, confirmed: true }, 'starting', 'installed');
+    }
+    uninstall(id: string, options?: { removeExternalState: boolean; confirmed?: boolean }): AsyncIterable<ProgressStep> {
+        if (!options?.confirmed) throw new Error('Explicitly confirm uninstall first.');
+        return this.stream('uninstall', { package: id, confirmed: true, removeExternalState: options.removeExternalState === true }, 'restoring', 'restored');
+    }
+    repair(id: string, rollback: boolean, confirmed: boolean): AsyncIterable<ProgressStep> {
+        if (!confirmed) throw new Error('Explicitly confirm repair first.');
+        return this.stream('repair', { package: id, confirmed: true, rollback }, rollback ? 'restoring' : 'installing', rollback ? 'restored' : 'installed');
+    }
+    status(): Promise<CliStatus[]> { return this.invoke<CliStatus[]>('status'); }
+    async verify(id: string): Promise<string> {
+        const v = await this.invoke<CliVerification>('verify', { package: id });
+        return `Verified ${v.state}: ${v.baseline_files} baseline files, ${v.touched_paths} touched paths${v.full ? ', full hash check' : ''}.`;
+    }
+    /**
+     * The CLI does not stream, so the host sends start/finished events around one CLI run.
+     * The start event becomes the first step; the final step comes from the CLI's JSON result,
+     * so a missing channel event can neither hang the stream nor hide an error.
+     */
+    private async *stream(command: string, args: Record<string, unknown>, start: DeploymentState, end: DeploymentState): AsyncIterable<ProgressStep> {
+        const channel = new (this.core().Channel)();
+        const queue: ProgressStep[] = [];
+        let wake: (() => void) | undefined;
+        let complete = false;
+        let started = false;
+        let failure: { error: unknown } | undefined;
+        const notify = () => { const resolve = wake; wake = undefined; resolve?.(); };
+        channel.onmessage = event => {
+            if (event?.event === 'start' && !started && !complete) {
+                started = true;
+                queue.push({ state: start, message: messages[command]?.start ?? `${command}: started.`, percent: 0 });
+                notify();
+            }
+        };
+        const result = this.invoke<CliResult | null>(command, { ...args, progress: channel }).then(value => {
+            // Launch returns a session report; only ledger commands report a ledger state.
+            const ledger = command === 'launch' ? undefined : value?.state;
+            const state = ledger === 'restored' ? 'restored' : ledger === 'deployed' ? 'installed' : end;
+            queue.push({ state, message: messages[command]?.end ?? `${command}: finished.`, percent: 100 });
+        }, error => { failure = { error }; }).finally(() => { complete = true; notify(); });
+        while (!complete || queue.length) {
+            if (queue.length) yield queue.shift()!;
+            else await new Promise<void>(resolve => { wake = resolve; });
+        }
+        await result;
+        if (failure) throw failure.error;
+    }
+    async listFriends(): Promise<Friend[]> { return []; }
+    async listInvites(): Promise<Invite[]> { return []; }
+    async sendInvite(_friend: string, _id: string): Promise<string> { return unsupported(); }
+    async respondInvite(_id: string, _accept: boolean): Promise<string | null> { return unsupported(); }
+    async resolveTipRecipients(_id: string): Promise<TipRecipient[]> { return []; }
+    async prepareTip(_input: TipInput): Promise<PreparedTip> { return unsupported(); }
+    async payTip(_method: PaymentMethod): Promise<PaymentResult> { return unsupported(); }
+    async getSettings(): Promise<Settings> { return { enabled: { qr: false, phone: false, nwc: false, handoff: false }, defaultMethod: 'phone', rules: [], nwcConnected: false, perZapCap: 0, perDayCap: 0, allowance: false, identity: 'remote', friendsVisibility: 'private', trustPolicy: 'approve-version', relays: [] }; }
+    async saveSettings(_settings: Settings): Promise<Settings> { return unsupported(); }
 }
