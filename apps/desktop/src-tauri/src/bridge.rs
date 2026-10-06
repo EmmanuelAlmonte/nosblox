@@ -1,9 +1,8 @@
 //! Shell-free transport only. The CLI owns all game admission and transactions.
-use std::{
-    ffi::OsString,
-    path::PathBuf,
-    process::{Command, Stdio},
-};
+//! The child process is started by `crate::spawn`, which on Windows lets the CLI
+//! inherit only its own stdio handles.
+use crate::spawn;
+use std::{ffi::OsString, path::PathBuf};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Response};
 
 #[derive(Clone)]
@@ -16,8 +15,21 @@ pub(crate) struct CliBridge {
 fn infer_json<T>(_: T, parsed: T) -> T {
     parsed
 }
+/// `NOSBLOX_STEAM_ROOT` / `NOSBLOX_DATA_DIR` point the CLI at fixture trees. Only
+/// debug builds honour them; release builds ignore them, and the transport strips
+/// them from the CLI's environment in every build (see `spawn::STRIPPED_ENV`).
+fn fixture_override(var: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        var(name).map(PathBuf::from)
+    } else {
+        None
+    }
+}
 impl CliBridge {
     pub fn locate() -> Result<Self, String> {
+        Self::locate_with(|name| std::env::var_os(name))
+    }
+    fn locate_with(var: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let adjacent = std::env::current_exe()
             .map_err(|e| e.to_string())?
@@ -26,20 +38,18 @@ impl CliBridge {
             } else {
                 "nosblox"
             });
-        let binary = std::env::var_os("NOSBLOX_CLI")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                if adjacent.is_file() || !cfg!(debug_assertions) {
-                    adjacent
+        let binary = var("NOSBLOX_CLI").map(PathBuf::from).unwrap_or_else(|| {
+            if adjacent.is_file() || !cfg!(debug_assertions) {
+                adjacent
+            } else {
+                root.join(if cfg!(windows) {
+                    "target/debug/nosblox.exe"
                 } else {
-                    root.join(if cfg!(windows) {
-                        "target/debug/nosblox.exe"
-                    } else {
-                        "target/debug/nosblox"
-                    })
-                }
-            });
-        let catalog = match std::env::var_os("NOSBLOX_CATALOG_DIR") {
+                    "target/debug/nosblox"
+                })
+            }
+        });
+        let catalog = match var("NOSBLOX_CATALOG_DIR") {
             Some(path) => PathBuf::from(path),
             None if cfg!(debug_assertions) => root,
             None => return Err("CATALOG_REQUIRED: release bundles must set NOSBLOX_CATALOG_DIR; catalog packaging remains an open question".into()),
@@ -47,13 +57,12 @@ impl CliBridge {
         Ok(Self {
             binary,
             catalog,
-            steam: std::env::var_os("NOSBLOX_STEAM_ROOT").map(PathBuf::from),
-            data: std::env::var_os("NOSBLOX_DATA_DIR").map(PathBuf::from),
+            steam: fixture_override(&var, "NOSBLOX_STEAM_ROOT"),
+            data: fixture_override(&var, "NOSBLOX_DATA_DIR"),
         })
     }
     pub fn run(&self, args: Vec<OsString>) -> Result<String, String> {
         refuse_elevated()?;
-        handle_isolation_gate()?;
         for path in [&self.binary, &self.catalog]
             .into_iter()
             .chain(self.steam.iter())
@@ -71,38 +80,24 @@ impl CliBridge {
         {
             return Err("CLI_BINARY: Windows transport requires an .exe; scripts and batch files are refused".into());
         }
-        let mut command = Command::new(&self.binary);
-        command.arg("--catalog-dir").arg(&self.catalog);
+        let mut argv: Vec<OsString> = vec!["--catalog-dir".into(), self.catalog.clone().into()];
         if let Some(root) = &self.steam {
-            command.arg("--steam-root").arg(root);
+            argv.extend(["--steam-root".into(), root.clone().into()]);
         }
         if let Some(data) = &self.data {
-            command.arg("--data-dir").arg(data);
+            argv.extend(["--data-dir".into(), data.clone().into()]);
         }
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Stable Rust 1.99 passes bInheritHandles=true without a handle allowlist.
-        // Only fixture tests reach this spawn on Windows until the coordinator
-        // approves a transport exception; live calls fail closed above.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let output = command
-            .output()
-            .map_err(|e| format!("CLI_START: {}: {e}", self.binary.display()))?;
-        if !output.status.success() {
+        argv.extend(args);
+        // Explicit argv, no shell, NUL stdin, no window; on Windows the child
+        // inherits only its stdio handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
+        let output = spawn::run_captured(&self.binary, &argv)?;
+        if output.code != Some(0) {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
                 "{} (CLI exit {})",
                 message.trim(),
                 output
-                    .status
-                    .code()
+                    .code
                     .map_or_else(|| "unknown".into(), |code| code.to_string())
             ));
         }
@@ -120,17 +115,6 @@ impl CliBridge {
             }
         }
         Ok(json)
-    }
-}
-
-fn handle_isolation_gate() -> Result<(), String> {
-    #[cfg(all(windows, not(test)))]
-    {
-        Err("CLI_HANDLE_ISOLATION_UNAVAILABLE: Stable std::process::Command inherits unrelated inheritable Windows handles. Live transport is disabled until the coordinator resolves the std::Command versus stdio-only constraint; no CLI process was started.".into())
-    }
-    #[cfg(any(not(windows), test))]
-    {
-        Ok(())
     }
 }
 
