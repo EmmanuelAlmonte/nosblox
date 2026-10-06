@@ -1,41 +1,1416 @@
 {
-  "schema_version":1,"id":"skycraft","version":"0.1.2","kind":"passthrough",
-  "creator":"chasmlol (upstream); local nosblox integration by Emma","repo":"https://github.com/chasmlol/SkyCraft","license":"MIT",
-  "tipRecipients":[],
-  "runtimeDownloads":true,
-  "runtimeDownloadDescription":"Bundled Prism downloads Minecraft, Fabric Loader and Java on first run from Mojang, FabricMC and the Java vendor. Emma signs in to bundled Prism with a Microsoft account entitled to Minecraft Java; account handling is delegated to Prism. Runtime code downloads fall outside install-time checks.",
-  "runtimeDownloadSources":["https://prismlauncher.org/","https://fabricmc.net/","https://www.minecraft.net/"],
-  "notices":["Preserve bundled LICENSE.txt and THIRD-PARTY-NOTICES.md."],
-  "provenance":[{"source_url":"https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2","checked_on":"2026-10-05","note":"Approved release ZIP acquired and GitHub-published digest matched; members measured from verified bytes.","source_repo":"https://github.com/chasmlol/SkyCraft","commit":"bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32","licence_identifier":"MIT","notices_path":"THIRD-PARTY-NOTICES.md"}],
-  "status":{"works":[],"missing":["Manual SKSE and Address Library pins; live installation, plugin loading and Emma playtest remain unverified."]},
-  "requires":{"games":[{"game_id":"skyrim-se","versions":["1.7.104.0"],"role":"host"}],"components":[{"component_id":"skse64","version":"2.3.1"},{"component_id":"address-library","version":"13"}],"accounts":[{"account_id":"minecraft-java","delegated_to":"skycraft-bundled-prism","instructions":"Emma signs in to bundled Prism using her Microsoft account entitled to Minecraft Java. Store package registration is informational only."}]},
-  "artifacts":[
-    {"id":"skycraft","filename":"SkyCraft-0.1.2.zip","size":25111237,"sha256":"1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3","source_url":"https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip","checked_on":"2026-10-05","acquisition":"direct","format":"zip"},
-    {"id":"skse64","filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","source_url":"https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files","checked_on":"2026-10-05","acquisition":"manual","format":"7z"},
-    {"id":"address-library","filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","source_url":"https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files","checked_on":"2026-10-05","acquisition":"manual","format":"7z"}
+  "artifacts": [
+    {
+      "acquisition": "direct",
+      "checked_on": "2026-10-05",
+      "filename": "SkyCraft-0.1.2.zip",
+      "format": "zip",
+      "id": "skycraft",
+      "sha256": "1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3",
+      "size": 25111237,
+      "source_url": "https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip"
+    },
+    {
+      "acquisition": "manual",
+      "checked_on": "2026-10-06",
+      "filename": "Skyrim Script Extender (SKSE64) Steam 30379 2.3.1 2026-08-27T16-52Z s6Og0dG94.7z",
+      "format": "7z",
+      "id": "skse64",
+      "sha256": "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250",
+      "size": 952607,
+      "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files"
+    },
+    {
+      "acquisition": "manual",
+      "checked_on": "2026-10-06",
+      "filename": "Address Library All in One (1.7.104.0) v13 32444 13 2026-08-27T15-29Z Ae46W7Fw2.zip",
+      "format": "zip",
+      "id": "address-library",
+      "sha256": "be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f",
+      "size": 6640552,
+      "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files"
+    }
   ],
-  "passthrough":{
-    "operations":[
-      {"op":"require-file","root":"game","path":"SkyrimSE.exe","sha256":"846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f"},
-      {"op":"extract-to","artifact":"skycraft","root":"game","destination":"Data","members":[
-        {"source":"SKSE/Plugins/SkyCraft.dll","destination":"SKSE/Plugins/SkyCraft.dll","size":4036608,"sha256":"72b0d231f4632cf2268514eece90e9b7adaa2b59c648fcf14aaf55a6513eefa3"},
-        {"source":"SKSE/Plugins/SkyCraft.ini","destination":"SKSE/Plugins/SkyCraft.ini","size":920,"sha256":"c8a2960c487b6f0ac6767028fff02e23f4c0bbd98444d4f9ab063237f99c32d4"},
-        {"source":"SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip","destination":"SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip","size":23953382,"sha256":"d83b6f3168d7804dd4705b96f606304d6988cab03a995d3f7352f94d95a3159e"},
-        {"source":"SKSE/Plugins/SkyCraft/LICENSE.txt","destination":"SKSE/Plugins/SkyCraft/LICENSE.txt","size":1086,"sha256":"ddd86554d7d479eccf870d1cfeecd9480cfabe8025762776b6d784d185b21dd9"},
-        {"source":"SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md","destination":"SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md","size":1412,"sha256":"c37067d07a37ccd7ab6534cc0de1cf7c7f26d1435cc26aa4851b25cbb1c4e3cd"}
-      ]}
+  "creator": "chasmlol (upstream); local nosblox integration by Emma",
+  "id": "skycraft",
+  "kind": "passthrough",
+  "license": "MIT",
+  "notices": [
+    "Preserve bundled LICENSE.txt and THIRD-PARTY-NOTICES.md."
+  ],
+  "passthrough": {
+    "external_state": [
+      {
+        "path": "SkyCraft",
+        "purpose": "Prism account state, Java, Minecraft downloads, configuration and worlds. Preserve by default.",
+        "removal": "explicit-opt-in",
+        "root": "localappdata"
+      },
+      {
+        "path": "My Games/Skyrim Special Edition",
+        "purpose": "Skyrim saves/configuration, SKSE/SkyCraft logs and optional crash dumps. Never deleted by nosblox.",
+        "removal": "explicit-opt-in",
+        "root": "documents"
+      }
     ],
-    "launch":{"via":"skse64","exe":"skse64_loader.exe","args":[],"working_dir":"game"},
-    "external_state":[
-      {"root":"localappdata","path":"SkyCraft","removal":"explicit-opt-in","purpose":"Prism account state, Java, Minecraft downloads, configuration and worlds. Preserve by default."},
-      {"root":"documents","path":"My Games/Skyrim Special Edition","removal":"explicit-opt-in","purpose":"Skyrim saves/configuration, SKSE/SkyCraft logs and optional crash dumps. Never deleted by nosblox."}
+    "launch": {
+      "args": [],
+      "exe": "skse64_loader.exe",
+      "via": "skse64",
+      "working_dir": "game"
+    },
+    "logs": [
+      {
+        "label": "skse",
+        "optional": false,
+        "path": "My Games/Skyrim Special Edition/SKSE/skse64.log",
+        "root": "documents"
+      },
+      {
+        "label": "skse-loader",
+        "optional": false,
+        "path": "My Games/Skyrim Special Edition/SKSE/skse64_loader.log",
+        "root": "documents"
+      },
+      {
+        "label": "skse-steam-loader",
+        "optional": true,
+        "path": "My Games/Skyrim Special Edition/SKSE/skse64_steam_loader.log",
+        "root": "documents"
+      },
+      {
+        "label": "skycraft",
+        "optional": false,
+        "path": "My Games/Skyrim Special Edition/SKSE/SkyCraft.log",
+        "root": "documents"
+      },
+      {
+        "label": "minecraft",
+        "optional": false,
+        "path": "SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log",
+        "root": "localappdata"
+      }
     ],
-    "logs":[
-      {"label":"skse","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64.log","optional":false},
-      {"label":"skse-loader","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64_loader.log","optional":false},
-      {"label":"skse-steam-loader","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/skse64_steam_loader.log","optional":true},
-      {"label":"skycraft","root":"documents","path":"My Games/Skyrim Special Edition/SKSE/SkyCraft.log","optional":false},
-      {"label":"minecraft","root":"localappdata","path":"SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log","optional":false}
+    "operations": [
+      {
+        "op": "require-file",
+        "path": "SkyrimSE.exe",
+        "root": "game",
+        "sha256": "846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f"
+      },
+      {
+        "artifact": "skycraft",
+        "destination": "Data",
+        "members": [
+          {
+            "destination": "SKSE/Plugins/SkyCraft.dll",
+            "sha256": "72b0d231f4632cf2268514eece90e9b7adaa2b59c648fcf14aaf55a6513eefa3",
+            "size": 4036608,
+            "source": "SKSE/Plugins/SkyCraft.dll"
+          },
+          {
+            "destination": "SKSE/Plugins/SkyCraft.ini",
+            "sha256": "c8a2960c487b6f0ac6767028fff02e23f4c0bbd98444d4f9ab063237f99c32d4",
+            "size": 920,
+            "source": "SKSE/Plugins/SkyCraft.ini"
+          },
+          {
+            "destination": "SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip",
+            "sha256": "d83b6f3168d7804dd4705b96f606304d6988cab03a995d3f7352f94d95a3159e",
+            "size": 23953382,
+            "source": "SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip"
+          },
+          {
+            "destination": "SKSE/Plugins/SkyCraft/LICENSE.txt",
+            "sha256": "ddd86554d7d479eccf870d1cfeecd9480cfabe8025762776b6d784d185b21dd9",
+            "size": 1086,
+            "source": "SKSE/Plugins/SkyCraft/LICENSE.txt"
+          },
+          {
+            "destination": "SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md",
+            "sha256": "c37067d07a37ccd7ab6534cc0de1cf7c7f26d1435cc26aa4851b25cbb1c4e3cd",
+            "size": 1412,
+            "source": "SKSE/Plugins/SkyCraft/THIRD-PARTY-NOTICES.md"
+          }
+        ],
+        "op": "extract-to",
+        "root": "game"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/activemagiceffect.pex",
+        "member": "skse64_2_03_01/Data/Scripts/activemagiceffect.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "56c9dccd8de1fe37e8d8b5d2595678e76f819be0f00c58b786612723471cf235"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/actor.pex",
+        "member": "skse64_2_03_01/Data/Scripts/actor.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4840b691bdd8b249d170ac5442a6d213c294749604445261e627488adabbc4a4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/actorbase.pex",
+        "member": "skse64_2_03_01/Data/Scripts/actorbase.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "61e1f27202a62af7840b0bcd052a200cfb50ae80518356a8e782303ce6783a1c"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/actorvalueinfo.pex",
+        "member": "skse64_2_03_01/Data/Scripts/actorvalueinfo.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "753aeb6856f4adda7b0d2818acfe36ddf3b974ac0646b5a8f8a40b30695c2f52"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/alias.pex",
+        "member": "skse64_2_03_01/Data/Scripts/alias.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "551b7fa4c3833f473c643f3fc82160340c5b6e47114c03ed9962a9be9eeb0326"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/ammo.pex",
+        "member": "skse64_2_03_01/Data/Scripts/ammo.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "9507ddf81d610f96ac0486f4ad74ce6d60f7272008c1e1b7be562ac847f9d868"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/apparatus.pex",
+        "member": "skse64_2_03_01/Data/Scripts/apparatus.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4f8e83df9d569f201fc5b07c9831777959d9e7dd232cec955dcfc61b201383cb"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/armor.pex",
+        "member": "skse64_2_03_01/Data/Scripts/armor.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "37a489ecdd8b821453709bcf22eb976ac5c75494e20d2297e8afd87191002197"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/armoraddon.pex",
+        "member": "skse64_2_03_01/Data/Scripts/armoraddon.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "b2fe22ff35c8f9830b7136e6b461a8837e36509789b136871a5191e6976e0065"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/art.pex",
+        "member": "skse64_2_03_01/Data/Scripts/art.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "f067e836c51670028e6d82f278543846f97cdf9554fef0d752779c821d6538fa"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/book.pex",
+        "member": "skse64_2_03_01/Data/Scripts/book.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "e3c3dacef5cd1e9ebe1b02fc34bae537aabdab42c312480124ce28630f010045"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/camera.pex",
+        "member": "skse64_2_03_01/Data/Scripts/camera.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "6a861a3c16f3892e2e5d74bae0af660beb34fa9875eed1719fc47f3a9ec35644"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/cell.pex",
+        "member": "skse64_2_03_01/Data/Scripts/cell.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3f8a446d3e5b97a9217030d31964d6917fee0e168f31fec186cf211b98229e32"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/colorcomponent.pex",
+        "member": "skse64_2_03_01/Data/Scripts/colorcomponent.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "9260e17ad87c86cc54a1beaa33bdb2081c04ad20c28883da8c93c6b65aa03e39"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/colorform.pex",
+        "member": "skse64_2_03_01/Data/Scripts/colorform.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "142b91029771402becc534e29f7ceceb7351bc8e021103433cdb65c7a3a74812"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/combatstyle.pex",
+        "member": "skse64_2_03_01/Data/Scripts/combatstyle.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "802254068fc85a34dfa83f3794036395b5d930b9452b3f197177fa223e0c6e0a"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/constructibleobject.pex",
+        "member": "skse64_2_03_01/Data/Scripts/constructibleobject.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "54a213924a2677189293f22fd61d1efab4866a1bb1551c72bf691477ac8d6670"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/defaultobjectmanager.pex",
+        "member": "skse64_2_03_01/Data/Scripts/defaultobjectmanager.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "aed1ae60296212113fb33f661eaecfe0debc1d911356fb143838368c10c74eed"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/enchantment.pex",
+        "member": "skse64_2_03_01/Data/Scripts/enchantment.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3adaf5f73411bd110c35ff75b319a09ddd1088a11fb90b6533d737e17094dadc"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/equipslot.pex",
+        "member": "skse64_2_03_01/Data/Scripts/equipslot.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "574f6af66ce63510381b5c949bee1faa839432bd988ca1a77181311e1565c1f9"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/faction.pex",
+        "member": "skse64_2_03_01/Data/Scripts/faction.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "2a02f9473a8909410f264311521d2552564fa8cdf847f32f46a20a09231809cc"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/flora.pex",
+        "member": "skse64_2_03_01/Data/Scripts/flora.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "97c8091950cfda01c549ded173b3634f4693269f3919f65800f4a7ccb62ef849"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/form.pex",
+        "member": "skse64_2_03_01/Data/Scripts/form.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3948efb8dc76cfe72523986444f180289f6ff5719628dc28a537758808e5dbae"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/formlist.pex",
+        "member": "skse64_2_03_01/Data/Scripts/formlist.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "25f88b84e396bb5736faada5910e883977e08db92c3195c53a5c55c61eaccbdb"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/formtype.pex",
+        "member": "skse64_2_03_01/Data/Scripts/formtype.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "72a53b6a5a79ab092170faa0e2f7c15cc39e4cc1eb222525c72102f40c74c390"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/game.pex",
+        "member": "skse64_2_03_01/Data/Scripts/game.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8eea125ddc486213e8ba99c80d1b2aa9b92ea29dd049c0d6061e1e05ca811e9a"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/gamedata.pex",
+        "member": "skse64_2_03_01/Data/Scripts/gamedata.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "df7feaa8a442480134731fefe0eaeafc2b0013b8918f1bf21271d458a007859a"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/headpart.pex",
+        "member": "skse64_2_03_01/Data/Scripts/headpart.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "f6018430404507bd21592f5c8169267868ffaa6f6579ddd256862db9ba468679"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/ingredient.pex",
+        "member": "skse64_2_03_01/Data/Scripts/ingredient.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "f590cf025b53e942294080a3b081ad77033a9d83d0b82f1d8723e082127cf4d5"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/input.pex",
+        "member": "skse64_2_03_01/Data/Scripts/input.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "bdf66cc0952dd4504a36d0383682f92c9a2619a615e9d5d2a81bdfc6c7eb43a0"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/keyword.pex",
+        "member": "skse64_2_03_01/Data/Scripts/keyword.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "b9ee04020702fa48095c322cf2b6177362b60d29205969c8573afc033c478950"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/leveledactor.pex",
+        "member": "skse64_2_03_01/Data/Scripts/leveledactor.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "ecf924b68d64aa675046a9b37ce336ebe510a818affe20bae87cd1c1ff999bca"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/leveleditem.pex",
+        "member": "skse64_2_03_01/Data/Scripts/leveleditem.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "d03960aac4b1561bb01df3cfedc6b9bceb8272bbf6f81e776ecfca8ad7cfaa77"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/leveledspell.pex",
+        "member": "skse64_2_03_01/Data/Scripts/leveledspell.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "b2d686007533e20fe7bf170fa2b69a6a9cf80e825361a9656908fe895f0d462e"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/location.pex",
+        "member": "skse64_2_03_01/Data/Scripts/location.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "a640120d8f83774ea4b0a2b5832ef6b7113062e62f6d1fbf02e936329abc3752"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/magiceffect.pex",
+        "member": "skse64_2_03_01/Data/Scripts/magiceffect.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1ee9549f0f35c09fc059bae8b67e47bc8b07d9947319e8a5e224bdf5ea9a15b1"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/math.pex",
+        "member": "skse64_2_03_01/Data/Scripts/math.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1d7b3bd3c877110851baa4bda32e7799b755e07271bc1b5a4ad4bda183527cf1"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/modevent.pex",
+        "member": "skse64_2_03_01/Data/Scripts/modevent.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "fd608bc073b8cb99cafddca6ae5b01f9b953b249b014ed02d491db9338dd6761"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/netimmerse.pex",
+        "member": "skse64_2_03_01/Data/Scripts/netimmerse.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "79cf82a0c7061728f2b053067a9b3d6ab2f4bf90ef44fc19d7b5759c6c9f449e"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/objectreference.pex",
+        "member": "skse64_2_03_01/Data/Scripts/objectreference.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4327e9c74ae0154d60d4bfaef3a05fad4fde91ee780ac6b6928a75b555bad469"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/outfit.pex",
+        "member": "skse64_2_03_01/Data/Scripts/outfit.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "2ce338a1d00d2f8cc5182fd79fb7cf4156b32ad880a4037a62ab0a0a63be7247"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/perk.pex",
+        "member": "skse64_2_03_01/Data/Scripts/perk.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1e2b5b21e8777daf97041d008ec85e6f84419388fff37a6f93a0356314685023"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/potion.pex",
+        "member": "skse64_2_03_01/Data/Scripts/potion.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "301b5bbe4ff4cb0c6cc3d37600b2c2786acefa13a61f5fe0a31ef4c3964c30ae"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/quest.pex",
+        "member": "skse64_2_03_01/Data/Scripts/quest.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "bd1a7dc22e585f3aa3cb242bca69fbd5005c68981f134b0201b1221205a76f0b"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/race.pex",
+        "member": "skse64_2_03_01/Data/Scripts/race.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1bb47abca158f258d1dce5d77ab125d94b689d65ab04722a50f7ae6203ba81e3"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/scroll.pex",
+        "member": "skse64_2_03_01/Data/Scripts/scroll.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "aca462596ae927ee8bc48a38416905978986ea3c057f5f6edad54468b6216598"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/shout.pex",
+        "member": "skse64_2_03_01/Data/Scripts/shout.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4f898f25b19a27d4b96c8448dae0ee5c238aa4217c24ffcfcf930b255ebe6183"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/skse.pex",
+        "member": "skse64_2_03_01/Data/Scripts/skse.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "96a817c867a2dbbf0d96536e29145853972c8e6472a115038563b9b165c9845b"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/soulgem.pex",
+        "member": "skse64_2_03_01/Data/Scripts/soulgem.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "0d15f35b5242ce3dedfc31cd4dc6c226ad53b1919e77ce5b48169c433bf6e6b4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/sound.pex",
+        "member": "skse64_2_03_01/Data/Scripts/sound.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "75bbcce9fdba4d13fed2b19fa932d1f2767977ea40f131ecda458d13ee6eb8ac"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/sounddescriptor.pex",
+        "member": "skse64_2_03_01/Data/Scripts/sounddescriptor.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "83879d796702dd2a0d8c6b1f504b086da849d52c08900413c695dab39df0923c"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ActiveMagicEffect.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ActiveMagicEffect.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "edebb8ff72eb055f19242c52259d4c32715b8cc67271e13a9ecafb009d369e7a"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Actor.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Actor.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "fc49f5a71828af3171e1eb25f08da0b4dec75a5ad35444d68cc3c50c6095d5d7"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ActorBase.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ActorBase.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "371d06deb2c18bf3bb64b9943c4e3097b761f8904631eb833a1316dc9020a4b8"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ActorValueInfo.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ActorValueInfo.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "67fcbebf01b4c7f127eb265d707e49c6a7bac6c6e89259ea78794823de91c733"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Alias.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Alias.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "f3b9c356b6dc5817ac19db4513332379d523cc02be6dd9f9343f02e3baa080b4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Ammo.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Ammo.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "14f7198084fd0bb1f727f86d52ef609f6cac863be6ead6abf94350aa8644b086"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Apparatus.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Apparatus.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4392e068d6658b0ba091f1b693485b3c37c94ef06d68cac0bf0e77ffe0632d27"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Armor.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Armor.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "dbd50ae7710b913ceca91f21f4b0f789060d3e484e180b9e2d908163afeb5b46"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ArmorAddon.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ArmorAddon.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "a2f7b41c589ba779d2353e7e98decd68f25e73d9519d06200a717ab07b18981f"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Art.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Art.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "42735fb5d312603863da54ec1fac54b11060c46e79fccc0627faa26a50847464"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Book.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Book.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "d613d52bb55378bf8d92f94ca15b3ec8ebd0ac1b43fdc3dd8ca4f738785dfdd3"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Camera.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Camera.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3b17318404f7a1704a5bd882356ef035c6ebf095d342cee0ee45febc7cbfd2a5"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Cell.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Cell.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "210341c144a5334f7b13101146316ac51d5b766f868f23d7790648d5e381da0f"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ColorComponent.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ColorComponent.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3bb502ef690c33e6adf61c38ae8b4bd3949781e14899313524521b46dcf4745b"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ColorForm.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ColorForm.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5167037c63a350842a2ded60adcb1d48b72e74131097f4e4a6b6464bb1b85f96"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/CombatStyle.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/CombatStyle.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "fa2064f8dbfc9986f06c5d82ebd0d0e982d54fd77aa4f84cd6c4597760f476e8"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ConstructibleObject.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ConstructibleObject.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3d4eacf7e47840cce9d42442039792a09d6ba4610f657cdafebe440c2f855b2f"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/DefaultObjectManager.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/DefaultObjectManager.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c7797df1f8aa09c7b2ae3edcdb8e9d4e72c519ce8ac03e43a65aa36ed2ca38d2"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Enchantment.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Enchantment.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8ffa9feb2ad338ef2c215481661ee37d06ae9dd3ef78cd8f1cda6127c0282696"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/EquipSlot.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/EquipSlot.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "955d27cd52d5db7dbd542ce4695dc6e2a792b848129e1aae3dcfd68971ce2240"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Faction.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Faction.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "d2331f4ca6a18c472a992b21f661d98a4717c29a73e045b46658b7035efd227d"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Flora.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Flora.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8a519caf4981b12603b9881cbc849d099544b10e156e8732f95eb59edc2962a4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Form.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Form.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "b619541d4b14dc2fdb2f92cea9b5ea29153b23c275a322aacd40a4bdd0e65b77"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/FormList.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/FormList.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8bb2693cf1e93aba152bf6b3618cbea82f63c6ac7aa2493f6c6071601507dbc3"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/FormType.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/FormType.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "48f738d1f2a74a025d91827e61481adba3fb1ca2364e24e935a557be4b3e21fb"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Game.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Game.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "79876527cb4aaf52c82761df702c2e1ef7b055f673a009280c5222849b55346d"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/GameData.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/GameData.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3a69d85edef164b5a89583a76e6ec21d6210d064cb52bef33df561a1a2ea2bee"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/HeadPart.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/HeadPart.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c8e7b22ef02a1df7cd43586fc2c314c5a6f7705d24b3066f8146aec9b02d7ddd"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Ingredient.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Ingredient.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "af5dfbc3da084030161f04a4fed22258a45e4e7650f946f662fabb83e46ed705"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Input.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Input.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "9bd641ae9b957d11c4e8c6440b0dcdf71b130c27b9349317285dc253d31710c6"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Keyword.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Keyword.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "cccffa78230b2c9133eb82843f65636c7b016a08b1c7d71c296f0c5993c4290d"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/LeveledActor.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/LeveledActor.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5896b4f3c8d4dcad1b434e5305ce3b462cb1b4a67895696ea3c69cb7113afabf"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/LeveledItem.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/LeveledItem.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "04924662fdaf5728cb2972f79258a3b04896e62262436d649aaa75d925c2b924"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/LeveledSpell.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/LeveledSpell.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "16f85735c14a75b8f752b24ae6c4d0822992ef93902b5bd632612b46011b47ff"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Location.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Location.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "d7feeb062bcf50b6d66f98697a94250786d810da661e6c5e0acb20c64adde479"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/MagicEffect.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/MagicEffect.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "2871f3a5093bba68912c3b809089075f8ea5bc019981f79e75c9be30e31b1baa"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Math.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Math.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "254bcfe5933d81145e17ad9b3c2f883d358841659cc2b94126001685a301f980"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ModEvent.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ModEvent.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "977a81f2cc8a34cebbbfd8a15915bb834bb0a2a88694271cfe7418222c86cc07"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/NetImmerse.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/NetImmerse.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4e2da2a88ea8719aea95f112b422cb5f92ede7f28feaae352a9da99898307ee7"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/ObjectReference.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/ObjectReference.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "210016a72f4e0611e0d06fa90736daedb46a668c836e685569d8ae7578bbc0a0"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Outfit.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Outfit.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "b8980d5409d433872a9e39f931afd87ee5f30e5fbfcfc15fa61b918d2e60ec46"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Perk.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Perk.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "57553dbe5b9a39bbee6ab41d1300d70833e662c3ec3f0e1e800a5bf7facdaef2"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Potion.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Potion.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "ac56b7a0cb5c480b7e7df53266752f5e2bb3a3cdaa9d0454cfb855f18a9168fe"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Quest.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Quest.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "fd0f06244c1de2b534146988c798292ceb7416fc43e9d001c982f6375f6626e9"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Race.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Race.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c4b7884a64f43e3066857b84a553c7547ac4f61caf60025fdfe5ec0bdb26a188"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Scroll.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Scroll.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "31f60ffe352da735148f2326433cadc5116835b363c8c9a795c6110e2e90d382"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Shout.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Shout.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c7588fc4555d62fca0346976e99cff4bd4320bfcaf9f65d3a00f4932f00a4b61"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/SKSE.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/SKSE.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5004d6ee9913af1348e1b9c762c70524b131ead90227e94d636e2ef1dcca03e0"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/SoulGem.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/SoulGem.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4f010c614c066ea9a171b1465397a0cccd8307eebb2d221610fcc28d3a462455"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Sound.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Sound.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "bebcc9059bf35e1e7a80e21d310682bbc47e0395c19f891058ccd1fdde3f26e6"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/SoundDescriptor.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/SoundDescriptor.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "ea06dbfe5ec45cd3126b5e7872d9273b8e7e902a8592b678b71f1f89156b6d38"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/SpawnerTask.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/SpawnerTask.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "19f5a8411813329886c82914b6052961167d566290b80d7f58006bca4c082bc4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Spell.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Spell.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "df28b3e88ff62503e90d9e34c2697dadf0bb0f54869d2fcb1c8ebfa1fa3f2e5e"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/StringUtil.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/StringUtil.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "0cdb83f02ff4ea95dac9efca7230c7a50014fe3d30aac2d4eaa2bdf9feebcf5b"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/TextureSet.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/TextureSet.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "addbca2c139bb19f7eae9583702e830f634edd6acffa387b29f686b412b4f75c"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/TreeObject.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/TreeObject.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "63249b277c381e936fc067cf0757b11e4f53bd768de96baf51217541bf7c1918"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/UI.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/UI.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "81819a18164367ba8f1cff4ec86a2c4471d38c0718baadf64a1e499d43867861"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/UICallback.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/UICallback.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "18089c0eba99f0e54e361ba33b851f62c1e3136efbd6de59cd301cc22ffe6c0c"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Utility.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Utility.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5cf6da839c5521ccbaba595615ecaf463f5d458e784aae7ef46100858a785760"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Weapon.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Weapon.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "6f2cf3e350606c2fc986bfe5542ebebad66ee6d9c8bdf6f926412f714f4fbcc4"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/Weather.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/Weather.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "54650b2079b80f593a2402f6bdda099ff7fbab3f00797aea73490b925bfea0bc"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/Source/WornObject.psc",
+        "member": "skse64_2_03_01/Data/Scripts/Source/WornObject.psc",
+        "op": "copy",
+        "root": "game",
+        "sha256": "a847977eb6f22af7690a1779a0a0b14c216a2ca8d232aab1f68c26faf2145e6e"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/spawnertask.pex",
+        "member": "skse64_2_03_01/Data/Scripts/spawnertask.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5d917cfbe27cd6c3d2dde9cfc18d86e79e948b03c7669493c8cad6920e71e5ee"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/spell.pex",
+        "member": "skse64_2_03_01/Data/Scripts/spell.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "47c02e7b2fbf1808538ef5be11a21a1cad2f128ce06e60aa7202944467b92697"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/stringutil.pex",
+        "member": "skse64_2_03_01/Data/Scripts/stringutil.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "ee5ba2dff62824ac4e8a81c025ec0000194f22ea10f3b5dcc6f37d53124cc524"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/textureset.pex",
+        "member": "skse64_2_03_01/Data/Scripts/textureset.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "9bf8440b6f75196900382c5b3143269aa2bb44d8095cdad962471d89f594a1fe"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/treeobject.pex",
+        "member": "skse64_2_03_01/Data/Scripts/treeobject.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "43802b7c4556c602b241c7dbc8b272a3d9f6004112da06d28b820d201dbc3087"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/ui.pex",
+        "member": "skse64_2_03_01/Data/Scripts/ui.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c3217cdb456b894881ca00f78da518bcd12e451252add8cb72ffafee5d5ece3d"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/uicallback.pex",
+        "member": "skse64_2_03_01/Data/Scripts/uicallback.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4d2e7737ac8df0fb0d9f478d07213917bb31aa45447ad0df7d9b719c5b1f5efa"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/utility.pex",
+        "member": "skse64_2_03_01/Data/Scripts/utility.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "289b56eadf1f5633d4bf396c75217617ae25b3866fcda5280843962f92fb211b"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/weapon.pex",
+        "member": "skse64_2_03_01/Data/Scripts/weapon.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8c4751f3d9c3171a2e39be662bcb66bc0535f54167274f11fe0387251d5fbf22"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/weather.pex",
+        "member": "skse64_2_03_01/Data/Scripts/weather.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "a1ceb97fa888a1c263ddaa8abdd0b17570b2d74115e98d1808f614bbffc5e166"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "Data/Scripts/wornobject.pex",
+        "member": "skse64_2_03_01/Data/Scripts/wornobject.pex",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c4e6f261c3d6950de1767cfd048ab79525c56c44a5a181a5a9d29cfab338a0f8"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "skse64_1_7_104.dll",
+        "member": "skse64_2_03_01/skse64_1_7_104.dll",
+        "op": "copy",
+        "root": "game",
+        "sha256": "d5158f8c61a2257138692940ed27048c40d6ff62676e64791bdc83d4549fb94e"
+      },
+      {
+        "artifact": "skse64",
+        "destination": "skse64_loader.exe",
+        "member": "skse64_2_03_01/skse64_loader.exe",
+        "op": "copy",
+        "root": "game",
+        "sha256": "cde6ae26e7340a59c72fc113e7e5534087db5a86b7cb833876d2d1d84a39dd59"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-318-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-318-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1ef4596b4a44c282e2e02212adaf29003d1d2f09315fe1d96cf91ca472121000"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-317-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-317-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "340dea0aefce62c7040c4a2337a7e90a107f9ca26f8620694ca88f73471b81ac"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-323-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-323-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "7e106899b481f966b65bcbcc96709f19cd7c3225c79acfda3edc0f6c259af1a8"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-342-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-342-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1b5473a33f64a24905a09a2148af2e76db1a0d80fca387d6f1079b33f76898a7"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-353-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-353-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "85e4d30d9df65f90ca5a9a5a99b2f8d20a09a32f9d17ca3dfc7f945c46538c59"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-629-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-629-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "eabfb2ffae60c6528ce46618b33df8b85413a3c1c6486492dc45e5514a81dc66"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-640-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-640-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4e4bec0af54cc99580908a714ea1418c877d634437f97bb208ea07f889850ec7"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-659-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-659-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "74116dfc7d9cfe591c1363e95ad144609262566f78b6cb18f4ce880085f441f1"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-1130-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-1130-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5314ef0ece3b9300e811030329628f3917c04faa7dd600300540d74ff71a527a"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-1170-0-1.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-1170-0-1.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "ac6d17e8a4bb4da2539e7a571113bcb28ae5adf4874cd977332f1a5215f65c07"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-1170-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-1170-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "c4093c569a3c83b26587f4b9ea4c55de9ae6e73b84a2af9fb3fbd30e2fe0d452"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-6-1179-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-6-1179-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3ee46b2f3a8a24b9cda1f2aa63b0f0f47dea347e52701a6739327e5ea1b5838e"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-97-0.bin",
+        "member": "SKSE/Plugins/version-1-5-97-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "1d7530d001139ca58f462ea0210a8055868159057ba8b5ebc624fc5e9c4f5e9a"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-3-0.bin",
+        "member": "SKSE/Plugins/version-1-5-3-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "cdb1e84923a33683a2e3c444292af0ac7f24301079ccae66dcbd98c2cf0d97c9"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-16-0.bin",
+        "member": "SKSE/Plugins/version-1-5-16-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "777257ba46588dd99a132ad7f65ff128b000afbffb81980f08b08a4d1cc8439f"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-23-0.bin",
+        "member": "SKSE/Plugins/version-1-5-23-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "5d4cb3949c51e1ecc51a9ef60473fe71402977835007ae17d4fc98fd669baa16"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-39-0.bin",
+        "member": "SKSE/Plugins/version-1-5-39-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8f5326b301a2b32aa97ab5d384b3637c545cdf7b2749b8a190fbc7ab52541657"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-50-0.bin",
+        "member": "SKSE/Plugins/version-1-5-50-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "cd213697d30c663c1542cf38a071c66c198a2d41d9efd25b6b27858ff2bc6fb9"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-53-0.bin",
+        "member": "SKSE/Plugins/version-1-5-53-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "3d4a7c9cd2cea9e067690d3642223226e090b5c8a5821927a16015bb60d8608d"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-62-0.bin",
+        "member": "SKSE/Plugins/version-1-5-62-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "4ccdeaaa5760a748595adef69fe6ac54509a137d2698e7b3da26075e72eda3da"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-73-0.bin",
+        "member": "SKSE/Plugins/version-1-5-73-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "cef377185bbdf80d0a96f5492d4430c0a32e52e20860520b7e4c0d4173dc2ab7"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/version-1-5-80-0.bin",
+        "member": "SKSE/Plugins/version-1-5-80-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "55512c620c391054db3eab77f9a0660316b0fa87b83125c57c73ae7d25148cf2"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-7-99-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-7-99-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "184fca0c834e0d2523b450d18ea32c9fbf9f6295e88e936712b7360f1fccc4ec"
+      },
+      {
+        "artifact": "address-library",
+        "destination": "Data/SKSE/Plugins/versionlib-1-7-104-0.bin",
+        "member": "SKSE/Plugins/versionlib-1-7-104-0.bin",
+        "op": "copy",
+        "root": "game",
+        "sha256": "8aab3dd251d135b849bd983f86a4a205c920fa3e81f8e30c0e63ccfef9423842"
+      }
     ]
-  },"port":null
+  },
+  "port": null,
+  "provenance": [
+    {
+      "checked_on": "2026-10-05",
+      "commit": "bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32",
+      "licence_identifier": "MIT",
+      "note": "Approved release ZIP acquired and GitHub-published digest matched; members measured from verified bytes.",
+      "notices_path": "THIRD-PARTY-NOTICES.md",
+      "source_repo": "https://github.com/chasmlol/SkyCraft",
+      "source_url": "https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2"
+    },
+    {
+      "checked_on": "2026-10-06",
+      "commit": "bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32",
+      "licence_identifier": "MIT",
+      "note": "Package source reference retained; this manual acquisition does not assert a component source/build match. Acquired by Emma; component skse64, filename=Skyrim Script Extender (SKSE64) Steam 30379 2.3.1 2026-08-27T16-52Z s6Og0dG94.7z, bytes=952607, sha256=7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250; archive/runtime sanity checked before first pin.",
+      "notices_path": "THIRD-PARTY-NOTICES.md",
+      "source_repo": "https://github.com/chasmlol/SkyCraft",
+      "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files"
+    },
+    {
+      "checked_on": "2026-10-06",
+      "commit": "bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32",
+      "licence_identifier": "MIT",
+      "note": "Package source reference retained; this manual acquisition does not assert a component source/build match. Acquired by Emma; component address-library, filename=Address Library All in One (1.7.104.0) v13 32444 13 2026-08-27T15-29Z Ae46W7Fw2.zip, bytes=6640552, sha256=be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f; archive/runtime sanity checked before first pin.",
+      "notices_path": "THIRD-PARTY-NOTICES.md",
+      "source_repo": "https://github.com/chasmlol/SkyCraft",
+      "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files"
+    }
+  ],
+  "repo": "https://github.com/chasmlol/SkyCraft",
+  "requires": {
+    "accounts": [
+      {
+        "account_id": "minecraft-java",
+        "delegated_to": "skycraft-bundled-prism",
+        "instructions": "Emma signs in to bundled Prism using her Microsoft account entitled to Minecraft Java. Store package registration is informational only."
+      }
+    ],
+    "components": [
+      {
+        "component_id": "skse64",
+        "version": "2.3.1"
+      },
+      {
+        "component_id": "address-library",
+        "version": "13"
+      }
+    ],
+    "games": [
+      {
+        "game_id": "skyrim-se",
+        "role": "host",
+        "versions": [
+          "1.7.104.0"
+        ]
+      }
+    ]
+  },
+  "runtimeDownloadDescription": "Bundled Prism downloads Minecraft, Fabric Loader and Java on first run from Mojang, FabricMC and the Java vendor. Emma signs in to bundled Prism with a Microsoft account entitled to Minecraft Java; account handling is delegated to Prism. Runtime code downloads fall outside install-time checks.",
+  "runtimeDownloadSources": [
+    "https://prismlauncher.org/",
+    "https://fabricmc.net/",
+    "https://www.minecraft.net/"
+  ],
+  "runtimeDownloads": true,
+  "schema_version": 1,
+  "status": {
+    "missing": [
+      "Manual SKSE and Address Library pins; live installation, plugin loading and Emma playtest remain unverified."
+    ],
+    "works": []
+  },
+  "tipRecipients": [],
+  "version": "0.1.2"
 }

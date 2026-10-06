@@ -1,9 +1,25 @@
 use super::*;
 use std::{
     fs,
+    path::Path,
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
+/// Parses JSON text into Tauri's own serde_json value, named by inference as the
+/// bridge does, so the desktop crate needs no direct serde_json dependency.
+macro_rules! json_value {
+    ($text:expr) => {{
+        let InvokeBody::Json(value) = InvokeBody::default() else {
+            unreachable!("InvokeBody defaults to JSON")
+        };
+        infer_json(
+            value,
+            InvokeResponseBody::Json($text).deserialize().unwrap(),
+        )
+    }};
+}
+/// The manually acquired components whose pins Emma recorded.
+const MANUAL: [&str; 2] = ["skse64", "address-library"];
 struct Fixture {
     root: PathBuf,
     game: PathBuf,
@@ -50,6 +66,128 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Result<String, String> {
         self.bridge.run(args.iter().map(OsString::from).collect())
+    }
+    /// `plan --json` through `bridge`: a structured preview of the fixture with no
+    /// installable digest. Returns its missing requirements.
+    fn preview(&self, bridge: &CliBridge) -> Vec<String> {
+        let text = bridge
+            .run(["plan", "skycraft", "--json"].map(OsString::from).to_vec())
+            .unwrap();
+        let preview = json_value!(text);
+        assert!(preview["digest"].is_null(), "{preview}");
+        assert_eq!(
+            Path::new(preview["game_root"].as_str().unwrap()),
+            self.game.canonicalize().unwrap()
+        );
+        assert_eq!(
+            preview["required_approvals"]["download"][0]["filename"],
+            "SkyCraft-0.1.2.zip"
+        );
+        let missing: Vec<String> = preview["missing_components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_owned())
+            .collect();
+        // The synthetic SkyrimSE.exe never matches the registry's measured fingerprint.
+        assert!(
+            missing[0].starts_with("UNSUPPORTED_RUNTIME:"),
+            "{missing:?}"
+        );
+        self.assert_untouched();
+        missing
+    }
+    /// Even with every approval flag, a wrong confirmation digest refuses before any
+    /// acquisition, approval or game write.
+    fn refuse_wrong_digest(&self, bridge: &CliBridge) {
+        let wrong = "0".repeat(64);
+        let error = bridge
+            .run(
+                [
+                    "install",
+                    "skycraft",
+                    "--json",
+                    "--yes",
+                    "--approve-download",
+                    "--approve-native",
+                    "--expect-plan",
+                    &wrong,
+                ]
+                .map(OsString::from)
+                .to_vec(),
+            )
+            .unwrap_err();
+        assert!(error.contains("PLAN_CHANGED"), "{error}");
+        assert!(error.contains("CLI exit 1"), "{error}");
+        self.assert_untouched();
+    }
+    /// The data directory is empty and the fixture game tree is unchanged.
+    fn assert_untouched(&self) {
+        let mut names: Vec<_> = fs::read_dir(&self.game)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["SkyrimSE.exe", "original.ini"]);
+        assert_eq!(
+            fs::read(self.game.join("original.ini")).unwrap(),
+            b"original settings"
+        );
+        assert_eq!(
+            fs::read_dir(self.bridge.data.as_ref().unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    /// Temporary catalog derived from the repository manifests with both manual
+    /// components returned to their pre-acquisition shape, as the CLI tests derive it:
+    /// UNRESOLVED registry pin and package artifact, and neither the component
+    /// operations nor the provenance entries that establishing a pin records.
+    fn unpinned_catalog(&self) -> PathBuf {
+        let manifests = self.bridge.catalog.join("manifests");
+        let read = |name: &str| fs::read_to_string(manifests.join(name)).unwrap();
+        let mut components = json_value!(read("components.json"));
+        let mut package = json_value!(read("skycraft.json"));
+        let mut sources = Vec::new();
+        for id in MANUAL {
+            let record = components["components"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|record| record["id"] == id)
+                .unwrap();
+            let artifact = package["artifacts"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|artifact| artifact["id"] == id)
+                .unwrap();
+            assert_eq!(artifact["acquisition"], "manual");
+            for field in ["filename", "size", "sha256"] {
+                record["pin"][field] = "UNRESOLVED".into();
+                artifact[field] = "UNRESOLVED".into();
+            }
+            record["pin"]["provenance"].take();
+            sources.push(artifact["source_url"].clone());
+        }
+        package["passthrough"]["operations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|operation| !MANUAL.iter().any(|id| operation["artifact"] == *id));
+        package["provenance"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entry| !sources.contains(&entry["source_url"]));
+        let catalog = self.root.join("unpinned-catalog");
+        fs::create_dir_all(catalog.join("manifests")).unwrap();
+        fs::write(
+            catalog.join("manifests/components.json"),
+            components.to_string(),
+        )
+        .unwrap();
+        fs::write(catalog.join("manifests/skycraft.json"), package.to_string()).unwrap();
+        catalog
     }
     fn seed(&self) {
         // Production admission deliberately rejects synthetic executable fingerprints.
@@ -137,30 +275,38 @@ impl Drop for Fixture {
 fn fixture_detect_plan_and_digest_refusal_through_real_cli() {
     let f = Fixture::new();
     assert!(f.run(&["games"]).unwrap().contains("skyrim-se"));
-    let preview = f.run(&["plan", "skycraft", "--json"]).unwrap();
-    assert!(preview.contains("missing_components"));
-    assert!(preview.contains("pin unresolved"));
-    let error = f
-        .run(&[
-            "install",
-            "skycraft",
-            "--json",
-            "--yes",
-            "--approve-download",
-            "--approve-native",
-            "--expect-plan",
-            &"0".repeat(64),
-        ])
-        .unwrap_err();
-    assert!(error.contains("PLAN_CHANGED"));
-    assert!(error.contains("CLI exit 1"));
-    assert_eq!(fs::read_dir(&f.game).unwrap().count(), 2);
-    assert_eq!(
-        fs::read_dir(f.bridge.data.as_ref().unwrap())
-            .unwrap()
-            .count(),
-        0
+    // Repository catalog with Emma's recorded pins: the preview asks for the user's
+    // original files and the archives that enumerate the reviewed component
+    // operations; no pin is reported unresolved.
+    let missing = f.preview(&f.bridge);
+    for id in MANUAL {
+        let manual = format!("{id}: check the original manual file");
+        assert!(missing.contains(&manual), "{missing:?}");
+        let enumerate = format!("{id}: archive required to enumerate ");
+        assert!(
+            missing.iter().any(|m| m.starts_with(&enumerate)),
+            "{missing:?}"
+        );
+    }
+    assert!(
+        !missing.iter().any(|m| m.contains("pin unresolved")),
+        "{missing:?}"
     );
+    f.refuse_wrong_digest(&f.bridge);
+}
+#[test]
+fn fixture_plan_shows_unresolved_pins_and_refuses_install_through_real_cli() {
+    let f = Fixture::new();
+    let bridge = CliBridge {
+        catalog: f.unpinned_catalog(),
+        ..f.bridge.clone()
+    };
+    let missing = f.preview(&bridge);
+    for id in MANUAL {
+        let unresolved = format!("{id}: pin unresolved; establish separately with Emma");
+        assert!(missing.contains(&unresolved), "{missing:?}");
+    }
+    f.refuse_wrong_digest(&bridge);
 }
 #[test]
 fn fixture_status_verify_restore_roundtrip_through_real_cli() {
