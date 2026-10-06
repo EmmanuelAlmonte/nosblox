@@ -13,6 +13,7 @@ authorize a real payment or deployment. No mock result is migration-ready eviden
 
 | LauncherApi method | Future trusted command/subsystem | Mock behavior |
 |---|---|---|
+| getProfile() | profile_get / identity | Example displayName Emma, avatarInitial E and fake npub; detached data; no account access |
 | listCatalog() | catalog_list / catalog | Detached fixtures in fixed order; no zap ranking |
 | getPackage(id) | package_get / catalog + deploy/status | Release details and current mock state |
 | detectGames() | games_detect / detect (`games` CLI concept) | Static recon inventory only |
@@ -21,8 +22,8 @@ authorize a real payment or deployment. No mock result is migration-ready eviden
 | install(id) | install / deploy (`install`), with trusted confirmation token in real transport | AsyncIterable progress through checking, backup, install, verify; rollback fixture |
 | launch(id) | session_launch / supervisor (`launch`) | AsyncIterable starting/playing; checks drift, game presence, policy and state |
 | uninstall(id, {removeExternalState?}) | uninstall / deploy (`uninstall`), explicit external removal consent | AsyncIterable restoration; running game blocks; external state kept by default |
-| listFriends() | friends_list / social + identity | Example presence and fake npubs |
-| listInvites() | invites_list / signaling | Example incoming invite |
+| listFriends() | friends_list / social + identity | Example presence, fake npubs and current-inventory joinability for package activities |
+| listInvites() | invites_list / signaling | Example incoming invite with current-inventory joinability |
 | sendInvite(friend, id) | invite_send / signaling | Example result; no link or network send |
 | respondInvite(id, accept) | invite_respond / signaling | Explicit small UI extension: consume/dismiss incoming invite, return package id on accept |
 | resolveTipRecipients(id) | tip_resolve_recipients / package release + zaps | Detached example tip split; binds preparation target and clears stale preparation |
@@ -40,6 +41,35 @@ as two exact deployment files: their real archive pins/member counts are unresol
 Port runtime/assets/saves live under nosblox data, never the original game tree.
 BO2's separate server/readiness JSON/client launch configuration and loopback limit
 are preserved as read-only contract copy, never an invented client CLI.
+
+The catalog separates short dialog `title` from card/hero `displayTitle`, repository
+name `repo` and person/handle `author`. `creator` and `local` are removed;
+`isLocal` is the local-build flag. Unknown local authors use `You`. SkyCraft's
+repository name is recon-backed; `hl2-rs` and `ror2l` preserve existing fixture
+names, while other repositories use existing fixture ids as example slugs, not
+verified repository identities. No repository URL is inferred.
+
+`maturity` is `Prototype | Partial campaign | null`. `readiness` is an ownership
+line only; `ownedGameIds` and `missingGameIds` expose its structured split.
+`games` uses typed `GameId`s; exported `gameLookup` supplies full names and badges
+for every requirement, including games absent from the inventory. `featured`
+marks SkyCraft; ISO `addedAt` and nullable `lastPlayedAt` are example sort/history
+data. They support later Discover layout work without implying measured history.
+
+Pure `primaryAction(pkg)` returns `play`, `setup` with short steps, `get-game`
+with id/name, `blocked` with remedy, or `playing`. Play requires installed/recovered
+state, verified components, game availability and no block/pending consent.
+`trustApprovalPending` models per-release example approval, consumed by a completed
+mock install (the existing plan confirmation supplies the gesture). `ready` remains
+a legacy prerequisite summary; it must not be used to decide one-click Play.
+Blocked covers trust, drift and busy transactions; playing also covers starting,
+so a second launch is never offered. This is a mock presentation policy, not
+trusted admission. `launch` separately checks the current Settings trust policy.
+
+Friends with a package and every invite receive `joinability: {canJoin, label}`
+computed on each read from package requirements and the current scenario inventory.
+This describes game availability only, not session readiness, compatibility or
+permission. Friends without a package omit it. Presence values are unchanged.
 
 Install/launch/uninstall return `AsyncIterable<ProgressStep>`; future Tauri events or
 channels will adapt to this shape. Core error codes and cancellation would need a

@@ -10,7 +10,7 @@ describe('LauncherApi mock contract', () => {
         const api: LauncherApi = new MockApi(0);
         const catalog = await api.listCatalog();
         expect(catalog).toHaveLength(8);
-        expect(await api.getPackage('skycraft')).toMatchObject({ version: '0.1.2', creator: 'chasmlol', licence: 'MIT', sha256: '1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3' });
+        expect(await api.getPackage('skycraft')).toMatchObject({ version: '0.1.2', author: 'chasmlol', licence: 'MIT', sha256: '1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3' });
         catalog[0]!.title = 'changed';
         expect((await api.getPackage('skycraft')).title).toBe('SkyCraft');
     });
@@ -34,13 +34,13 @@ describe('LauncherApi mock contract', () => {
     it('represents a port outside the original game installation', async () => {
         const pkg = await new MockApi(0).getPackage('bo2rust');
         expect(pkg.kind).toBe('port');
-        expect(pkg.local).toBe(true);
+        expect(pkg.isLocal).toBe(true);
         expect(pkg.port?.host).toContain('t6-session');
         expect(pkg.port?.join).toContain('launch configuration');
         expect(pkg.sha256).toBeNull();
     });
     it('simulates manual verification without real pins', async () => { const api = new MockApi(0); expect((await api.importManualFile('skse')).verified).toBe(true); expect((await api.planInstall('skycraft')).missing).toHaveLength(1); await expect(api.importManualFile('unknown')).rejects.toThrow('Unknown component'); });
-    it('returns example friends, invites and a mock send result', async () => { const api = new MockApi(0); expect(await api.listFriends()).toHaveLength(3); expect(await api.listInvites()).toHaveLength(1); expect(await api.sendInvite('alex', 'skycraft')).toBe('Invite sent.'); await expect(api.sendInvite('unknown', 'skycraft')).rejects.toThrow('Friend not found'); });
+    it('returns example friends, invites and a mock send result', async () => { const api = new MockApi(0); expect(await api.listFriends()).toHaveLength(4); expect(await api.listInvites()).toHaveLength(1); expect(await api.sendInvite('alex', 'skycraft')).toBe('Invite sent.'); await expect(api.sendInvite('unknown', 'skycraft')).rejects.toThrow('Friend not found'); });
     it('accepts and dismisses invites through the API', async () => { const api = new MockApi(0); expect(await api.respondInvite('incoming', true)).toBe('skycraft'); expect(await api.listInvites()).toEqual([]); api.setScenario('fresh', 'normal'); expect(await api.respondInvite('incoming', false)).toBeNull(); });
     it('keeps settings in memory and returns detached copies', async () => { const api = new MockApi(0); const settings = await api.getSettings(); expect(settings.allowance).toBe(false); expect(settings.friendsVisibility).toBe('private'); settings.friendsVisibility = 'published'; await api.saveSettings(settings); settings.relays.length = 0; expect((await api.getSettings()).relays).toHaveLength(3); expect((await new MockApi(0).getSettings()).friendsVisibility).toBe('private'); });
     it('offers loading, empty and error review states', async () => { const api = new MockApi(0); api.setScenario('fresh', 'empty'); expect(await api.listCatalog()).toEqual([]); expect(await api.listFriends()).toEqual([]); expect(await api.detectGames()).toEqual([]); api.setScenario('fresh', 'error'); await expect(api.getSettings()).rejects.toThrow('Could not load'); api.setScenario('fresh', 'loading'); let settled = false; void api.listCatalog().then(() => { settled = true; }); await Promise.resolve(); expect(settled).toBe(false); });

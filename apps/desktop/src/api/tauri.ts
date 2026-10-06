@@ -1,6 +1,7 @@
-import type { Component, Friend, Game, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Settings, TipInput, TipRecipient } from './types';
+import type { Component, Friend, Game, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, Settings, TipInput, TipRecipient } from './types';
 // Never constructed in the mock shell. No invoke import or core dependency.
 export class TauriApi implements LauncherApi {
+    getProfile(): Promise<Profile> { throw new Error('not wired yet'); }
     listCatalog(): Promise<LauncherPackage[]> { throw new Error('not wired yet'); }
     getPackage(_id: string): Promise<LauncherPackage> { throw new Error('not wired yet'); }
     detectGames(): Promise<Game[]> { throw new Error('not wired yet'); }

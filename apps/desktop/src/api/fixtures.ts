@@ -1,9 +1,23 @@
-import type { Friend, Game, Invite, LauncherPackage, Settings } from './types';
+import type { Friend, Game, GameId, Invite, LauncherPackage, Settings } from './types';
 // REAL VALUES: only SkyCraft release metadata, its five Data-relative members,
 // requirements and the static PC inventory are taken from docs/recon-m1.md.
 // EXAMPLE DATA: every other package, ownership attestation, all trust labels,
-// friends, invites, npubs, tip splits/providers/results and generated example codes.
+// dates, play history, repository slugs (except recon-backed SkyCraft), friends,
+// invites, npubs, tip splits/providers/results and generated example codes.
 // No example identifier, hash, URL, payment or trust label represents real evidence.
+/** Full requirement names and short badges, including games absent from inventory. */
+export const gameLookup: Record<GameId, { name: string; badge: string }> = {
+    skyrim: { name: 'Skyrim Special Edition', badge: 'SK' },
+    minecraft: { name: 'Minecraft', badge: 'MC' },
+    fallout4: { name: 'Fallout 4', badge: 'F4' },
+    outerwilds: { name: 'Outer Wilds', badge: 'OW' },
+    gtasa: { name: 'GTA San Andreas', badge: 'SA' },
+    skate3: { name: 'Skate 3', badge: 'S3' },
+    hl2: { name: 'Half-Life 2', badge: 'HL2' },
+    bo2: { name: 'Black Ops II', badge: 'BO2' },
+    ror2: { name: 'Risk of Rain 2', badge: 'RoR2' },
+    dide: { name: 'Dead Island DE', badge: 'DI' },
+};
 export const skycraftFiles = [
     'Data/SKSE/Plugins/SkyCraft.dll', 'Data/SKSE/Plugins/SkyCraft.ini',
     'Data/SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip',
@@ -11,11 +25,11 @@ export const skycraftFiles = [
 ];
 export const catalogFixtures: LauncherPackage[] = [
     {
-        id: 'skycraft', title: 'SkyCraft', kind: 'passthrough', creator: 'chasmlol', version: '0.1.2', licence: 'MIT',
+        id: 'skycraft', title: 'SkyCraft', kind: 'passthrough', author: 'chasmlol', displayTitle: 'SkyCraft', repo: 'SkyCraft', maturity: null, featured: true, addedAt: '2026-10-01T12:00:00Z', lastPlayedAt: null, trustApprovalPending: false, version: '0.1.2', licence: 'MIT',
         sha256: '1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3',
         description: 'Play Skyrim as a Minecraft player. Skyrim draws the world while a hidden Minecraft runs your movement, blocks and combat.',
-        games: ['skyrim', 'minecraft'], readiness: 'You own both · 2 quick steps', ready: false, gamePresent: true,
-        multiplayer: true, trust: 'Scanned', example: false, local: false, state: 'fresh', runtimeDownloads: true,
+        games: ['skyrim', 'minecraft'], ownedGameIds: ['skyrim', 'minecraft'], missingGameIds: [], readiness: 'You own both', ready: false, gamePresent: true,
+        multiplayer: true, trust: 'Scanned', example: false, isLocal: false, state: 'fresh', runtimeDownloads: true,
         components: [
             { id: 'skse', title: 'SKSE 2.3.1 for 1.7.104', instructions: 'Download the Steam 2.3.1 file from Nexus Mods, then choose the file. nosblox checks it before use.', verified: false },
             { id: 'address-library', title: 'Address Library v13', instructions: 'The “All in One (1.7.104.0)” file from Nexus Mods.', verified: false },
@@ -26,19 +40,29 @@ export const catalogFixtures: LauncherPackage[] = [
         ],
     },
     ...[
-        ['bo2rust', 'BO2 Rust', 'port', 'bo2', '', 'Only on this PC', 'You own Black Ops II · prototype', 'Unverified'],
-        ['hl2rs', 'hl2-rs', 'port', 'hl2', '', 'kvalls', 'You own Half-Life 2 · partial campaign', 'Source-matched'],
-        ['ror2l', 'ror2l', 'port', 'ror2', '', 'Only on this PC', 'You own Risk of Rain 2 · prototype', 'Reviewed'],
+        ['bo2rust', 'Black Ops II', 'port', 'bo2', '', 'You', 'You own Black Ops II', 'Unverified'],
+        ['hl2rs', 'Half-Life 2', 'port', 'hl2', '', 'kvalls', 'You own Half-Life 2', 'Source-matched'],
+        ['ror2l', 'Risk of Rain 2', 'port', 'ror2', '', 'You', 'You own Risk of Rain 2', 'Reviewed'],
         ['falloutcraft', 'FalloutCraft', 'passthrough', 'fallout4', 'minecraft', 'zeyvu', 'Needs Fallout 4', 'Unverified'],
         ['owcraft', 'OWCraft', 'passthrough', 'outerwilds', 'minecraft', 'Yaekai', 'Needs Outer Wilds', 'Blocked'],
-        ['dide', 'DIDE Rust', 'port', 'dide', '', 'Only on this PC', 'You own Dead Island DE · prototype', 'Scanned'],
-        ['skateas', 'GTA San AnSkateas', 'passthrough', 'gtasa', 'skate3', 'ryglizzy', 'Needs GTA San Andreas 1.0 US', 'Unverified'],
-    ].map(([id, title, kind, game, companion, creator, readiness, trust]) => ({
-        id: id!, title: title!, kind: kind as LauncherPackage['kind'], creator: creator!, version: 'prototype',
+        ['dide', 'Dead Island DE', 'port', 'dide', '', 'You', 'You own Dead Island DE', 'Scanned'],
+        ['skateas', 'GTA San AnSkateas', 'passthrough', 'gtasa', 'skate3', 'ryglizzy', 'Needs GTA San Andreas', 'Unverified'],
+    ].map(([id, title, kind, game, companion, author, readiness, trust]) => ({
+        id: id!, title: title!, kind: kind as LauncherPackage['kind'], author: author!, version: 'prototype',
         licence: 'Not provided', sha256: null, description: kind === 'port' ? 'A native runtime using your own installed game content. This build is unfinished.' : 'Two game worlds, one new way to play. ',
-        games: companion ? [game!, companion] : [game!], readiness: readiness!, ready: kind === 'port', gamePresent: kind === 'port',
+        games: (companion ? [game!, companion] : [game!]) as GameId[],
+        ownedGameIds: (kind === 'port' ? [game!] : companion === 'minecraft' ? ['minecraft'] : []) as GameId[],
+        missingGameIds: (kind === 'port' ? [] : companion === 'minecraft' ? [game!] : [game!, companion!]) as GameId[],
+        displayTitle: kind === 'port' ? `${gameLookup[game as GameId].name} · Rust port` : title!,
+        // Preserve repository-like titles; other repos use existing ids as example slugs.
+        repo: id === 'hl2rs' ? 'hl2-rs' : id!,
+        maturity: kind === 'port' ? (id === 'hl2rs' ? 'Partial campaign' as const : 'Prototype' as const) : null,
+        featured: false, addedAt: `2026-09-${String(10 + ['bo2rust', 'hl2rs', 'ror2l', 'falloutcraft', 'owcraft', 'dide', 'skateas'].indexOf(id!)).padStart(2, '0')}T12:00:00Z`,
+        lastPlayedAt: ['hl2rs', 'ror2l'].includes(id!) ? '2026-10-05T18:00:00Z' : null,
+        trustApprovalPending: trust === 'Unverified',
+        readiness: readiness!, ready: kind === 'port', gamePresent: kind === 'port',
         multiplayer: id === 'bo2rust', trust: trust as LauncherPackage['trust'], example: true,
-        local: creator === 'Only on this PC', state: 'fresh' as const, components: [], runtimeDownloads: false,
+        isLocal: ['bo2rust', 'ror2l', 'dide'].includes(id!), state: ['hl2rs', 'ror2l'].includes(id!) ? 'installed' as const : 'fresh' as const, components: [], runtimeDownloads: false,
         recipients: [{ name: 'Port contributor', npub: 'npub1examplecontributor', providerDomain: 'tips.example.invalid', weight: 100, role: 'port author' }],
         ...(kind === 'port' ? { port: {
                 ownedContent: 'Game content found.', build: 'Source build ready · unfinished prototype',
@@ -56,10 +80,11 @@ export const gameFixtures: Game[] = [
 ];
 export const friendFixtures: Friend[] = [
     { id: 'alex', name: 'Alex', npub: 'npub1examplealex', presence: 'playing', activity: 'Playing SkyCraft', packageId: 'skycraft' },
+    { id: 'casey', name: 'Casey', npub: 'npub1examplecasey', presence: 'playing', activity: 'Playing FalloutCraft', packageId: 'falloutcraft' },
     { id: 'sam', name: 'Sam', npub: 'npub1examplesam', presence: 'online', activity: 'In nosblox' },
     { id: 'riley', name: 'Riley', npub: 'npub1exampleriley', presence: 'offline', activity: 'Last seen yesterday' },
 ];
-export const inviteFixtures: Invite[] = [{ id: 'incoming', friend: { id: 'jordan', name: 'Jordan', npub: 'npub1examplejordan', presence: 'online', activity: 'In nosblox' }, packageId: 'skycraft', packageTitle: 'SkyCraft' }];
+export const inviteFixtures: Omit<Invite, 'joinability'>[] = [{ id: 'incoming', friend: { id: 'jordan', name: 'Jordan', npub: 'npub1examplejordan', presence: 'online', activity: 'In nosblox' }, packageId: 'skycraft', packageTitle: 'SkyCraft' }];
 export const defaultSettings: Settings = {
     enabled: { qr: true, phone: true, nwc: true, handoff: true }, defaultMethod: 'qr', rules: [],
     nwcConnected: true, perZapCap: 5000, perDayCap: 10000, allowance: false,
