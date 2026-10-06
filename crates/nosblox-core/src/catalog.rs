@@ -861,8 +861,7 @@ impl Registry {
 mod tests {
     use super::*;
     fn fixture_manifest() -> serde_json::Value {
-        let mut value: serde_json::Value =
-            serde_json::from_str(include_str!("../../../manifests/skycraft.json")).unwrap();
+        let mut value = repository_manifest();
         for artifact in value["artifacts"].as_array_mut().unwrap() {
             if artifact["filename"] == "UNRESOLVED" {
                 artifact["filename"] = "synthetic.7z".into();
@@ -872,10 +871,67 @@ mod tests {
         }
         value
     }
+    fn repository_manifest() -> serde_json::Value {
+        serde_json::from_str(include_str!("../../../manifests/skycraft.json")).unwrap()
+    }
+    fn manual_artifact_indexes(value: &serde_json::Value) -> Vec<usize> {
+        let indexes: Vec<_> = value["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, artifact)| artifact["acquisition"] == "manual")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(indexes.len(), 2, "SKSE and Address Library are manual");
+        indexes
+    }
     #[test]
     fn unresolved_manual_packages_cannot_validate() {
-        let value = serde_json::from_str(include_str!("../../../manifests/skycraft.json")).unwrap();
-        assert_eq!(Package::from_value(value).unwrap_err().code, "UNRESOLVED");
+        // Independent of the recorded pins: return them to the pre-acquisition marker.
+        let mut unpinned = repository_manifest();
+        for index in manual_artifact_indexes(&unpinned) {
+            for field in ["filename", "size", "sha256"] {
+                unpinned["artifacts"][index][field] = "UNRESOLVED".into();
+            }
+        }
+        assert_eq!(
+            Package::from_value(unpinned).unwrap_err().code,
+            "UNRESOLVED"
+        );
+        let pinned = repository_manifest();
+        for index in manual_artifact_indexes(&pinned) {
+            for field in ["filename", "size", "sha256"] {
+                let mut value = pinned.clone();
+                value["artifacts"][index][field] = "UNRESOLVED".into();
+                assert_eq!(
+                    Package::from_value(value).unwrap_err().code,
+                    "UNRESOLVED",
+                    "{index}/{field}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn recorded_manual_pins_validate_with_component_operations() {
+        let package = Package::from_value(repository_manifest()).unwrap();
+        let operations = &package.passthrough.as_ref().unwrap().operations;
+        for artifact in package
+            .artifacts
+            .iter()
+            .filter(|a| a.acquisition == "manual")
+        {
+            assert!(artifact.size.resolved().unwrap() > 0, "{}", artifact.id);
+            assert_eq!(artifact.sha256.len(), 64, "{}", artifact.id);
+            assert!(
+                operations.iter().any(|operation| matches!(
+                    operation,
+                    Operation::Copy { artifact: id, .. } if *id == artifact.id
+                )),
+                "{} has no reviewed component operations",
+                artifact.id
+            );
+        }
     }
     #[test]
     fn both_execution_kinds_validate_after_resolved_fixture_pins() {

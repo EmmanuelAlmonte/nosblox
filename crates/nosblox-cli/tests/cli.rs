@@ -2,9 +2,10 @@ use nosblox_core::{
     deploy::{self, Change, Engine, PlanRequest, State},
     util,
 };
+use serde_json::{Value, json};
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 struct Fixture {
@@ -211,15 +212,128 @@ fn cli_restore_refuses_a_ledger_redirected_outside_detected_installation() {
         );
     }
 }
+fn repository_manifest(name: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../manifests")
+        .join(name);
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+/// Temporary catalog derived from the repository manifests with `unpinned` manual
+/// components returned to their pre-acquisition shape: UNRESOLVED registry pin and
+/// package artifact, and neither the component operations nor the provenance entry
+/// that `components import --establish-pin` records.
+fn unpinned_catalog(root: &Path, unpinned: &[&str]) -> PathBuf {
+    let catalog = root.join(format!("catalog-{}", unpinned.join("+")));
+    fs::create_dir_all(catalog.join("manifests")).unwrap();
+    let mut components = repository_manifest("components.json");
+    let mut package = repository_manifest("skycraft.json");
+    let mut sources = Vec::new();
+    for id in unpinned {
+        let record = components["components"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record["id"] == *id)
+            .unwrap();
+        record["pin"] = json!({"filename":"UNRESOLVED","size":"UNRESOLVED","sha256":"UNRESOLVED","provenance":null});
+        let artifact = package["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|artifact| artifact["id"] == *id)
+            .unwrap();
+        assert_eq!(artifact["acquisition"], "manual");
+        for field in ["filename", "size", "sha256"] {
+            artifact[field] = "UNRESOLVED".into();
+        }
+        sources.push(artifact["source_url"].clone());
+    }
+    package["passthrough"]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|operation| !unpinned.iter().any(|id| operation["artifact"] == *id));
+    package["provenance"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| !sources.contains(&entry["source_url"]));
+    fs::write(
+        catalog.join("manifests/components.json"),
+        serde_json::to_vec_pretty(&components).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("manifests/skycraft.json"),
+        serde_json::to_vec_pretty(&package).unwrap(),
+    )
+    .unwrap();
+    catalog
+}
+/// Nothing was created in the data directory and the fixture game tree is unchanged.
+fn assert_untouched(f: &Fixture) {
+    assert_eq!(fs::read_dir(&f.data).unwrap().count(), 0);
+    let mut names: Vec<_> = fs::read_dir(&f.game)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["SkyrimSE.exe", "original.ini"]);
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+}
 #[test]
 fn unresolved_manual_components_block_before_real_game_selection() {
     let f = Fixture::new();
+    for (unpinned, reported) in [
+        (&["skse64", "address-library"][..], "skse64"),
+        (&["skse64"][..], "skse64"),
+        (&["address-library"][..], "address-library"),
+    ] {
+        let catalog = unpinned_catalog(&f.root, unpinned);
+        let check = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            .env("NOSBLOX_DATA_DIR", &f.data)
+            .arg("validate")
+            .arg(catalog.join("manifests/skycraft.json"))
+            .output()
+            .unwrap();
+        assert!(!check.status.success());
+        assert!(String::from_utf8_lossy(&check.stderr).starts_with("UNRESOLVED:"));
+        // Synthetic SkyrimSE.exe would fail game selection; UNRESOLVED proves it came first.
+        let result = f.run(&[
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "plan",
+            "skycraft",
+        ]);
+        assert!(!result.status.success());
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.starts_with("UNRESOLVED:"), "{unpinned:?}: {error}");
+        assert!(
+            error.contains(&format!("Manually acquire {reported} ")),
+            "{error}"
+        );
+        assert!(error.contains("nosblox never downloads"), "{error}");
+        assert_untouched(&f);
+    }
+}
+#[test]
+fn recorded_manual_pins_resolve_past_manual_stage_to_game_selection() {
+    let f = Fixture::new();
+    // Default catalog is the repository; synthetic SkyrimSE.exe is the next blocker.
     let result = f.run(&["plan", "skycraft"]);
     assert!(!result.status.success());
     let error = String::from_utf8(result.stderr).unwrap();
-    assert!(error.contains("UNRESOLVED"));
-    assert!(error.contains("nosblox never downloads"));
-    assert!(!f.data.join("transactions").exists());
+    assert!(error.starts_with("UNSUPPORTED_RUNTIME:"), "{error}");
+    for earlier in [
+        "UNRESOLVED",
+        "PIN_MISMATCH",
+        "MANUAL_REQUIRED",
+        "never downloads",
+    ] {
+        assert!(!error.contains(earlier), "{error}");
+    }
+    assert_untouched(&f);
 }
 #[test]
 fn port_manifest_validates_but_cannot_launch() {

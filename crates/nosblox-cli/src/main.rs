@@ -1192,6 +1192,42 @@ mod tests {
         }
     }
     #[test]
+    fn recorded_pins_resolve_and_acquisition_stops_without_network() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        // Registry/package agreement (PIN_MISMATCH) is checked inside resolution.
+        let package = resolved_package(&catalog).unwrap();
+        let data =
+            Temp(std::env::temp_dir().join(format!("nosblox-cli-unit-{}", util::unique_id())));
+        let cache = Cache::new(&data.0).unwrap();
+        // prepare() acquires in artifact order; the uncached release ZIP needs approval first.
+        let first = &package.artifacts[0];
+        assert_eq!(
+            (first.id.as_str(), first.acquisition.as_str()),
+            ("skycraft", "direct")
+        );
+        let error = acquire(first, &cache, &data.0, false).unwrap_err();
+        assert_eq!(error.code, "DOWNLOAD_APPROVAL_REQUIRED");
+        let manual: Vec<_> = package
+            .artifacts
+            .iter()
+            .filter(|a| a.acquisition == "manual")
+            .collect();
+        assert_eq!(manual.len(), 2);
+        for artifact in manual {
+            let error = acquire(artifact, &cache, &data.0, false).unwrap_err();
+            assert_eq!(error.code, "MANUAL_REQUIRED", "{}", artifact.id);
+            assert!(error.message.contains(&artifact.filename));
+        }
+        assert!(!data.0.join("downloads").exists());
+        assert_eq!(fs::read_dir(data.0.join("cache")).unwrap().count(), 0);
+    }
+    #[test]
     fn no_execution_for_ports_or_unknown_packages() {
         assert!(require_skycraft("bo2rust").is_err());
         assert!(require_skycraft("other").is_err());
