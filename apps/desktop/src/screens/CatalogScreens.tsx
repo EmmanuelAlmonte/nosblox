@@ -1,3 +1,4 @@
+import { features } from '../features';
 import { useState } from 'react';
 import type { LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
 import { primaryAction } from '../api/policy';
@@ -54,6 +55,11 @@ export function DiscoverHero({ pkg, open }: { pkg: LauncherPackage; open: Screen
 }
 export function Discover({ api, revision, open }: ScreenProps) {
     const [load, retry] = useLoad(() => api.listCatalog(), revision);
+    return <DiscoverContent api={api} open={open} load={load} retry={retry}/>;
+}
+export function DiscoverContent({ api, open, load, retry }: Pick<ScreenProps, 'api' | 'open'> & {
+    load: import('../components/shared').LoadState<LauncherPackage[]>; retry: () => void;
+}) {
     const [filter, setFilter] = useState<DiscoverFilter>('All');
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<DiscoverSort>('added');
@@ -63,7 +69,7 @@ export function Discover({ api, revision, open }: ScreenProps) {
     const counts = discoverCounts(catalog, featured?.id, search);
     return <section className="discover"><Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
     {featured && <DiscoverHero pkg={featured} open={open}/>}
-    {catalog.length > 0 && <><div className="section-head"><h2>All games</h2></div><div className="discover-controls">
+    {catalog.length > 0 && (features.exampleCatalog || catalog.some(pkg => pkg.id !== featured?.id)) && <><div className="section-head"><h2>All games</h2></div><div className="discover-controls">
         <div className="filters" role="group" aria-label="Filter">{discoverFilters.map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name} ({counts[name]})</button>)}</div>
         <label className="discover-search">Search<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Games, authors, repos"/></label>
         <label className="discover-sort">Sort<select value={sort} onChange={event => setSort(event.target.value as DiscoverSort)}><option value="added">Recently added</option><option value="name">Name</option><option value="played">Recently played</option></select></label>
@@ -72,6 +78,12 @@ export function Discover({ api, revision, open }: ScreenProps) {
 }
 export function Library({ api, revision, open }: ScreenProps) {
     const [load, retry] = useLoad(async () => ({ catalog: await api.listCatalog(), games: await api.detectGames() }), revision);
+    return <LibraryContent load={load} retry={retry} open={open}/>;
+}
+export function LibraryContent({ load, retry, open }: Pick<ScreenProps, 'open'> & {
+    load: import('../components/shared').LoadState<{ catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> }>;
+    retry: () => void;
+}) {
     const data = load.status === 'ready' ? load.data : null;
     const installed = data?.catalog.filter(p => ['installed', 'playing', 'drift-blocked', 'recovered', 'starting'].includes(p.state)) ?? [];
     return <section><div className="section-head first"><h1 className="display">Library</h1><span className="hint">Every install is recorded.</span></div><Status state={load} retry={retry}/>{data && <>
@@ -83,6 +95,9 @@ export function Create({ api, revision }: {
     api: LauncherApi;
     revision: number;
 }) {
+    return features.create ? <MockCreate api={api} revision={revision}/> : null;
+}
+function MockCreate({ api, revision }: { api: LauncherApi; revision: number }) {
     const [load, retry] = useLoad(() => api.listCatalog(), revision);
     return <section><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.length === 0}/>{load.status === 'ready' && load.data.length > 0 && <div className="panel create-panel"><span className="eyebrow">Create</span><h1 className="display">Build a mod with your coding agent</h1><p>Copy the nosblox package guide into Claude Code or Codex, say which games you want to combine, and test your build here with live logs. Publishing signs your release with your Nostr key.</p><div className="actions"><button className="btn" disabled>Copy package guide</button><button className="btn" disabled>Open a local project</button></div><p className="hint">Coming later.</p></div>}</section>;
 }

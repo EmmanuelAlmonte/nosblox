@@ -1,0 +1,117 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { LauncherApi } from '../src/api/types';
+import { catalogFixtures, defaultSettings } from '../src/api/fixtures';
+
+const noop = () => {};
+const api = {} as LauncherApi; // Static presentation never invokes an API or mutates an installation.
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+async function modules(real: boolean) {
+    vi.resetModules();
+    vi.stubGlobal('window', real ? { __TAURI__: {} } : {});
+    return {
+        ...await import('../src/App'),
+        ...await import('../src/components/Header'),
+        ...await import('../src/components/Sidebar'),
+        ...await import('../src/screens/CatalogScreens'),
+        ...await import('../src/screens/SettingsScreen'),
+        ...await import('../src/features'),
+    };
+}
+afterEach(() => {
+    vi.unstubAllGlobals();
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+    vi.resetModules();
+});
+describe.each([true, false])('production feature boundary: Tauri=%s', real => {
+    it('renders only supported header controls in Tauri, preserving the mock header', async () => {
+        const { Header, mockMode } = await modules(real);
+        expect(mockMode).toBe(!real);
+        const html = renderToStaticMarkup(React.createElement(Header, {
+            page: 'discover', navigate: noop, mockLabel: 'Mock data', openScenarios: noop,
+            profile: { status: 'ready', data: { displayName: 'Emma', avatarInitial: 'E', npub: 'example' } },
+            settings: { status: 'ready', data: defaultSettings },
+        }));
+        expect(html).toContain('nosblox');
+        expect(html).toMatch(/>Discover<.*>Library</);
+        for (const text of ['>Create<', 'profile-avatar', 'Emma', 'connection-dot', 'Mock data', 'top-right'])
+            expect(html.includes(text), text).toBe(!real);
+    });
+    it('gates the rail and the example date panels even when rendered directly', async () => {
+        const { Sidebar, SidebarPackages } = await modules(real);
+        const rail = renderToStaticMarkup(React.createElement(Sidebar, { api, revision: 0, open: noop, notify: noop, showPackages: true }));
+        expect(rail.includes('class="rail"')).toBe(!real);
+        expect(rail.includes('Friends')).toBe(!real);
+        const panels = renderToStaticMarkup(React.createElement(SidebarPackages, { catalog: catalogFixtures, open: noop }));
+        for (const text of ['Continue playing', 'Recently added', 'Last played Oct'])
+            expect(panels.includes(text)).toBe(!real);
+    });
+    it.each(['tip', 'invite'] as const)('gates the %s dialog and keeps the mock entry', async modal => {
+        const { App, reviewShortcut } = await modules(real);
+        const html = renderToStaticMarkup(React.createElement(App, {
+            api, scenarios: { setScenario: noop }, initial: { page: 'discover', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal },
+        }));
+        expect(html.includes('<dialog')).toBe(!real);
+        expect(html.includes('Mock data')).toBe(!real);
+        expect(html.includes('Game sidebar')).toBe(!real);
+        expect(html.includes('layout-full')).toBe(real);
+        expect(html).not.toContain('>Settings<');
+        expect(reviewShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyT' })).toBe(real ? null : 'tip');
+        expect(reviewShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyD' })).toBe(real ? null : 'dev');
+        expect(reviewShortcut({ ctrlKey: false, shiftKey: true, code: 'KeyT' })).toBeNull();
+    });
+    it('guards Settings and Create directly and rejects their production initial routes', async () => {
+        const { App, Create, SettingsScreen } = await modules(real);
+        expect(renderToStaticMarkup(React.createElement(Create, { api, revision: 0 })).includes('<section')).toBe(!real);
+        expect(renderToStaticMarkup(React.createElement(SettingsScreen, { api, revision: 0, saved: noop, notify: noop })).includes('>Settings<')).toBe(!real);
+        for (const page of ['settings', 'create'] as const) {
+            const html = renderToStaticMarkup(React.createElement(App, { api, scenarios: { setScenario: noop },
+                initial: { page, packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: null } }));
+            expect(html.includes('class="discover"')).toBe(real);
+        }
+    });
+    it('shows a featured hero alone for a single production package', async () => {
+        const { DiscoverContent } = await modules(real);
+        const html = renderToStaticMarkup(React.createElement(DiscoverContent, {
+            api, open: noop, retry: noop, load: { status: 'ready', data: [catalogFixtures[0]!] },
+        }));
+        expect(html).toContain('SkyCraft</h1>');
+        expect(html).toContain('>Details</button>');
+        for (const text of ['All games', 'discover-controls', 'type="search"', 'discover-sort', 'class="grid"'])
+            expect(html.includes(text), text).toBe(!real);
+    });
+    it('renders the grid for two packages without example sidebar panels', async () => {
+        const { DiscoverContent } = await modules(real);
+        const html = renderToStaticMarkup(React.createElement(DiscoverContent, {
+            api, open: noop, retry: noop, load: { status: 'ready', data: catalogFixtures.slice(0, 2) },
+        }));
+        expect(html).toContain('SkyCraft</h1>');
+        expect(html).toContain('All games');
+        expect(html).toContain('class="grid"');
+        expect(html.match(/class="card package-card"/g)).toHaveLength(1);
+        expect(html).not.toContain('sidebar-packages');
+        expect(html).not.toContain('Continue playing');
+    });
+    it('keeps a non-featured single package reachable and avoids empty catalog controls', async () => {
+        const { DiscoverContent } = await modules(real);
+        for (const data of [[], [catalogFixtures[1]!]]) {
+            const html = renderToStaticMarkup(React.createElement(DiscoverContent, { api, open: noop, retry: noop, load: { status: 'ready', data } }));
+            expect(html.includes('class="grid"')).toBe(data.length > 0);
+            expect(html.includes('All games')).toBe(data.length > 0);
+            expect(html).not.toContain('class="feature"');
+        }
+    });
+    it('renders only supplied detected games and installed packages in Library', async () => {
+        const { LibraryContent } = await modules(real);
+        const html = renderToStaticMarkup(React.createElement(LibraryContent, { open: noop, retry: noop,
+            load: { status: 'ready', data: { catalog: [{ ...catalogFixtures[0]!, state: 'installed' }],
+                games: [{ id: 'skyrim', title: 'Detected Skyrim', source: 'Steam', version: 'Measured version', note: 'Measured inventory', policy: 'allowed' }] } } }));
+        expect(html).toContain('SkyCraft');
+        expect(html).toContain('Detected Skyrim');
+        expect(html).toContain('Measured inventory');
+        expect(html).not.toContain('Half-Life');
+        expect(html).not.toContain('Friends');
+    });
+});
