@@ -631,3 +631,275 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     file.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
     Ok(serde_json::from_slice(&bytes)?)
 }
+/// Rights checks for the current unelevated token that never write anything.
+///
+/// Existing objects are opened with exactly the rights an operation needs, so the
+/// file system itself decides (ACL, FILE_DELETE_CHILD on the parent for DELETE,
+/// read-only media, sharing). Objects a transaction has not created yet cannot be
+/// opened; their descriptor is computed from the parent's inheritable ACEs with the
+/// inheritance rules the file system applies, then evaluated with AccessCheck.
+#[cfg(windows)]
+pub mod access {
+    use crate::{Error, Result};
+    use std::{
+        fs::{File, OpenOptions},
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
+    use windows::{
+        Win32::{
+            Foundation::{BOOL, CloseHandle, HANDLE},
+            Security::{
+                AccessCheck, CreatePrivateObjectSecurityEx, DACL_SECURITY_INFORMATION,
+                DestroyPrivateObjectSecurity, DuplicateToken, GENERIC_MAPPING,
+                GROUP_SECURITY_INFORMATION, GetFileSecurityW, OWNER_SECURITY_INFORMATION,
+                PSECURITY_DESCRIPTOR, SEF_AVOID_OWNER_CHECK, SEF_AVOID_PRIVILEGE_CHECK,
+                SEF_DACL_AUTO_INHERIT, SecurityIdentification, TOKEN_DUPLICATE, TOKEN_QUERY,
+            },
+            Storage::FileSystem::GetVolumeInformationByHandleW,
+            System::Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+        core::PCWSTR,
+    };
+
+    pub const FILE_READ_DATA: u32 = 0x1;
+    pub const FILE_ADD_FILE: u32 = 0x2;
+    pub const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+    pub const FILE_DELETE_CHILD: u32 = 0x40;
+    pub const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    pub const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    pub const DELETE: u32 = 0x1_0000;
+    pub const SYNCHRONIZE: u32 = 0x10_0000;
+    /// READ_CONTROL | SYNCHRONIZE | FILE_READ_DATA | FILE_READ_EA | FILE_READ_ATTRIBUTES.
+    pub const FILE_GENERIC_READ: u32 = 0x12_0089;
+    /// READ_CONTROL | SYNCHRONIZE | FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA |
+    /// FILE_WRITE_ATTRIBUTES.
+    pub const FILE_GENERIC_WRITE: u32 = 0x12_0116;
+    const FILE_GENERIC_EXECUTE: u32 = 0x12_00a0;
+    const FILE_ALL_ACCESS: u32 = 0x1f_01ff;
+    const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const MAPPING: GENERIC_MAPPING = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+
+    fn api(error: windows::core::Error) -> Error {
+        Error::new("ACCESS_PROBE", error.to_string())
+    }
+
+    /// Opens an existing file or directory with exactly `rights`, sharing everything
+    /// and never following a reparse point. Nothing is written.
+    pub fn open_with(path: &Path, rights: u32, directory: bool) -> std::io::Result<File> {
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if directory {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        OpenOptions::new()
+            .access_mode(rights)
+            .share_mode(1 | 2 | 4)
+            .custom_flags(flags)
+            .open(path)
+    }
+
+    /// False on volumes such as FAT/exFAT, where new objects carry no ACL at all.
+    pub fn persistent_acls(file: &File) -> Result<bool> {
+        let mut flags = 0_u32;
+        unsafe {
+            GetVolumeInformationByHandleW(
+                HANDLE(file.as_raw_handle()),
+                None,
+                None,
+                None,
+                Some(&mut flags),
+                None,
+            )
+        }
+        .map_err(api)?;
+        Ok(flags & FILE_PERSISTENT_ACLS != 0)
+    }
+
+    /// Identification-level copy of the process token; nothing is enabled or elevated.
+    pub struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+    impl Token {
+        pub fn current() -> Result<Self> {
+            let mut process = HANDLE::default();
+            unsafe {
+                OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_QUERY | TOKEN_DUPLICATE,
+                    &mut process,
+                )
+            }
+            .map_err(api)?;
+            let mut token = HANDLE::default();
+            let result = unsafe { DuplicateToken(process, SecurityIdentification, &mut token) };
+            unsafe {
+                let _ = CloseHandle(process);
+            }
+            result.map_err(api)?;
+            Ok(Self(token))
+        }
+    }
+
+    /// A self-relative descriptor read from disk, or one computed by inheritance.
+    /// Only this module constructs one, so every pointer it holds is valid.
+    pub struct Descriptor(Source);
+    enum Source {
+        Read(Vec<u64>),
+        Computed(PSECURITY_DESCRIPTOR),
+    }
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            if let Source::Computed(descriptor) = &self.0 {
+                // SAFETY: allocated by CreatePrivateObjectSecurityEx and freed once.
+                unsafe {
+                    let _ = DestroyPrivateObjectSecurity(descriptor);
+                }
+            }
+        }
+    }
+    impl Descriptor {
+        fn pointer(&self) -> PSECURITY_DESCRIPTOR {
+            match &self.0 {
+                Source::Read(buffer) => PSECURITY_DESCRIPTOR(buffer.as_ptr() as *mut _),
+                Source::Computed(descriptor) => *descriptor,
+            }
+        }
+        /// Owner, group and DACL of an existing object (needs only READ_CONTROL).
+        pub fn of(path: &Path) -> Result<Self> {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let info = (OWNER_SECURITY_INFORMATION
+                | GROUP_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION)
+                .0;
+            let mut buffer: Vec<u64> = Vec::new();
+            for _ in 0..4 {
+                let mut needed = 0_u32;
+                let pointer = if buffer.is_empty() {
+                    PSECURITY_DESCRIPTOR::default()
+                } else {
+                    PSECURITY_DESCRIPTOR(buffer.as_mut_ptr().cast())
+                };
+                let length = (buffer.len() * 8) as u32;
+                // SAFETY: the buffer is 8-byte aligned and exactly `length` bytes long.
+                let ok = unsafe {
+                    GetFileSecurityW(PCWSTR(name.as_ptr()), info, pointer, length, &mut needed)
+                };
+                if ok.as_bool() && !buffer.is_empty() {
+                    return Ok(Self(Source::Read(buffer)));
+                }
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER)
+                    || needed as usize <= buffer.len() * 8
+                {
+                    return Err(error.into());
+                }
+                buffer = vec![0; (needed as usize).div_ceil(8)];
+            }
+            Err(Error::new(
+                "ACCESS_PROBE",
+                "Security descriptor kept growing while it was read",
+            ))
+        }
+        /// The descriptor a new child created here by this token would receive.
+        pub fn inherited(&self, container: bool, token: &Token) -> Result<Self> {
+            let mut created = PSECURITY_DESCRIPTOR::default();
+            unsafe {
+                CreatePrivateObjectSecurityEx(
+                    self.pointer(),
+                    PSECURITY_DESCRIPTOR::default(),
+                    &mut created,
+                    None,
+                    BOOL::from(container),
+                    SEF_DACL_AUTO_INHERIT | SEF_AVOID_OWNER_CHECK | SEF_AVOID_PRIVILEGE_CHECK,
+                    token.0,
+                    &MAPPING,
+                )
+            }
+            .map_err(api)?;
+            Ok(Self(Source::Computed(created)))
+        }
+        /// Every specific right this descriptor grants the token.
+        pub fn granted(&self, token: &Token) -> Result<u32> {
+            let mut privileges = [0_u64; 32];
+            let mut length = std::mem::size_of_val(&privileges) as u32;
+            let mut granted = 0_u32;
+            let mut status = BOOL(0);
+            unsafe {
+                AccessCheck(
+                    self.pointer(),
+                    token.0,
+                    MAXIMUM_ALLOWED,
+                    &MAPPING,
+                    Some(privileges.as_mut_ptr().cast()),
+                    &mut length,
+                    &mut granted,
+                    &mut status,
+                )
+            }
+            .map_err(api)?;
+            Ok(if status.as_bool() { granted } else { 0 })
+        }
+    }
+
+    /// Plain-language names for the rights in `mask`, for refusal messages.
+    pub fn describe(mask: u32, directory: bool) -> String {
+        let names = [
+            (
+                FILE_READ_DATA,
+                if directory {
+                    "list folder"
+                } else {
+                    "read data"
+                },
+            ),
+            (
+                FILE_ADD_FILE,
+                if directory {
+                    "create files"
+                } else {
+                    "write data"
+                },
+            ),
+            (
+                FILE_ADD_SUBDIRECTORY,
+                if directory {
+                    "create folders"
+                } else {
+                    "append data"
+                },
+            ),
+            (0x8, "read extended attributes"),
+            (0x10, "write extended attributes"),
+            (FILE_DELETE_CHILD, "delete subfolders and files"),
+            (FILE_READ_ATTRIBUTES, "read attributes"),
+            (FILE_WRITE_ATTRIBUTES, "write attributes"),
+            (DELETE, "delete"),
+            (0x2_0000, "read permissions"),
+            (SYNCHRONIZE, "synchronize"),
+        ];
+        let listed: Vec<_> = names
+            .iter()
+            .filter(|(bit, _)| mask & bit != 0)
+            .map(|(_, name)| *name)
+            .collect();
+        if listed.is_empty() {
+            format!("{mask:#x}")
+        } else {
+            listed.join(", ")
+        }
+    }
+}
