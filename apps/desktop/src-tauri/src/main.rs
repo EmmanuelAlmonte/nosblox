@@ -1,8 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bridge;
 fn main() {
-    // No commands, plugins, game access, wallets, or network clients.
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            bridge::games_detect,
+            bridge::catalog_list,
+            bridge::package_get,
+            bridge::components_list,
+            bridge::component_import,
+            bridge::install_plan,
+            bridge::install,
+            bridge::launch,
+            bridge::uninstall,
+            bridge::status,
+            bridge::repair,
+            bridge::verify
+        ])
         .run(tauri::generate_context!())
-        .expect("nosblox could not open its mock window");
+        .expect("nosblox could not open its window");
 }

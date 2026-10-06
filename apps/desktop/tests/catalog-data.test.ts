@@ -51,7 +51,7 @@ describe('catalog data for UI review', () => {
         expect(primaryAction(await api.getPackage('skycraft'))).toEqual({ kind: 'setup', steps: ['Add SKSE 2.3.1 from Nexus Mods', 'Add Address Library v13', 'Review and confirm the install'] });
         const action = primaryAction(await api.getPackage('bo2rust'));
         expect(action).toEqual({ kind: 'setup', steps: ['Approve this release for this version', 'Review and confirm the install'] });
-        await api.importManualFile('skse');
+        await api.importManualFile('skse', 'C:\\Downloads\\fixture.7z');
         expect(primaryAction(await api.getPackage('skycraft'))).toEqual({ kind: 'setup', steps: ['Add Address Library v13', 'Review and confirm the install'] });
     });
     it.each([
@@ -106,12 +106,12 @@ describe('catalog data for UI review', () => {
         friends[0]!.joinability!.label = 'changed';
         expect((await api.listFriends())[0]?.joinability?.label).toBe(label);
     });
-    it('returns a detached example profile and keeps Tauri unwired', async () => {
+    it('returns a detached example profile, and no example identity from the real API', async () => {
         const api = new MockApi(0);
         const profile = await api.getProfile();
         expect(profile).toEqual({ displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' });
         profile.displayName = 'changed';
         expect((await api.getProfile()).displayName).toBe('Emma');
-        expect(() => new TauriApi().getProfile()).toThrow('not wired yet');
+        expect(await new TauriApi().getProfile()).toEqual({ displayName: 'Local user', avatarInitial: 'L', npub: '' });
     });
 });
