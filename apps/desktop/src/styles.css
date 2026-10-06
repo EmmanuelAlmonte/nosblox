@@ -1294,3 +1294,8 @@ button:disabled,.btn-play:disabled,.accept:disabled,
     scroll-behavior:auto!important
   }
 }
+
+/* The real launcher has no social rail at any viewport size. */
+.layout.layout-full {
+  grid-template-columns:minmax(0,1fr);
+}

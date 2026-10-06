@@ -1,3 +1,4 @@
+import { features } from '../features';
 import type { LauncherApi, LauncherPackage } from '../api/types';
 import { gameLookup } from '../api/fixtures';
 import { sortPackages } from '../screens/CatalogScreens';
@@ -9,6 +10,7 @@ export function sidebarSelection(catalog: LauncherPackage[], mode: 'played' | 'a
     return sortPackages(catalog.filter(pkg => mode === 'played' ? Boolean(pkg.lastPlayedAt) : pkg.id !== featured?.id), mode).slice(0, 3);
 }
 export function SidebarPackages({ catalog, open }: { catalog: LauncherPackage[]; open: (id: string) => void }) {
+    if (!features.exampleCatalog) return null;
     return <>{(['played', 'added'] as const).map(mode => {
         const packages = sidebarSelection(catalog, mode);
         return packages.length > 0 && <section className="panel sidebar-packages" key={mode} aria-label={mode === 'played' ? 'Continue playing' : 'Recently added'}>
@@ -24,6 +26,9 @@ export function Sidebar({ api, revision, open, notify, showPackages }: {
     api: LauncherApi; revision: number; open: (id: string) => void;
     notify: (message: string) => void; showPackages: boolean;
 }) {
+    return features.social ? <MockSidebar api={api} revision={revision} open={open} notify={notify} showPackages={showPackages}/> : null;
+}
+function MockSidebar({ api, revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
     const [load] = useLoad(() => api.listCatalog(), revision);
     return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open} notify={notify}/>
         {showPackages && load.status === 'ready' && <SidebarPackages catalog={load.data} open={open}/>}
