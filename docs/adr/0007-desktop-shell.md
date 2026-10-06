@@ -21,7 +21,7 @@ passthrough and port lifecycles retain their distinct data locations and roles.
 No Tauri plugins, API package, file picker, game access, network clients, wallet
 connections, keychain, real secrets, hotkey registration, tip window, updater,
 installer or signing. Rust registers zero commands. The persistent top-bar
-“Mock data” badge and source/result copy mark examples. QR-like illustrations
+“Mock data” badge and badge tooltip, dev controls and fixture source identify simulation. QR-like illustrations
 are generated locally and deliberately non-payable. Covers use procedural game
 palettes with an accent seam; ports use copper hatching, without game assets.
 
@@ -86,6 +86,5 @@ mid-session flow review without a global hotkey or injected overlay.
 
 Real Windows Hello, vault cap enforcement, provider/request/invoice verification,
 friend privacy/signaling, game admission/restore and session supervision remain
-core responsibilities. Mock “proof checked” and “verified” results always carry
-example qualifiers. Local ownership attestations are examples and never derived
+core responsibilities. Mock “proof checked” and “verified” results remain simulations identified by the persistent badge; fake QR codes retain their explicit example labels. Local ownership attestations are examples and never derived
 from detection. Native BO2 is unfinished; no gameplay or runtime compatibility claim.

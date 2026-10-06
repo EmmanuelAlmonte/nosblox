@@ -1,7 +1,7 @@
 // Capture the requested local preview with the already-installed Edge binary.
 // No browser/tool download, remote URL, game content or native Tauri launch.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,17 +15,22 @@ const captures = [
   ...['loading', 'empty', 'error'].map(s => [`discover-${s}`, 'discover', 'fresh', 'skycraft', s]),
 ];
 const rows = [];
-for (const [name, page, scenario, pkg = 'skycraft', state = 'normal', modal = ''] of captures) capture(name, page, scenario, pkg, state, modal, 1280, 800);
-capture('discover', 'discover', 'fresh', 'skycraft', 'normal', '', 1920, 1080);
-capture('package', 'package', 'installed', 'skycraft', 'normal', '', 1920, 1080);
-capture('minimum', 'discover', 'fresh', 'skycraft', 'normal', '', 1024, 640);
-function capture(name, page, scenario, pkg, state, modal, width, height) {
+for (const [name, page, scenario, pkg = 'skycraft', state = 'normal', modal = ''] of captures) await capture(name, page, scenario, pkg, state, modal, 1280, 800);
+await capture('discover', 'discover', 'fresh', 'skycraft', 'normal', '', 1920, 1080);
+await capture('package', 'package', 'installed', 'skycraft', 'normal', '', 1920, 1080);
+await capture('minimum', 'discover', 'fresh', 'skycraft', 'normal', '', 1024, 640);
+async function capture(name, page, scenario, pkg, state, modal, width, height) {
   const file = `${name}-${width}x${height}.png`; const target = join(output, file);
   const params = new URLSearchParams({ 'review-view': page, 'review-scenario': scenario, 'review-package': pkg, 'review-state': state, 'review-modal': modal });
   const url = `http://127.0.0.1:1420/?${params}`;
-  const profile = join(root, '.capture-profiles', `${width}-${height}`); mkdirSync(profile, { recursive: true });
+  // Edge's Windows launcher can return before its renderer writes the image.
+  // Use a unique disposable profile and wait for this one output to stabilize.
+  const profile = join(root, '.capture-profiles', `${name}-${width}-${height}`); mkdirSync(profile, { recursive: true });
+  if (existsSync(target)) unlinkSync(target);
   const result = spawnSync(edge, ['--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions', '--hide-scrollbars', '--force-device-scale-factor=1', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, '--virtual-time-budget=5000', `--screenshot=${target}`, url], { windowsHide: true, timeout: 25000, encoding: 'utf8' });
-  const captured = !result.error && existsSync(target);
+  for (let attempt = 0; attempt < 100 && !existsSync(target) && !result.error; attempt++) await new Promise(resolve => setTimeout(resolve, 100));
+  if (existsSync(target)) await new Promise(resolve => setTimeout(resolve, 300));
+  const captured = !result.error && existsSync(target) && statSync(target).size > 1000;
   rows.push(`| ${name} | ${width} × ${height} | ${captured ? `[Captured](${file})` : 'Not captured: ' + (result.error?.message ?? 'Edge produced no screenshot')} |`);
   process.stdout.write(`${file}: ${captured ? 'captured' : 'NOT CAPTURED'}\n`);
 }

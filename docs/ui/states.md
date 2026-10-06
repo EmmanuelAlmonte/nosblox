@@ -4,6 +4,13 @@ Dev menu: top-right `⋯` or Ctrl+Shift+D inside the focused window. Fixtures an
 screen-state selectors are independent. All social/payment/trust/ownership state
 is example data. Settings are memory-only. No real lifecycle or payment occurs.
 
+Product rules are enforced by code and tests, not repeated as UI disclaimers:
+tips never gate content; zaps never rank the catalog or add friends; detection
+never establishes ownership. The badge/dev switcher explains mock data. On-screen
+text describes actions, consequences and needed decisions. Friends-list copy
+describes private/public visibility, and public-tip disclosure contains actual
+recipient names, total sats, package and comment visibility. See ADR 0006.
+
 ## Screens
 
 | Screen | Entry and normal state | Loading / empty / error trigger |
@@ -62,14 +69,13 @@ content, and keep saves. Nothing is actually written or deleted.
 ## Tip and settings states
 
 Tip: recipients load → edit amount/split/comment/method/visibility → Review tip →
-confirmation → Confirm example tip. An amount must be a whole 1–1,000,000 sats,
+confirmation → Confirm tip. An amount must be a whole 1–1,000,000 sats,
 with ≥1 sat for each recipient. Largest-remainder rounding sums to the total.
 Amount routing may move local payment to a device; it never bypasses confirmation.
 
 QR result: example invoice 1/N → Next/Previous example invoice → Done; codes are
-labelled not real and never claim completion. Phone result: example sent toast,
-no payment claim. NWC: Waiting for Windows Hello · example → Paid. Payment proof
-checked · example result only; no actual vault/Hello/proof check. Handoff: example
+labelled not real; no payment completion is inferred from viewing them. Phone result: sent toast (simulated),
+no payment claim. NWC: Waiting for Windows Hello → Paid. Payment proof checked. The badge identifies these as mock results; no actual vault/Hello/proof check. Handoff: example
 copy/lightning display, no clipboard mutation or wallet opening. Payment errors
 return to editing and require a new preparation/confirmation.
 

@@ -7,28 +7,28 @@ Actual keyboard/interactions are verified separately; images alone do not establ
 
 | Screen/scenario | Viewport | Result |
 |---|---|---|
-| discover | 1280 × 800 | Not captured: Edge produced no screenshot |
-| library | 1280 × 800 | Not captured: Edge produced no screenshot |
-| create | 1280 × 800 | Not captured: Edge produced no screenshot |
-| settings | 1280 × 800 | Not captured: Edge produced no screenshot |
-| native-port | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-fresh | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-manual-needed | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-installed | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-playing | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-drift | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-game-missing | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-install-failed | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-game-running | 1280 × 800 | Not captured: Edge produced no screenshot |
-| scenario-recovered | 1280 × 800 | Not captured: Edge produced no screenshot |
-| invite | 1280 × 800 | Not captured: Edge produced no screenshot |
-| tip | 1280 × 800 | Not captured: Edge produced no screenshot |
-| discover-loading | 1280 × 800 | Not captured: Edge produced no screenshot |
-| discover-empty | 1280 × 800 | Not captured: Edge produced no screenshot |
-| discover-error | 1280 × 800 | Not captured: Edge produced no screenshot |
-| discover | 1920 × 1080 | Not captured: Edge produced no screenshot |
-| package | 1920 × 1080 | Not captured: Edge produced no screenshot |
-| minimum | 1024 × 640 | Not captured: Edge produced no screenshot |
+| discover | 1280 × 800 | [Captured](discover-1280x800.png) |
+| library | 1280 × 800 | [Captured](library-1280x800.png) |
+| create | 1280 × 800 | [Captured](create-1280x800.png) |
+| settings | 1280 × 800 | [Captured](settings-1280x800.png) |
+| native-port | 1280 × 800 | [Captured](native-port-1280x800.png) |
+| scenario-fresh | 1280 × 800 | [Captured](scenario-fresh-1280x800.png) |
+| scenario-manual-needed | 1280 × 800 | [Captured](scenario-manual-needed-1280x800.png) |
+| scenario-installed | 1280 × 800 | [Captured](scenario-installed-1280x800.png) |
+| scenario-playing | 1280 × 800 | [Captured](scenario-playing-1280x800.png) |
+| scenario-drift | 1280 × 800 | [Captured](scenario-drift-1280x800.png) |
+| scenario-game-missing | 1280 × 800 | [Captured](scenario-game-missing-1280x800.png) |
+| scenario-install-failed | 1280 × 800 | [Captured](scenario-install-failed-1280x800.png) |
+| scenario-game-running | 1280 × 800 | [Captured](scenario-game-running-1280x800.png) |
+| scenario-recovered | 1280 × 800 | [Captured](scenario-recovered-1280x800.png) |
+| invite | 1280 × 800 | [Captured](invite-1280x800.png) |
+| tip | 1280 × 800 | [Captured](tip-1280x800.png) |
+| discover-loading | 1280 × 800 | [Captured](discover-loading-1280x800.png) |
+| discover-empty | 1280 × 800 | [Captured](discover-empty-1280x800.png) |
+| discover-error | 1280 × 800 | [Captured](discover-error-1280x800.png) |
+| discover | 1920 × 1080 | [Captured](discover-1920x1080.png) |
+| package | 1920 × 1080 | [Captured](package-1920x1080.png) |
+| minimum | 1024 × 640 | [Captured](minimum-1024x640.png) |
 
 Transient install steps and payment-result dialogs require interaction and are not captured by this static URL script.
 Native Tauri-window screenshots: not captured by this script; native automation is unavailable in this session.

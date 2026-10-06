@@ -20,8 +20,7 @@ npm run dev
 npm run tauri -- dev
 ```
 
-Emma approved the pinned dependency set on 2026-10-05. First opening of the Tauri
-window still requires its separate approval until recorded in docs/report.md.
+Emma approved the pinned dependency set on 2026-10-05. Emma also approved the first Tauri window, which opened and passed her layout/flow review.
 The CLI is a local dev dependency. Never install it globally. No Tauri plugins.
 The Rust crate has its own workspace and Cargo.lock; root Cargo files are untouched.
 Bundle/installer generation is disabled.
@@ -48,7 +47,7 @@ Uninstall preserves external state by default and is blocked while the game is
 playing. Set Installed in the dev menu to simulate an ended session.
 
 Tip flow: choose an amount/comment/visibility/method → Review tip → explicit
-recipient/domain/amount confirmation → Confirm example tip. QR-like illustrations
+recipient/domain/amount confirmation → Confirm tip. QR-like illustrations
 are sequential example codes, not real invoices. NWC displays a simulated Hello
 wait and example proof result. External methods never claim payment completion.
 
@@ -81,5 +80,4 @@ with dev-only inline style permission; this is tooling traffic, not app networki
 Production browser preview on port 1421 sets the strict production CSP header.
 No provider is contacted even when opening a tip or browsing a profile.
 
-No screenshot, layout, keyboard or native-window claim is established by source
-inspection alone. The report records exactly what was observed and what remains.
+The report records browser keyboard/state/layout checks, native-window launch and Emma’s native review. Native automation and packet-level network capture were not available.

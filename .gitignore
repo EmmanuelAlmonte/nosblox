@@ -49,6 +49,7 @@
 !apps/desktop/src/**/*.css
 !apps/desktop/tests/
 !apps/desktop/tests/*.ts
+!apps/desktop/tests/*.mjs
 !apps/desktop/public/
 !apps/desktop/public/fonts/
 !apps/desktop/public/fonts/*.ttf

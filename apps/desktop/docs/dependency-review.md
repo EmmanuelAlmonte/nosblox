@@ -1,7 +1,8 @@
 # First dependency approval
 
-Prepared 2026-10-05. Approval is pending. No npm install or Cargo fetch has run.
-Registry metadata and Cargo index resolution only were read to pin the set.
+Prepared 2026-10-05; Emma approved this exact set before installation that day.
+Registry metadata and Cargo index resolution only were read before approval.
+The installed package count, measured downloads and results are in report.md.
 
 ## npm (all exact)
 
@@ -40,4 +41,4 @@ approximately 1–2 MB from the official Google Fonts repository. Combined estim
 100–190 MB. This is an estimate, not measured traffic. No toolchain/system download.
 
 MSVC Build Tools and WebView2 154.0.4258.53 were found. No missing system components.
-The first Tauri window launch needs separate approval.
+The first Tauri window received separate approval and opened; Emma accepted its layout and flow.

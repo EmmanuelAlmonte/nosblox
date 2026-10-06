@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { URL, fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 describe('mock runtime boundary', () => {
@@ -11,15 +12,15 @@ describe('mock runtime boundary', () => {
   it('blocks connections, frames and remote scripts in the production CSP', () => { expect(config.app.security.csp).toContain("connect-src 'none'"); expect(config.app.security.csp).toContain("default-src 'none'"); expect(config.app.security.csp).toContain("frame-src 'none'"); expect(config.app.security.csp).not.toMatch(/https?:|unsafe-inline|unsafe-eval|\*/); });
   it('only permits loopback HMR in the development CSP', () => { expect(config.app.security.devCsp).toContain('ws://127.0.0.1:1420'); expect(config.app.security.devCsp).not.toMatch(/https:|unsafe-eval/); });
   it('contains no network, wallet, file-picker or real launch code in runtime sources', () => {
-    const walk = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(directory, entry.name)) : /\.(tsx?|css)$/.test(entry.name) ? [join(directory, entry.name)] : []);
-    const files = walk(new URL('../src', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));
+    const walk = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(directory, entry.name)) : /\.(tsx?|css)$/.test(entry.name) ? [join(directory, entry.name)] : []);
+    const files = walk(fileURLToPath(new URL('../src', import.meta.url)));
     for (const file of files) { const text = readFileSync(file, 'utf8'); expect(text, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|navigator\.clipboard|type="file"|from ['"]@tauri/); }
   });
   it('bundles the three fonts and their OFL licences', () => { const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8'); for (const name of ['unbounded', 'onest', 'jetbrainsmono']) { expect(css).toContain(`/fonts/${name}.ttf`); expect(readFileSync(new URL(`../public/fonts/${name}.ttf`, import.meta.url)).length).toBeGreaterThan(10000); expect(readFileSync(new URL(`../public/fonts/${name}-OFL.txt`, import.meta.url), 'utf8')).toContain('SIL OPEN FONT LICENSE'); } });
   it('keeps mock mode visible and scenario controls dev-only', () => { const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8'); expect(app).toContain('Mock data'); expect(app).toContain('import.meta.env.DEV'); expect(app).toContain("event.code === 'KeyD'"); });
 });
 describe('dark-theme text contrast', () => {
-  function luminance(hex: string) { const rgb = [1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16) / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4); return rgb[0]! * .2126 + rgb[1]! * .7152 + rgb[2]! * .0722; }
+  function luminance(hex) { const rgb = [1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16) / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4); return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722; }
   it.each([
     ['#ecebf3', '#0d0c12'], ['#aaa5bb', '#16141d'], ['#9b97ad', '#16141d'],
     ['#bb9eff', '#2a2142'], ['#e0814a', '#33231a'], ['#5fd39a', '#15291f'],
