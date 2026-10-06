@@ -226,6 +226,101 @@ fn encoded_seven_zip_header_roundtrip() {
     );
 }
 
+/// Rewrite a sevenz-rust2 encoded header into the layout 7-Zip itself writes
+/// (as in the real SKSE 2.3.1 archive): no packed-stream CRC, the header CRC in
+/// UnpackInfo and no SubStreamsInfo. sevenz-rust2's writer cannot emit it.
+fn seven_zip_tool_encoded_header(bytes: &[u8]) -> Vec<u8> {
+    let offset = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize + 32;
+    let mut header = bytes[offset..].to_vec();
+    assert_eq!(
+        &header[..2],
+        &[0x17, 6],
+        "Fixture must use an encoded header"
+    );
+    let varint_len = |first: u8| 1 + first.leading_ones() as usize;
+    let mut at = 2;
+    at += varint_len(header[at]);
+    assert_eq!(&header[at..at + 2], &[1, 9], "One packed header stream");
+    at += 2;
+    at += varint_len(header[at]);
+    assert_eq!(&header[at..at + 2], &[10, 1], "Packed-stream CRC");
+    assert_eq!(header[at + 6], 0);
+    header.drain(at..at + 6);
+    let tail = header.len() - 10;
+    assert_eq!(
+        &header[tail..tail + 4],
+        &[0, 8, 10, 1],
+        "SubStreamsInfo CRC"
+    );
+    assert_eq!(&header[tail + 8..], &[0, 0]);
+    let crc: [u8; 4] = header[tail + 4..tail + 8].try_into().unwrap();
+    header.truncate(tail);
+    header.extend([10, 1]);
+    header.extend(crc);
+    header.extend([0, 0]);
+    let mut result = bytes[..offset].to_vec();
+    result[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+    put32(&mut result, 28, crc32(&header));
+    let start = crc32(&result[12..32]);
+    put32(&mut result, 8, start);
+    result.extend(header);
+    result
+}
+
+#[test]
+fn seven_zip_tool_encoded_header_without_substreams_reads_every_member() {
+    let temp = Temp::new();
+    let names: Vec<String> = (0..64)
+        .map(|i| format!("wrapper/Data/Scripts/file-{i:04}.pex"))
+        .collect();
+    let contents: Vec<Vec<u8>> = (0..64)
+        .map(|i| format!("authored member {i}").into_bytes())
+        .collect();
+    let mut entries: Vec<_> = names
+        .iter()
+        .zip(&contents)
+        .map(|(n, c)| (n.as_str(), c.as_slice(), None))
+        .collect();
+    entries.push(("wrapper/empty", b"".as_slice(), None));
+    let bytes = seven_zip_tool_encoded_header(&seven_zip(&entries));
+    let file = temp.file("tool.7z", &bytes);
+    let members = read_archive(&file, ArchiveFormat::SevenZip).unwrap();
+    assert_eq!(members.len(), 65);
+    for (name, content) in names.iter().zip(&contents) {
+        let member = members.iter().find(|m| &m.path == name).unwrap();
+        assert_eq!(&member.bytes, content);
+        assert_eq!(member.sha256, sha256(content));
+    }
+    assert!(!temp.0.join("wrapper").exists());
+}
+
+#[test]
+fn seven_zip_tool_encoded_header_crc_is_still_verified() {
+    let temp = Temp::new();
+    let names: Vec<String> = (0..64)
+        .map(|i| format!("a/long-common-header-prefix/file-{i:04}.txt"))
+        .collect();
+    let entries: Vec<_> = names
+        .iter()
+        .map(|s| (s.as_str(), b"authored".as_slice(), None))
+        .collect();
+    let mut bytes = seven_zip_tool_encoded_header(&seven_zip(&entries));
+    // Flip the decoded-header CRC stored in UnpackInfo, then re-seal the
+    // start header so only the UnpackInfo CRC can catch the change.
+    let offset = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize + 32;
+    let crc_at = bytes.len() - 6;
+    assert_eq!(&bytes[crc_at - 2..crc_at], &[10, 1]);
+    bytes[crc_at] ^= 1;
+    let header_crc = crc32(&bytes[offset..]);
+    put32(&mut bytes, 28, header_crc);
+    let start = crc32(&bytes[12..32]);
+    put32(&mut bytes, 8, start);
+    let file = temp.file("bad-crc.7z", &bytes);
+    let error = read_archive(&file, ArchiveFormat::SevenZip).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARCHIVE");
+    assert!(error.message.contains("Checksum"), "{}", error.message);
+}
+
 #[test]
 fn unsafe_paths_rejected_for_both_formats() {
     let temp = Temp::new();
@@ -744,6 +839,147 @@ fn address_wrong_runtime_missing_empty_duplicate_and_forged_header_fail() {
         let error = establish_manual_pin(&address_spec(), &file, "2026-10-05", "Emma").unwrap_err();
         assert!(error.message.contains("nexusmods.com"));
         assert!(error.message.contains("own Nexus account"));
+    }
+}
+
+/// Authored format-5 header (measured layout of v13's 1.7.x databases) with a
+/// tiny synthetic table; never retail offsets.
+fn address_v5_bytes(runtime: [u32; 4], name: &[u8], entries: &[u32]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    u32_into(&mut bytes, 5);
+    for part in runtime {
+        u32_into(&mut bytes, part);
+    }
+    let mut field = [0u8; 64];
+    field[..name.len()].copy_from_slice(name);
+    bytes.extend(field);
+    u32_into(&mut bytes, 8);
+    u32_into(&mut bytes, 0);
+    u32_into(&mut bytes, entries.len() as u32);
+    for &entry in entries {
+        u32_into(&mut bytes, entry);
+    }
+    bytes
+}
+
+const V5_TABLE: [u32; 4] = [0, 0x1000, 0x1010, 0];
+
+#[test]
+fn address_format_5_header_establishes_pin() {
+    let temp = Temp::new();
+    let data = address_v5_bytes([1, 7, 104, 0], b"SkyrimSE.exe", &V5_TABLE);
+    assert_eq!(data.len(), 96 + 4 * V5_TABLE.len());
+    let file = temp.file(
+        "aio.zip",
+        &zip(&[
+            (
+                "SKSE/Plugins/versionlib-1-6-1179-0.bin",
+                &address_bytes([1, 6, 1179, 0]),
+            ),
+            ("SKSE/Plugins/versionlib-1-7-104-0.bin", &data),
+        ]),
+    );
+    let mut spec = address_spec();
+    spec.pin = Some(establish_manual_pin(&spec, &file, "2026-10-06", "Emma").unwrap());
+    assert_eq!(verify_manual(&spec, &file).unwrap().len(), 2);
+}
+
+#[test]
+fn address_format_5_wrong_runtime_executable_and_truncation_fail() {
+    let temp = Temp::new();
+    let good = address_v5_bytes([1, 7, 104, 0], b"SkyrimSE.exe", &V5_TABLE);
+    let mut cases: Vec<(&str, Vec<u8>, &str)> = vec![
+        (
+            "wrong runtime",
+            address_v5_bytes([1, 7, 99, 0], b"SkyrimSE.exe", &V5_TABLE),
+            "does not match runtime 1.7.104.0",
+        ),
+        (
+            "wrong executable",
+            address_v5_bytes([1, 7, 104, 0], b"SkyrimVR.exe", &V5_TABLE),
+            "different executable",
+        ),
+        (
+            "unterminated name",
+            address_v5_bytes([1, 7, 104, 0], &[b'A'; 64], &V5_TABLE),
+            "not terminated",
+        ),
+        (
+            "truncated table",
+            good[..good.len() - 2].to_vec(),
+            "empty or truncated",
+        ),
+        (
+            "truncated header",
+            good[..90].to_vec(),
+            "header is truncated",
+        ),
+        (
+            "empty table",
+            address_v5_bytes([1, 7, 104, 0], b"SkyrimSE.exe", &[]),
+            "empty or truncated",
+        ),
+        (
+            "no addresses",
+            address_v5_bytes([1, 7, 104, 0], b"SkyrimSE.exe", &[0, 0, 0]),
+            "no addresses",
+        ),
+        (
+            "non-zero ID 0",
+            address_v5_bytes([1, 7, 104, 0], b"SkyrimSE.exe", &[7, 0x1000]),
+            "non-zero ID 0",
+        ),
+        (
+            "trailing data",
+            [good.as_slice(), &[0, 0, 0, 0]].concat(),
+            "trailing data",
+        ),
+        (
+            "unknown format",
+            [&[4u8, 0, 0, 0][..], &good[4..]].concat(),
+            "format 2 or 5",
+        ),
+    ];
+    let mut bytes = good.clone();
+    bytes[20 + 12 + 3] = b'x';
+    cases.push(("name field trailing data", bytes, "trailing data"));
+    let mut bytes = good.clone();
+    put32(&mut bytes, 84, 4);
+    cases.push(("32-bit pointers", bytes, "pointer width"));
+    let mut bytes = good.clone();
+    put32(&mut bytes, 88, 1);
+    cases.push(("pointer high word", bytes, "pointer width"));
+    for (case, data, expected) in cases {
+        let file = temp.file(
+            "v5.zip",
+            &zip(&[("SKSE/Plugins/versionlib-1-7-104-0.bin", &data)]),
+        );
+        let error = establish_manual_pin(&address_spec(), &file, "2026-10-06", "Emma").unwrap_err();
+        assert_eq!(error.code, "MANUAL_RUNTIME", "{case}: {}", error.message);
+        assert!(
+            error.message.contains(expected),
+            "{case}: {}",
+            error.message
+        );
+        assert!(error.message.contains("nexusmods.com"), "{case}");
+    }
+}
+
+#[test]
+fn address_format_2_header_still_checked() {
+    let temp = Temp::new();
+    let good = address_bytes([1, 7, 104, 0]);
+    let mut wrong_executable = good.clone();
+    wrong_executable[24..36].copy_from_slice(b"SkyrimVR.exe");
+    for (data, expected) in [
+        (good[..good.len() - 17].to_vec(), "empty or truncated"),
+        (good[..30].to_vec(), "header is truncated"),
+        (wrong_executable, "different executable"),
+    ] {
+        let file = temp.file("v2.zip", &zip(&[("versionlib-1-7-104-0.bin", &data)]));
+        let error = establish_manual_pin(&address_spec(), &file, "2026-10-06", "Emma").unwrap_err();
+        assert_eq!(error.code, "MANUAL_RUNTIME", "{}", error.message);
+        assert!(error.message.contains(expected), "{}", error.message);
     }
 }
 

@@ -1,3 +1,4 @@
+import { features } from '../features';
 import { useState } from 'react';
 import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
@@ -8,6 +9,9 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     saved: () => void;
     notify: (message: string) => void;
 }) {
+    return features.settings ? <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/> : null;
+}
+function MockSettingsScreen({ api, revision, saved, notify }: Parameters<typeof SettingsScreen>[0]) {
     const [load, retry] = useLoad(async () => ({ settings: await api.getSettings(), catalog: await api.listCatalog() }), revision);
     return <section><div className="section-head first"><h1 className="display">Settings</h1></div><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.catalog.length === 0}/>{load.status === 'ready' && load.data.catalog.length > 0 && <SettingsForm key={`${revision}`} api={api} initial={load.data.settings} saved={saved} notify={notify}/>}</section>;
 }
