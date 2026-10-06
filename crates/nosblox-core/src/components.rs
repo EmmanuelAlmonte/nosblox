@@ -641,6 +641,9 @@ fn guard_seven_header(bytes: &[u8]) -> Result<()> {
         return Err(archive_error("Invalid encoded-header block end"));
     }
     let mut tag = header.byte()?;
+    // 7-Zip omits SubStreamsInfo from encoded headers and stores the header
+    // CRC in UnpackInfo; sevenz-rust2's writer emits SubStreamsInfo instead.
+    let has_substreams = tag == 8;
     if tag == 8 {
         tag = header.byte()?;
         if tag == 13 {
@@ -664,9 +667,18 @@ fn guard_seven_header(bytes: &[u8]) -> Result<()> {
     // Decode just the header as one synthetic entry, with no filesystem writes.
     // This lets us bound file/coder counts before Archive::read allocates metadata
     // for the real archive. The wrapper references the original packed streams.
+    // A main-header file with a stream needs SubStreamsInfo in sevenz-rust2, so
+    // an absent one is spelled out as the 7z default: one substream per block,
+    // sized by the block, still verified by the block CRC in UnpackInfo.
     let descriptor = slice_at(bytes, offset, size)?;
     let mut plain = vec![1, 4];
-    plain.extend_from_slice(&descriptor[1..]);
+    if has_substreams {
+        plain.extend_from_slice(&descriptor[1..]);
+    } else {
+        // The guard above proved the descriptor ends with the StreamsInfo end byte.
+        plain.extend_from_slice(&descriptor[1..descriptor.len() - 1]);
+        plain.extend_from_slice(&[8, 0, 0]);
+    }
     plain.extend_from_slice(&[5, 1, 17, 5, 0, b'h', 0, 0, 0, 0, 0]);
     let mut wrapper = bytes[..offset as usize].to_vec();
     wrapper[20..28].copy_from_slice(&(plain.len() as u64).to_le_bytes());
@@ -1101,44 +1113,13 @@ fn sanity(spec: &ManualSpec, members: &[ArchiveMember]) -> Result<()> {
         ManualCheck::AddressLibrary => {
             // Locate by real filename, independent of wrapper/Data/root layout.
             let library = unique_member(members, "versionlib-1-7-104-0.bin")?;
-            let mut header = ByteCursor::new(&library.bytes);
-            if header.u32()? != 2 {
-                return Err(Error::new(
-                    "MANUAL_RUNTIME",
-                    "Address Library requires the AE versionlib format",
-                ));
-            }
-            let runtime = [header.u32()?, header.u32()?, header.u32()?, header.u32()?];
-            if runtime != [1, 7, 104, 0] {
-                return Err(Error::new(
-                    "MANUAL_RUNTIME",
-                    "Address Library header does not match runtime 1.7.104.0",
-                ));
-            }
-            let name_len = header.u32()? as usize;
-            if name_len > 256 {
-                return Err(Error::new(
-                    "MANUAL_RUNTIME",
-                    "Address Library executable name exceeds bound",
-                ));
-            }
-            let executable = header.take(name_len)?;
-            if !(executable.eq_ignore_ascii_case(b"SkyrimSE.exe")
-                || executable.eq_ignore_ascii_case(b"SkyrimSE"))
-                || header.u32()? != 8
-            {
-                return Err(Error::new(
-                    "MANUAL_RUNTIME",
-                    "Address Library targets a different executable or pointer width",
-                ));
-            }
-            let addresses = header.u32()?;
-            if addresses == 0 || header.remaining() < addresses as usize {
-                return Err(Error::new(
-                    "MANUAL_RUNTIME",
-                    "Address Library table is empty or truncated",
-                ));
-            }
+            address_library_header(&library.bytes).map_err(|e| {
+                if e.code == "INVALID_ARCHIVE" {
+                    runtime_error("Address Library header is truncated")
+                } else {
+                    e
+                }
+            })?;
         }
         ManualCheck::Skse => {
             // Official skse_version.rc uses FILEVERSION 0, major, minor, beta.
@@ -1194,6 +1175,99 @@ fn sanity(spec: &ManualSpec, members: &[ArchiveMember]) -> Result<()> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+fn runtime_error(message: &str) -> Error {
+    Error::new("MANUAL_RUNTIME", message)
+}
+
+/// Fixed name field of the format-5 header, observed in v13's 1.7.99 and 1.7.104 databases.
+const VERSIONLIB_V5_NAME_BYTES: usize = 64;
+
+/// Check an Address Library database header and table bounds for runtime 1.7.104.0.
+///
+/// Format 2 (1.6 AE files): u32 format, 4 x u32 runtime, u32 name length, name,
+/// u32 pointer size, u32 count, then a variable-length delta-coded table.
+/// Format 5 (1.7 files, layout measured from v13's real 1.7.99 and 1.7.104
+/// databases): u32 format, 4 x u32 runtime, 64-byte zero-padded name, u32
+/// pointer size 8, a zero u32, u32 count at byte 92, then exactly `count` u32
+/// offsets indexed by ID from byte 96. ID 1 holds the same offset as the first
+/// format-2 record, and slot 0 is zero. Reading bytes 84 and 92 as 64-bit
+/// fields instead gives the same accepted files, so both zero words are required.
+fn address_library_header(bytes: &[u8]) -> Result<()> {
+    let mut header = ByteCursor::new(bytes);
+    let format = header.u32()?;
+    if format != 2 && format != 5 {
+        return Err(runtime_error(
+            "Address Library requires the AE versionlib format 2 or 5",
+        ));
+    }
+    let runtime = [header.u32()?, header.u32()?, header.u32()?, header.u32()?];
+    if runtime != [1, 7, 104, 0] {
+        return Err(runtime_error(
+            "Address Library header does not match runtime 1.7.104.0",
+        ));
+    }
+    let executable = if format == 2 {
+        let name_len = header.u32()? as usize;
+        if name_len > 256 {
+            return Err(runtime_error(
+                "Address Library executable name exceeds bound",
+            ));
+        }
+        header.take(name_len)?
+    } else {
+        let field = header.take(VERSIONLIB_V5_NAME_BYTES)?;
+        let len = field
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| runtime_error("Address Library executable name is not terminated"))?;
+        if field[len..].iter().any(|&b| b != 0) {
+            return Err(runtime_error(
+                "Address Library executable name field has trailing data",
+            ));
+        }
+        &field[..len]
+    };
+    let pointer_width = header.u32()?;
+    let pointer_high = if format == 5 { header.u32()? } else { 0 };
+    if !(executable.eq_ignore_ascii_case(b"SkyrimSE.exe")
+        || executable.eq_ignore_ascii_case(b"SkyrimSE"))
+        || pointer_width != 8
+        || pointer_high != 0
+    {
+        return Err(runtime_error(
+            "Address Library targets a different executable or pointer width",
+        ));
+    }
+    let addresses = header.u32()? as usize;
+    if format == 2 {
+        if addresses == 0 || header.remaining() < addresses {
+            return Err(runtime_error("Address Library table is empty or truncated"));
+        }
+        return Ok(());
+    }
+    // Format 5 entries are fixed-size, so the table must fill the file exactly.
+    if addresses < 2 || header.remaining() / 4 < addresses {
+        return Err(runtime_error("Address Library table is empty or truncated"));
+    }
+    if header.remaining() != addresses * 4 {
+        return Err(runtime_error(
+            "Address Library table has trailing data after its declared entries",
+        ));
+    }
+    let table = header.take(addresses * 4)?;
+    let mut offsets = table
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| u32::from_le_bytes(*v));
+    if offsets.next() != Some(0) || offsets.all(|offset| offset == 0) {
+        return Err(runtime_error(
+            "Address Library table has a non-zero ID 0 or no addresses",
+        ));
     }
     Ok(())
 }
