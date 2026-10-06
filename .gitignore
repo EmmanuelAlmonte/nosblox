@@ -59,6 +59,9 @@
 !apps/desktop/public/fonts/
 !apps/desktop/public/fonts/*.ttf
 !apps/desktop/public/fonts/*.txt
+!apps/desktop/public/art/
+!apps/desktop/public/art/*.webp
+!apps/desktop/public/art/*.png
 !apps/desktop/src-tauri/
 !apps/desktop/src-tauri/*.toml
 !apps/desktop/src-tauri/Cargo.lock
