@@ -4,6 +4,16 @@ Follow the parent's AGENTS.md when present. Emma's current instructions and
 corrections outrank agent plans and historical evidence. Keep user-facing
 responses concise; rigor and verification remain mandatory.
 
+## Name history
+
+nosblox here means the Nostr game launcher started on 2026-10-05 in this repo.
+An earlier, unrelated project used the same name: GitHub
+`EmmanuelAlmonte/nosblox` (created 2026-04-02), formerly checked out at
+`C:\Users\emman\QBitNostrW\nosblox`. Never apply that project's memories, paths,
+skills, goals or data to this one. If a memory or note mentions nosblox and
+predates 2026-10-05, or refers to QBitNostrW, treat it as the old project and
+ignore it.
+
 ## Current state
 
 Read docs/recon-m1.md and docs/implementation-m1.md before continuing. Emma approved
