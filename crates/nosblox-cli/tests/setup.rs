@@ -829,6 +829,22 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
         b"synthetic papyrus script",
     )
     .unwrap();
+    // Restoring the bytes alone still leaves a changed baseline timestamp.
+    let output = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("RESTORE_TREE_MISMATCH"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for (path, time) in SKSE_TARGETS.iter().zip(&times) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(f.game.join(path))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(*time))
+            .unwrap();
+    }
     // Uninstall restores the owned change and leaves every kept file alone.
     let output = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
     assert!(
@@ -843,9 +859,7 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
     for ((path, bytes), time) in skse_members().iter().zip(&times) {
         let file = f.game.join(path);
         assert_eq!(fs::read(&file).unwrap(), *bytes, "{path}");
-        if *path != "skse64_loader.exe" && *path != "Data/Scripts/actor.pex" {
-            assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), *time);
-        }
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), *time);
     }
     assert!(f.run(&["verify", "skycraft", "--full"]).status.success());
     assert!(!f.game.join(deploy::OWNER_MARKER).exists());

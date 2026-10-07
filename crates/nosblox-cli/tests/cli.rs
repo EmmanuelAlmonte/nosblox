@@ -41,7 +41,7 @@ impl Fixture {
             .unwrap()
     }
     fn deploy(&self) {
-        let changes = vec![
+        self.deploy_changes(vec![
             Change {
                 path: "original.ini".into(),
                 bytes: b"synthetic modified settings".to_vec(),
@@ -50,7 +50,9 @@ impl Fixture {
                 path: "skse64_loader.exe".into(),
                 bytes: b"synthetic loader; never launched".to_vec(),
             },
-        ];
+        ]);
+    }
+    fn deploy_changes(&self, changes: Vec<Change>) {
         let plan = deploy::plan(
             PlanRequest {
                 package_id: "skycraft",
@@ -813,6 +815,178 @@ fn json_uninstall_is_one_parseable_verified_result() {
         b"original settings"
     );
     assert!(!f.game.join("skse64_loader.exe").exists());
+}
+
+const GAME_ADDITIONS_MESSAGE: &str = "Skyrim created these while you played; nosblox kept them.";
+
+fn game_additions_fixture() -> Fixture {
+    let f = Fixture::new();
+    f.deploy_changes(vec![
+        Change {
+            path: "original.ini".into(),
+            bytes: b"synthetic modified settings".to_vec(),
+        },
+        Change {
+            path: "Data/SKSE/Plugins/nosblox.dll".into(),
+            bytes: b"synthetic package bytes; never executed".to_vec(),
+        },
+    ]);
+    fs::write(
+        f.game.join("Data/SKSE/Plugins/runtime.log"),
+        b"synthetic runtime log",
+    )
+    .unwrap();
+    fs::write(f.game.join("played.txt"), b"synthetic game output").unwrap();
+    fs::create_dir(f.game.join("empty-runtime-dir")).unwrap();
+    f
+}
+
+fn successful_json(result: Output) -> Value {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    serde_json::from_slice(&result.stdout).unwrap()
+}
+
+fn assert_game_additions_report(report: &Value) {
+    assert_eq!(report["state"], "restored");
+    assert_eq!(report["game_additions_message"], GAME_ADDITIONS_MESSAGE);
+    let additions = report["unowned_additions"].as_array().unwrap();
+    assert!(
+        additions
+            .iter()
+            .any(|entry| { entry["path"] == "played.txt" && entry["kind"] == "file" })
+    );
+    assert!(
+        additions
+            .iter()
+            .any(|entry| { entry["path"] == "empty-runtime-dir" && entry["kind"] == "dir" })
+    );
+    assert!(additions.iter().any(|entry| {
+        entry["path"] == "Data/SKSE/Plugins/runtime.log" && entry["kind"] == "file"
+    }));
+    assert!(
+        report["retained_owned_directories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"] == "Data/SKSE/Plugins" && entry["kept_reason"].is_string())
+    );
+}
+
+#[test]
+fn cli_game_additions_flags_are_explicit() {
+    let f = Fixture::new();
+    for action in ["uninstall", "repair"] {
+        let result = f.run(&[action, "--help"]);
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("--remove-game-additions"));
+    }
+    for action in ["repair", "verify"] {
+        let result = f.run(&[action, "--help"]);
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("--json"));
+    }
+}
+
+#[test]
+fn cli_uninstall_preserves_and_reports_game_additions_in_every_json_summary() {
+    let f = game_additions_fixture();
+    let report = successful_json(f.run(&["uninstall", "skycraft", "--yes", "--json"]));
+    assert_game_additions_report(&report);
+    assert_eq!(
+        fs::read(f.game.join("played.txt")).unwrap(),
+        b"synthetic game output"
+    );
+    assert!(!f.game.join("Data/SKSE/Plugins/nosblox.dll").exists());
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    for args in [
+        vec!["verify", "skycraft", "--full"],
+        vec!["verify", "skycraft", "--full", "--json"],
+        vec!["repair", "skycraft", "--json"],
+    ] {
+        assert_game_additions_report(&successful_json(f.run(&args)));
+    }
+    for args in [vec!["status"], vec!["status", "--json"]] {
+        let report = successful_json(f.run(&args));
+        assert_game_additions_report(&report[0]);
+    }
+}
+
+#[test]
+fn cli_uninstall_plain_output_explains_kept_game_additions() {
+    let f = game_additions_fixture();
+    let result = f.run(&["uninstall", "skycraft", "--yes"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains(GAME_ADDITIONS_MESSAGE));
+    assert!(text.contains("Kept game addition: played.txt"));
+    assert!(text.contains("Kept nosblox-created directory: Data/SKSE/Plugins"));
+}
+
+#[test]
+fn cli_uninstall_removes_game_additions_only_with_separate_opt_in() {
+    let f = game_additions_fixture();
+    let report = successful_json(f.run(&[
+        "uninstall",
+        "skycraft",
+        "--yes",
+        "--json",
+        "--remove-game-additions",
+    ]));
+    assert_eq!(report["state"], "restored");
+    assert!(report.get("unowned_additions").is_none());
+    assert!(report.get("retained_owned_directories").is_none());
+    assert!(report.get("game_additions_message").is_none());
+    assert!(!f.game.join("played.txt").exists());
+    assert!(!f.game.join("empty-runtime-dir").exists());
+    assert!(!f.game.join("Data").exists());
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert_eq!(
+        successful_json(f.run(&["verify", "skycraft", "--full"]))["state"],
+        "restored"
+    );
+}
+
+#[test]
+fn cli_repair_passes_game_additions_choice_to_interrupted_restore() {
+    for remove in [false, true] {
+        let f = game_additions_fixture();
+        let ledger_path = f.data.join("ledgers/skycraft.json");
+        let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+        ledger["state"] = json!("restoring");
+        ledger["direction"] = json!("restore");
+        fs::write(&ledger_path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+        let mut args = vec!["repair", "skycraft", "--json"];
+        if remove {
+            args.push("--remove-game-additions");
+        }
+        let report = successful_json(f.run(&args));
+        assert_eq!(report["state"], "restored");
+        assert_eq!(f.game.join("played.txt").exists(), !remove);
+        assert!(!f.game.join("Data/SKSE/Plugins/nosblox.dll").exists());
+        if remove {
+            assert!(report.get("game_additions_message").is_none());
+        } else {
+            assert_game_additions_report(&report);
+        }
+        assert_eq!(
+            successful_json(f.run(&["verify", "skycraft", "--full"]))["state"],
+            "restored"
+        );
+    }
 }
 
 #[test]

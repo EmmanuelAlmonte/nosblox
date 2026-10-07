@@ -24,6 +24,7 @@ pub(crate) fn cached_pin(data: &Path, hash: &str, size: u64) -> Result<Option<Pa
 pub(crate) fn plan_digest(plan: &Plan) -> Result<String> {
     let mut value = serde_json::to_value(plan)?;
     value["transaction_id"] = Value::Null;
+    value["transaction_started_ns"] = Value::Null;
     for entry in value["writes"].as_array_mut().unwrap() {
         entry["temp_path"] = Value::Null;
     }

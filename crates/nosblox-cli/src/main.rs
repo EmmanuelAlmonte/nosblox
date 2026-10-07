@@ -89,6 +89,9 @@ enum Action {
         yes: bool,
         #[arg(long)]
         remove_external_state: bool,
+        /// Also remove game-created additions that still match the restore inventory.
+        #[arg(long)]
+        remove_game_additions: bool,
         #[arg(long)]
         json: bool,
     },
@@ -96,6 +99,11 @@ enum Action {
         package: Option<String>,
         #[arg(long)]
         rollback: bool,
+        /// Also remove game-created additions when repairing a restore.
+        #[arg(long)]
+        remove_game_additions: bool,
+        #[arg(long)]
+        json: bool,
     },
     RecoverSessions {
         package: String,
@@ -110,6 +118,8 @@ enum Action {
         package: Option<String>,
         #[arg(long)]
         full: bool,
+        #[arg(long)]
+        json: bool,
     },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
@@ -158,6 +168,41 @@ fn main() {
 fn print_json(value: impl serde::Serialize) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
+}
+
+// Status, repair and verify keep their existing JSON-by-default contract.
+fn add_game_additions_report(value: &mut Value, ledger: &deploy::Ledger) -> Result<()> {
+    if !ledger.unowned_additions.is_empty() {
+        value["unowned_additions"] = serde_json::to_value(&ledger.unowned_additions)?;
+    }
+    if !ledger.retained_owned_directories.is_empty() {
+        value["retained_owned_directories"] =
+            serde_json::to_value(&ledger.retained_owned_directories)?;
+    }
+    if let Some(message) = ledger.game_additions_message() {
+        value["game_additions_message"] = json!(message);
+    }
+    Ok(())
+}
+
+fn print_kept_game_additions(ledger: &deploy::Ledger) {
+    if let Some(message) = ledger.game_additions_message() {
+        println!("{message}");
+    }
+    for addition in &ledger.unowned_additions {
+        println!("Kept game addition: {}", addition.path);
+    }
+    for directory in &ledger.retained_owned_directories {
+        println!(
+            "Kept nosblox-created directory: {}{}",
+            directory.path,
+            directory
+                .kept_reason
+                .as_deref()
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default()
+        );
+    }
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -423,6 +468,7 @@ fn run(cli: Cli) -> Result<()> {
             package,
             yes,
             remove_external_state,
+            remove_game_additions,
             json,
         } => {
             require_skycraft(&package)?;
@@ -445,18 +491,34 @@ fn run(cli: Cli) -> Result<()> {
             }
             confirm_output(
                 yes,
-                "Restore the original files exactly using this deployment ledger?",
+                if remove_game_additions {
+                    "Restore the original files and remove unchanged game-created additions?"
+                } else {
+                    "Restore the original files exactly using this deployment ledger?"
+                },
                 !json,
             )?;
-            let ledger = engine.uninstall_confirmed(&package, &ledger.plan.transaction_id)?;
+            let ledger = engine.uninstall_confirmed_with_game_additions(
+                &package,
+                &ledger.plan.transaction_id,
+                remove_game_additions,
+            )?;
             let verified = engine.verify(&package, false)?;
+            if !json {
+                print_kept_game_additions(&ledger);
+            }
             print_json(verified)?;
             if remove_external_state {
                 remove_skycraft_state(&engine, &ledger.plan.game_root, json && yes, !json)?;
             }
             Ok(())
         }
-        Action::Repair { package, rollback } => {
+        Action::Repair {
+            package,
+            rollback,
+            remove_game_additions,
+            json: _,
+        } => {
             let ids = if let Some(id) = package {
                 vec![id]
             } else {
@@ -468,8 +530,11 @@ fn run(cli: Cli) -> Result<()> {
                     .collect()
             };
             for id in ids {
-                let ledger = engine.repair(&id, rollback)?;
-                print_json(json!({"package":id,"state":ledger.state}))?;
+                let ledger =
+                    engine.repair_with_game_additions(&id, rollback, remove_game_additions)?;
+                let mut result = json!({"package":id,"state":ledger.state});
+                add_game_additions_report(&mut result, &ledger)?;
+                print_json(result)?;
             }
             Ok(())
         }
@@ -523,7 +588,12 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Action::Status { json: false } => {
-            let items:Vec<_>=engine.status()?.into_iter().map(|l|json!({"package":l.plan.package_id,"version":l.plan.package_version,"game_root":l.plan.game_root,"state":l.state,"sequence":l.sequence,"last_step":l.last_step,"external_state":l.plan.external_state})).collect();
+            let mut items = Vec::new();
+            for ledger in engine.status()? {
+                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state});
+                add_game_additions_report(&mut item, &ledger)?;
+                items.push(item);
+            }
             print_json(items)
         }
         Action::Status { json: true } => {
@@ -566,14 +636,20 @@ fn run(cli: Cli) -> Result<()> {
                         json!({"id":id,"satisfied_in_place":!kept.is_empty(),"kept_files":kept.len(),"kept_changed":changed})
                     })
                     .collect();
-                items.push(json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components}));
+                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components});
+                add_game_additions_report(&mut item, &ledger)?;
+                items.push(item);
             }
             print_json(items)
         }
         Action::Components {
             command: ComponentAction::List { json: true },
         } => print_json(setup::list_json(&catalog, &engine)?),
-        Action::Verify { package, full } => {
+        Action::Verify {
+            package,
+            full,
+            json: _,
+        } => {
             let ids = if let Some(id) = package {
                 vec![id]
             } else {
@@ -1699,6 +1775,9 @@ mod tests {
         let plan = make();
         let digest = plan_digest(&plan).unwrap();
         assert_eq!(digest, plan_digest(&make()).unwrap());
+        let mut changed = plan.clone();
+        changed.transaction_started_ns = Some(1);
+        assert_eq!(digest, plan_digest(&changed).unwrap());
         let mut changed = plan.clone();
         changed.writes[0].post_sha256 = util::sha256(b"different");
         assert_ne!(digest, plan_digest(&changed).unwrap());
