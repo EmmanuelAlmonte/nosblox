@@ -1706,20 +1706,11 @@ impl Engine {
             .cloned()
             .collect();
         if !same_members(&ledger.plan.baseline, &baseline_current)
-            || ledger
-                .plan
-                .baseline
-                .iter()
-                .zip(&baseline_current)
-                .any(|(before, now)| {
-                    now.reparse_point
-                        || (!before.directory
-                            && (before.size != now.size || before.modified_ns != now.modified_ns))
-                })
+            || baseline_current.iter().any(|entry| entry.reparse_point)
         {
             return Err(Error::new(
                 "RESTORE_TREE_MISMATCH",
-                "Baseline files/directories were removed or changed; preserving unowned changes",
+                "Baseline files/directories were removed, changed kind or became reparse points; preserving unowned changes",
             ));
         }
         if ledger.game_additions_recorded {
@@ -2325,16 +2316,7 @@ impl Engine {
                 .is_some_and(|addition| addition_matches(addition, entry))
         });
         if !same_members(&ledger.plan.baseline, &current)
-            || ledger
-                .plan
-                .baseline
-                .iter()
-                .zip(&current)
-                .any(|(before, now)| {
-                    now.reparse_point
-                        || (!before.directory
-                            && (before.size != now.size || before.modified_ns != now.modified_ns))
-                })
+            || current.iter().any(|entry| entry.reparse_point)
         {
             return Err(Error::new(
                 "RESTORE_TREE_MISMATCH",
@@ -2392,10 +2374,18 @@ impl Engine {
     }
 }
 fn same_members(a: &[TreeEntry], b: &[TreeEntry]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| a.path == b.path && a.directory == b.directory)
+    if a.len() != b.len() {
+        return false;
+    }
+    let by_path = |entries: &[TreeEntry]| {
+        entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.directory))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let expected = by_path(a);
+    let current = by_path(b);
+    expected.len() == a.len() && current.len() == b.len() && expected == current
 }
 
 #[cfg(test)]
@@ -2805,21 +2795,17 @@ mod tests {
         }
     }
     #[test]
-    fn baseline_removals_and_changes_still_block_restore() {
-        for remove in [false, true] {
+    fn untouched_baseline_removals_still_block_restore() {
+        for remove_game_additions in [false, true] {
             let f = Fixture::new();
             let engine = f.engine();
             engine.install(f.plan(false), &Fixture::changes()).unwrap();
             play_additions(&f);
             let path = f.game.join("untouched.bin");
-            if remove {
-                fs::remove_file(&path).unwrap();
-            } else {
-                fs::write(&path, b"player changed baseline").unwrap();
-            }
+            fs::remove_file(&path).unwrap();
             assert_eq!(
                 engine
-                    .uninstall_with_game_additions("skycraft", true)
+                    .uninstall_with_game_additions("skycraft", remove_game_additions)
                     .unwrap_err()
                     .code,
                 "RESTORE_TREE_MISMATCH"
@@ -2830,7 +2816,86 @@ mod tests {
         }
     }
     #[test]
-    fn recorded_addition_changes_and_post_restore_baseline_drift_fail() {
+    fn untouched_baseline_rewrites_preserve_game_edits_and_complete_restore() {
+        for remove_game_additions in [false, true] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            let mut planned = f.plan(true);
+            // Membership is matched by path, independent of ledger listing order.
+            planned.baseline.reverse();
+            let original_time = fs::metadata(f.game.join("untouched.bin"))
+                .unwrap()
+                .modified()
+                .unwrap();
+            engine.install(planned, &Fixture::changes()).unwrap();
+            let path = f.game.join("untouched.bin");
+            fs::write(
+                &path,
+                b"synthetic game rewrite with different bytes and size",
+            )
+            .unwrap();
+            let play_time = original_time + Duration::from_secs(60);
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(play_time))
+                .unwrap();
+            play_additions(&f);
+            let ledger = engine
+                .uninstall_with_game_additions("skycraft", remove_game_additions)
+                .unwrap();
+            assert_eq!(ledger.state, State::Restored);
+            assert_eq!(
+                fs::read(&path).unwrap(),
+                b"synthetic game rewrite with different bytes and size"
+            );
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), play_time);
+            assert_eq!(
+                ledger.unowned_additions.len(),
+                if remove_game_additions { 0 } else { 4 }
+            );
+            if !remove_game_additions {
+                assert!(
+                    ledger
+                        .unowned_additions
+                        .iter()
+                        .any(|entry| entry.path == "Debug.log")
+                );
+                assert_eq!(
+                    ledger.game_additions_message(),
+                    Some(GAME_ADDITIONS_MESSAGE)
+                );
+                assert_eq!(
+                    fs::read(f.game.join("Debug.log")).unwrap(),
+                    b"Launcher Started"
+                );
+            }
+            assert!(!f.game.join(OWNER_MARKER).exists());
+            let verification = engine.verify("skycraft", false).unwrap();
+            assert_eq!(verification.state, State::Restored);
+            assert_eq!(
+                verification.unowned_additions.len(),
+                ledger.unowned_additions.len()
+            );
+            // Opt-in full verification still reports unowned byte drift.
+            assert_eq!(
+                engine.verify("skycraft", true).unwrap_err().code,
+                "FULL_HASH_MISMATCH"
+            );
+            fs::write(
+                f.game.join("Data/existing.ini"),
+                b"changed touched pre-image",
+            )
+            .unwrap();
+            assert_eq!(
+                engine.verify("skycraft", false).unwrap_err().code,
+                "RESTORE_HASH_MISMATCH"
+            );
+        }
+    }
+    #[test]
+    fn recorded_addition_changes_and_post_restore_baseline_removals_fail() {
         let f = Fixture::new();
         let engine = f.engine();
         engine.install(f.plan(false), &Fixture::changes()).unwrap();
@@ -2843,6 +2908,8 @@ mod tests {
         );
         fs::remove_file(f.game.join("Debug.log")).unwrap();
         fs::write(f.game.join("untouched.bin"), b"baseline changed later").unwrap();
+        engine.verify("skycraft", false).unwrap();
+        fs::remove_file(f.game.join("untouched.bin")).unwrap();
         assert_eq!(
             engine.verify("skycraft", false).unwrap_err().code,
             "RESTORE_TREE_MISMATCH"
@@ -2884,8 +2951,8 @@ mod tests {
                     .unwrap()
                     .contains("changed")
             );
-            // A metadata-identical edit is still preserved; known addition paths
-            // have the same lightweight size/mtime contract as other tree entries.
+            // The durable refusal preserves a metadata-identical edit. Recorded
+            // additions retain their size/mtime contract for verification.
             if !replace {
                 assert_eq!(result.unwrap().state, State::Restored);
             }
@@ -3006,24 +3073,25 @@ mod tests {
         let error = engine.verify("skycraft", false).unwrap_err();
         assert_eq!(error.code, "PRESENT_DRIFT");
         assert!(error.message.contains("never installed, changed or owned"));
-        // Uninstall never overwrites a changed baseline file, and cannot certify
-        // restoration until the player restores its original bytes and mtime.
-        assert_eq!(
-            engine.uninstall("skycraft").unwrap_err().code,
-            "RESTORE_TREE_MISMATCH"
-        );
+        // Changed kept-in-place files remain player-owned: uninstall preserves
+        // their bytes and timestamps and completes its touched-path restoration.
+        let changed_time = fs::metadata(f.game.join("skse64_1_7_104.dll"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
         assert_eq!(
             fs::read(f.game.join("skse64_1_7_104.dll")).unwrap(),
             b"player replaced it"
         );
-        fs::write(f.game.join("skse64_1_7_104.dll"), Fixture::KEPT[0].1).unwrap();
-        File::options()
-            .write(true)
-            .open(f.game.join("skse64_1_7_104.dll"))
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(times[0]))
-            .unwrap();
-        engine.repair("skycraft", false).unwrap();
+        assert_eq!(
+            fs::metadata(f.game.join("skse64_1_7_104.dll"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            changed_time
+        );
+        engine.verify("skycraft", false).unwrap();
         let after = snapshot(&f.game, false).unwrap();
         assert!(same_members(&before, &after));
         assert_eq!(

@@ -780,10 +780,6 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
     let f = Fixture::new();
     let ledger = deploy_with_kept_skse(&f);
     assert_eq!(ledger.state, State::Deployed);
-    let times: Vec<_> = SKSE_TARGETS
-        .iter()
-        .map(|p| fs::metadata(f.game.join(p)).unwrap().modified().unwrap())
-        .collect();
     assert!(
         ledger
             .plan
@@ -829,22 +825,10 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
         b"synthetic papyrus script",
     )
     .unwrap();
-    // Restoring the bytes alone still leaves a changed baseline timestamp.
-    let output = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("RESTORE_TREE_MISMATCH"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    for (path, time) in SKSE_TARGETS.iter().zip(&times) {
-        fs::OpenOptions::new()
-            .write(true)
-            .open(f.game.join(path))
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(*time))
-            .unwrap();
-    }
+    let times: Vec<_> = SKSE_TARGETS
+        .iter()
+        .map(|p| fs::metadata(f.game.join(p)).unwrap().modified().unwrap())
+        .collect();
     // Uninstall restores the owned change and leaves every kept file alone.
     let output = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
     assert!(
