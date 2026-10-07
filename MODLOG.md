@@ -88,3 +88,50 @@ real uninstall, system setting change, new toolchain, remote or push occurred.
   four earlier owned roots remain. The final review's exact fifth Temp root was
   listed to Emma before bounded cleanup, which was also rejected before execution.
   All five remain; no workaround deletion was attempted.
+
+## 2026-10-07 - Ordinary Windows paths at the launch boundary
+
+Work Mode: standard. Minimum Win: ordinary child paths, refusal tests, canonical
+fixture request coverage and all requested offline Cargo checks. Stop After:
+launch-path conversion only. Independent final review budget: one pass; completed
+with no concrete defect found.
+
+- Emma reported SKSE 2.3.1 / Skyrim 1.7.104 / SkyCraft 0.1.2 failing when nosblox
+  passed verbatim paths, while her manual ordinary-path launch loaded SkyCraft and
+  started Minecraft. This is Emma's live evidence, not an agent-run game test.
+- Added a Windows-only, UTF-16-preserving `ordinary_child_path` helper. It removes
+  the local drive verbatim prefix, preserves ordinary drive paths and refuses
+  UNC/device/other namespaces, paths longer than 259 UTF-16 units (260 including
+  NUL), traversal, trailing dots/spaces, reserved device names, repeated separators
+  and special characters that would change path meaning. No dependency changes.
+- Loader application name, cwd and game environment paths are converted after
+  canonical containment/hash checks. The environment allowlist stays unchanged.
+  Internal helpers also receive an ordinary application/argv[0] and cwd; keeper
+  data/session path arguments are converted explicitly without rewriting flags.
+- `report.game_image` was already canonical, and `observe` already canonicalized
+  OS-reported images before comparing. Extracted that existing comparison into
+  `matches_game_image` and tested ordinary and verbatim spellings against the same
+  synthetic image. Canonical report/recovery paths are retained. Deploy, restore,
+  ledgers and detection are unchanged.
+- Eight helper units and one synthetic canonical-root request unit were added.
+  The request test builds ordinary application/cwd/environment paths, verifies
+  their canonical identities and does not spawn or create session data. Existing
+  synthetic child tests now also assert ordinary cwd and environment values.
+- `cargo test --locked --offline`: 193 passed, 0 failed, 6 ignored (baseline 184
+  passed, 6 ignored). Breakdown: CLI units 7, CLI fixtures 21, core units 61,
+  components 35, detection 19, supervisor 23, trust 27; doc tests 0. The ignored
+  tests are three real-artifact checks and three child entrypoints exercised by
+  their parent tests. Existing fixture launch/keeper and crash matrices passed.
+- Focused `cargo test --locked --offline -p nosblox-core --lib`: 61 passed,
+  0 failed, 1 ignored child entrypoint. `cargo clippy --locked --offline
+  --all-targets -- -D warnings`, `cargo fmt --check` and `cargo build --locked
+  --offline -p nosblox-cli` each passed. One CLI binary built; zero clippy warnings.
+- Skipped: real Skyrim/gameplay retest and real-artifact checks. No downloads,
+  new crates, real Skyrim writes, real game launch, system/toolchain changes,
+  default Steam-root operations, default nosblox-data operations, remote or push.
+  Open implementation questions: none; live plugin loading through this changed
+  launcher remains untested. Review worktree and its temporary branch were removed.
+- The new path fixture removed itself. Automatic approval review rejected removal
+  of this worktree's disposable `target/` build output before execution, with
+  "blocked by policy". It remains untracked/ignored; no alternate deletion was
+  attempted. Parent goals index is absent; its workflow was skipped.

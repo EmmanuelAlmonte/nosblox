@@ -339,6 +339,7 @@ fn main() {
     for (key, value) in std::env::vars_os() {
         assert!(allowed.contains(&key.to_string_lossy().to_ascii_uppercase().as_str()), "unexpected environment key {key:?}");
         assert!(!value.to_string_lossy().contains("SYNTHETIC_SECRET_SENTINEL"));
+        assert!(!value.to_string_lossy().contains(r"\\?\"), "verbatim environment path: {key:?}");
     }
     if me.file_name().unwrap() == "loader.exe" {
         let mut contents = String::new();
@@ -357,6 +358,7 @@ fn main() {
         }
     }
     assert_eq!(std::env::args_os().count(), 1, "supervisor added arguments");
+    assert!(!std::env::current_dir().unwrap().to_string_lossy().starts_with(r"\\?\"), "verbatim child cwd");
     assert_eq!(std::env::current_dir().unwrap().canonicalize().unwrap(), root.canonicalize().unwrap());
     match me.file_name().unwrap().to_str().unwrap() {
         "loader.exe" => {

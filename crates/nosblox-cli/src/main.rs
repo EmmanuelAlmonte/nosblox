@@ -1286,10 +1286,10 @@ fn spawn_keeper(data: &Path, session: &Path) -> Result<()> {
         &std::env::current_exe()?,
         &[
             "--data-dir".into(),
-            data.as_os_str().to_owned(),
+            util::ordinary_child_path(data)?.into_os_string(),
             "__session-keeper".into(),
             "--session-dir".into(),
-            session.as_os_str().to_owned(),
+            util::ordinary_child_path(session)?.into_os_string(),
         ],
         &supervisor::game_environment()?,
     )?;
