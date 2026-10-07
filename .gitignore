@@ -86,3 +86,14 @@
 apps/desktop/**/node_modules/
 apps/desktop/**/dist/
 apps/desktop/**/target/
+# Authored remote security workflow and policy only.
+!.github/
+!.github/workflows/
+!.github/workflows/*.yml
+!security/
+!security/**/
+!security/**/*.json
+!security/**/*.toml
+!security/**/*.py
+!security/**/*.md
+security/**/__pycache__/
