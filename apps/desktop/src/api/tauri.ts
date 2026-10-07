@@ -1,4 +1,5 @@
-import type { ActionConfirmation, Component, DeploymentState, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, Settings, TipInput, TipRecipient } from './types';
+import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
+import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
 interface ProgressEvent { event: 'start' | 'finished' | 'failed' }
@@ -7,7 +8,11 @@ interface TauriCore {
     invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
     Channel: new () => IpcChannel;
 }
-declare global { interface Window { __TAURI__?: { core?: TauriCore } } }
+/** Tauri's global event API; window drag and drop arrives as tauri://drag-* events. */
+interface TauriEvents {
+    listen<T>(event: string, handler: (event: { payload: T }) => void): Promise<() => void | Promise<void>>;
+}
+declare global { interface Window { __TAURI__?: { core?: TauriCore; event?: TauriEvents } } }
 /** `nosblox catalog skycraft`: manifests/skycraft.json as written. */
 interface Manifest {
     id: string; version: string; creator: string; repo: string; license: string;
@@ -20,6 +25,8 @@ export interface CliStatus {
     package: string; state: string; game_root?: string; native_approved?: boolean;
     game_drift?: boolean; session_active?: boolean; session_error?: string | null;
     approval_error?: string | null;
+    /** Per manual component: kept in place (not owned) and kept files that no longer match. */
+    components?: { id: string; satisfied_in_place: boolean; kept_files: number; kept_changed: string[] }[];
 }
 /** `nosblox games`. */
 interface CliGames {
@@ -27,12 +34,31 @@ interface CliGames {
     minecraft_java: { registered: boolean; note?: string };
 }
 /** `nosblox components list --json`. */
-interface CliComponents { components: { id: string; version: string; instructions: string[]; verified: boolean }[] }
+interface CliComponents {
+    components: {
+        id: string; version: string; instructions?: string[];
+        /** Older CLI field: the pinned archive is cached. */
+        verified?: boolean;
+        cached?: boolean; satisfied_in_place?: boolean;
+        in_place?: { total: number; matching: number; different: number; missing: number; note: string } | null;
+        guide?: { file_label: string; section: string; steps: string[]; avoid: string[] };
+    }[];
+}
+/** `nosblox components scan --json`. */
+interface CliScan {
+    components: { id: string; cached: boolean; satisfied_in_place: boolean; found: { path: string; source: string } | null; import_error?: string | null }[];
+    diagnoses: { path: string; component: string | null; code: string; message: string }[];
+    searched: { source: string; path: string; exists: boolean }[];
+}
+/** `nosblox components import --json`. */
+interface CliImport { component: string; cached: boolean; source_path?: string }
 /** `nosblox plan skycraft --json`. */
 interface CliPlan {
     package: string; digest: string | null; game_root: string;
     adds: string[]; overwrites: string[]; created_directories: string[]; external_state: string[]; missing_components: string[];
     required_approvals: { download: NonNullable<InstallPlan['downloads']>; native: NonNullable<InstallPlan['nativeApprovals']> };
+    components?: { id: string; title: string; satisfied_in_place: boolean; note: string }[];
+    kept_in_place?: string[];
 }
 /** `nosblox verify skycraft`. */
 interface CliVerification { state: string; baseline_files: number; touched_paths: number; full: boolean }
@@ -41,7 +67,27 @@ interface CliResult { state?: string }
 const unsupported = (): never => { throw new Error('This feature has no real backend in Milestone 1.'); };
 const names: Record<string, string> = { 'skyrim-se': 'Skyrim Special Edition', 'rainbow-six-siege': 'Rainbow Six Siege', deadlock: 'Deadlock', 'helldivers-2': 'HELLDIVERS 2' };
 const componentNames: Record<string, string> = { skse64: 'SKSE', 'address-library': 'Address Library' };
-const component = (c: CliComponents['components'][number]): Component => ({ id: c.id, title: `${componentNames[c.id] ?? c.id} ${c.version}`, instructions: c.instructions.join(' '), verified: c.verified });
+const component = (c: CliComponents['components'][number]): Component => {
+    const cached = c.cached ?? c.verified ?? false;
+    const satisfiedInPlace = c.satisfied_in_place === true;
+    const name = componentNames[c.id] ?? c.id;
+    // Some, but not all, files already present: say plainly what install will do with them.
+    const partial = !satisfiedInPlace && c.in_place && c.in_place.matching + c.in_place.different > 0;
+    return {
+        id: c.id, title: `${name} ${c.version}`, name, instructions: (c.instructions ?? []).join(' '), verified: cached || satisfiedInPlace, cached, satisfiedInPlace,
+        ...(c.guide ? { guide: { fileLabel: c.guide.file_label, section: c.guide.section, steps: c.guide.steps ?? [], avoid: c.guide.avoid ?? [] } } : {}),
+        ...(partial && c.in_place?.note ? { presentNote: c.in_place.note } : {}),
+    };
+};
+const scan = (s: CliScan): ComponentScan => ({
+    components: s.components.map(c => ({ id: c.id, cached: c.cached, satisfiedInPlace: c.satisfied_in_place, found: c.found ? { path: c.found.path, source: isSource(c.found.source) ? c.found.source : 'dir' } : null })),
+    // A verified match that still could not be cached is explained like any other refused file.
+    diagnoses: [
+        ...s.components.flatMap(c => c.found && c.import_error ? [{ path: c.found.path, component: c.id, code: componentError(c.import_error).code, message: componentError(c.import_error).message }] : []),
+        ...s.diagnoses.map(d => ({ path: d.path, component: d.component ?? null, code: d.code, message: d.message })),
+    ],
+    searched: s.searched.filter(entry => isSource(entry.source)).map(entry => ({ source: entry.source as ComponentScan['searched'][number]['source'], path: entry.path, exists: entry.exists })),
+});
 /** Ledger states other than deployed/restored are unfinished; the CLI's repair handles exactly these. */
 const settled = ['deployed', 'restored'];
 const messages: Record<string, { start: string; end: string }> = {
@@ -89,13 +135,14 @@ export class TauriApi implements LauncherApi {
             ownedGameIds: game ? ['skyrim'] : [], missingGameIds: game ? [] : ['skyrim'],
             readiness: game ? 'Skyrim Special Edition found in a Steam library.' : 'Needs Skyrim Special Edition',
             // Local native-hash approval is consent for these hashes, never a trust verdict.
-            trustApprovalPending: !status?.native_approved, ready: !!game && records.components.every(c => c.verified), gamePresent: !!game,
+            trustApprovalPending: !status?.native_approved, ready: !!game && records.components.every(c => component(c).verified), gamePresent: !!game,
             multiplayer: false, trust: status?.approval_error?.startsWith('REVOKED_HASH') ? 'Blocked' : 'Unverified', example: false, isLocal: false,
             state, components: records.components.map(component), runtimeDownloads: m.runtimeDownloads, recipients: [], interrupted,
             // status --json reports session_active=false when the session cannot be verified; never show that as idle.
             sessionError: status?.session_error || undefined,
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
+            keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],
         };
     }
     async detectGames(): Promise<Game[]> {
@@ -112,19 +159,62 @@ export class TauriApi implements LauncherApi {
             firstLaunch: ['Bundled Prism may ask for Microsoft sign-in and download Minecraft, Fabric and Java.'], missing: p.missing_components,
             trustApprovalRequired: p.required_approvals.native.length > 0, downloadApprovalRequired: p.required_approvals.download.length > 0,
             downloads: p.required_approvals.download, nativeApprovals: p.required_approvals.native,
+            keptInPlace: p.kept_in_place ?? [],
+            componentNotes: (p.components ?? []).map(c => ({ id: c.id, title: c.title, satisfiedInPlace: c.satisfied_in_place, note: c.note })),
         };
     }
     /** Checks the user's own downloaded file against the recorded pin. Never establishes a pin. */
-    async importManualFile(componentId: string, path: string): Promise<Component> {
+    importManualFile(componentId: string, path: string): Promise<Component> { return this.importComponentFile(path, componentId); }
+    /** Scans and imports share the CLI's operation lock, so they run one at a time. */
+    private componentQueue: Promise<unknown> = Promise.resolve();
+    private serial<T>(task: () => Promise<T>): Promise<T> {
+        const next = this.componentQueue.then(task, task);
+        this.componentQueue = next.catch(() => undefined);
+        return next;
+    }
+    /**
+     * Checks one file against the recorded pins; the host admits only absolute local paths and the
+     * CLI accepts only the pinned bytes. Without an id the CLI identifies the component by hash.
+     */
+    async importComponentFile(path: string, id?: string): Promise<Component> {
         const file = typeof path === 'string' ? path.trim() : '';
-        if (!file) throw new Error('Enter the absolute path of the downloaded file.');
-        const progress = new (this.core().Channel)();
-        progress.onmessage = () => {};
-        await this.invoke('component_import', { component: componentId, path: file, progress });
-        const records = await this.invoke<CliComponents>('components_list');
-        const found = records.components.find(c => c.id === componentId);
-        if (!found) throw new Error('The CLI did not report this component.');
-        return component(found);
+        if (!file) throw new ComponentFileError('PATH_REQUIRED', 'Enter the absolute path of the downloaded file.');
+        return this.serial(async () => {
+            let result: CliImport;
+            try { result = await this.invoke<CliImport>('component_import_any', id ? { path: file, component: id } : { path: file }); }
+            catch (error) { throw componentError(error); }
+            const records = await this.invoke<CliComponents>('components_list');
+            const found = records.components.find(c => c.id === (result?.component ?? id));
+            if (!found) throw new Error('The CLI did not report this component.');
+            return component(found);
+        });
+    }
+    async scanComponents(options: ScanOptions = {}): Promise<ComponentScan> {
+        const dirs = (options.dirs ?? []).filter(dir => typeof dir === 'string' && dir.trim()).map(dir => dir.trim());
+        return this.serial(async () => scan(await this.invoke<CliScan>('components_scan', { import: options.import === true, dirs })));
+    }
+    /** The host reads the page address from the CLI's component list; only the id leaves the window. */
+    async openComponentPage(id: string): Promise<void> { await this.invoke<null>('component_open_page', { component: id }); }
+    /** Window drops arrive as tauri://drag-enter, tauri://drag-leave and tauri://drag-drop ({ paths, position }). */
+    async onFileDrop(handlers: FileDropHandlers): Promise<() => void> {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        const stops: (() => void | Promise<void>)[] = [];
+        const stopAll = () => { for (const stop of stops.splice(0)) void stop(); };
+        try {
+            stops.push(await events.listen('tauri://drag-enter', () => handlers.hover(true)));
+            stops.push(await events.listen('tauri://drag-leave', () => handlers.hover(false)));
+            stops.push(await events.listen<unknown>('tauri://drag-drop', event => {
+                handlers.hover(false);
+                const paths = dropPaths(event?.payload);
+                if (paths.length) handlers.drop(paths);
+            }));
+        }
+        catch (error) {
+            stopAll();
+            throw error;
+        }
+        return stopAll;
     }
     install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep> {
         if (!confirmation?.confirmed || !confirmation.expectPlan) throw new Error('Review and explicitly confirm a complete installation plan first.');

@@ -1,8 +1,11 @@
 //! Shell-free transport only. The CLI owns all game admission and transactions.
 //! The child process is started by `crate::spawn`, which on Windows lets the CLI
 //! inherit only its own stdio handles.
-use crate::spawn;
-use std::{ffi::OsString, path::PathBuf};
+use crate::{admit, spawn};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Response};
 
 #[derive(Clone)]
@@ -216,37 +219,116 @@ pub(crate) async fn catalog_list() -> Result<Response, String> {
 pub(crate) async fn package_get(package: String) -> Result<Response, String> {
     execute(package_args("catalog", package)?, None).await
 }
-#[tauri::command]
-pub(crate) async fn components_list() -> Result<Response, String> {
-    execute(
-        vec!["components".into(), "list".into(), "--json".into()],
-        None,
-    )
-    .await
+fn list_args() -> Vec<OsString> {
+    vec!["components".into(), "list".into(), "--json".into()]
+}
+/// `components import --file <path> [<id>] --json`. Without an id the CLI identifies
+/// the component by the file's SHA-256; either way only pinned bytes are accepted.
+pub(crate) fn import_args(path: &str, component: Option<&str>) -> Result<Vec<OsString>, String> {
+    let file = admit::local_path(path)?;
+    let mut args: Vec<OsString> = vec![
+        "components".into(),
+        "import".into(),
+        "--file".into(),
+        file.into(),
+    ];
+    if let Some(id) = component {
+        args.push(admit::component_id(id)?.into());
+    }
+    args.push("--json".into());
+    Ok(args)
+}
+/// Folders the player adds to a scan (for example a dropped portable Mod Organizer 2
+/// downloads folder). The CLI already searches the known download folders itself.
+const MAX_SCAN_DIRS: usize = 8;
+/// `components scan --json [--import] [--dir <path>]...`.
+pub(crate) fn scan_args(import: bool, dirs: &[String]) -> Result<Vec<OsString>, String> {
+    if dirs.len() > MAX_SCAN_DIRS {
+        return Err(format!(
+            "SCAN_DIRS: add at most {MAX_SCAN_DIRS} folders at a time"
+        ));
+    }
+    let mut args: Vec<OsString> = vec!["components".into(), "scan".into(), "--json".into()];
+    if import {
+        args.push("--import".into());
+    }
+    for dir in dirs {
+        args.extend(["--dir".into(), admit::local_path(dir)?.into()]);
+    }
+    Ok(args)
+}
+/// The official page `components list --json` records for exactly one component
+/// `id`, admitted by the Nexus allowlist. The window never supplies the address.
+pub(crate) fn source_page(listing: &str, id: &str) -> Result<String, String> {
+    let InvokeBody::Json(value) = InvokeBody::default() else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let listing = infer_json(
+        value,
+        InvokeResponseBody::Json(listing.into())
+            .deserialize()
+            .map_err(|e| format!("CLI_JSON: {e}"))?,
+    );
+    let pages: Vec<_> = listing["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|record| record["id"].as_str() == Some(id))
+        .map(|record| record["source_page"].as_str())
+        .collect();
+    match pages.as_slice() {
+        [Some(page)] => admit::official_page(page).map(str::to_owned),
+        _ => Err("PAGE_UNKNOWN: the CLI lists no single source page for this component".into()),
+    }
 }
 #[tauri::command]
-pub(crate) async fn component_import(
-    component: String,
+pub(crate) async fn components_list() -> Result<Response, String> {
+    execute(list_args(), None).await
+}
+/// Import arguments for a file the player chose or dropped. A folder is refused
+/// here (FOLDER_DROPPED) so the window can search it with a scan instead.
+pub(crate) fn file_import_args(
+    path: &str,
+    component: Option<&str>,
+) -> Result<Vec<OsString>, String> {
+    let args = import_args(path, component)?;
+    if Path::new(path).is_dir() {
+        return Err(
+            "FOLDER_DROPPED: that is a folder; drop the downloaded .7z or .zip file itself".into(),
+        );
+    }
+    Ok(args)
+}
+/// Checks one file against the recorded pins; without `component` the CLI
+/// identifies it by hash.
+#[tauri::command]
+pub(crate) async fn component_import_any(
     path: String,
-    progress: Channel,
+    component: Option<String>,
 ) -> Result<Response, String> {
-    if !["skse64", "address-library"].contains(&component.as_str()) {
-        return Err("UNKNOWN_COMPONENT: choose a listed component".into());
-    }
-    if !PathBuf::from(&path).is_absolute() {
-        return Err("PATH_REQUIRED: enter the absolute downloaded file path".into());
-    }
-    execute(
-        vec![
-            "components".into(),
-            "import".into(),
-            component.into(),
-            "--file".into(),
-            path.into(),
-        ],
-        Some(progress),
-    )
+    let args =
+        tauri::async_runtime::spawn_blocking(move || file_import_args(&path, component.as_deref()))
+            .await
+            .map_err(|e| format!("CLI_TASK: {e}"))??;
+    execute(args, None).await
+}
+#[tauri::command]
+pub(crate) async fn components_scan(
+    import: bool,
+    dirs: Option<Vec<String>>,
+) -> Result<Response, String> {
+    execute(scan_args(import, &dirs.unwrap_or_default())?, None).await
+}
+/// Opens the official page for a listed component, read fresh from the CLI.
+#[tauri::command]
+pub(crate) async fn component_open_page(component: String) -> Result<(), String> {
+    let id = admit::component_id(&component)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let listing = CliBridge::locate()?.run(list_args())?;
+        admit::open_in_browser(&source_page(&listing, id)?)
+    })
     .await
+    .map_err(|e| format!("CLI_TASK: {e}"))?
 }
 #[tauri::command]
 pub(crate) async fn install_plan(package: String) -> Result<Response, String> {

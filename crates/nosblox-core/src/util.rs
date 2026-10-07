@@ -367,13 +367,17 @@ pub fn safe_join(root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(current)
 }
 pub fn unique_id() -> String {
+    // The clock alone can repeat within one process (Windows ticks are 100 ns),
+    // so a process-wide counter keeps concurrent callers distinct.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!(
-        "{}-{}",
+        "{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
 }
 /// Internal helper processes never inherit any parent handles.
