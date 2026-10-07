@@ -115,6 +115,10 @@ pub struct GameAddition {
     pub reparse_point: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_reason: Option<String>,
+    /// A durable safety refusal must survive repair; do not repin and erase a
+    /// replacement/edit on a subsequent attempt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removal_refused: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -347,6 +351,7 @@ fn game_addition(root: &Path, relative: &str) -> Result<GameAddition> {
         identity,
         reparse_point,
         kept_reason: None,
+        removal_refused: false,
     })
 }
 fn addition_matches(addition: &GameAddition, entry: &TreeEntry) -> bool {
@@ -361,6 +366,9 @@ fn addition_matches(addition: &GameAddition, entry: &TreeEntry) -> bool {
         && (entry.directory || addition.modified_ns == entry.modified_ns)
 }
 fn removal_ineligible(entry: &GameAddition, start: Option<u128>) -> Option<String> {
+    if entry.removal_refused {
+        return Some("A previous safe removal check refused this entry".into());
+    }
     if entry.reparse_point {
         return Some("Reparse point, junction or symlink; never removed".into());
     }
@@ -1763,6 +1771,9 @@ impl Engine {
             entries.insert(0, entry);
         }
         for entry in entries {
+            if entry.removal_refused {
+                continue;
+            }
             let reason = removal_ineligible(&entry, ledger.plan.transaction_started_ns);
             if let Some(reason) = reason {
                 ledger
@@ -1840,12 +1851,13 @@ impl Engine {
                 }
                 hook("game-addition.remove.before")?;
                 if let Some(reason) = guarded_remove_addition(&ledger.plan.game_root, pending)? {
-                    ledger
+                    let kept = ledger
                         .unowned_additions
                         .iter_mut()
                         .find(|e| e.path == entry.path)
-                        .unwrap()
-                        .kept_reason = Some(reason);
+                        .unwrap();
+                    kept.kept_reason = Some(reason);
+                    kept.removal_refused = true;
                     ledger.pending_game_addition_removal = None;
                     self.save(ledger, &format!("game-addition-{}-kept", entry.path), hook)?;
                     continue;
@@ -4256,6 +4268,83 @@ mod tests {
         fault_matrix(false, Some(false));
         fault_matrix(false, Some(true));
     }
+    fn edit_debug_addition(f: &Fixture) {
+        let path = f.game.join("Debug.log");
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, b"edited").unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+    #[test]
+    fn crash_after_removal_refusal_never_repins_and_deletes_the_edit() {
+        let golden = Fixture::new();
+        let engine = golden.engine();
+        engine
+            .install(golden.plan(false), &Fixture::changes())
+            .unwrap();
+        fs::write(golden.game.join("Debug.log"), b"before").unwrap();
+        let mut labels = Vec::new();
+        let mut edit = true;
+        engine
+            .uninstall_additions_inner("skycraft", true, &mut |label| {
+                if edit && label == "game-addition.remove.before" {
+                    edit = false;
+                    edit_debug_addition(&golden);
+                }
+                labels.push(label.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        let mut covered = 0;
+        for (fault, label) in labels.iter().enumerate().filter(|(_, label)| {
+            label.contains("game-addition-Debug.log-kept")
+                || label.contains("game-additions-finalized")
+                || label.contains("owner-release")
+                || label.contains("owner.remove")
+                || label.contains("journal.restored")
+                || label.as_str() == "restore.verified"
+        }) {
+            let f = Fixture::new();
+            let engine = f.engine();
+            engine.install(f.plan(false), &Fixture::changes()).unwrap();
+            fs::write(f.game.join("Debug.log"), b"before").unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "deploy::tests::crash_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("NOSBLOX_DATA_DIR", &f.data)
+                .env("NOSBLOX_TEST_FIXTURE", &f.root)
+                .env("NOSBLOX_TEST_FAULT", fault.to_string())
+                .env("NOSBLOX_TEST_DIRECTION", "restore")
+                .env("NOSBLOX_TEST_ADDITIONS", "remove")
+                .env("NOSBLOX_TEST_EDIT_ADDITION", "1")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(81), "{fault} {label}");
+            let restored = engine.repair("skycraft", false).unwrap();
+            assert_eq!(restored.state, State::Restored, "{fault} {label}");
+            assert_eq!(
+                fs::read(f.game.join("Debug.log")).unwrap(),
+                b"edited",
+                "{fault} {label}"
+            );
+            assert!(restored.unowned_additions[0].removal_refused);
+            assert!(!f.game.join(OWNER_MARKER).exists());
+            engine.verify("skycraft", false).unwrap();
+            covered += 1;
+        }
+        assert!(covered >= 4);
+        eprintln!("FAULT_COVERAGE removal refusal: {covered} real child-process exits");
+    }
     fn fault_matrix(kept: bool, additions: Option<bool>) {
         let plan = |f: &Fixture| {
             if kept {
@@ -4402,7 +4491,12 @@ mod tests {
             .parse::<usize>()
             .unwrap();
         let mut index = 0;
-        let mut hook = |_: &str| {
+        let mut edit_addition = std::env::var("NOSBLOX_TEST_EDIT_ADDITION").as_deref() == Ok("1");
+        let mut hook = |label: &str| {
+            if edit_addition && label == "game-addition.remove.before" {
+                edit_addition = false;
+                edit_debug_addition(&f);
+            }
             if index == fault {
                 std::process::exit(81);
             }
