@@ -380,6 +380,206 @@ pub fn unique_id() -> String {
         COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
 }
+/// Convert only at a child-process boundary, after canonical filesystem checks.
+/// Refuse names whose meaning changes when the verbatim prefix is removed.
+#[cfg(windows)]
+pub fn ordinary_child_path(path: &Path) -> Result<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let input: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let verbatim = input.starts_with(&[92, 92, 63, 92]);
+    let ordinary = if verbatim { &input[4..] } else { &input[..] };
+    let refuse = |reason| {
+        Error::new(
+            "LAUNCH_PATH",
+            format!("Cannot pass {path:?} to a child: {reason}"),
+        )
+    };
+    if ordinary.len() < 3
+        || !matches!(ordinary[0], 65..=90 | 97..=122)
+        || ordinary[1] != 58
+        || !matches!(ordinary[2], 92 | 47)
+        || (verbatim && ordinary.contains(&47))
+    {
+        return Err(refuse(
+            "an absolute local drive path is required; UNC, device and other namespaces are refused",
+        ));
+    }
+    // MAX_PATH includes the terminating NUL. Count UTF-16 units, not UTF-8 bytes.
+    if ordinary.len() >= 260 {
+        return Err(refuse(
+            "ordinary path plus NUL exceeds MAX_PATH (260); shorten the path",
+        ));
+    }
+    let mut components = ordinary[3..].split(|ch| matches!(ch, 92 | 47)).peekable();
+    while let Some(part) = components.next() {
+        // A final separator is harmless; repeated separators change verbatim semantics.
+        if part.is_empty() {
+            if components.peek().is_some() {
+                return Err(refuse("Win32 would collapse repeated separators"));
+            }
+            continue;
+        }
+        if part.ends_with(&[46])
+            || part.ends_with(&[32])
+            || part
+                .iter()
+                .any(|ch| matches!(ch, 0..=31 | 34 | 42 | 58 | 60 | 62 | 63 | 124))
+        {
+            return Err(refuse(
+                "Win32 would reinterpret an unsafe component (dot, space, traversal or special character)",
+            ));
+        }
+        // Reserved device stems remain reserved with an extension or spaces before it.
+        let stem: Vec<u16> = part
+            .split(|ch| *ch == 46)
+            .next()
+            .unwrap()
+            .iter()
+            .copied()
+            .map(|ch| {
+                if (97..=122).contains(&ch) {
+                    ch - 32
+                } else {
+                    ch
+                }
+            })
+            .collect();
+        let stem = &stem[..stem.iter().rposition(|ch| *ch != 32).map_or(0, |i| i + 1)];
+        if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+            .iter()
+            .any(|name| stem.iter().copied().eq(name.encode_utf16()))
+            || (stem.len() == 4
+                && (stem.starts_with(&[67, 79, 77]) || stem.starts_with(&[76, 80, 84]))
+                && matches!(stem[3], 49..=57 | 185 | 178 | 179))
+        {
+            return Err(refuse("reserved Win32 device name; rename the component"));
+        }
+    }
+    Ok(PathBuf::from(std::ffi::OsString::from_wide(ordinary)))
+}
+
+#[cfg(all(test, windows))]
+mod child_path_tests {
+    use super::*;
+
+    fn refused(path: &str) {
+        let error = ordinary_child_path(Path::new(path)).unwrap_err();
+        assert_eq!(error.code, "LAUNCH_PATH", "{path:?}");
+        assert!(error.message.contains("Cannot pass"));
+    }
+
+    #[test]
+    fn verbatim_disk_becomes_ordinary() {
+        assert_eq!(
+            ordinary_child_path(Path::new(r"\\?\G:\Games\Skyrim Special Edition\loader.exe"))
+                .unwrap(),
+            Path::new(r"G:\Games\Skyrim Special Edition\loader.exe")
+        );
+    }
+
+    #[test]
+    fn ordinary_drive_paths_are_unchanged() {
+        for path in [
+            r"C:\",
+            r"g:\Games\Skyrim Special Edition\",
+            r"C:\日本語\file.exe",
+            "C:/Games/file.exe",
+        ] {
+            assert_eq!(
+                ordinary_child_path(Path::new(path)).unwrap().as_os_str(),
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn unc_namespaces_are_refused() {
+        for path in [
+            r"\\?\UNC\server\share\loader.exe",
+            r"\\server\share\loader.exe",
+        ] {
+            refused(path);
+        }
+    }
+
+    #[test]
+    fn device_namespaces_are_refused() {
+        for path in [
+            r"\\.\C:\Games\loader.exe",
+            r"\\?\GLOBALROOT\Device\disk",
+            r"\\?\Volume{example}\loader.exe",
+            r"\??\C:\loader.exe",
+        ] {
+            refused(path);
+        }
+    }
+
+    #[test]
+    fn max_path_includes_nul_and_counts_utf16_units() {
+        let maximum = format!("C:\\{}", "a".repeat(256));
+        assert_eq!(
+            ordinary_child_path(Path::new(&maximum)).unwrap(),
+            Path::new(&maximum)
+        );
+        refused(&format!("{maximum}a"));
+        refused(&format!(r"\\?\{maximum}a"));
+        let unicode = format!("C:\\{}", "😀".repeat(128));
+        assert!(ordinary_child_path(Path::new(&unicode)).is_ok());
+        refused(&format!("{unicode}a"));
+    }
+
+    #[test]
+    fn trailing_dot_and_space_are_refused() {
+        for tail in [
+            r"folder.\loader.exe",
+            r"folder \loader.exe",
+            "loader.exe.",
+            "loader.exe ",
+        ] {
+            refused(&format!(r"\\?\C:\{tail}"));
+            refused(&format!(r"C:\{tail}"));
+        }
+    }
+
+    #[test]
+    fn reserved_names_and_extensions_are_refused() {
+        for tail in [
+            "CON",
+            "nul.txt",
+            "AUX",
+            "PRN",
+            "COM1",
+            "LPT9.log",
+            "COM¹",
+            "LPT².txt",
+            "COM³",
+            "CON .txt",
+            "CONIN$",
+            "CONOUT$",
+        ] {
+            refused(&format!(r"\\?\C:\{tail}\loader.exe"));
+            refused(&format!(r"C:\{tail}\loader.exe"));
+        }
+        assert!(ordinary_child_path(Path::new(r"C:\CONsole\COM10.exe")).is_ok());
+    }
+
+    #[test]
+    fn traversal_and_ambiguous_paths_are_refused() {
+        for path in [
+            r"\\?\C:\Games\..\loader.exe",
+            r"C:\Games\.\loader.exe",
+            r"C:\Games\\loader.exe",
+            r"C:loader.exe",
+            r"\loader.exe",
+            r"\\?\C:\Games/loader.exe",
+            r"C:\loader.exe:stream",
+            "C:\\loader\0.exe",
+        ] {
+            refused(path);
+        }
+    }
+}
+
 /// Internal helper processes never inherit any parent handles.
 #[cfg(windows)]
 pub struct NoHandleChild {
@@ -479,6 +679,9 @@ pub fn spawn_no_handles(
         ));
     }
     reject_link(exe)?;
+    let exe = ordinary_child_path(exe)?;
+    let cwd = ordinary_child_path(&std::env::current_dir()?)?;
+    let cwd: Vec<u16> = cwd.as_os_str().encode_wide().chain(Some(0)).collect();
     let image: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut command = quote_windows(exe.as_os_str())?;
     for arg in args {
@@ -521,7 +724,7 @@ pub fn spawn_no_handles(
             false,
             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
             Some(env.as_ptr().cast()),
-            PCWSTR::null(),
+            PCWSTR(cwd.as_ptr()),
             &startup,
             &mut process,
         )

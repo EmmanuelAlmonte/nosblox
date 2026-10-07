@@ -800,6 +800,7 @@ mod windows_job {
                 "Windows API returned an invalid OS directory",
             ));
         }
+        let windows = util::ordinary_child_path(&windows)?;
         let mut values: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
         for &key in GAME_ENVIRONMENT_ALLOWLIST {
             let value = match key {
@@ -827,12 +828,11 @@ mod windows_job {
                         format!("Invalid OS environment value: {key}"),
                     ));
                 }
-                if key != "PATH" && !Path::new(&value).is_absolute() {
-                    return Err(Error::new(
-                        "GAME_ENVIRONMENT",
-                        format!("OS environment path is not absolute: {key}"),
-                    ));
-                }
+                let value = if key == "PATH" {
+                    value
+                } else {
+                    util::ordinary_child_path(Path::new(&value))?.into_os_string()
+                };
                 values.push((key.into(), value));
             }
         }
@@ -1043,6 +1043,18 @@ mod windows_job {
         }
         value.push(0);
         Ok(value)
+    }
+
+    fn child_launch_paths(root: &Path, loader: &Path) -> Result<(Vec<u16>, Vec<u16>)> {
+        Ok((
+            wide(&util::ordinary_child_path(loader)?)?,
+            wide(&util::ordinary_child_path(root)?)?,
+        ))
+    }
+
+    fn matches_game_image(image: &Path, canonical_game: &Path) -> bool {
+        // QueryFullProcessImageNameW usually returns an ordinary path; reports retain canonical paths.
+        image.canonicalize().ok().as_deref() == Some(canonical_game)
     }
 
     fn lock_executable(path: &Path) -> Result<File> {
@@ -1592,9 +1604,7 @@ mod windows_job {
             let path = image(handle.0);
             let is_game = path
                 .as_ref()
-                .and_then(|path| path.canonicalize().ok())
-                .as_deref()
-                == Some(game);
+                .is_some_and(|path| matches_game_image(path, game));
             tracked.push(Tracked {
                 handle,
                 report: ProcessExit {
@@ -1671,8 +1681,7 @@ mod windows_job {
         }
         let game = game.canonicalize()?;
         let loader = loader.canonicalize()?;
-        let application = wide(&loader)?;
-        let cwd = wide(&root)?;
+        let (application, cwd) = child_launch_paths(&root, &loader)?;
         let mut capture = LogCapture::begin(&request.data_dir, &request.logs)?;
         let id = capture
             .session_dir
@@ -1878,6 +1887,96 @@ mod windows_job {
             }
         }
     }
+    #[cfg(test)]
+    mod launch_path_tests {
+        use super::*;
+
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).expect("remove owned launch-path fixture");
+            }
+        }
+
+        #[test]
+        fn canonical_fixture_request_builds_ordinary_application_cwd_and_environment() {
+            use std::os::windows::ffi::OsStringExt;
+            let fixture =
+                Fixture(std::env::temp_dir().join(format!("nosblox-paths-{}", util::unique_id())));
+            let root = fixture.0.join("synthetic game");
+            let local = fixture.0.join("local");
+            let temp = fixture.0.join("temp");
+            for dir in [&root, &local, &temp] {
+                fs::create_dir_all(dir).unwrap();
+            }
+            fs::write(root.join("game.exe"), b"synthetic game").unwrap();
+            fs::write(root.join("loader.exe"), b"synthetic loader").unwrap();
+            let request = LaunchRequest {
+                game_root: root.canonicalize().unwrap(),
+                game_executable: "game.exe".into(),
+                planned_game_sha256: util::sha256(b"synthetic game"),
+                loader_relative: "loader.exe".into(),
+                loader_sha256: util::sha256(b"synthetic loader"),
+                logs: vec![],
+                data_dir: fixture.0.join("data"),
+            };
+            assert!(request.game_root.to_str().unwrap().starts_with(r"\\?\"));
+            drift_check(&request).unwrap();
+            let (game, loader) = executable_paths(&request).unwrap();
+            let game = game.canonicalize().unwrap();
+            let loader = loader.canonicalize().unwrap();
+            let (application, cwd) = child_launch_paths(&request.game_root, &loader).unwrap();
+            let application = PathBuf::from(std::ffi::OsString::from_wide(
+                &application[..application.len() - 1],
+            ));
+            let cwd = PathBuf::from(std::ffi::OsString::from_wide(&cwd[..cwd.len() - 1]));
+            assert_eq!(
+                application.as_os_str(),
+                loader.to_str().unwrap().strip_prefix(r"\\?\").unwrap()
+            );
+            assert_eq!(
+                cwd.as_os_str(),
+                request
+                    .game_root
+                    .to_str()
+                    .unwrap()
+                    .strip_prefix(r"\\?\")
+                    .unwrap()
+            );
+            assert_eq!(application.canonicalize().unwrap(), loader);
+            assert_eq!(cwd.canonicalize().unwrap(), request.game_root);
+            let ordinary_game = util::ordinary_child_path(&game).unwrap();
+            assert!(matches_game_image(&ordinary_game, &game));
+            assert!(matches_game_image(&game, &game));
+            assert!(!matches_game_image(&application, &game));
+
+            let fixture_environment = FixtureEnvironment {
+                local_app_data: local.canonicalize().unwrap(),
+                temp: temp.canonicalize().unwrap(),
+            };
+            let environment = environment(Some(&fixture_environment)).unwrap();
+            for (key, value) in &environment {
+                assert!(!value.to_string_lossy().contains(r"\\?\"), "{key:?}");
+                if key == "LOCALAPPDATA" {
+                    assert_eq!(
+                        Path::new(value).canonicalize().unwrap(),
+                        fixture_environment.local_app_data
+                    );
+                }
+                if key == "TEMP" || key == "TMP" {
+                    assert_eq!(
+                        Path::new(value).canonicalize().unwrap(),
+                        fixture_environment.temp
+                    );
+                }
+            }
+            assert!(
+                !request.data_dir.exists(),
+                "building launch paths must not create session data or launch a process"
+            );
+        }
+    }
+
     #[cfg(test)]
     mod recovery_tests {
         use super::*;
