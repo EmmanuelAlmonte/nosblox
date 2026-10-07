@@ -24,7 +24,7 @@ The original game runs passthrough mods. Native Rust ports have separate content
 Exact tested versions: Steam Skyrim Special Edition **1.7.104.0**, SKSE64 **2.3.1** (Steam), Address Library All in One (1.7.104.0) **v13**, SkyCraft **0.1.2** with its bundled Prism. Emma acquired both Nexus archives herself; their pins are in `manifests/components.json`. Emma ran the install, launches, playtest and uninstall.
 
 - Works: install (156 adds, 0 overwrites), SKSE start, `SkyCraft.dll ... loaded correctly`, hidden Minecraft start, `nosblox launch skycraft`, uninstall back to the byte-identical original 46 files.
-- Known gap: uninstall stops when Skyrim itself created files during play (`Debug.log`, empty `Creations`, `Mods`, `Data/ShaderCache`). Emma removed them and `repair` finished the exact restore. A fix that keeps and lists such files is in progress.
+- Known gap: uninstall stops when Skyrim itself created files during play (`Debug.log`, empty `Creations`, `Mods`, `Data/ShaderCache`). Emma removed them and `repair` finished the exact restore. Fixed on 2026-10-07 (fixture-tested, not yet live): uninstall now keeps and lists such files and completes; `uninstall --remove-game-additions` removes only small, new, unlinked ones.
 - Not tested: `verify --full` on the real game, the desktop app's Get button and drag-and-drop in the native window, Steam offline mode, other Skyrim versions or stores (Xbox/Game Pass is unsupported by SKSE).
 - AI use: code, tests and docs were written by AI agents (Claude, Codex) under Emma's direction and review. Cover art is AI-generated and original.
 

@@ -28,7 +28,7 @@ from the game folder, the SKSE/SkyCraft logs and nosblox's ledger and sessions.
 Operational notes from the playtest: start Steam signed in before launching, or
 Skyrim's Steam check restarts it as plain Skyrim without SKSE; Steam offline mode
 works after one online sign-in; Xbox/Game Pass Skyrim is unsupported by SKSE.
-Follow-up in progress: uninstall keeps and lists game-created additions instead of stopping.
+Follow-up merged 2026-10-07 (fixture-tested, not live): uninstall keeps and lists game-created additions and completes; `--remove-game-additions` removes only eligible ones.
 Work Mode: high_risk deploy/restore; standard other modules.
 Minimum Win remains incomplete until the approved live install, Emma playtest and verified uninstall.
 Stop After: Milestone 1 scope only.

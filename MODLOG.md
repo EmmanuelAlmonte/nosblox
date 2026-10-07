@@ -162,3 +162,18 @@ with no concrete defect found.
   `verify --full` live, the native window's Get button and drag-drop.
 - Open: uninstall should keep and list game-created additions (in progress);
   release bundling of the CLI and catalog for the desktop app.
+
+## 2026-10-07 - Uninstall keeps game-created additions
+
+- Restore no longer stops on files/directories Skyrim creates during play. They
+  are recorded in the ledger as unowned additions, kept, listed by uninstall,
+  verify and status, and the restore completes. `--remove-game-additions`
+  (uninstall, repair) removes only entries created after the install started,
+  not links/reparse points, files up to 1 MiB and empty directories, through
+  handle-checked deletion with durable ledger steps. Untouched baseline files
+  rewritten by the game are preserved; removal of a baseline file still blocks.
+- Coordinator review sent one fix round: an added size/mtime check on untouched
+  baseline files would have stuck uninstall after normal game writes; removed.
+- Checks (coordinator rerun): cargo test 240 passed, 0 failed, 8 ignored
+  (415 crash points); clippy and fmt clean; src-tauri 29 passed; npm 383 passed.
+  Not tested live.
