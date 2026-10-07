@@ -656,23 +656,27 @@ fn cache_exact_import_reuses_verified_content() {
 }
 
 #[test]
-fn cache_rejects_filename_size_hash_and_unresolved_pin() {
+fn cache_rejects_size_hash_and_unresolved_pin_but_not_a_renamed_copy() {
     let temp = Temp::new();
     let file = temp.file("original.zip", b"fixture");
     let good = pin(&file);
     let cache = Cache::new(&temp.0.join("data")).unwrap();
-    for change in 0..5 {
+    for change in 0..4 {
         let mut bad = good.clone();
         match change {
-            0 => bad.filename = "other.zip".into(),
-            1 => bad.size += 1,
-            2 => bad.sha256 = "0".repeat(64),
-            3 => bad.sha256 = "UNRESOLVED".into(),
+            0 => bad.size += 1,
+            1 => bad.sha256 = "0".repeat(64),
+            2 => bad.sha256 = "UNRESOLVED".into(),
             _ => bad.filename = "../escape.zip".into(),
         }
         assert!(cache.import(&file, &bad).is_err());
     }
     assert_eq!(fs::read_dir(temp.0.join("data/cache")).unwrap().count(), 0);
+    // The recorded filename is provenance; identical bytes under another name match.
+    let renamed = temp.file("original (1).zip", b"fixture");
+    let destination = cache.import(&renamed, &good).unwrap();
+    assert_eq!(destination, temp.0.join("data/cache").join(&good.sha256));
+    assert_eq!(fs::read(&destination).unwrap(), b"fixture");
 }
 
 #[test]
@@ -775,24 +779,25 @@ fn first_manual_address_pin_and_later_exact_match() {
 }
 
 #[test]
-fn later_manual_filename_size_and_hash_mismatch_never_repins() {
+fn later_renamed_copy_is_the_same_file_but_size_and_hash_mismatch_never_repin() {
     let temp = Temp::new();
     let data = address_bytes([1, 7, 104, 0]);
     let original = zip(&[("versionlib-1-7-104-0.bin", &data)]);
     let file = temp.file("original.zip", &original);
     let mut spec = address_spec();
     spec.pin = Some(establish_manual_pin(&spec, &file, "2026-10-05", "Emma").unwrap());
-    let renamed = temp.file("renamed.zip", &original);
-    assert_eq!(
-        verify_manual(&spec, &renamed).unwrap_err().code,
-        "PIN_MISMATCH"
-    );
-    assert_eq!(
-        establish_manual_pin(&spec, &renamed, "2026-10-06", "Emma")
-            .unwrap_err()
-            .code,
-        "PIN_MISMATCH"
-    );
+    // Identity is the pinned content: a browser-renamed copy is accepted, and the
+    // recorded pin (including its original filename) never changes.
+    for name in ["original (1).zip", "renamed.zip", "no-extension"] {
+        let renamed = temp.file(name, &original);
+        assert_eq!(verify_manual(&spec, &renamed).unwrap().len(), 1, "{name}");
+        assert_eq!(
+            establish_manual_pin(&spec, &renamed, "2026-10-06", "Emma").unwrap(),
+            *spec.pin.as_ref().unwrap(),
+            "{name}"
+        );
+    }
+    assert_eq!(spec.pin.as_ref().unwrap().filename, "original.zip");
     let mut changed = original.clone();
     changed[50] ^= 1;
     fs::write(&file, changed).unwrap();

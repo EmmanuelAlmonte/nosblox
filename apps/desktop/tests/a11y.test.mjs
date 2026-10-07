@@ -64,8 +64,18 @@ describe('rendered small text contrast', () => {
     ['.error-text, .state-box.error p', '#ff6b6b', '#16141d'],
     ['.hint inside raised confirmations', '#9b97ad', '#1f1c29'],
     ['.card-details-label', '#ecebf3', '#15141d'],
+    ['setup: .file-label', '#ecebf3', '#0d0c12'],
+    ['setup: .file-label-section', '#aaa5bb', '#0d0c12'],
+    ['setup: .drop-zone, .guide-avoid, .disclosure summary', '#aaa5bb', '#16141d'],
+    ['setup: .drop-zone.is-over text', '#ecebf3', '#2a2142'],
+    ['setup: .ico.ico-bad', '#ff6b6b', '#321818'],
+    ['setup: .get-btn (accent)', '#120a24', '#a37bff'],
   ])('%s: %s on %s meets AA', (_selector, text, background) => {
     expect(ratio(text, background)).toBeGreaterThanOrEqual(4.5);
+  });
+  it('setup styles use theme tokens only, so the pairs above are the real ones', () => {
+    const setup = readFileSync(new URL('../src/components/setup.css', import.meta.url), 'utf8');
+    expect(setup).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|hsl/i);
   });
 });
 

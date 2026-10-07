@@ -137,3 +137,75 @@ fn local_real_artifact_address_library_zip_passes_format_5_sanity() {
     assert_eq!(pin.size, 6_640_552);
     assert_eq!(pin.sha256, ADDRESS_SHA256);
 }
+
+/// Bounded listing (names only, no member decoding) agrees with the full read.
+#[test]
+#[ignore = "local real-artifact check: needs D:\\nosblox-test\\downloads; run with -- --ignored"]
+fn local_real_artifact_listing_names_every_member_without_decoding() {
+    for (path, hash, format, count) in [
+        (SKSE_ARCHIVE, SKSE_SHA256, ArchiveFormat::SevenZip, 129),
+        (ADDRESS_ARCHIVE, ADDRESS_SHA256, ArchiveFormat::Zip, 24),
+    ] {
+        let path = local_artifact(path, hash);
+        let bytes = std::fs::read(path).unwrap();
+        let mut listed = nosblox_core::components::list_archive(&bytes, format).unwrap();
+        let mut read: Vec<String> = read_archive(path, format)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.path)
+            .collect();
+        listed.sort();
+        read.sort();
+        assert_eq!(listed.len(), count);
+        assert_eq!(listed, read);
+    }
+}
+
+/// The real archives are identified by content under a browser-style name, and
+/// damaged copies of them are explained instead of accepted.
+#[test]
+#[ignore = "local real-artifact check: needs D:\\nosblox-test\\downloads; run with -- --ignored"]
+fn local_real_artifact_renamed_copies_identify_and_damaged_copies_explain() {
+    use nosblox_core::setup;
+    let records: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/components.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let specs: Vec<ManualSpec> = records["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| serde_json::from_value(v.clone()).unwrap())
+        .collect();
+    let temp = std::env::temp_dir().join(format!(
+        "nosblox-real-rename-{}",
+        nosblox_core::util::unique_id()
+    ));
+    std::fs::create_dir(&temp).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(temp.clone());
+    for (path, hash, id, extension) in [
+        (SKSE_ARCHIVE, SKSE_SHA256, "skse64", "7z"),
+        (ADDRESS_ARCHIVE, ADDRESS_SHA256, "address-library", "zip"),
+    ] {
+        let bytes = std::fs::read(local_artifact(path, hash)).unwrap();
+        let renamed = temp.join(format!("download (1).{extension}"));
+        std::fs::write(&renamed, &bytes).unwrap();
+        assert_eq!(setup::identify(&renamed, &specs).unwrap().unwrap().id, id);
+        let half = setup::diagnose_bytes("download.part1", &bytes[..bytes.len() / 2], &specs);
+        assert_eq!(half.code, "INCOMPLETE_DOWNLOAD", "{id}: {}", half.message);
+        let mut flipped = bytes.clone();
+        flipped[1000] ^= 1;
+        let changed = setup::diagnose_bytes("download", &flipped, &specs);
+        assert_eq!(changed.code, "MODIFIED_COPY", "{id}: {}", changed.message);
+        assert_eq!(changed.component.as_deref(), Some(id));
+    }
+}

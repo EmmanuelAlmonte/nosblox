@@ -9,11 +9,12 @@ use nosblox_core::{
 };
 use serde_json::{Value, json};
 mod bridge;
+mod setup;
 use bridge::{cached_pin, check_digest, plan_digest, preview};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -122,8 +123,10 @@ enum ComponentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Checks a downloaded archive against its recorded pin and caches it. Without
+    /// a component id the file is identified by its pinned size and SHA-256.
     Import {
-        component: String,
+        component: Option<String>,
         #[arg(long)]
         file: PathBuf,
         #[arg(long)]
@@ -132,6 +135,18 @@ enum ComponentAction {
         acquired_on: Option<String>,
         #[arg(long)]
         game_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Looks for verified downloads in Downloads, Vortex, Mod Organizer 2 and any
+    /// --dir folder; read-only unless --import caches the matches.
+    Scan {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        import: bool,
+        #[arg(long = "dir")]
+        dirs: Vec<PathBuf>,
     },
 }
 fn main() {
@@ -193,16 +208,40 @@ fn run(cli: Cli) -> Result<()> {
                     establish_pin,
                     acquired_on,
                     game_dir,
+                    json: _,
                 },
-        } => import_component(
-            &catalog,
-            &engine,
-            &component,
-            &file,
-            establish_pin,
-            acquired_on.as_deref(),
-            game_dir.as_deref(),
-        ),
+        } => {
+            // A component without a recorded pin keeps the first-acquisition path.
+            let first_pin = component.as_ref().is_some_and(|id| {
+                setup::manual_specs(&catalog)
+                    .is_ok_and(|specs| specs.iter().any(|s| s.id == *id && s.pin.is_none()))
+            });
+            match component {
+                Some(id) if first_pin => import_component(
+                    &catalog,
+                    &engine,
+                    &id,
+                    &file,
+                    establish_pin,
+                    acquired_on.as_deref(),
+                    game_dir.as_deref(),
+                ),
+                component => print_json(setup::import(
+                    &catalog,
+                    &engine,
+                    component.as_deref(),
+                    &file,
+                )?),
+            }
+        }
+        Action::Components {
+            command:
+                ComponentAction::Scan {
+                    json: _,
+                    import,
+                    dirs,
+                },
+        } => print_json(setup::scan(&catalog, &engine, &dirs, import)?),
         Action::Plan {
             package,
             game_dir,
@@ -277,7 +316,7 @@ fn run(cli: Cli) -> Result<()> {
             )?;
             let ledger = install_with_rollback(&engine, plan, &changes, json)?;
             print_json(
-                json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"data_dir":engine.data_dir}),
+                json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"kept_in_place":ledger.plan.verified_present.len(),"data_dir":engine.data_dir}),
             )
         }
         Action::Launch { package, yes, json } => {
@@ -297,11 +336,20 @@ fn run(cli: Cli) -> Result<()> {
                     "A verified game session already runs",
                 ));
             }
-            let loader = ledger
+            // The loader was either deployed or verified present (kept in place, not
+            // owned); both carry the pinned hash that launch checks.
+            let kept_loader = ledger
+                .plan
+                .verified_present
+                .iter()
+                .find(|entry| entry.path == "skse64_loader.exe");
+            let (loader_path, loader_sha256) = ledger
                 .plan
                 .writes
                 .iter()
                 .find(|entry| entry.path == "skse64_loader.exe")
+                .map(|entry| (&entry.path, &entry.post_sha256))
+                .or(kept_loader.map(|entry| (&entry.path, &entry.sha256)))
                 .ok_or_else(|| {
                     Error::new(
                         "LOADER_MISSING",
@@ -312,13 +360,23 @@ fn run(cli: Cli) -> Result<()> {
                 game_root: ledger.plan.game_root.clone(),
                 game_executable: ledger.plan.game_executable.clone(),
                 planned_game_sha256: ledger.plan.game_sha256.clone(),
-                loader_relative: loader.path.clone(),
-                loader_sha256: loader.post_sha256.clone(),
+                loader_relative: loader_path.clone(),
+                loader_sha256: loader_sha256.clone(),
                 logs: supervisor::declared_logs()?,
                 data_dir: engine.data_dir.clone(),
             };
             // Drift is checked before deployed-file verification so game updates get the remedy.
-            supervisor::drift_check(&request)?;
+            supervisor::drift_check(&request).map_err(|error| match kept_loader {
+                Some(entry)
+                    if error.code == "VERSION_MISMATCH" && error.message.starts_with("loader:") =>
+                {
+                    Error::new(
+                        error.code,
+                        format!("{} {}", error.message, deploy::present_drift_message(entry)),
+                    )
+                }
+                _ => error,
+            })?;
             approve_native_hashes_output(&engine, &ledger.plan, false, !json)?;
             engine.check_execution_approval(&ledger.plan)?;
             engine.verify(&package, false)?;
@@ -377,6 +435,12 @@ fn run(cli: Cli) -> Result<()> {
                 );
                 for state in &ledger.plan.external_state {
                     println!("External state (preserved by default): {state}");
+                }
+                if !ledger.plan.verified_present.is_empty() {
+                    println!(
+                        "Kept as they were (installed before nosblox, not owned, never removed): {} files",
+                        ledger.plan.verified_present.len()
+                    );
                 }
             }
             confirm_output(
@@ -464,6 +528,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Status { json: true } => {
             let mut items = Vec::new();
+            let component_ids: Vec<String> = setup::manual_specs(&catalog)?
+                .into_iter()
+                .map(|spec| spec.id)
+                .collect();
             for ledger in engine.status()? {
                 let active = supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root);
                 let approval = engine.check_execution_approval(&ledger.plan);
@@ -475,28 +543,36 @@ fn run(cli: Cli) -> Result<()> {
                     .as_ref()
                     .map_or(true, |hash| *hash != ledger.plan.game_sha256);
                 let drift_error = observed.err().map(|e| e.to_string());
-                items.push(json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string())}));
+                // Per component: kept in place (verified present, not owned) and
+                // whether those kept files still have their verified bytes.
+                let components: Vec<_> = component_ids
+                    .iter()
+                    .map(|id| {
+                        let kept: Vec<_> = ledger
+                            .plan
+                            .verified_present
+                            .iter()
+                            .filter(|p| p.component == *id)
+                            .collect();
+                        let changed: Vec<_> = kept
+                            .iter()
+                            .filter(|p| {
+                                util::safe_join(&ledger.plan.game_root, &p.path)
+                                    .and_then(|path| util::sha256_file(&path))
+                                    .map_or(true, |hash| hash != p.sha256)
+                            })
+                            .map(|p| p.path.clone())
+                            .collect();
+                        json!({"id":id,"satisfied_in_place":!kept.is_empty(),"kept_files":kept.len(),"kept_changed":changed})
+                    })
+                    .collect();
+                items.push(json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components}));
             }
             print_json(items)
         }
         Action::Components {
             command: ComponentAction::List { json: true },
-        } => {
-            let mut records = component_records(&catalog)?;
-            for record in records["components"]
-                .as_array_mut()
-                .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing components"))?
-            {
-                let spec = manual_spec(record)?;
-                record["verified"] = match spec.pin {
-                    Some(ref pin) => cached_pin(&engine.data_dir, &pin.sha256, pin.size)?
-                        .is_some()
-                        .into(),
-                    None => false.into(),
-                };
-            }
-            print_json(records)
-        }
+        } => print_json(setup::list_json(&catalog, &engine)?),
         Action::Verify { package, full } => {
             let ids = if let Some(id) = package {
                 vec![id]
@@ -992,8 +1068,16 @@ fn prepare(
         }
     }
     nosblox_core::trust::TrustStore::new(&engine.data_dir)?.check_hashes(&known_hashes)?;
+    // A component already installed with exactly its pinned files is kept in place:
+    // no archive, no writes, never removed. Partial or different files are replaced
+    // with pre-images like any other overwrite.
+    let presence = setup::component_presence(&package, &root)?;
+    let kept = setup::kept_components(&presence);
     let mut archives = BTreeMap::new();
     for artifact in &package.artifacts {
+        if kept.contains(&artifact.id) {
+            continue;
+        }
         let file = acquire(
             artifact,
             &cache,
@@ -1064,6 +1148,7 @@ fn prepare(
                     );
                 }
             }
+            Operation::Copy { artifact, .. } if kept.contains(artifact) => {}
             Operation::Copy {
                 artifact,
                 member,
@@ -1105,7 +1190,7 @@ fn prepare(
         .iter()
         .map(|s| format!("{}\\{}: {}", s.root, s.path, s.purpose))
         .collect();
-    let mut plan = deploy::plan(
+    let mut plan = deploy::plan_with_present(
         PlanRequest {
             package_id: &package.id,
             package_version: &package.version,
@@ -1116,10 +1201,30 @@ fn prepare(
             full_baseline: full,
         },
         &changes,
+        &setup::kept_requirements(&presence),
     )?;
-    plan.source_artifacts = package.artifacts.clone();
+    plan.source_artifacts = used_artifacts(&package, &kept);
     plan.native_sources = native_sources;
+    add_kept_sources(&mut plan, &package);
     Ok((plan, changes))
+}
+/// Source archives this plan reads; a component kept in place reads none.
+fn used_artifacts(package: &Package, kept: &BTreeSet<String>) -> Vec<Artifact> {
+    package
+        .artifacts
+        .iter()
+        .filter(|a| !kept.contains(&a.id))
+        .cloned()
+        .collect()
+}
+/// Kept-in-place native files are attributed to their component's official page.
+fn add_kept_sources(plan: &mut Plan, package: &Package) {
+    for entry in &plan.verified_present {
+        if let Some(artifact) = package.artifacts.iter().find(|a| a.id == entry.component) {
+            plan.native_sources
+                .insert(entry.path.clone(), artifact.source_url.clone());
+        }
+    }
 }
 fn acquire(
     artifact: &Artifact,
@@ -1275,6 +1380,15 @@ fn display_plan(plan: &Plan) {
     }
     for path in &plan.created_directories {
         println!("CREATE DIRECTORY {path}");
+    }
+    let mut kept = BTreeMap::<&str, usize>::new();
+    for entry in &plan.verified_present {
+        *kept.entry(entry.component.as_str()).or_default() += 1;
+    }
+    for (component, count) in kept {
+        println!(
+            "KEEP {component} | {count} files already installed with the verified bytes; not written, not owned, never removed"
+        );
     }
     for state in &plan.external_state {
         println!("EXTERNAL STATE (preserve): {state}");

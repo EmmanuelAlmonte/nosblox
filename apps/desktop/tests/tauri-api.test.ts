@@ -118,8 +118,8 @@ describe('real Tauri IPC: progress and errors', () => {
 describe('real Tauri IPC: manual files and plan', () => {
     it('sends the typed path without ever establishing a pin', async () => {
         const { api, invoke } = setup(command => command === 'components_list' ? { components: [{ id: 'skse64', version: '2.3.1', instructions: ['original archive'], verified: true }] } : { component: 'skse64', sanity: 'passed' });
-        expect(await api.importManualFile('skse64', '  C:\\Downloads\\original.7z  ')).toEqual({ id: 'skse64', title: 'SKSE 2.3.1', instructions: 'original archive', verified: true });
-        expect(invoke.mock.calls[0]).toEqual(['component_import', { component: 'skse64', path: 'C:\\Downloads\\original.7z', progress: expect.any(Channel) }]);
+        expect(await api.importManualFile('skse64', '  C:\\Downloads\\original.7z  ')).toEqual({ id: 'skse64', title: 'SKSE 2.3.1', name: 'SKSE', instructions: 'original archive', verified: true, cached: true, satisfiedInPlace: false });
+        expect(invoke.mock.calls[0]).toEqual(['component_import_any', { component: 'skse64', path: 'C:\\Downloads\\original.7z' }]);
         expect(JSON.stringify(invoke.mock.calls)).not.toMatch(/establish|acquired/i);
     });
     it('rejects an empty path locally and surfaces an unresolved pin from the CLI', async () => {

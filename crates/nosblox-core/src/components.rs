@@ -108,6 +108,77 @@ fn read_archive_bytes(bytes: &[u8], format: ArchiveFormat) -> Result<Vec<Archive
     }
 }
 
+/// File member names only, after the same structural guards and admission
+/// bounds as [`read_archive`]. No member is decompressed and nothing is
+/// written: this listing only explains why an unverified file failed its pin.
+pub fn list_archive(bytes: &[u8], format: ArchiveFormat) -> Result<Vec<String>> {
+    let mut admission = Admission::default();
+    let mut names = Vec::new();
+    match format {
+        ArchiveFormat::Zip => {
+            let count = guard_zip_directory(bytes)?;
+            let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(archive_error)?;
+            if archive.len() != count {
+                return Err(Error::new(
+                    "ARCHIVE_DUPLICATE",
+                    "ZIP entry names were collapsed",
+                ));
+            }
+            for i in 0..archive.len() {
+                let file = archive.by_index_raw(i).map_err(archive_error)?;
+                let path = admission.add(file.name(), file.is_dir(), file.size())?;
+                if !file.is_dir() {
+                    names.push(path);
+                }
+            }
+        }
+        ArchiveFormat::SevenZip => {
+            guard_seven_header(bytes)?;
+            let reader = sevenz_rust2::ArchiveReader::new(
+                Cursor::new(bytes),
+                sevenz_rust2::Password::empty(),
+            )
+            .map_err(archive_error)?;
+            for entry in &reader.archive().files {
+                if entry.is_anti_item {
+                    return Err(archive_error("7z deletion anti-item"));
+                }
+                let path = admission.add(&entry.name, entry.is_directory, entry.size)?;
+                if !entry.is_directory {
+                    names.push(path);
+                }
+            }
+        }
+    }
+    admission.finish()?;
+    Ok(names)
+}
+
+/// True when a file starting with a valid signature ends before its own
+/// directory: the usual shape of a download that has not finished.
+pub fn archive_truncated(bytes: &[u8], format: ArchiveFormat) -> bool {
+    match format {
+        ArchiveFormat::SevenZip => {
+            let field = |at: usize| {
+                bytes
+                    .get(at..at + 8)
+                    .map(|v| u64::from_le_bytes(v.try_into().unwrap_or([0xff; 8])))
+            };
+            match (field(12), field(20)) {
+                (Some(offset), Some(size)) => offset
+                    .checked_add(size)
+                    .and_then(|end| end.checked_add(32))
+                    .is_none_or(|end| end > bytes.len() as u64),
+                _ => true,
+            }
+        }
+        ArchiveFormat::Zip => {
+            let start = bytes.len().saturating_sub(65_557);
+            !bytes[start..].windows(4).any(|w| w == b"PK\x05\x06")
+        }
+    }
+}
+
 #[derive(Default)]
 struct Admission {
     entries: BTreeMap<String, bool>,
@@ -1008,8 +1079,12 @@ pub fn establish_manual_pin(
         }
         let bytes = read_local(file)?;
         if let Some(pin) = &spec.pin {
-            verify_bytes(file, &bytes, pin)?;
-            sanity(spec, &read_archive_bytes(&bytes, format_of(file)?)?)?;
+            // Identity is the pinned content; the format follows the pinned name.
+            verify_bytes(&bytes, pin)?;
+            sanity(
+                spec,
+                &read_archive_bytes(&bytes, format_of(Path::new(&pin.filename))?)?,
+            )?;
             return Ok(pin.clone());
         }
         sanity(spec, &read_archive_bytes(&bytes, format_of(file)?)?)?;
@@ -1042,11 +1117,17 @@ pub fn verify_manual(spec: &ManualSpec, file: &Path) -> Result<Vec<ArchiveMember
             )
         })?;
         let bytes = read_local(file)?;
-        verify_bytes(file, &bytes, pin)?;
-        let members = read_archive_bytes(&bytes, format_of(file)?)?;
+        // A browser-renamed copy ("... (1).7z") with the pinned bytes is the same file.
+        verify_bytes(&bytes, pin)?;
+        let members = read_archive_bytes(&bytes, format_of(Path::new(&pin.filename))?)?;
         sanity(spec, &members)?;
         Ok(members)
     })
+}
+
+/// Archive format named by a file's extension, if it is .zip or .7z.
+pub fn format_from_name(file: &Path) -> Option<ArchiveFormat> {
+    format_of(file).ok()
 }
 
 fn manual_error<T>(spec: &ManualSpec, operation: impl FnOnce() -> Result<T>) -> Result<T> {

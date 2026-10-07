@@ -39,9 +39,14 @@ package, invite and tip views use the same review states. Production hides the
 scenario controls. **Ctrl+Shift+T** opens the current package’s tip dialog only while
 this window has focus. It is a window listener, never a global hotkey or overlay.
 
-Choose file opens an example selection dialog; it never invokes a file picker.
-The two manual component pins remain unresolved, so no real verification is claimed.
-Fresh Play opens a plan. Import both example prerequisites, confirm the plan, then
+What you need simulates the easy setup for SKSE and Address Library. Get SKSE /
+Get Address Library opens no browser in mock mode; about three seconds later the
+simulated scan "finds" the file in Downloads and ticks the step off. The Manual
+files still needed scenario adds a Vortex find and a wrong-file (GOG) example, and
+SKSE already in the Skyrim folder shows the kept-in-place state. Dropping a file on
+the browser window, or typing a path under Choose a file manually, checks it by
+name only (no file is read; GOG, .crdownload and non-archive names are refused).
+Fresh Play opens a plan. Add both prerequisites, confirm the plan, then
 watch install and session progress. Installed Play launches the mock session.
 Uninstall preserves external state by default and is blocked while the game is
 playing. Set Installed in the dev menu to simulate an ended session.
@@ -74,8 +79,14 @@ retain its identity. Faint text is brighter to meet AA. No Melty assets or code.
 
 Production CSP: default deny, same-origin script/style/font/image, `connect-src
 'none'`, no frames, objects or form submissions. Fonts are bundled. The Rust host
-registers zero commands and zero plugins; its only task is showing the window.
-No frontend IPC permissions. Vite dev uses loopback HTTP/WebSocket for assets/HMR,
+registers no plugins; its commands run the nosblox CLI without a shell. The window
+never sends a web address: Get <component> sends only a component id, and the host
+reads that component's page from `components list --json`, accepts it only if it
+matches `https://www.nexusmods.com/skyrimspecialedition/mods/<digits>[?tab=files]`,
+and hands it to the default browser with ShellExecuteW "open". Typed and dropped
+paths must be absolute paths on a drive letter (no UNC, device or stream paths);
+the CLI accepts a file only if its bytes match a recorded pin. Window drops use
+Tauri's drag-drop events under `core:default`. Vite dev uses loopback HTTP/WebSocket for assets/HMR,
 with dev-only inline style permission; this is tooling traffic, not app networking.
 Production browser preview on port 1421 sets the strict production CSP header.
 No provider is contacted even when opening a tip or browsing a profile.

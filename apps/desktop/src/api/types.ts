@@ -1,7 +1,7 @@
 export type PackageKind = 'passthrough' | 'port';
 export type Trust = 'Blocked' | 'Unverified' | 'Scanned' | 'Source-matched' | 'Reviewed';
 export type DeploymentState = 'fresh' | 'checking' | 'backing-up' | 'installing' | 'verifying' | 'installed' | 'starting' | 'playing' | 'rolling-back' | 'rolled-back' | 'drift-blocked' | 'restoring' | 'restored' | 'recovered';
-export type Scenario = 'fresh' | 'manual-needed' | 'installed' | 'playing' | 'drift' | 'game-missing' | 'install-failed' | 'game-running' | 'recovered';
+export type Scenario = 'fresh' | 'manual-needed' | 'in-place' | 'installed' | 'playing' | 'drift' | 'game-missing' | 'install-failed' | 'game-running' | 'recovered';
 export type ReviewState = 'normal' | 'loading' | 'empty' | 'error';
 export type PaymentMethod = 'qr' | 'phone' | 'nwc' | 'handoff';
 export type Visibility = 'public' | 'anonymous' | 'private';
@@ -9,7 +9,46 @@ export interface Component {
     id: string;
     title: string;
     instructions: string;
+    /** The pinned archive is in the cache, or the exact pinned files are already in the game folder. */
     verified: boolean;
+    /** Short name for buttons and messages, such as "SKSE". */
+    name?: string;
+    /** Plain steps from the component record: the exact file to click and what to avoid. */
+    guide?: ComponentGuide;
+    /** The pinned archive is in nosblox's cache. */
+    cached?: boolean;
+    /** Every target file is already in the game folder with the pinned hash. nosblox uses them as is and never removes them. */
+    satisfiedInPlace?: boolean;
+    /** Real API only: plain note when some (not all) of the component's files are already in the game folder. */
+    presentNote?: string;
+}
+export interface ComponentGuide {
+    /** The exact file name shown on the official page. */
+    fileLabel: string;
+    /** The page section that lists it, such as "Main files". */
+    section: string;
+    steps: string[];
+    avoid: string[];
+}
+/** Where a scan found a matching archive: the Downloads folder, Vortex, Mod Organizer 2 or a folder the player added. */
+export type ComponentSource = 'downloads' | 'vortex' | 'mo2' | 'dir';
+export interface FoundComponentFile { path: string; source: ComponentSource; }
+/** A file that looks related but is not the pinned archive, with a plain explanation. */
+export interface ComponentDiagnosis { path: string; component: string | null; code: string; message: string; }
+export interface ComponentScan {
+    components: { id: string; cached: boolean; satisfiedInPlace: boolean; found: FoundComponentFile | null }[];
+    diagnoses: ComponentDiagnosis[];
+    searched: { source: ComponentSource; path: string; exists: boolean }[];
+}
+export interface ScanOptions {
+    /** Copy matching archives into the nosblox cache. */
+    import?: boolean;
+    /** Extra folders to search, such as a dropped folder. */
+    dirs?: string[];
+}
+export interface FileDropHandlers {
+    hover(active: boolean): void;
+    drop(paths: string[]): void;
 }
 export interface TipRecipient {
     name: string;
@@ -74,6 +113,8 @@ export interface LauncherPackage {
     gameVersion?: string;
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */
     launchCommand?: string;
+    /** Real API only: files that were already installed (kept, not owned) and changed after install; launch refuses until they match again. */
+    keptChanged?: string[];
     runtimeDownloads: boolean;
     recipients: TipRecipient[];
     port?: {
@@ -106,6 +147,10 @@ export interface InstallPlan {
     downloadApprovalRequired?: boolean;
     downloads?: { filename: string; size: number; source_url: string; sha256: string }[];
     nativeApprovals?: { name: string; size: number; sha256: string; source: string }[];
+    /** Real API only: files already installed with the verified bytes; not written, not owned, never removed. */
+    keptInPlace?: string[];
+    /** Real API only: what install does with each manual component's existing files, in plain words. */
+    componentNotes?: { id: string; title: string; satisfiedInPlace: boolean; note: string }[];
 }
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; approveDownload: boolean; approveNative: boolean; }
@@ -188,6 +233,14 @@ export interface LauncherApi {
     detectGames(): Promise<Game[]>;
     planInstall(id: string): Promise<InstallPlan>;
     importManualFile(componentId: string, path: string): Promise<Component>;
+    /** Searches the usual download folders (and any added folders) for the pinned archives. */
+    scanComponents(options?: ScanOptions): Promise<ComponentScan>;
+    /** Checks one file against the recorded pins; without an id the file is identified by its hash. Refusals throw ComponentFileError. */
+    importComponentFile(path: string, id?: string): Promise<Component>;
+    /** Opens the official page of a listed component in the default browser. The window never supplies the address. */
+    openComponentPage(id: string): Promise<void>;
+    /** Files dropped on the window. Resolves to a function that stops listening. */
+    onFileDrop(handlers: FileDropHandlers): Promise<() => void>;
     install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep>;
     launch(id: string, confirmation?: ActionConfirmation): AsyncIterable<ProgressStep>;
     uninstall(id: string, options?: {

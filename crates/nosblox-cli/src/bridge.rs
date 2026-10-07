@@ -80,17 +80,17 @@ pub(crate) fn preview(
     if let Err(error) = select_game(Some(&root), engine.steam_roots()) {
         missing.push(error.to_string());
     }
-    let records = component_records(catalog)?;
-    for record in records["components"]
-        .as_array()
-        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing components"))?
-    {
-        let manual = manual_spec(record)?;
+    // Same in-place decision as install, so an unchanged folder yields the same digest.
+    let presence = setup::component_presence(&package, &root)?;
+    let kept = setup::kept_components(&presence);
+    let specs = setup::manual_specs(catalog)?;
+    for manual in &specs {
         match manual.pin {
             None => missing.push(format!(
                 "{}: pin unresolved; establish separately with Emma",
                 manual.id
             )),
+            Some(_) if kept.contains(&manual.id) => {}
             Some(ref pin) if cached_pin(&engine.data_dir, &pin.sha256, pin.size)?.is_none() => {
                 missing.push(format!("{}: check the original manual file", manual.id))
             }
@@ -100,7 +100,7 @@ pub(crate) fn preview(
     let mut downloads = Vec::new();
     let mut archives = BTreeMap::new();
     for artifact in &package.artifacts {
-        if !util::valid_hash(&artifact.sha256) {
+        if !util::valid_hash(&artifact.sha256) || kept.contains(&artifact.id) {
             continue;
         }
         let size = artifact.size.resolved()?;
@@ -137,6 +137,7 @@ pub(crate) fn preview(
                     ));
                 }
             }
+            Operation::Copy { artifact, .. } if kept.contains(artifact) => {}
             Operation::Copy {
                 artifact,
                 member,
@@ -178,7 +179,7 @@ pub(crate) fn preview(
         .iter()
         .map(|s| format!("{}\\{}: {}", s.root, s.path, s.purpose))
         .collect();
-    let mut plan = deploy::plan(
+    let mut plan = deploy::plan_with_present(
         PlanRequest {
             package_id: &package.id,
             package_version: &package.version,
@@ -189,6 +190,7 @@ pub(crate) fn preview(
             full_baseline: full,
         },
         &changes,
+        &setup::kept_requirements(&presence),
     )?;
     for (entry, (_, size, hash, artifact)) in plan.writes.iter_mut().zip(&descriptors) {
         entry.size = *size;
@@ -200,8 +202,9 @@ pub(crate) fn preview(
             .ok_or_else(|| Error::new("INVALID_MANIFEST", "Unknown operation artifact"))?;
         sources.insert(entry.path.clone(), source.source_url.clone());
     }
-    plan.source_artifacts = package.artifacts.clone();
+    plan.source_artifacts = used_artifacts(&package, &kept);
     plan.native_sources = sources;
+    add_kept_sources(&mut plan, &package);
     let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
     // Validate known hashes even while the two acquisition pins remain unresolved.
     let known: Vec<_> = plan
@@ -209,6 +212,7 @@ pub(crate) fn preview(
         .iter()
         .map(|a| &a.sha256)
         .chain(plan.writes.iter().map(|w| &w.post_sha256))
+        .chain(plan.verified_present.iter().map(|p| &p.sha256))
         .filter(|h| util::valid_hash(h))
         .cloned()
         .collect();
@@ -223,6 +227,6 @@ pub(crate) fn preview(
     } else {
         None
     };
-    let view = json!({"package":id,"game_root":root,"digest":digest,"adds":plan.writes.iter().filter(|w|w.pre_sha256.is_none()).map(|w|w.path.clone()).chain(std::iter::once(deploy::OWNER_MARKER.to_owned())).collect::<Vec<_>>(),"overwrites":plan.writes.iter().filter(|w|w.pre_sha256.is_some()).map(|w|&w.path).collect::<Vec<_>>(),"created_directories":plan.created_directories,"external_state":plan.external_state,"missing_components":missing,"required_approvals":{"download":downloads,"native":native},"plan":plan});
+    let view = json!({"package":id,"game_root":root,"digest":digest,"adds":plan.writes.iter().filter(|w|w.pre_sha256.is_none()).map(|w|w.path.clone()).chain(std::iter::once(deploy::OWNER_MARKER.to_owned())).collect::<Vec<_>>(),"overwrites":plan.writes.iter().filter(|w|w.pre_sha256.is_some()).map(|w|&w.path).collect::<Vec<_>>(),"created_directories":plan.created_directories,"external_state":plan.external_state,"missing_components":missing,"required_approvals":{"download":downloads,"native":native},"components":setup::presence_summary(&specs,&presence),"kept_in_place":plan.verified_present.iter().map(|p|&p.path).collect::<Vec<_>>(),"plan":plan});
     Ok((view, plan))
 }
