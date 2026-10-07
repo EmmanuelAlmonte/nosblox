@@ -6,7 +6,7 @@ use std::{
     fs::{self, File, FileTimes, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Debug)]
@@ -32,6 +32,8 @@ pub struct TreeEntry {
     pub size: u64,
     pub modified_ns: u128,
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reparse_point: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +90,37 @@ pub struct Plan {
     /// written before this field serialize, digest and claim ownership unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_present: Vec<PresentEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transaction_started_ns: Option<u128>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AdditionKind {
+    File,
+    #[serde(rename = "dir")]
+    Directory,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GameAddition {
+    pub path: String,
+    pub kind: AdditionKind,
+    pub size: u64,
+    pub modified_ns: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_ns: Option<u128>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<util::FileIdentity>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reparse_point: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_reason: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdditionRemoval {
+    pub entry: GameAddition,
+    pub sha256: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,7 +136,26 @@ pub struct Ledger {
     pub owner_release_started: bool,
     pub owner_creation_started: bool,
     pub pending_temp: Option<PendingTemp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unowned_additions: Vec<GameAddition>,
+    /// Owned containers cannot be removed while they contain preserved unowned data.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_owned_directories: Vec<GameAddition>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_additions_recorded: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_game_additions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_game_addition_removal: Option<AdditionRemoval>,
 }
+impl Ledger {
+    pub fn game_additions_message(&self) -> Option<&'static str> {
+        (!self.unowned_additions.is_empty() || !self.retained_owned_directories.is_empty())
+            .then_some(GAME_ADDITIONS_MESSAGE)
+    }
+}
+pub const GAME_ADDITIONS_MESSAGE: &str =
+    "Skyrim created these while you played; nosblox kept them.";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PendingTemp {
@@ -118,6 +170,12 @@ pub struct Verification {
     pub baseline_files: usize,
     pub touched_paths: usize,
     pub full: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unowned_additions: Vec<GameAddition>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub retained_owned_directories: Vec<GameAddition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_additions_message: Option<String>,
 }
 
 fn modified_ns(metadata: &fs::Metadata) -> Result<u128> {
@@ -128,6 +186,12 @@ fn modified_ns(metadata: &fs::Metadata) -> Result<u128> {
         .as_nanos())
 }
 pub fn snapshot(root: &Path, full: bool) -> Result<Vec<TreeEntry>> {
+    snapshot_inner(root, full, false)
+}
+fn restore_snapshot(root: &Path) -> Result<Vec<TreeEntry>> {
+    snapshot_inner(root, false, true)
+}
+fn snapshot_inner(root: &Path, full: bool, preserve_links: bool) -> Result<Vec<TreeEntry>> {
     util::reject_link(root)?;
     let mut pending = vec![(root.to_path_buf(), String::new())];
     let mut entries = Vec::new();
@@ -146,27 +210,31 @@ pub fn snapshot(root: &Path, full: bool) -> Result<Vec<TreeEntry>> {
                 format!("{relative}/{name}")
             };
             util::validate_rel(&path)?;
-            util::reject_link(&entry.path())?;
             let metadata = fs::symlink_metadata(entry.path())?;
-            if !metadata.is_file() && !metadata.is_dir() {
+            let reparse_point = is_reparse(&metadata);
+            if !preserve_links {
+                util::reject_link(&entry.path())?;
+            }
+            if !reparse_point && !metadata.is_file() && !metadata.is_dir() {
                 return Err(Error::new("UNSAFE_FILE", "Special file in game tree"));
             }
-            let directory = metadata.is_dir();
+            let directory = is_directory(&metadata);
             entries.push(TreeEntry {
                 path: path.clone(),
                 directory,
                 size: if directory { 0 } else { metadata.len() },
                 modified_ns: modified_ns(&metadata)?,
-                sha256: if full && !directory {
+                sha256: if full && !directory && !reparse_point {
                     Some(util::sha256_file(&entry.path())?)
                 } else {
                     None
                 },
+                reparse_point,
             });
             if entries.len() > 200_000 {
                 return Err(Error::new("TREE_LIMIT", "Game tree exceeds 200000 entries"));
             }
-            if directory {
+            if directory && !reparse_point {
                 pending.push((entry.path(), path));
             }
         }
@@ -196,6 +264,198 @@ fn file_hash(path: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+fn is_reparse(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+fn is_directory(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x10 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_dir()
+    }
+}
+fn created_ns(metadata: &fs::Metadata) -> Option<u128> {
+    metadata
+        .created()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|time| time.as_nanos())
+}
+// Resolve every parent without following a link. The final entry may itself be a
+// reparse point: inventory records that entry only and never follows its target.
+fn addition_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    util::validate_rel(relative)?;
+    if let Some((parent, name)) = relative.rsplit_once('/') {
+        Ok(util::safe_join(root, parent)?.join(name))
+    } else {
+        util::reject_link(root)?;
+        Ok(root.join(relative))
+    }
+}
+fn addition_handle(path: &Path, delete: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // BACKUP_SEMANTICS | OPEN_REPARSE_POINT; deny writers and replacements.
+        options
+            .access_mode(0x8000_0000 | if delete { 0x0001_0000 } else { 0 })
+            .share_mode(1)
+            .custom_flags(0x0200_0000 | 0x0020_0000);
+    }
+    #[cfg(not(windows))]
+    let _ = delete;
+    Ok(options.open(path)?)
+}
+fn game_addition(root: &Path, relative: &str) -> Result<GameAddition> {
+    let path = addition_path(root, relative)?;
+    let metadata = fs::symlink_metadata(&path)?;
+    let directory = is_directory(&metadata);
+    let reparse_point = is_reparse(&metadata);
+    let identity = if reparse_point {
+        None
+    } else {
+        addition_handle(&path, false)
+            .and_then(|file| util::file_identity(&file))
+            .ok()
+    };
+    Ok(GameAddition {
+        path: relative.into(),
+        kind: if directory {
+            AdditionKind::Directory
+        } else {
+            AdditionKind::File
+        },
+        size: if directory { 0 } else { metadata.len() },
+        modified_ns: modified_ns(&metadata)?,
+        created_ns: created_ns(&metadata),
+        identity,
+        reparse_point,
+        kept_reason: None,
+    })
+}
+fn addition_matches(addition: &GameAddition, entry: &TreeEntry) -> bool {
+    addition.kind
+        == if entry.directory {
+            AdditionKind::Directory
+        } else {
+            AdditionKind::File
+        }
+        && addition.reparse_point == entry.reparse_point
+        && addition.size == entry.size
+        && (entry.directory || addition.modified_ns == entry.modified_ns)
+}
+fn removal_ineligible(entry: &GameAddition, start: Option<u128>) -> Option<String> {
+    if entry.reparse_point {
+        return Some("Reparse point, junction or symlink; never removed".into());
+    }
+    let Some(start) = start else {
+        return Some("Install transaction start is unavailable in this older ledger".into());
+    };
+    let Some(created) = entry.created_ns else {
+        return Some("Creation time is unavailable".into());
+    };
+    if created < start || entry.modified_ns < start {
+        return Some("Creation time or mtime predates the install transaction".into());
+    }
+    if entry.kind == AdditionKind::File && entry.size > 1024 * 1024 {
+        return Some("File exceeds 1 MiB".into());
+    }
+    if entry.identity.is_none() {
+        return Some("File identity is unavailable".into());
+    }
+    None
+}
+fn same_addition_handle(entry: &GameAddition, file: &File) -> Result<bool> {
+    let metadata = file.metadata()?;
+    Ok(!is_reparse(&metadata)
+        && entry.identity.as_ref() == Some(&util::file_identity(file)?)
+        && created_ns(&metadata) == entry.created_ns
+        && is_directory(&metadata) == (entry.kind == AdditionKind::Directory)
+        && (entry.kind == AdditionKind::Directory
+            || (metadata.is_file()
+                && metadata.len() == entry.size
+                && modified_ns(&metadata)? == entry.modified_ns)))
+}
+fn addition_hash(file: &mut File) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 * 1024 {
+        return Err(Error::new(
+            "ADDITION_CHANGED",
+            "Game addition grew beyond 1 MiB",
+        ));
+    }
+    Ok(util::sha256(&bytes))
+}
+fn guarded_remove_addition(root: &Path, pending: &AdditionRemoval) -> Result<Option<String>> {
+    let path = addition_path(root, &pending.entry.path)?;
+    let mut file = match addition_handle(&path, true) {
+        Ok(file) => file,
+        Err(error) => return Ok(Some(format!("Cannot open for safe removal: {error}"))),
+    };
+    if !same_addition_handle(&pending.entry, &file)?
+        || (pending.entry.kind == AdditionKind::File
+            && Some(addition_hash(&mut file)?) != pending.sha256)
+    {
+        return Ok(Some("Entry changed after removal intent; kept".into()));
+    }
+    // A parent which acquired a new child must stay. remove_dir/disposition also
+    // refuses nonempty directories if one appears after this check.
+    if pending.entry.kind == AdditionKind::Directory && fs::read_dir(&path)?.next().is_some() {
+        return Ok(Some("Directory contains kept items".into()));
+    }
+    util::safe_join(root, &pending.entry.path)?;
+    #[cfg(windows)]
+    let result = {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::{BOOLEAN, HANDLE},
+            Storage::FileSystem::{
+                FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+            },
+        };
+        let info = FILE_DISPOSITION_INFO {
+            DeleteFile: BOOLEAN(1),
+        };
+        unsafe {
+            SetFileInformationByHandle(
+                HANDLE(file.as_raw_handle()),
+                FileDispositionInfo,
+                (&info as *const FILE_DISPOSITION_INFO).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        }
+        .map_err(|error| error.to_string())
+    };
+    #[cfg(not(windows))]
+    let result = if pending.entry.kind == AdditionKind::Directory {
+        fs::remove_dir(&path)
+    } else {
+        fs::remove_file(&path)
+    }
+    .map_err(|error| error.to_string());
+    drop(file);
+    Ok(result
+        .err()
+        .map(|error| format!("Removal refused; kept: {error}")))
 }
 pub struct PlanRequest<'a> {
     pub package_id: &'a str,
@@ -250,6 +510,12 @@ pub fn plan_with_present(
     }
     let game_path = util::safe_join(&root, game_executable)?;
     let game_sha256 = util::sha256_file(&game_path)?;
+    let transaction_started_ns = Some(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| Error::new("TIMESTAMP", e.to_string()))?
+            .as_nanos(),
+    );
     let baseline = snapshot(&root, full_baseline)?;
     let baseline_paths: BTreeMap<_, _> = baseline.iter().map(|e| (e.path.as_str(), e)).collect();
     let transaction_id = util::unique_id();
@@ -392,6 +658,7 @@ pub fn plan_with_present(
         source_artifacts: vec![],
         native_sources: BTreeMap::new(),
         verified_present,
+        transaction_started_ns,
     })
 }
 pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>> {
@@ -734,6 +1001,62 @@ impl Engine {
                 ));
             }
         }
+        let mut additions = BTreeSet::new();
+        for (entries, owned_container) in [
+            (&ledger.unowned_additions, false),
+            (&ledger.retained_owned_directories, true),
+        ] {
+            for entry in entries {
+                util::validate_rel(&entry.path)?;
+                let key = entry.path.to_ascii_lowercase();
+                let owned_directory = ledger
+                    .plan
+                    .created_directories
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&entry.path));
+                if !additions.insert(key.clone())
+                    || baseline.contains_key(&key)
+                    || entry.path.eq_ignore_ascii_case(OWNER_MARKER)
+                    || ledger.plan.writes.iter().any(|w| {
+                        w.path.eq_ignore_ascii_case(&entry.path)
+                            || w.temp_path.eq_ignore_ascii_case(&entry.path)
+                    })
+                    || owned_directory != owned_container
+                    || (owned_container
+                        && (entry.kind != AdditionKind::Directory || entry.reparse_point))
+                    || (entry.kind == AdditionKind::Directory && entry.size != 0)
+                {
+                    return Err(Error::new(
+                        "JOURNAL_CORRUPT",
+                        "Game addition overlaps baseline/ownership or has invalid kind",
+                    ));
+                }
+            }
+        }
+        if additions.len() > 200_000
+            || ledger
+                .pending_game_addition_removal
+                .as_ref()
+                .is_some_and(|pending| {
+                    !ledger.remove_game_additions
+                        || !ledger
+                            .unowned_additions
+                            .iter()
+                            .any(|entry| entry.path == pending.entry.path)
+                        || removal_ineligible(&pending.entry, ledger.plan.transaction_started_ns)
+                            .is_some()
+                        || (pending.entry.kind == AdditionKind::File
+                            && pending
+                                .sha256
+                                .as_ref()
+                                .is_none_or(|hash| !util::valid_hash(hash)))
+                })
+        {
+            return Err(Error::new(
+                "JOURNAL_CORRUPT",
+                "Invalid game-addition removal intent",
+            ));
+        }
         Ok(())
     }
     pub fn load(&self, id: &str) -> Result<Ledger> {
@@ -786,7 +1109,7 @@ impl Engine {
     }
     fn install_inner(
         &self,
-        plan: Plan,
+        mut plan: Plan,
         changes: &[Change],
         hook: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Ledger> {
@@ -808,6 +1131,16 @@ impl Engine {
                 ));
             }
         }
+        // Bind cleanup age to the accepted install transaction, not preview or
+        // planning time. Legacy plans without a start remain conservative.
+        if plan.transaction_started_ns.is_some() {
+            plan.transaction_started_ns = Some(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|error| Error::new("TIMESTAMP", error.to_string()))?
+                    .as_nanos(),
+            );
+        }
         let mut ledger = Ledger {
             schema_version: 1,
             state: State::Planned,
@@ -820,6 +1153,11 @@ impl Engine {
             owner_release_started: false,
             owner_creation_started: false,
             pending_temp: None,
+            unowned_additions: Vec::new(),
+            retained_owned_directories: Vec::new(),
+            game_additions_recorded: false,
+            remove_game_additions: false,
+            pending_game_addition_removal: None,
         };
         self.validate_ledger(&ledger)?;
         self.detect_installation_authority(&ledger)?;
@@ -1210,15 +1548,31 @@ impl Engine {
         id: &str,
         hook: &mut dyn FnMut(&str) -> Result<()>,
     ) -> Result<Ledger> {
+        self.uninstall_additions_inner(id, false, hook)
+    }
+    pub fn uninstall_with_game_additions(&self, id: &str, remove: bool) -> Result<Ledger> {
+        self.uninstall_additions_inner(id, remove, &mut |_| Ok(()))
+    }
+    fn uninstall_additions_inner(
+        &self,
+        id: &str,
+        remove: bool,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
         self.require_installation_authority(&ledger)?;
         let _installation = util::installation_lock(&ledger.plan.game_root)?;
         self.require_inactive(&ledger.plan.game_root)?;
-        self.restore(&mut ledger, hook)?;
+        self.restore(&mut ledger, remove, hook)?;
         Ok(ledger)
     }
-    fn restore(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+    fn restore(
+        &self,
+        ledger: &mut Ledger,
+        remove: bool,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
         if ledger.state == State::Restored {
             return Ok(());
         }
@@ -1252,6 +1606,7 @@ impl Engine {
         }
         ledger.direction = "restore".into();
         ledger.state = State::Restoring;
+        ledger.remove_game_additions |= remove;
         self.save(ledger, "restoring", hook)?;
         for index in (0..ledger.plan.writes.len()).rev() {
             let entry = ledger.plan.writes[index].clone();
@@ -1289,9 +1644,20 @@ impl Engine {
                 self.save(ledger, &format!("remove-{index}-done"), hook)?;
             }
         }
+        self.record_game_additions(ledger, hook)?;
+        if ledger.remove_game_additions {
+            self.remove_recorded_game_additions(ledger, hook)?;
+        }
+        ledger.retained_owned_directories.clear();
         for directory in ledger.plan.created_directories.clone().into_iter().rev() {
             let path = util::safe_join(&ledger.plan.game_root, &directory)?;
             if path.exists() {
+                if fs::read_dir(&path)?.next().is_some() {
+                    let mut entry = game_addition(&ledger.plan.game_root, &directory)?;
+                    entry.kept_reason = Some("Directory contains kept game additions".into());
+                    ledger.retained_owned_directories.push(entry);
+                    continue;
+                }
                 self.save(ledger, &format!("rmdir-{directory}-intent"), hook)?;
                 hook("rmdir.before")?;
                 fs::remove_dir(path).map_err(|e| {
@@ -1304,21 +1670,217 @@ impl Engine {
                 self.save(ledger, &format!("rmdir-{directory}-done"), hook)?;
             }
         }
+        ledger
+            .retained_owned_directories
+            .sort_by(|a, b| a.path.cmp(&b.path));
+        self.save(ledger, "game-additions-finalized", hook)?;
         self.verify_restored(ledger, false)?;
         hook("restore.verified")?;
         self.release_owner(ledger, hook)?;
         ledger.state = State::Restored;
         self.save(ledger, "restored", hook)
     }
+    fn record_game_additions(
+        &self,
+        ledger: &mut Ledger,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let current = restore_snapshot(&ledger.plan.game_root)?;
+        let baseline: BTreeSet<_> = ledger
+            .plan
+            .baseline
+            .iter()
+            .map(|e| e.path.as_str())
+            .collect();
+        let baseline_current: Vec<_> = current
+            .iter()
+            .filter(|e| baseline.contains(e.path.as_str()))
+            .cloned()
+            .collect();
+        if !same_members(&ledger.plan.baseline, &baseline_current)
+            || ledger
+                .plan
+                .baseline
+                .iter()
+                .zip(&baseline_current)
+                .any(|(before, now)| {
+                    now.reparse_point
+                        || (!before.directory
+                            && (before.size != now.size || before.modified_ns != now.modified_ns))
+                })
+        {
+            return Err(Error::new(
+                "RESTORE_TREE_MISMATCH",
+                "Baseline files/directories were removed or changed; preserving unowned changes",
+            ));
+        }
+        if ledger.game_additions_recorded {
+            return Ok(());
+        }
+        for entry in current {
+            if baseline.contains(entry.path.as_str())
+                || entry.path == OWNER_MARKER
+                || ledger.plan.created_directories.contains(&entry.path)
+                || ledger
+                    .plan
+                    .writes
+                    .iter()
+                    .any(|write| write.path == entry.path || write.temp_path == entry.path)
+            {
+                continue;
+            }
+            let mut addition = game_addition(&ledger.plan.game_root, &entry.path)?;
+            addition.kept_reason = if ledger.remove_game_additions {
+                removal_ineligible(&addition, ledger.plan.transaction_started_ns)
+            } else {
+                Some("Removal was not requested".into())
+            };
+            ledger.unowned_additions.push(addition);
+        }
+        ledger.game_additions_recorded = true;
+        self.save(ledger, "game-additions-recorded", hook)
+    }
+    fn remove_recorded_game_additions(
+        &self,
+        ledger: &mut Ledger,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        // Reverse lexical order puts every child before its parent. No recursive deletion.
+        let mut entries: Vec<_> = ledger.unowned_additions.clone().into_iter().rev().collect();
+        // Resume the durable intent first. Other eligible-but-kept directories
+        // can precede it in the inventory; they do not own that pending intent.
+        if let Some(pending) = &ledger.pending_game_addition_removal {
+            let index = entries
+                .iter()
+                .position(|entry| entry.path == pending.entry.path)
+                .ok_or_else(|| {
+                    Error::new(
+                        "JOURNAL_CORRUPT",
+                        "Pending game addition is absent from inventory",
+                    )
+                })?;
+            let entry = entries.remove(index);
+            entries.insert(0, entry);
+        }
+        for entry in entries {
+            let reason = removal_ineligible(&entry, ledger.plan.transaction_started_ns);
+            if let Some(reason) = reason {
+                ledger
+                    .unowned_additions
+                    .iter_mut()
+                    .find(|e| e.path == entry.path)
+                    .unwrap()
+                    .kept_reason = Some(reason);
+                continue;
+            }
+            let path = addition_path(&ledger.plan.game_root, &entry.path)?;
+            let exists = match fs::symlink_metadata(&path) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            };
+            if exists {
+                if ledger.pending_game_addition_removal.is_none() {
+                    let mut file = match addition_handle(&path, true) {
+                        Ok(file) => file,
+                        Err(error) => {
+                            ledger
+                                .unowned_additions
+                                .iter_mut()
+                                .find(|e| e.path == entry.path)
+                                .unwrap()
+                                .kept_reason =
+                                Some(format!("Cannot open for safe removal: {error}"));
+                            continue;
+                        }
+                    };
+                    if !same_addition_handle(&entry, &file)? {
+                        ledger
+                            .unowned_additions
+                            .iter_mut()
+                            .find(|e| e.path == entry.path)
+                            .unwrap()
+                            .kept_reason =
+                            Some("Entry changed since restore inventory; kept".into());
+                        continue;
+                    }
+                    if entry.kind == AdditionKind::Directory
+                        && fs::read_dir(&path)?.next().is_some()
+                    {
+                        ledger
+                            .unowned_additions
+                            .iter_mut()
+                            .find(|e| e.path == entry.path)
+                            .unwrap()
+                            .kept_reason = Some("Directory contains kept items".into());
+                        continue;
+                    }
+                    let sha256 = if entry.kind == AdditionKind::File {
+                        Some(addition_hash(&mut file)?)
+                    } else {
+                        None
+                    };
+                    ledger.pending_game_addition_removal = Some(AdditionRemoval {
+                        entry: entry.clone(),
+                        sha256,
+                    });
+                    self.save(
+                        ledger,
+                        &format!("game-addition-{}-intent", entry.path),
+                        hook,
+                    )?;
+                    drop(file);
+                }
+                let pending = ledger.pending_game_addition_removal.as_ref().unwrap();
+                if pending.entry.path != entry.path {
+                    return Err(Error::new(
+                        "JOURNAL_CORRUPT",
+                        "Game-addition removal order differs from intent",
+                    ));
+                }
+                hook("game-addition.remove.before")?;
+                if let Some(reason) = guarded_remove_addition(&ledger.plan.game_root, pending)? {
+                    ledger
+                        .unowned_additions
+                        .iter_mut()
+                        .find(|e| e.path == entry.path)
+                        .unwrap()
+                        .kept_reason = Some(reason);
+                    ledger.pending_game_addition_removal = None;
+                    self.save(ledger, &format!("game-addition-{}-kept", entry.path), hook)?;
+                    continue;
+                }
+                hook("game-addition.remove.after")?;
+            }
+            ledger.unowned_additions.retain(|e| e.path != entry.path);
+            ledger.pending_game_addition_removal = None;
+            self.save(ledger, &format!("game-addition-{}-done", entry.path), hook)?;
+        }
+        Ok(())
+    }
     pub fn repair(&self, id: &str, rollback: bool) -> Result<Ledger> {
+        self.repair_with_game_additions(id, rollback, false)
+    }
+    pub fn repair_with_game_additions(
+        &self,
+        id: &str,
+        rollback: bool,
+        remove: bool,
+    ) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
         self.require_installation_authority(&ledger)?;
         let _installation = util::installation_lock(&ledger.plan.game_root)?;
         self.require_inactive(&ledger.plan.game_root)?;
         if rollback || ledger.direction == "restore" {
-            self.restore(&mut ledger, &mut |_| Ok(()))?;
+            self.restore(&mut ledger, remove, &mut |_| Ok(()))?;
         } else {
+            if remove {
+                return Err(Error::new(
+                    "RESTORE_REQUIRED",
+                    "--remove-game-additions requires a restore; use repair --rollback for an interrupted deployment",
+                ));
+            }
             self.apply(&mut ledger, &mut |_| Ok(()))?;
         }
         Ok(ledger)
@@ -1670,6 +2232,14 @@ impl Engine {
         self.save(ledger, "owner-released", hook)
     }
     pub fn uninstall_confirmed(&self, id: &str, transaction_id: &str) -> Result<Ledger> {
+        self.uninstall_confirmed_with_game_additions(id, transaction_id, false)
+    }
+    pub fn uninstall_confirmed_with_game_additions(
+        &self,
+        id: &str,
+        transaction_id: &str,
+        remove: bool,
+    ) -> Result<Ledger> {
         let _lock = self.lock()?;
         let mut ledger = self.load(id)?;
         self.require_installation_authority(&ledger)?;
@@ -1681,7 +2251,7 @@ impl Engine {
         }
         let _installation = util::installation_lock(&ledger.plan.game_root)?;
         self.require_inactive(&ledger.plan.game_root)?;
-        self.restore(&mut ledger, &mut |_| Ok(()))?;
+        self.restore(&mut ledger, remove, &mut |_| Ok(()))?;
         Ok(ledger)
     }
     pub fn verify(&self, id: &str, full: bool) -> Result<Verification> {
@@ -1710,10 +2280,13 @@ impl Engine {
                     self.verify_deep(&ledger, true)?;
                 }
                 Ok(Verification {
-                    state: ledger.state,
+                    state: ledger.state.clone(),
                     baseline_files: ledger.plan.baseline.iter().filter(|e| !e.directory).count(),
                     touched_paths: ledger.plan.writes.len(),
                     full,
+                    unowned_additions: ledger.unowned_additions.clone(),
+                    retained_owned_directories: ledger.retained_owned_directories.clone(),
+                    game_additions_message: ledger.game_additions_message().map(str::to_owned),
                 })
             }
             _ => Err(Error::new(
@@ -1723,12 +2296,34 @@ impl Engine {
         }
     }
     fn verify_restored(&self, ledger: &Ledger, full: bool) -> Result<Verification> {
-        let mut current = snapshot(&ledger.plan.game_root, false)?;
+        let mut current = restore_snapshot(&ledger.plan.game_root)?;
         if current.iter().any(|e| e.path == OWNER_MARKER) {
             self.check_owner(ledger)?;
             current.retain(|e| e.path != OWNER_MARKER);
         }
-        if !same_members(&ledger.plan.baseline, &current) {
+        let allowed: BTreeMap<_, _> = ledger
+            .unowned_additions
+            .iter()
+            .chain(&ledger.retained_owned_directories)
+            .map(|e| (e.path.as_str(), e))
+            .collect();
+        current.retain(|entry| {
+            !allowed
+                .get(entry.path.as_str())
+                .is_some_and(|addition| addition_matches(addition, entry))
+        });
+        if !same_members(&ledger.plan.baseline, &current)
+            || ledger
+                .plan
+                .baseline
+                .iter()
+                .zip(&current)
+                .any(|(before, now)| {
+                    now.reparse_point
+                        || (!before.directory
+                            && (before.size != now.size || before.modified_ns != now.modified_ns))
+                })
+        {
             return Err(Error::new(
                 "RESTORE_TREE_MISMATCH",
                 "Files/directories were added or removed relative to baseline; preserving unowned changes",
@@ -1752,6 +2347,9 @@ impl Engine {
             baseline_files: ledger.plan.baseline.iter().filter(|e| !e.directory).count(),
             touched_paths: ledger.plan.writes.len(),
             full,
+            unowned_additions: ledger.unowned_additions.clone(),
+            retained_owned_directories: ledger.retained_owned_directories.clone(),
+            game_additions_message: ledger.game_additions_message().map(str::to_owned),
         })
     }
     fn verify_deep(&self, ledger: &Ledger, deployed: bool) -> Result<()> {
@@ -1963,6 +2561,406 @@ mod tests {
             original_mtime
         );
     }
+    fn play_additions(f: &Fixture) {
+        for path in ["Creations", "Mods", "Data/ShaderCache"] {
+            fs::create_dir(f.game.join(path)).unwrap();
+        }
+        fs::write(f.game.join("Debug.log"), b"Launcher Started").unwrap();
+    }
+    #[test]
+    fn game_additions_are_preserved_recorded_and_verified() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(true), &Fixture::changes()).unwrap();
+        play_additions(&f);
+        let ledger = engine.uninstall("skycraft").unwrap();
+        assert_eq!(ledger.state, State::Restored);
+        assert_eq!(ledger.unowned_additions.len(), 4);
+        assert_eq!(
+            ledger.game_additions_message(),
+            Some(GAME_ADDITIONS_MESSAGE)
+        );
+        assert!(!f.game.join(OWNER_MARKER).exists());
+        assert_eq!(
+            fs::read(f.game.join("Debug.log")).unwrap(),
+            b"Launcher Started"
+        );
+        assert_eq!(engine.status().unwrap()[0].unowned_additions.len(), 4);
+        assert_eq!(
+            engine
+                .verify("skycraft", true)
+                .unwrap()
+                .unowned_additions
+                .len(),
+            4
+        );
+        fs::remove_file(f.game.join("Debug.log")).unwrap();
+        fs::remove_dir(f.game.join("Creations")).unwrap();
+        engine.verify("skycraft", false).unwrap();
+        fs::write(f.game.join("unrecorded.log"), b"later addition").unwrap();
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
+        engine.uninstall("skycraft").unwrap(); // completed calls never expand allowances
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
+    }
+    #[test]
+    fn game_addition_removal_restores_exact_baseline() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let before = snapshot(&f.game, true).unwrap();
+        engine.install(f.plan(true), &Fixture::changes()).unwrap();
+        play_additions(&f);
+        fs::create_dir(f.game.join("Mods/nested")).unwrap();
+        fs::write(f.game.join("Mods/nested/play.log"), b"synthetic").unwrap();
+        let ledger = engine
+            .uninstall_with_game_additions("skycraft", true)
+            .unwrap();
+        assert_eq!(ledger.state, State::Restored);
+        assert!(ledger.unowned_additions.is_empty());
+        assert!(ledger.pending_game_addition_removal.is_none());
+        assert!(
+            engine
+                .verify("skycraft", true)
+                .unwrap()
+                .game_additions_message
+                .is_none()
+        );
+        assert!(same_members(&before, &snapshot(&f.game, true).unwrap()));
+        assert!(!f.game.join(OWNER_MARKER).exists());
+    }
+    #[test]
+    fn ineligible_game_additions_and_their_containers_are_kept() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let older = f.root.join("older.log");
+        fs::write(&older, b"old").unwrap();
+        let older_dir = f.root.join("older-dir");
+        fs::create_dir(&older_dir).unwrap();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        fs::rename(older, f.game.join("older.log")).unwrap();
+        File::options()
+            .write(true)
+            .open(f.game.join("older.log"))
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now()))
+            .unwrap();
+        fs::rename(older_dir, f.game.join("older-dir")).unwrap();
+        fs::write(f.game.join("older-dir/child.log"), b"eligible child").unwrap();
+        fs::create_dir(f.game.join("Mods")).unwrap();
+        fs::write(f.game.join("Mods/large.bin"), vec![0; 1024 * 1024 + 1]).unwrap();
+        fs::write(f.game.join("old-mtime.log"), b"new file, old mtime").unwrap();
+        File::options()
+            .write(true)
+            .open(f.game.join("old-mtime.log"))
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(60)))
+            .unwrap();
+        let ledger = engine
+            .uninstall_with_game_additions("skycraft", true)
+            .unwrap();
+        for (path, reason) in [
+            ("older.log", "predates"),
+            ("older-dir", "predates"),
+            ("old-mtime.log", "predates"),
+            ("Mods/large.bin", "1 MiB"),
+            ("Mods", "contains kept"),
+        ] {
+            let entry = ledger
+                .unowned_additions
+                .iter()
+                .find(|e| e.path == path)
+                .unwrap();
+            assert!(
+                entry.kept_reason.as_ref().unwrap().contains(reason),
+                "{path}: {:?}",
+                entry.kept_reason
+            );
+            assert!(f.game.join(path).exists());
+        }
+        assert!(!f.game.join("older-dir/child.log").exists());
+        engine.verify("skycraft", false).unwrap();
+    }
+    #[test]
+    fn cleanup_age_begins_at_install_not_at_plan() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        let plan = f.plan(false);
+        let old = f.root.join("before-install.log");
+        fs::write(&old, b"created after preview").unwrap();
+        let ledger = engine.install(plan.clone(), &Fixture::changes()).unwrap();
+        assert!(ledger.plan.transaction_started_ns >= plan.transaction_started_ns);
+        fs::rename(old, f.game.join("before-install.log")).unwrap();
+        let ledger = engine
+            .uninstall_with_game_additions("skycraft", true)
+            .unwrap();
+        assert!(
+            ledger.unowned_additions[0]
+                .kept_reason
+                .as_ref()
+                .unwrap()
+                .contains("predates")
+        );
+        assert!(f.game.join("before-install.log").exists());
+    }
+    #[test]
+    fn pending_removal_resumes_before_earlier_kept_container() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        fs::create_dir(f.game.join("zdir")).unwrap();
+        fs::write(f.game.join("zdir/large.bin"), vec![0; 1024 * 1024 + 1]).unwrap();
+        fs::write(f.game.join("a.log"), b"eligible").unwrap();
+        let error = engine
+            .uninstall_additions_inner("skycraft", true, &mut |label| {
+                if label == "journal.game-addition-a.log-intent.after" {
+                    Err(Error::new("TEST_CRASH", "after durable removal intent"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "TEST_CRASH");
+        assert_eq!(
+            engine
+                .load("skycraft")
+                .unwrap()
+                .pending_game_addition_removal
+                .unwrap()
+                .entry
+                .path,
+            "a.log"
+        );
+        let restored = engine.repair("skycraft", false).unwrap();
+        assert_eq!(restored.state, State::Restored);
+        assert_eq!(restored.unowned_additions.len(), 2);
+        assert!(!f.game.join("a.log").exists());
+        engine.verify("skycraft", false).unwrap();
+    }
+    #[test]
+    fn restored_baseline_directory_replaced_by_link_fails() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        fs::create_dir(f.game.join("baseline-empty")).unwrap();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        engine.uninstall("skycraft").unwrap();
+        let outside = f.root.join("outside-dir");
+        fs::create_dir(&outside).unwrap();
+        let path = f.game.join("baseline-empty");
+        fs::remove_dir(&path).unwrap();
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(&outside, &path);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(&outside, &path);
+        #[cfg(not(any(windows, unix)))]
+        let result = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "No symlink support",
+        ));
+        if let Err(error) = result {
+            eprintln!("SKIPPED baseline reparse fixture: unelevated symlink unavailable: {error}");
+            return;
+        }
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
+    }
+    #[test]
+    fn kept_additions_preserve_owned_container_directories() {
+        for remove in [false, true] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            engine.install(f.plan(false), &Fixture::changes()).unwrap();
+            let path = f.game.join("Data/SKSE/Plugins/player.bin");
+            fs::write(&path, vec![1; 1024 * 1024 + 1]).unwrap();
+            let ledger = engine
+                .uninstall_with_game_additions("skycraft", remove)
+                .unwrap();
+            assert_eq!(ledger.state, State::Restored);
+            assert_eq!(ledger.unowned_additions.len(), 1);
+            assert_eq!(ledger.retained_owned_directories.len(), 2);
+            assert!(path.exists());
+            assert!(!f.game.join(OWNER_MARKER).exists());
+            assert!(!f.game.join("Data/SKSE/Plugins/Test.dll").exists());
+            engine.verify("skycraft", false).unwrap();
+            fs::remove_file(&path).unwrap();
+            engine.verify("skycraft", false).unwrap();
+        }
+    }
+    #[test]
+    fn baseline_removals_and_changes_still_block_restore() {
+        for remove in [false, true] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            engine.install(f.plan(false), &Fixture::changes()).unwrap();
+            play_additions(&f);
+            let path = f.game.join("untouched.bin");
+            if remove {
+                fs::remove_file(&path).unwrap();
+            } else {
+                fs::write(&path, b"player changed baseline").unwrap();
+            }
+            assert_eq!(
+                engine
+                    .uninstall_with_game_additions("skycraft", true)
+                    .unwrap_err()
+                    .code,
+                "RESTORE_TREE_MISMATCH"
+            );
+            assert_eq!(engine.load("skycraft").unwrap().state, State::Restoring);
+            assert!(f.game.join(OWNER_MARKER).exists());
+            assert!(f.game.join("Debug.log").exists());
+        }
+    }
+    #[test]
+    fn recorded_addition_changes_and_post_restore_baseline_drift_fail() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        play_additions(&f);
+        engine.uninstall("skycraft").unwrap();
+        fs::write(f.game.join("Debug.log"), b"changed game addition").unwrap();
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
+        fs::remove_file(f.game.join("Debug.log")).unwrap();
+        fs::write(f.game.join("untouched.bin"), b"baseline changed later").unwrap();
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
+    }
+    #[test]
+    fn removal_rechecks_identity_and_bytes_after_durable_intent() {
+        for replace in [false, true] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            engine.install(f.plan(false), &Fixture::changes()).unwrap();
+            let path = f.game.join("Debug.log");
+            fs::write(&path, b"before").unwrap();
+            let original_time = fs::metadata(&path).unwrap().modified().unwrap();
+            let mut changed = false;
+            let result = engine.uninstall_additions_inner("skycraft", true, &mut |label| {
+                if !changed && label == "game-addition.remove.before" {
+                    changed = true;
+                    if replace {
+                        fs::rename(&path, f.root.join("old-addition")).unwrap();
+                    }
+                    fs::write(&path, b"edited").unwrap();
+                    File::options()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_times(FileTimes::new().set_modified(original_time))
+                        .unwrap();
+                }
+                Ok(())
+            });
+            assert!(changed);
+            assert_eq!(fs::read(&path).unwrap(), b"edited");
+            let ledger = engine.load("skycraft").unwrap();
+            assert!(
+                ledger.unowned_additions[0]
+                    .kept_reason
+                    .as_ref()
+                    .unwrap()
+                    .contains("changed")
+            );
+            // A metadata-identical edit is still preserved; known addition paths
+            // have the same lightweight size/mtime contract as other tree entries.
+            if !replace {
+                assert_eq!(result.unwrap().state, State::Restored);
+            }
+        }
+    }
+    #[test]
+    fn old_ledgers_load_restore_and_keep_additions_without_start_proof() {
+        for additions in [false, true] {
+            let f = Fixture::new();
+            let engine = f.engine();
+            let mut plan = f.plan(false);
+            plan.transaction_started_ns = None;
+            engine.install(plan, &Fixture::changes()).unwrap();
+            let path = engine.ledger_path("skycraft").unwrap();
+            let text = fs::read_to_string(&path).unwrap();
+            for field in [
+                "transaction_started_ns",
+                "unowned_additions",
+                "retained_owned_directories",
+                "game_additions_recorded",
+                "remove_game_additions",
+                "pending_game_addition_removal",
+            ] {
+                assert!(!text.contains(field), "{field}");
+            }
+            engine.load("skycraft").unwrap();
+            if additions {
+                play_additions(&f);
+            }
+            let ledger = engine
+                .uninstall_with_game_additions("skycraft", true)
+                .unwrap();
+            assert_eq!(ledger.state, State::Restored);
+            assert_eq!(
+                ledger.unowned_additions.len(),
+                if additions { 4 } else { 0 }
+            );
+            assert!(
+                ledger.unowned_additions.iter().all(|e| e
+                    .kept_reason
+                    .as_ref()
+                    .unwrap()
+                    .contains("older ledger"))
+            );
+            engine.verify("skycraft", false).unwrap();
+        }
+    }
+    #[test]
+    fn reparse_game_addition_is_kept_without_following_target() {
+        let f = Fixture::new();
+        let engine = f.engine();
+        engine.install(f.plan(false), &Fixture::changes()).unwrap();
+        let outside = f.root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("precious.bin"), b"never delete target").unwrap();
+        let link = f.game.join("game-link");
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(&outside, &link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(&outside, &link);
+        #[cfg(not(any(windows, unix)))]
+        let result = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "No symlink support",
+        ));
+        if let Err(error) = result {
+            eprintln!("SKIPPED reparse fixture: unelevated symlink unavailable: {error}");
+            return;
+        }
+        let ledger = engine
+            .uninstall_with_game_additions("skycraft", true)
+            .unwrap();
+        assert_eq!(ledger.unowned_additions.len(), 1);
+        assert!(
+            ledger.unowned_additions[0]
+                .kept_reason
+                .as_ref()
+                .unwrap()
+                .contains("Reparse")
+        );
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(
+            fs::read(outside.join("precious.bin")).unwrap(),
+            b"never delete target"
+        );
+        engine.verify("skycraft", false).unwrap();
+    }
     #[test]
     fn kept_in_place_files_are_never_written_owned_or_removed() {
         let f = Fixture::new();
@@ -1996,13 +2994,24 @@ mod tests {
         let error = engine.verify("skycraft", false).unwrap_err();
         assert_eq!(error.code, "PRESENT_DRIFT");
         assert!(error.message.contains("never installed, changed or owned"));
-        // Uninstall never touches a kept file, even a changed one.
-        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        // Uninstall never overwrites a changed baseline file, and cannot certify
+        // restoration until the player restores its original bytes and mtime.
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "RESTORE_TREE_MISMATCH"
+        );
         assert_eq!(
             fs::read(f.game.join("skse64_1_7_104.dll")).unwrap(),
             b"player replaced it"
         );
         fs::write(f.game.join("skse64_1_7_104.dll"), Fixture::KEPT[0].1).unwrap();
+        File::options()
+            .write(true)
+            .open(f.game.join("skse64_1_7_104.dll"))
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(times[0]))
+            .unwrap();
+        engine.repair("skycraft", false).unwrap();
         let after = snapshot(&f.game, false).unwrap();
         assert!(same_members(&before, &after));
         assert_eq!(
@@ -2217,7 +3226,15 @@ mod tests {
         let f = Fixture::new();
         let engine = f.engine();
         engine.install(f.plan(true), &Fixture::changes()).unwrap();
-        fs::write(f.game.join("untouched.bin"), b"same path changed bytes").unwrap();
+        let path = f.game.join("untouched.bin");
+        let info = fs::metadata(&path).unwrap();
+        fs::write(&path, vec![7; info.len() as usize]).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(info.modified().unwrap()))
+            .unwrap();
         engine.uninstall("skycraft").unwrap();
         assert_eq!(
             engine.verify("skycraft", true).unwrap_err().code,
@@ -3226,15 +4243,20 @@ mod tests {
     }
     #[test]
     fn fault_at_every_install_and_restore_step_recovers() {
-        fault_matrix(false);
+        fault_matrix(false, None);
     }
     /// The same matrix with player-installed files kept in place: no crash point
     /// or repair ever writes, owns or removes them.
     #[test]
     fn fault_at_every_step_with_kept_in_place_files_never_touches_them() {
-        fault_matrix(true);
+        fault_matrix(true, None);
     }
-    fn fault_matrix(kept: bool) {
+    #[test]
+    fn fault_at_every_game_addition_restore_step_recovers() {
+        fault_matrix(false, Some(false));
+        fault_matrix(false, Some(true));
+    }
+    fn fault_matrix(kept: bool, additions: Option<bool>) {
         let plan = |f: &Fixture| {
             if kept {
                 f.plan_kept(false)
@@ -3248,14 +4270,20 @@ mod tests {
             }
         };
         for restore in [false, true] {
+            if additions.is_some() && !restore {
+                continue;
+            }
             let golden = Fixture::new();
             prepare(&golden);
             let engine = golden.engine();
             let mut labels = Vec::new();
             if restore {
                 engine.install(plan(&golden), &Fixture::changes()).unwrap();
+                if additions.is_some() {
+                    play_additions(&golden);
+                }
                 engine
-                    .uninstall_inner("skycraft", &mut |label| {
+                    .uninstall_additions_inner("skycraft", additions == Some(true), &mut |label| {
                         labels.push(label.to_owned());
                         Ok(())
                     })
@@ -3276,6 +4304,9 @@ mod tests {
                 let engine = f.engine();
                 if restore {
                     engine.install(plan(&f), &Fixture::changes()).unwrap();
+                    if additions.is_some() {
+                        play_additions(&f);
+                    }
                 }
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([
@@ -3292,6 +4323,14 @@ mod tests {
                         if restore { "restore" } else { "deploy" },
                     )
                     .env("NOSBLOX_TEST_KEPT", if kept { "1" } else { "0" })
+                    .env(
+                        "NOSBLOX_TEST_ADDITIONS",
+                        match additions {
+                            None => "none",
+                            Some(false) => "preserve",
+                            Some(true) => "remove",
+                        },
+                    )
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status()
@@ -3313,17 +4352,29 @@ mod tests {
                     f.assert_kept(&times);
                 }
                 if repaired.state == State::Deployed {
-                    engine.uninstall("skycraft").unwrap();
+                    engine
+                        .uninstall_with_game_additions("skycraft", additions == Some(true))
+                        .unwrap();
                     engine.verify("skycraft", false).unwrap();
+                }
+                if let Some(remove) = additions {
+                    let completed = engine.load("skycraft").unwrap();
+                    assert_eq!(
+                        completed.unowned_additions.len(),
+                        if remove { 0 } else { 4 },
+                        "{fault} {label}"
+                    );
+                    assert!(!f.game.join(OWNER_MARKER).exists());
                 }
                 if kept {
                     f.assert_kept(&times);
                 }
             }
             eprintln!(
-                "FAULT_COVERAGE {}{}: {} real child-process exits",
+                "FAULT_COVERAGE {}{} {:?}: {} real child-process exits",
                 if restore { "restore" } else { "install" },
                 if kept { " with kept files" } else { "" },
+                additions,
                 labels.len()
             );
         }
@@ -3359,7 +4410,13 @@ mod tests {
             Ok(())
         };
         if std::env::var("NOSBLOX_TEST_DIRECTION").unwrap() == "restore" {
-            engine.uninstall_inner("skycraft", &mut hook).unwrap();
+            engine
+                .uninstall_additions_inner(
+                    "skycraft",
+                    std::env::var("NOSBLOX_TEST_ADDITIONS").as_deref() == Ok("remove"),
+                    &mut hook,
+                )
+                .unwrap();
         } else {
             let planned = if std::env::var("NOSBLOX_TEST_KEPT").as_deref() == Ok("1") {
                 f.plan_kept(false)

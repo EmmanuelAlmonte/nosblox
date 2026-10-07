@@ -190,7 +190,15 @@ fn print_kept_game_additions(ledger: &deploy::Ledger) {
         println!("{message}");
     }
     for addition in &ledger.unowned_additions {
-        println!("Kept game addition: {}", addition.path);
+        println!(
+            "Kept game addition: {}{}",
+            addition.path,
+            addition
+                .kept_reason
+                .as_deref()
+                .map(|reason| format!(" ({reason})"))
+                .unwrap_or_default()
+        );
     }
     for directory in &ledger.retained_owned_directories {
         println!(
