@@ -357,6 +357,396 @@ fn argument_admission_requires_confirmation_and_only_skycraft() {
         ]
     );
 }
+fn args(values: &[&str]) -> Vec<OsString> {
+    values.iter().map(OsString::from).collect()
+}
+#[test]
+fn component_import_arguments_admit_a_local_file_and_an_optional_listed_id() {
+    let file = "C:\\Users\\you\\Downloads\\Skyrim Script Extender (SKSE64) Steam (1).7z";
+    assert_eq!(
+        import_args(file, None).unwrap(),
+        args(&["components", "import", "--file", file, "--json"])
+    );
+    assert_eq!(
+        import_args(file, Some("address-library")).unwrap(),
+        args(&[
+            "components",
+            "import",
+            "--file",
+            file,
+            "address-library",
+            "--json"
+        ])
+    );
+    assert!(import_args(file, Some("skycraft"))
+        .unwrap_err()
+        .starts_with("UNKNOWN_COMPONENT:"));
+    if cfg!(windows) {
+        for path in [
+            "",
+            "relative.7z",
+            "\\\\server\\share\\file.7z",
+            "\\\\?\\C:\\file.7z",
+            "C:\\file.7z:stream",
+            "--json",
+        ] {
+            assert!(
+                import_args(path, None)
+                    .unwrap_err()
+                    .starts_with("PATH_REQUIRED:"),
+                "{path:?}"
+            );
+        }
+    }
+}
+#[test]
+fn component_scan_arguments_import_only_on_request_and_bound_extra_folders() {
+    assert_eq!(
+        scan_args(false, &[]).unwrap(),
+        args(&["components", "scan", "--json"])
+    );
+    let dirs = [
+        "D:\\Mod Organizer 2\\downloads".to_string(),
+        "E:/Downloads".to_string(),
+    ];
+    assert_eq!(
+        scan_args(true, &dirs).unwrap(),
+        args(&[
+            "components",
+            "scan",
+            "--json",
+            "--import",
+            "--dir",
+            &dirs[0],
+            "--dir",
+            &dirs[1]
+        ])
+    );
+    let many = vec!["C:\\Downloads".to_string(); 9];
+    assert!(scan_args(true, &many)
+        .unwrap_err()
+        .starts_with("SCAN_DIRS:"));
+    if cfg!(windows) {
+        assert!(scan_args(true, &["\\\\server\\share".to_string()])
+            .unwrap_err()
+            .starts_with("PATH_REQUIRED:"));
+    }
+}
+#[test]
+fn open_page_reads_exactly_one_listed_page_and_admits_it() {
+    let page = "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files";
+    let listing = |records: &str| format!("{{\"components\":[{records}]}}");
+    let skse = format!("{{\"id\":\"skse64\",\"source_page\":\"{page}\"}}");
+    let other = "{\"id\":\"address-library\",\"source_page\":\"https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files\"}";
+    assert_eq!(
+        source_page(&listing(&format!("{skse},{other}")), "skse64").unwrap(),
+        page
+    );
+    for (records, code) in [
+        (other.to_string(), "PAGE_UNKNOWN:"),
+        (format!("{skse},{skse}"), "PAGE_UNKNOWN:"),
+        (
+            "{\"id\":\"skse64\",\"source_page\":7}".to_string(),
+            "PAGE_UNKNOWN:",
+        ),
+        ("{\"id\":\"skse64\"}".to_string(), "PAGE_UNKNOWN:"),
+        (
+            "{\"id\":\"skse64\",\"source_page\":\"https://example.invalid/skse\"}".to_string(),
+            "PAGE_REFUSED:",
+        ),
+        (
+            "{\"id\":\"skse64\",\"source_page\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}"
+                .to_string(),
+            "PAGE_REFUSED:",
+        ),
+    ] {
+        let error = source_page(&listing(&records), "skse64").unwrap_err();
+        assert!(error.starts_with(code), "{records}: {error}");
+    }
+    assert!(source_page("{}", "skse64")
+        .unwrap_err()
+        .starts_with("PAGE_UNKNOWN:"));
+    assert!(source_page("not json", "skse64")
+        .unwrap_err()
+        .starts_with("CLI_JSON:"));
+}
+#[test]
+fn component_commands_are_registered_and_the_old_typed_import_is_gone() {
+    let main = include_str!("main.rs");
+    for command in [
+        "bridge::components_list,",
+        "bridge::component_import_any,",
+        "bridge::components_scan,",
+        "bridge::component_open_page,",
+    ] {
+        assert!(main.contains(command), "{command}");
+    }
+    assert!(!main.contains("bridge::component_import,"));
+    // Opening a page needs only the Shell and COM features of the existing windows-sys.
+    let manifest = include_str!("../Cargo.toml");
+    for feature in [
+        "Win32_UI_Shell",
+        "Win32_UI_WindowsAndMessaging",
+        "Win32_System_Com",
+    ] {
+        assert!(manifest.contains(feature), "{feature}");
+    }
+    assert!(!manifest.contains("tauri-plugin"));
+}
+#[test]
+fn fixture_component_listing_resolves_both_official_pages_through_real_cli() {
+    let f = Fixture::new();
+    let listing = f.run(&["components", "list", "--json"]).unwrap();
+    let manifests = fs::read_to_string(f.bridge.catalog.join("manifests/components.json")).unwrap();
+    let recorded = json_value!(manifests);
+    for id in MANUAL {
+        let page = recorded["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"] == id)
+            .unwrap()["source_page"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(source_page(&listing, id).unwrap(), page);
+    }
+    // The window's guidance comes from the same listing.
+    let listing = json_value!(listing);
+    for record in listing["components"].as_array().unwrap() {
+        assert!(!record["guide"]["file_label"].as_str().unwrap().is_empty());
+        assert!(record["guide"]["steps"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(record["cached"], false);
+        assert_eq!(record["satisfied_in_place"], false);
+    }
+    f.assert_untouched();
+}
+/// Synthetic look-alike files in an added folder: scanned read-only and refused on
+/// import with a stable code; a dropped folder is refused before any CLI run.
+#[test]
+fn fixture_scan_and_import_any_explain_wrong_files_through_real_cli() {
+    let f = Fixture::new();
+    let drops = f.root.join("drops dir Zoë");
+    fs::create_dir(&drops).unwrap();
+    let gog = drops.join("skse64_2_00_20_gog.7z");
+    fs::write(&gog, b"synthetic bytes; not an archive").unwrap();
+    let partial = drops.join("Skyrim Script Extender (SKSE64) Steam.7z.crdownload");
+    fs::write(&partial, b"partial").unwrap();
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+
+    let report = f
+        .bridge
+        .run(scan_args(false, &[text(&drops)]).unwrap())
+        .unwrap();
+    let report = json_value!(report);
+    assert_eq!(report["components"].as_array().unwrap().len(), 2);
+    for item in report["components"].as_array().unwrap() {
+        assert_eq!(item["cached"], false, "{item}");
+        assert_eq!(item["satisfied_in_place"], false, "{item}");
+        // Nothing in the added folder matches a pin (other folders are the machine's own).
+        assert!(!item["found"]["path"]
+            .as_str()
+            .is_some_and(|p| Path::new(p).starts_with(&drops)));
+    }
+    assert!(report["searched"].as_array().unwrap().iter().any(|s| {
+        s["source"] == "dir"
+            && Path::new(s["path"].as_str().unwrap()) == drops
+            && s["exists"] == true
+    }));
+    let ours: Vec<_> = report["diagnoses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| Path::new(d["path"].as_str().unwrap()).starts_with(&drops))
+        .collect();
+    // Look-alikes are explained while no verified SKSE was found. The scan also reads
+    // this machine's own download folders, which may already hold the real archive.
+    if report["components"][0]["found"].is_null() {
+        assert!(
+            ours.iter().any(
+                |d| Path::new(d["path"].as_str().unwrap()) == gog && d["component"] == "skse64"
+            ),
+            "{ours:?}"
+        );
+    }
+    // Partial downloads are skipped by the scan, never opened.
+    assert!(!ours
+        .iter()
+        .any(|d| Path::new(d["path"].as_str().unwrap()) == partial));
+
+    let refused = f
+        .bridge
+        .run(file_import_args(&text(&gog), None).unwrap())
+        .unwrap_err();
+    assert!(
+        ["NOT_AN_ARCHIVE:", "WRONG_FILE:", "GOG_BUILD:"]
+            .iter()
+            .any(|code| refused.starts_with(code)),
+        "{refused}"
+    );
+    assert!(refused.ends_with("(CLI exit 1)"), "{refused}");
+    let incomplete = f
+        .bridge
+        .run(file_import_args(&text(&partial), Some("skse64")).unwrap())
+        .unwrap_err();
+    assert!(
+        incomplete.starts_with("INCOMPLETE_DOWNLOAD:"),
+        "{incomplete}"
+    );
+    assert!(file_import_args(&text(&drops), None)
+        .unwrap_err()
+        .starts_with("FOLDER_DROPPED:"));
+    f.assert_untouched();
+}
+/// Opt-in probe with real files: `NOSBLOX_DESKTOP_PROBE=D:\nosblox-test` holding
+/// `downloads\` (Emma's two pinned archives, read only) and `SteamLibrary\` (a
+/// disposable Skyrim 1.7.104 copy, read only here). Writes only a fresh folder under
+/// the probe root and removes it. Run with `cargo test -- --ignored real_file_probe`.
+#[test]
+#[ignore = "needs NOSBLOX_DESKTOP_PROBE with real archives and a disposable game copy"]
+fn real_file_probe_through_host_arguments() {
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0)
+                .unwrap_or_else(|e| panic!("Probe cleanup failed: {}: {e}", self.0.display()));
+        }
+    }
+    let root = PathBuf::from(
+        std::env::var_os("NOSBLOX_DESKTOP_PROBE").expect("set NOSBLOX_DESKTOP_PROBE"),
+    );
+    let downloads = root.join("downloads");
+    let steam = root.join("SteamLibrary");
+    let originals: Vec<PathBuf> = fs::read_dir(&downloads)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let original = |needle: &str| {
+        originals
+            .iter()
+            .find(|p| p.file_name().unwrap().to_string_lossy().contains(needle))
+            .unwrap()
+            .clone()
+    };
+    let (skse, library) = (original("SKSE64"), original("Address Library"));
+    let work = root.join(format!(
+        "desktop-probe-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&work).unwrap();
+    let _cleanup = Cleanup(work.clone());
+    let (data, drops) = (work.join("data"), work.join("drops"));
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&drops).unwrap();
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap();
+    let bridge = CliBridge {
+        binary: repository.join("target/debug/nosblox.exe"),
+        catalog: repository,
+        steam: Some(steam.clone()),
+        data: Some(data),
+    };
+    let game_listing = || {
+        let mut entries: Vec<(String, u64)> = fs::read_dir(steam.join("steamapps/common"))
+            .unwrap()
+            .flat_map(|game| fs::read_dir(game.unwrap().path()).unwrap())
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    e.metadata().unwrap().len(),
+                )
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let before = game_listing();
+    let text = |path: &Path| path.to_str().unwrap().to_owned();
+
+    // Pages and guidance for both components; a vanilla copy has neither installed.
+    let listing = bridge.run(list_args()).unwrap();
+    for id in MANUAL {
+        assert!(admit::official_page(&source_page(&listing, id).unwrap()).is_ok());
+    }
+    let parsed = json_value!(listing.clone());
+    for record in parsed["components"].as_array().unwrap() {
+        assert_eq!(record["satisfied_in_place"], false, "{record}");
+    }
+    println!("listing guide: {}", parsed["components"][0]["guide"]);
+
+    // A read-only scan of the real downloads finds both archives by hash. The machine's
+    // own Downloads folder is searched first and may hold the same files.
+    let report = json_value!(bridge
+        .run(scan_args(false, &[text(&downloads)]).unwrap())
+        .unwrap());
+    for item in report["components"].as_array().unwrap() {
+        assert!(
+            ["dir", "downloads"].contains(&item["found"]["source"].as_str().unwrap()),
+            "{item}"
+        );
+        assert_eq!(item["cached"], false, "{item}");
+    }
+    println!("searched: {}", report["searched"]);
+
+    // A browser-renamed copy with identical bytes is identified without an id.
+    let renamed = drops.join(format!(
+        "{} (1).7z",
+        skse.file_stem().unwrap().to_string_lossy()
+    ));
+    fs::copy(&skse, &renamed).unwrap();
+    let imported = json_value!(bridge
+        .run(file_import_args(&text(&renamed), None).unwrap())
+        .unwrap());
+    assert_eq!(imported["component"], "skse64");
+    assert_eq!(imported["cached"], true);
+    assert_eq!(imported["renamed"], true);
+
+    // The right file for the wrong step is refused with a plain reason.
+    let wrong = bridge
+        .run(file_import_args(&text(&library), Some("skse64")).unwrap())
+        .unwrap_err();
+    assert!(wrong.starts_with("WRONG_FILE:"), "{wrong}");
+    println!("wrong step: {wrong}");
+
+    // A truncated copy is explained, never accepted.
+    let bytes = fs::read(&library).unwrap();
+    let cut = drops.join("Address Library All in One (1.7.104.0) v13 cut.zip");
+    fs::write(&cut, &bytes[..bytes.len() / 2]).unwrap();
+    let truncated = bridge
+        .run(file_import_args(&text(&cut), None).unwrap())
+        .unwrap_err();
+    println!("truncated: {truncated}");
+    assert!(!truncated.starts_with("CLI_"), "{truncated}");
+
+    // Scan with import caches the remaining archive; both are now satisfied.
+    let report = json_value!(bridge
+        .run(scan_args(true, &[text(&downloads)]).unwrap())
+        .unwrap());
+    for item in report["components"].as_array().unwrap() {
+        assert_eq!(item["cached"], true, "{item}");
+    }
+    let listing = json_value!(bridge.run(list_args()).unwrap());
+    for record in listing["components"].as_array().unwrap() {
+        assert_eq!(record["cached"], true, "{record}");
+    }
+    assert!(file_import_args(&text(&drops), None)
+        .unwrap_err()
+        .starts_with("FOLDER_DROPPED:"));
+    assert_eq!(game_listing(), before, "the game copy is never written");
+    assert!(
+        originals.iter().all(|p| p.is_file()),
+        "originals stay in place"
+    );
+}
 #[test]
 fn fixture_overrides_are_debug_only() {
     let root = std::env::temp_dir().join("nosblox-desktop-locate");

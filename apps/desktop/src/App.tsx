@@ -17,7 +17,7 @@ export interface InitialReview {
     review: ReviewState;
     modal: 'tip' | 'invite' | null;
 }
-const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
+const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', 'in-place': 'SKSE already in the Skyrim folder', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
 function MockHeader({ api, revision, settingsRevision, ...props }: {
     api: LauncherApi; revision: number; settingsRevision: number;
 } & Omit<Parameters<typeof Header>[0], 'profile' | 'settings'>) {

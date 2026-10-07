@@ -1,0 +1,105 @@
+/* Manual prerequisites in "What you need". Only existing theme tokens and their
+   tested text pairs are used (see tests/a11y.test.mjs). */
+.setup-req .get-btn {
+  flex:none;
+  padding:8px 14px;
+  font-size:13px;
+  font-weight:600
+}
+/* styles.css loads after this file, so .ico needs the extra class to be overridden. */
+.ico.ico-bad {
+  background:var(--bad-tint);
+  color:var(--bad)
+}
+.guide {
+  margin-top:10px;
+  display:grid;
+  gap:8px
+}
+.req .guide p,.req .guide-avoid {
+  margin:0
+}
+.file-label {
+  background:var(--bg);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:8px 10px;
+  color:var(--fg);
+  font-weight:600;
+  overflow-wrap:anywhere
+}
+.file-label-section {
+  display:block;
+  font-size:11px;
+  font-weight:500;
+  color:var(--muted);
+  margin-bottom:2px
+}
+.guide .list {
+  font-size:12px
+}
+.guide-avoid {
+  font-size:12px;
+  color:var(--muted)
+}
+.req .wrong-file {
+  margin-top:6px
+}
+.setup-extras {
+  display:grid;
+  gap:10px;
+  padding:4px 0 12px
+}
+.setup-extras p {
+  margin:0;
+  font-size:12px
+}
+.drop-zone {
+  border:1px dashed var(--faint);
+  border-radius:10px;
+  padding:12px 14px;
+  color:var(--muted)
+}
+.drop-zone b {
+  color:var(--fg);
+  font-weight:600
+}
+.drop-zone.is-over {
+  border-style:solid;
+  border-color:var(--accent);
+  background:var(--accent-tint)
+}
+.drop-zone.is-over p {
+  color:var(--fg)
+}
+.watch-line {
+  display:flex;
+  gap:10px;
+  align-items:center;
+  flex-wrap:wrap
+}
+.disclosure {
+  font-size:13px
+}
+.disclosure summary {
+  cursor:pointer;
+  color:var(--muted);
+  padding:4px 0;
+  width:max-content;
+  max-width:100%
+}
+.disclosure[open] summary {
+  color:var(--fg)
+}
+.disclosure .list {
+  margin-top:6px;
+  font-size:12px
+}
+.disclosure .hint {
+  margin-top:6px
+}
+/* The live region stays rendered (empty) so screen readers announce later changes. */
+.setup-extras .status-line {
+  margin-top:0;
+  min-height:0
+}

@@ -18,7 +18,7 @@ if (import.meta.env.DEV && api instanceof MockApi) {
     initial = {
         page: (['discover', 'library', 'create', 'settings', 'package'].includes(page ?? '') ? page : 'discover') as Page,
         packageId: params.get('review-package') ?? 'skycraft',
-        scenario: (['fresh', 'manual-needed', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
+        scenario: (['fresh', 'manual-needed', 'in-place', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
         review: (['normal', 'loading', 'empty', 'error'].includes(review ?? '') ? review : 'normal') as ReviewState,
         modal: modal === 'tip' || modal === 'invite' ? modal : null,
     };

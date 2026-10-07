@@ -1,8 +1,17 @@
 import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, inviteFixtures, skycraftFiles } from './fixtures';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
-import type { Component, DeploymentState, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
+import { ComponentFileError, fileName, plainMessages } from './components';
+import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
 const copy = <T,>(value: T): T => structuredClone(value);
 const terminalInstall: DeploymentState[] = ['fresh', 'restored', 'rolled-back'];
+// EXAMPLE DATA: simulated download folders and file names. Mock mode reads, hashes and
+// opens nothing; it never starts a browser.
+const exampleFiles: Record<string, string> = {
+    skse: 'Skyrim Script Extender (SKSE64) Steam 2.3.1.7z',
+    'address-library': 'Address Library All in One (1.7.104.0) v13.zip',
+};
+const exampleFolders = { downloads: 'C:\\Users\\you\\Downloads', vortex: 'C:\\Users\\you\\AppData\\Roaming\\Vortex\\downloads\\skyrimse', mo2: 'C:\\Users\\you\\AppData\\Local\\ModOrganizer\\Skyrim Special Edition\\downloads' };
+const exampleWrongFile = { path: `${exampleFolders.downloads}\\skse64_2_00_20_gog.7z`, component: 'skse', code: 'GOG_BUILD', message: 'This is SKSE for the GOG version of Skyrim. nosblox needs the Steam version.' };
 export class MockApi implements LauncherApi, ScenarioControl {
     private packages = copy(catalogFixtures);
     private settings = copy(defaultSettings);
@@ -13,7 +22,12 @@ export class MockApi implements LauncherApi, ScenarioControl {
     private prepared: PreparedTip | null = null;
     private spent = 0;
     private generation = 0;
+    /** When the player pressed Get for each component (simulated download start). */
+    private opened = new Map<string, number>();
+    private found = new Map<string, FoundComponentFile>();
     constructor(private latency = 300) { }
+    /** The simulated download finishes this long after Get: 3 s at the default latency, at once in tests. */
+    private get downloadDelay(): number { return this.latency * 10; }
     private async wait(): Promise<void> { if (this.latency)
         await new Promise(resolve => setTimeout(resolve, this.latency)); }
     private async read(): Promise<void> {
@@ -37,9 +51,16 @@ export class MockApi implements LauncherApi, ScenarioControl {
         this.invites = copy(inviteFixtures);
         this.tipTarget = null;
         this.prepared = null;
+        this.opened.clear();
+        this.found.clear();
         const pkg = this.find('skycraft');
-        if (!['fresh', 'manual-needed'].includes(scenario))
-            pkg.components.forEach(c => c.verified = true);
+        if (!['fresh', 'manual-needed', 'in-place'].includes(scenario))
+            pkg.components.forEach(c => { c.verified = true; c.cached = true; });
+        if (scenario === 'in-place') {
+            const skse = pkg.components.find(c => c.id === 'skse')!;
+            skse.verified = true;
+            skse.satisfiedInPlace = true;
+        }
         pkg.state = ({ installed: 'installed', playing: 'playing', drift: 'drift-blocked', 'game-running': 'playing', recovered: 'recovered', 'install-failed': 'rolled-back' } as Partial<Record<Scenario, DeploymentState>>)[scenario] ?? 'fresh';
         if (scenario === 'game-missing') {
             pkg.gamePresent = false;
@@ -77,8 +98,90 @@ export class MockApi implements LauncherApi, ScenarioControl {
         if (!component)
             throw new Error('Unknown component. Choose a listed manual file.');
         component.verified = true;
+        component.cached = true;
         pkg.ready = pkg.gamePresent && pkg.components.every(c => c.verified);
         return copy(component);
+    }
+    /**
+     * Simulated scan: a component is "downloaded" a few seconds after its Get button, the
+     * manual-needed scenario finds Address Library in Vortex and a GOG SKSE in Downloads,
+     * and an added folder holds every missing file.
+     */
+    async scanComponents(options: ScanOptions = {}): Promise<ComponentScan> {
+        await this.read();
+        const pkg = this.find('skycraft');
+        const dir = options.dirs?.find(d => typeof d === 'string' && d.trim());
+        for (const c of pkg.components) {
+            if (c.verified || this.found.has(c.id)) continue;
+            const opened = this.opened.get(c.id);
+            const file = exampleFiles[c.id] ?? `${c.id}.7z`;
+            if (dir) this.found.set(c.id, { path: `${dir.trim()}\\${file}`, source: 'dir' });
+            else if (opened !== undefined && Date.now() - opened >= this.downloadDelay) this.found.set(c.id, { path: `${exampleFolders.downloads}\\${file}`, source: 'downloads' });
+            else if (this.scenario === 'manual-needed' && c.id === 'address-library') this.found.set(c.id, { path: `${exampleFolders.vortex}\\${file}`, source: 'vortex' });
+        }
+        if (options.import) {
+            for (const c of pkg.components) {
+                if (!c.verified && this.found.has(c.id)) { c.verified = true; c.cached = true; }
+            }
+            pkg.ready = pkg.gamePresent && pkg.components.every(c => c.verified);
+        }
+        return copy({
+            components: pkg.components.map(c => ({ id: c.id, cached: !!c.cached, satisfiedInPlace: !!c.satisfiedInPlace, found: this.found.get(c.id) ?? null })),
+            diagnoses: this.scenario === 'manual-needed' && !pkg.components.find(c => c.id === 'skse')?.verified ? [exampleWrongFile] : [],
+            searched: [
+                { source: 'downloads' as const, path: exampleFolders.downloads, exists: true },
+                { source: 'vortex' as const, path: exampleFolders.vortex, exists: this.scenario === 'manual-needed' },
+                { source: 'mo2' as const, path: exampleFolders.mo2, exists: false },
+                ...(dir ? [{ source: 'dir' as const, path: dir.trim(), exists: true }] : []),
+            ],
+        });
+    }
+    /** Simulated check by file name only: the mock never reads the file. */
+    async importComponentFile(path: string, id?: string): Promise<Component> {
+        await this.read();
+        const file = typeof path === 'string' ? path.trim() : '';
+        if (!/^[a-z]:[\\/]./i.test(file))
+            throw new ComponentFileError('PATH_REQUIRED', plainMessages.PATH_REQUIRED!);
+        const name = fileName(file).toLowerCase();
+        if (/\.(crdownload|part|tmp|download|!ut)$/.test(name))
+            throw new ComponentFileError('INCOMPLETE_DOWNLOAD', plainMessages.INCOMPLETE_DOWNLOAD!);
+        if (!/\.(7z|zip)$/.test(name))
+            throw new ComponentFileError('NOT_AN_ARCHIVE', plainMessages.NOT_AN_ARCHIVE!);
+        const guess = /skse|script extender/.test(name) ? 'skse' : /address|versionlib/.test(name) ? 'address-library' : undefined;
+        if (guess === 'skse' && name.includes('gog'))
+            throw new ComponentFileError(exampleWrongFile.code, exampleWrongFile.message);
+        const pkg = this.find('skycraft');
+        const component = pkg.components.find(c => c.id === (guess ?? id));
+        if (!component || (id && guess && id !== guess))
+            throw new ComponentFileError('WRONG_FILE', plainMessages.WRONG_FILE!);
+        component.verified = true;
+        component.cached = true;
+        pkg.ready = pkg.gamePresent && pkg.components.every(c => c.verified);
+        return copy(component);
+    }
+    /** Records the simulated download start; no browser is opened in mock mode. */
+    async openComponentPage(id: string): Promise<void> {
+        await this.read();
+        if (!this.find('skycraft').components.some(c => c.id === id))
+            throw new Error('Unknown component. Choose a listed manual file.');
+        this.opened.set(id, Date.now());
+    }
+    /** Browser drops give file names only; mock mode turns them into example Downloads paths. */
+    async onFileDrop(handlers: FileDropHandlers): Promise<() => void> {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function')
+            return () => {};
+        const over = (event: DragEvent) => { event.preventDefault(); handlers.hover(true); };
+        const leave = (event: DragEvent) => { if (!event.relatedTarget) handlers.hover(false); };
+        const drop = (event: DragEvent) => {
+            event.preventDefault();
+            handlers.hover(false);
+            const names = Array.from(event.dataTransfer?.files ?? []).map(f => f.name).filter(Boolean);
+            if (names.length) handlers.drop(names.map(n => `${exampleFolders.downloads}\\${n}`));
+        };
+        window.addEventListener('dragover', over);
+        window.addEventListener('dragleave', leave);
+        window.addEventListener('drop', drop);
+        return () => { window.removeEventListener('dragover', over); window.removeEventListener('dragleave', leave); window.removeEventListener('drop', drop); };
     }
     private checkTrust(pkg: LauncherPackage) {
         if (pkg.trust === 'Blocked')

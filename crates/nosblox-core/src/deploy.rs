@@ -44,6 +44,26 @@ pub struct WriteEntry {
     pub pre_readonly: bool,
     pub temp_path: String,
 }
+/// A file a component needs that was already in the game folder, with the exact
+/// pinned bytes, before the transaction: verified present and never owned. No
+/// write, backup, rollback, uninstall or repair touches it; launch and verify
+/// still check its hash.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PresentEntry {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub component: String,
+}
+/// Planning input for a [`PresentEntry`]: the game-relative path, the pinned
+/// member hash it must already have and the component that needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresentRequirement {
+    pub path: String,
+    pub sha256: String,
+    pub component: String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
@@ -64,6 +84,10 @@ pub struct Plan {
     pub source_artifacts: Vec<crate::catalog::Artifact>,
     #[serde(default)]
     pub native_sources: BTreeMap<String, String>,
+    /// Verified-present-not-owned files. Omitted when empty, so plans and ledgers
+    /// written before this field serialize, digest and claim ownership unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_present: Vec<PresentEntry>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -183,6 +207,16 @@ pub struct PlanRequest<'a> {
     pub full_baseline: bool,
 }
 pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
+    plan_with_present(request, changes, &[])
+}
+/// Plans `changes` and records `present` files as verified present and not owned.
+/// Each one must already exist as a regular file with exactly its pinned hash and
+/// must not also be written by this plan.
+pub fn plan_with_present(
+    request: PlanRequest<'_>,
+    changes: &[Change],
+    present: &[PresentRequirement],
+) -> Result<Plan> {
     let PlanRequest {
         package_id,
         package_version,
@@ -289,6 +323,58 @@ pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
             .cmp(&b.matches('/').count())
             .then(a.cmp(b))
     });
+    let folded_baseline: BTreeMap<_, _> = baseline
+        .iter()
+        .map(|e| (e.path.to_ascii_lowercase(), e))
+        .collect();
+    let mut verified_present = Vec::new();
+    for requirement in present {
+        util::validate_rel(&requirement.path)?;
+        util::validate_rel(&requirement.component)?;
+        if requirement.path.eq_ignore_ascii_case(game_executable)
+            || requirement.path.eq_ignore_ascii_case(OWNER_MARKER)
+            || requirement.component.contains('/')
+            || !util::valid_hash(&requirement.sha256)
+            || !folded.insert(requirement.path.to_ascii_lowercase())
+        {
+            return Err(Error::new(
+                "INVALID_PLAN",
+                "A kept-in-place file is invalid, duplicated or also written by this plan",
+            ));
+        }
+        let entry = folded_baseline
+            .get(&requirement.path.to_ascii_lowercase())
+            .filter(|entry| !entry.directory)
+            .ok_or_else(|| {
+                Error::new(
+                    "PLAN_DRIFT",
+                    format!(
+                        "{} disappeared while planning; plan again",
+                        requirement.path
+                    ),
+                )
+            })?;
+        let path = util::safe_join(&root, &requirement.path)?;
+        let size = fs::symlink_metadata(&path)?.len();
+        if file_hash(&path)?.as_deref() != Some(requirement.sha256.as_str())
+            || size != entry.size
+            || entry
+                .sha256
+                .as_ref()
+                .is_some_and(|hash| *hash != requirement.sha256)
+        {
+            return Err(Error::new(
+                "PLAN_DRIFT",
+                format!("{} changed while planning; plan again", requirement.path),
+            ));
+        }
+        verified_present.push(PresentEntry {
+            path: requirement.path.clone(),
+            size,
+            sha256: requirement.sha256.clone(),
+            component: requirement.component.clone(),
+        });
+    }
     Ok(Plan {
         schema_version: 1,
         transaction_id,
@@ -305,6 +391,7 @@ pub fn plan(request: PlanRequest<'_>, changes: &[Change]) -> Result<Plan> {
         full_baseline,
         source_artifacts: vec![],
         native_sources: BTreeMap::new(),
+        verified_present,
     })
 }
 pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>> {
@@ -319,27 +406,40 @@ pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>
             });
         }
     }
-    for entry in &plan.writes {
-        let ext = entry
-            .path
-            .rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
+    // Kept-in-place native files run exactly like deployed ones (the loader is
+    // launched), so they need the same explicit local hash approval.
+    let files = plan
+        .writes
+        .iter()
+        .map(|w| (&w.path, w.size, &w.post_sha256))
+        .chain(
+            plan.verified_present
+                .iter()
+                .map(|p| (&p.path, p.size, &p.sha256)),
+        );
+    for (path, size, sha256) in files {
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
         if matches!(ext.as_str(), "exe" | "dll" | "asi") {
             artifacts.push(crate::trust::NativeArtifact {
-                name: entry.path.clone(),
-                size: entry.size,
-                sha256: entry.post_sha256.clone(),
+                name: path.clone(),
+                size,
+                sha256: sha256.clone(),
                 source: plan
                     .native_sources
-                    .get(&entry.path)
+                    .get(path)
                     .cloned()
                     .unwrap_or_else(|| crate::trust::LOCAL_FIXTURE_SOURCE.into()),
             });
         }
     }
     Ok(artifacts)
+}
+/// Plain remedy for a kept-in-place file that no longer has its verified bytes.
+pub fn present_drift_message(entry: &PresentEntry) -> String {
+    format!(
+        "{} was already in your game folder before this install, so nosblox never installed, changed or owned it. It no longer matches the verified {} file. Put the verified file back, or uninstall and install again so nosblox can set it up.",
+        entry.path, entry.component
+    )
 }
 
 pub struct Engine {
@@ -379,6 +479,7 @@ impl Engine {
             .iter()
             .map(|a| a.sha256.clone())
             .chain(plan.writes.iter().map(|w| w.post_sha256.clone()))
+            .chain(plan.verified_present.iter().map(|p| p.sha256.clone()))
             .chain(std::iter::once(plan.game_sha256.clone()))
             .collect();
         store.check_hashes(&hashes)
@@ -586,6 +687,33 @@ impl Engine {
                 ));
             }
         }
+        // Kept-in-place files existed before the transaction as regular files with
+        // their recorded size, are never written and are never cleanup targets. They
+        // are only resolved (link-checked) when read, so a later change by the
+        // player never makes the ledger unloadable for restore.
+        for entry in &ledger.plan.verified_present {
+            util::validate_rel(&entry.path)?;
+            util::validate_rel(&entry.component)?;
+            let before = baseline.get(&entry.path.to_ascii_lowercase());
+            if !files.insert(entry.path.to_ascii_lowercase())
+                || entry.component.contains('/')
+                || !util::valid_hash(&entry.sha256)
+                || entry
+                    .path
+                    .eq_ignore_ascii_case(&ledger.plan.game_executable)
+                || entry.path.eq_ignore_ascii_case(OWNER_MARKER)
+                || before.is_none_or(|b| {
+                    b.directory
+                        || b.size != entry.size
+                        || b.sha256.as_ref().is_some_and(|hash| *hash != entry.sha256)
+                })
+            {
+                return Err(Error::new(
+                    "JOURNAL_CORRUPT",
+                    "Kept-in-place entry does not match the original baseline or overlaps a write",
+                ));
+            }
+        }
         for entry in &ledger.plan.baseline {
             util::validate_rel(&entry.path)?;
             if entry.sha256.as_ref().is_some_and(|s| !util::valid_hash(s)) {
@@ -719,6 +847,20 @@ impl Engine {
                 "VERSION_MISMATCH",
                 "Game executable changed after planning; resolve the current runtime and components again",
             ));
+        }
+        // Kept-in-place files must still hold their verified bytes.
+        for entry in &ledger.plan.verified_present {
+            if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_deref()
+                != Some(entry.sha256.as_str())
+            {
+                return Err(Error::new(
+                    "PLAN_DRIFT",
+                    format!(
+                        "{} changed after planning; it was going to be kept as it is. Plan again",
+                        entry.path
+                    ),
+                ));
+            }
         }
         // Refuse before any ledger or transaction exists, so a refusal leaves nothing
         // to roll back and no rollback can write to the game folder.
@@ -1557,6 +1699,13 @@ impl Engine {
                         ));
                     }
                 }
+                for entry in &ledger.plan.verified_present {
+                    if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_deref()
+                        != Some(entry.sha256.as_str())
+                    {
+                        return Err(Error::new("PRESENT_DRIFT", present_drift_message(entry)));
+                    }
+                }
                 if full {
                     self.verify_deep(&ledger, true)?;
                 }
@@ -1702,6 +1851,79 @@ mod tests {
         fn engine(&self) -> Engine {
             Engine::with_steam_roots(&self.data, vec![self.root.join("steam")]).unwrap()
         }
+        /// Files the player installed before nosblox: a native runtime DLL and a
+        /// script, both with the bytes the component pins.
+        const KEPT: [(&str, &[u8]); 2] = [
+            (
+                "skse64_1_7_104.dll",
+                b"synthetic runtime dll already installed by the player",
+            ),
+            (
+                "Data/Scripts/kept.pex",
+                b"synthetic script already installed by the player",
+            ),
+        ];
+        fn add_kept(&self) {
+            fs::create_dir_all(self.game.join("Data/Scripts")).unwrap();
+            for (path, bytes) in Self::KEPT {
+                fs::write(self.game.join(path), bytes).unwrap();
+            }
+        }
+        fn kept_requirements() -> Vec<PresentRequirement> {
+            Self::KEPT
+                .iter()
+                .map(|(path, bytes)| PresentRequirement {
+                    path: (*path).into(),
+                    sha256: util::sha256(bytes),
+                    component: "skse64".into(),
+                })
+                .collect()
+        }
+        /// Plan with the kept files recorded as verified present (not owned).
+        fn plan_kept(&self, full: bool) -> Plan {
+            let planned = plan_with_present(
+                PlanRequest {
+                    package_id: "skycraft",
+                    package_version: "fixture",
+                    game_id: "skyrim-se",
+                    root: &self.game,
+                    game_executable: "SkyrimSE.exe",
+                    external_state: vec!["external worlds: preserve".into()],
+                    full_baseline: full,
+                },
+                &Self::changes(),
+                &Self::kept_requirements(),
+            )
+            .unwrap();
+            let store = crate::trust::TrustStore::new(&self.data).unwrap();
+            for artifact in native_artifacts(&planned).unwrap() {
+                store.approve(&artifact, true).unwrap();
+            }
+            planned
+        }
+        /// Kept files are byte-identical with their original timestamps.
+        fn assert_kept(&self, times: &[std::time::SystemTime]) {
+            for ((path, bytes), time) in Self::KEPT.iter().zip(times) {
+                let file = self.game.join(path);
+                assert_eq!(fs::read(&file).unwrap(), *bytes, "{path}");
+                assert_eq!(
+                    fs::metadata(&file).unwrap().modified().unwrap(),
+                    *time,
+                    "{path}"
+                );
+            }
+        }
+        fn kept_times(&self) -> Vec<std::time::SystemTime> {
+            Self::KEPT
+                .iter()
+                .map(|(path, _)| {
+                    fs::metadata(self.game.join(path))
+                        .unwrap()
+                        .modified()
+                        .unwrap()
+                })
+                .collect()
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -1740,6 +1962,232 @@ mod tests {
                 .unwrap(),
             original_mtime
         );
+    }
+    #[test]
+    fn kept_in_place_files_are_never_written_owned_or_removed() {
+        let f = Fixture::new();
+        f.add_kept();
+        let times = f.kept_times();
+        let before = snapshot(&f.game, true).unwrap();
+        let engine = f.engine();
+        let planned = f.plan_kept(true);
+        assert_eq!(planned.verified_present.len(), 2);
+        assert!(
+            planned
+                .writes
+                .iter()
+                .all(|w| !Fixture::KEPT.iter().any(|(p, _)| w.path == *p))
+        );
+        // The kept native DLL still needs explicit local hash approval.
+        assert!(
+            native_artifacts(&planned)
+                .unwrap()
+                .iter()
+                .any(|a| a.name == "skse64_1_7_104.dll")
+        );
+        let ledger = engine.install(planned, &Fixture::changes()).unwrap();
+        assert_eq!(ledger.state, State::Deployed);
+        f.assert_kept(&times);
+        engine.verify("skycraft", true).unwrap();
+        let recorded = fs::read_to_string(f.data.join("ledgers/skycraft.json")).unwrap();
+        assert!(recorded.contains("verified_present"));
+        // A later change by the player blocks verification (and so launch) with a remedy.
+        fs::write(f.game.join("skse64_1_7_104.dll"), b"player replaced it").unwrap();
+        let error = engine.verify("skycraft", false).unwrap_err();
+        assert_eq!(error.code, "PRESENT_DRIFT");
+        assert!(error.message.contains("never installed, changed or owned"));
+        // Uninstall never touches a kept file, even a changed one.
+        assert_eq!(engine.uninstall("skycraft").unwrap().state, State::Restored);
+        assert_eq!(
+            fs::read(f.game.join("skse64_1_7_104.dll")).unwrap(),
+            b"player replaced it"
+        );
+        fs::write(f.game.join("skse64_1_7_104.dll"), Fixture::KEPT[0].1).unwrap();
+        let after = snapshot(&f.game, false).unwrap();
+        assert!(same_members(&before, &after));
+        assert_eq!(
+            fs::read(f.game.join("Data/Scripts/kept.pex")).unwrap(),
+            Fixture::KEPT[1].1
+        );
+        assert!(!f.game.join(OWNER_MARKER).exists());
+    }
+    #[test]
+    fn kept_in_place_rollback_and_repair_leave_kept_files_alone() {
+        let f = Fixture::new();
+        f.add_kept();
+        let times = f.kept_times();
+        let engine = f.engine();
+        let ledger = engine
+            .install(f.plan_kept(false), &Fixture::changes())
+            .unwrap();
+        f.assert_kept(&times);
+        // Forward repair of a deployed ledger and an explicit rollback.
+        engine.repair("skycraft", false).unwrap();
+        f.assert_kept(&times);
+        engine.repair("skycraft", true).unwrap();
+        f.assert_kept(&times);
+        assert_eq!(
+            engine.verify("skycraft", false).unwrap().state,
+            State::Restored
+        );
+        // An interrupted applying ledger rolls back without touching kept files.
+        let again = engine
+            .install(f.plan_kept(false), &Fixture::changes())
+            .unwrap();
+        let mut interrupted = again.clone();
+        interrupted.state = State::Applying;
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec_pretty(&interrupted).unwrap(),
+        )
+        .unwrap();
+        engine.repair("skycraft", true).unwrap();
+        f.assert_kept(&times);
+        assert_eq!(ledger.plan.verified_present, again.plan.verified_present);
+    }
+    #[test]
+    fn kept_in_place_requirements_must_hold_exactly() {
+        let f = Fixture::new();
+        f.add_kept();
+        fn request(root: &Path) -> PlanRequest<'_> {
+            PlanRequest {
+                package_id: "skycraft",
+                package_version: "fixture",
+                game_id: "skyrim-se",
+                root,
+                game_executable: "SkyrimSE.exe",
+                external_state: vec![],
+                full_baseline: false,
+            }
+        }
+        let plan_with = |requirements: &[PresentRequirement]| {
+            plan_with_present(request(&f.game), &Fixture::changes(), requirements)
+        };
+        let mut wrong = Fixture::kept_requirements();
+        wrong[0].sha256 = util::sha256(b"other bytes");
+        assert_eq!(plan_with(&wrong).unwrap_err().code, "PLAN_DRIFT");
+        let mut overlap = Fixture::kept_requirements();
+        overlap[0].path = "Data/existing.ini".into();
+        overlap[0].sha256 = util::sha256_file(&f.game.join("Data/existing.ini")).unwrap();
+        assert_eq!(plan_with(&overlap).unwrap_err().code, "INVALID_PLAN");
+        let mut duplicate = Fixture::kept_requirements();
+        duplicate[1] = duplicate[0].clone();
+        duplicate[1].path = duplicate[1].path.to_uppercase();
+        assert_eq!(plan_with(&duplicate).unwrap_err().code, "INVALID_PLAN");
+        let mut absent = Fixture::kept_requirements();
+        absent[1].path = "Data/Scripts/absent.pex".into();
+        assert_eq!(plan_with(&absent).unwrap_err().code, "PLAN_DRIFT");
+        for path in ["SkyrimSE.exe", OWNER_MARKER, "../escape.dll", "Data"] {
+            let mut bad = Fixture::kept_requirements();
+            bad[0].path = path.into();
+            assert!(plan_with(&bad).is_err(), "{path}");
+        }
+        // A kept file that changes between planning and install stops before any write.
+        let engine = f.engine();
+        let planned = f.plan_kept(false);
+        fs::write(f.game.join("Data/Scripts/kept.pex"), b"changed meanwhile").unwrap();
+        assert_eq!(
+            engine
+                .install(planned, &Fixture::changes())
+                .unwrap_err()
+                .code,
+            "PLAN_DRIFT"
+        );
+        assert!(engine.load("skycraft").is_err());
+        assert!(
+            fs::read_dir(f.data.join("transactions"))
+                .map(|entries| entries.count() == 0)
+                .unwrap_or(true)
+        );
+        assert!(!f.game.join(OWNER_MARKER).exists());
+        assert_eq!(
+            fs::read(f.game.join("Data/existing.ini")).unwrap(),
+            b"original bytes\r\n"
+        );
+    }
+    #[test]
+    fn edited_kept_in_place_entries_are_refused() {
+        let f = Fixture::new();
+        f.add_kept();
+        let engine = f.engine();
+        let original = engine
+            .install(f.plan_kept(false), &Fixture::changes())
+            .unwrap();
+        let victim = f.game.join("untouched.bin");
+        let victim_bytes = fs::read(&victim).unwrap();
+        for mode in 0..4 {
+            let mut edited = original.clone();
+            match mode {
+                // An entry that was not in the original baseline.
+                0 => edited.plan.verified_present[0].path = "Data/new.dll".into(),
+                // A size that disagrees with the baseline.
+                1 => edited.plan.verified_present[0].size += 1,
+                // A kept entry overlapping a write.
+                2 => edited.plan.verified_present[0].path = edited.plan.writes[0].path.clone(),
+                _ => edited.plan.verified_present[0].sha256 = "zz".repeat(32),
+            }
+            util::atomic_write(
+                &engine.ledger_path("skycraft").unwrap(),
+                &serde_json::to_vec(&edited).unwrap(),
+            )
+            .unwrap();
+            for rollback in [false, true] {
+                assert_eq!(
+                    engine.repair("skycraft", rollback).unwrap_err().code,
+                    "JOURNAL_CORRUPT",
+                    "mode {mode}"
+                );
+            }
+            assert_eq!(fs::read(&victim).unwrap(), victim_bytes);
+        }
+        // Dropping the kept entries changes the plan; the original intent refuses it.
+        let mut dropped = original.clone();
+        dropped.plan.verified_present.clear();
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&dropped).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            engine.uninstall("skycraft").unwrap_err().code,
+            "JOURNAL_AUTHORITY"
+        );
+        util::atomic_write(
+            &engine.ledger_path("skycraft").unwrap(),
+            &serde_json::to_vec(&original).unwrap(),
+        )
+        .unwrap();
+        engine.uninstall("skycraft").unwrap();
+        for (path, bytes) in Fixture::KEPT {
+            assert_eq!(fs::read(f.game.join(path)).unwrap(), bytes);
+        }
+    }
+    #[test]
+    fn plans_without_kept_entries_serialize_exactly_as_before() {
+        let f = Fixture::new();
+        let planned = f.plan(false);
+        let value = serde_json::to_value(&planned).unwrap();
+        assert!(value.get("verified_present").is_none());
+        // Ledgers and intents written before the field existed load and restore.
+        let engine = f.engine();
+        let ledger = engine.install(planned, &Fixture::changes()).unwrap();
+        let text = fs::read_to_string(engine.ledger_path("skycraft").unwrap()).unwrap();
+        assert!(!text.contains("verified_present"));
+        let intent = engine.transaction_dir(&ledger).unwrap().join("intent.json");
+        assert!(
+            !fs::read_to_string(intent)
+                .unwrap()
+                .contains("verified_present")
+        );
+        assert!(
+            engine
+                .load("skycraft")
+                .unwrap()
+                .plan
+                .verified_present
+                .is_empty()
+        );
+        engine.uninstall("skycraft").unwrap();
     }
     #[test]
     fn online_policy_refuses_all_flagged_titles() {
@@ -2778,14 +3226,34 @@ mod tests {
     }
     #[test]
     fn fault_at_every_install_and_restore_step_recovers() {
+        fault_matrix(false);
+    }
+    /// The same matrix with player-installed files kept in place: no crash point
+    /// or repair ever writes, owns or removes them.
+    #[test]
+    fn fault_at_every_step_with_kept_in_place_files_never_touches_them() {
+        fault_matrix(true);
+    }
+    fn fault_matrix(kept: bool) {
+        let plan = |f: &Fixture| {
+            if kept {
+                f.plan_kept(false)
+            } else {
+                f.plan(false)
+            }
+        };
+        let prepare = |f: &Fixture| {
+            if kept {
+                f.add_kept();
+            }
+        };
         for restore in [false, true] {
             let golden = Fixture::new();
+            prepare(&golden);
             let engine = golden.engine();
             let mut labels = Vec::new();
             if restore {
-                engine
-                    .install(golden.plan(false), &Fixture::changes())
-                    .unwrap();
+                engine.install(plan(&golden), &Fixture::changes()).unwrap();
                 engine
                     .uninstall_inner("skycraft", &mut |label| {
                         labels.push(label.to_owned());
@@ -2794,7 +3262,7 @@ mod tests {
                     .unwrap();
             } else {
                 engine
-                    .install_inner(golden.plan(false), &Fixture::changes(), &mut |label| {
+                    .install_inner(plan(&golden), &Fixture::changes(), &mut |label| {
                         labels.push(label.to_owned());
                         Ok(())
                     })
@@ -2803,9 +3271,11 @@ mod tests {
             assert!(labels.len() > 40);
             for (fault, label) in labels.iter().enumerate() {
                 let f = Fixture::new();
+                prepare(&f);
+                let times = if kept { f.kept_times() } else { Vec::new() };
                 let engine = f.engine();
                 if restore {
-                    engine.install(f.plan(false), &Fixture::changes()).unwrap();
+                    engine.install(plan(&f), &Fixture::changes()).unwrap();
                 }
                 let status = std::process::Command::new(std::env::current_exe().unwrap())
                     .args([
@@ -2821,6 +3291,7 @@ mod tests {
                         "NOSBLOX_TEST_DIRECTION",
                         if restore { "restore" } else { "deploy" },
                     )
+                    .env("NOSBLOX_TEST_KEPT", if kept { "1" } else { "0" })
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status()
@@ -2838,14 +3309,21 @@ mod tests {
                 // A crash before the first restore-intent commit legitimately stays deployed.
                 assert!(matches!(repaired.state, State::Restored | State::Deployed));
                 engine.verify("skycraft", false).unwrap();
+                if kept {
+                    f.assert_kept(&times);
+                }
                 if repaired.state == State::Deployed {
                     engine.uninstall("skycraft").unwrap();
                     engine.verify("skycraft", false).unwrap();
                 }
+                if kept {
+                    f.assert_kept(&times);
+                }
             }
             eprintln!(
-                "FAULT_COVERAGE {}: {} real child-process exits",
+                "FAULT_COVERAGE {}{}: {} real child-process exits",
                 if restore { "restore" } else { "install" },
+                if kept { " with kept files" } else { "" },
                 labels.len()
             );
         }
@@ -2883,8 +3361,13 @@ mod tests {
         if std::env::var("NOSBLOX_TEST_DIRECTION").unwrap() == "restore" {
             engine.uninstall_inner("skycraft", &mut hook).unwrap();
         } else {
+            let planned = if std::env::var("NOSBLOX_TEST_KEPT").as_deref() == Ok("1") {
+                f.plan_kept(false)
+            } else {
+                f.plan(false)
+            };
             engine
-                .install_inner(f.plan(false), &Fixture::changes(), &mut hook)
+                .install_inner(planned, &Fixture::changes(), &mut hook)
                 .unwrap();
         }
         std::process::exit(82);

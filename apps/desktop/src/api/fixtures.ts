@@ -31,8 +31,14 @@ export const catalogFixtures: LauncherPackage[] = [
         games: ['skyrim', 'minecraft'], ownedGameIds: ['skyrim', 'minecraft'], missingGameIds: [], readiness: 'You own both', ready: false, gamePresent: true,
         multiplayer: true, trust: 'Scanned', example: false, isLocal: false, state: 'fresh', runtimeDownloads: true,
         components: [
-            { id: 'skse', title: 'SKSE 2.3.1 for 1.7.104', instructions: 'Download the Steam 2.3.1 file from Nexus Mods, then choose the file. nosblox checks it before use.', verified: false },
-            { id: 'address-library', title: 'Address Library v13', instructions: 'The “All in One (1.7.104.0)” file from Nexus Mods.', verified: false },
+            {
+                id: 'skse', title: 'SKSE 2.3.1 for 1.7.104', name: 'SKSE', instructions: 'Download the Steam 2.3.1 file from Nexus Mods, then choose the file. nosblox checks it before use.', verified: false,
+                guide: { fileLabel: 'Skyrim Script Extender (SKSE64) Steam', section: 'Main files', steps: ['Sign in to Nexus Mods if it asks. A free account works.', 'Click Manual download, then Slow download if it offers a choice.', 'Keep this window open. nosblox finds the file when the download finishes.'], avoid: ['Not the GOG version', 'Not an older version such as 2.2.6'] },
+            },
+            {
+                id: 'address-library', title: 'Address Library v13', name: 'Address Library', instructions: 'The “All in One (1.7.104.0)” file from Nexus Mods.', verified: false,
+                guide: { fileLabel: 'Address Library All in One (1.7.104.0)', section: 'Main files', steps: ['Sign in to Nexus Mods if it asks. A free account works.', 'Click Manual download, then Slow download if it offers a choice.', 'Keep this window open. nosblox finds the file when the download finishes.'], avoid: ['Not Offsets lookup files', 'Not the Special Edition (1.5.97) file', 'Not the older 1.7.99 file'] },
+            },
         ],
         recipients: [
             { name: 'chasmlol', npub: 'npub1examplechasmlol', providerDomain: 'author.example.invalid', weight: 80, role: 'author' },

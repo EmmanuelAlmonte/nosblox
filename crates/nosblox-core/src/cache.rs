@@ -102,15 +102,15 @@ pub(crate) fn read_local(file: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn verify_bytes(file: &Path, bytes: &[u8], pin: &ArtifactPin) -> Result<()> {
+/// Identity is the pinned content: byte size and SHA-256. The recorded filename is
+/// provenance only, so a browser-renamed copy ("... (1).7z") with the same bytes
+/// is the same artifact, while any byte difference is refused.
+pub(crate) fn verify_bytes(bytes: &[u8], pin: &ArtifactPin) -> Result<()> {
     pin.validate()?;
-    if file.file_name().and_then(|v| v.to_str()) != Some(pin.filename.as_str())
-        || bytes.len() as u64 != pin.size
-        || sha256(bytes) != pin.sha256
-    {
+    if bytes.len() as u64 != pin.size || sha256(bytes) != pin.sha256 {
         return Err(Error::new(
             "PIN_MISMATCH",
-            "Artifact filename, byte size or SHA-256 differs from its pin",
+            "Artifact byte size or SHA-256 differs from its pin",
         ));
     }
     Ok(())
@@ -134,7 +134,7 @@ impl Cache {
     pub fn import(&self, file: &Path, pin: &ArtifactPin) -> Result<PathBuf> {
         pin.validate()?;
         let bytes = read_local(file)?;
-        verify_bytes(file, &bytes, pin)?;
+        verify_bytes(&bytes, pin)?;
         reject_link_chain(&self.root)?;
         let destination = safe_join(&self.root, &pin.sha256)?;
         if fs::symlink_metadata(&destination).is_ok() {
