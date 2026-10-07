@@ -1,6 +1,8 @@
 # nosblox
 
-Milestone 1: **fixture implementation ready: 152 tests pass; Cargo checks and independent pass 2 clean. Live gates remain pending**. SkyCraft is not installable until Emma supplies both legitimate Nexus archives and their initial pins are established.
+Milestone 1: **live acceptance passed on 2026-10-07** on Emma's Steam Skyrim SE 1.7.104: install, SKSE and SkyCraft load, hidden Minecraft startup, launch through nosblox and exact uninstall. Players still download SKSE and Address Library themselves from Nexus; the desktop app finds and checks them. Details: [report](docs/report-m1.md#live-acceptance-2026-10-07).
+
+Unofficial fan project; not affiliated with Bethesda, Mojang, Microsoft, Valve, SKSE, Address Library or SkyCraft authors.
 
 The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust validates only; this milestone never builds or launches it.
 
@@ -17,9 +19,14 @@ The original game runs passthrough mods. Native Rust ports have separate content
 - Required runtime-download declarations, source provenance and optional tip-recipient metadata. Prices/payment gates and self-declared trust/safety fields are rejected. No payment or signing behavior exists.
 - Exact native-hash approval and a local blocklist at install/replay and every launch. Approval is consent, never a safety claim; revoked artifacts can still be uninstalled/restored.
 
-## Not verified on real games
+## Tested on a real game (2026-10-07)
 
-No real Skyrim write, SKSE/SkyCraft launch, hidden Minecraft startup, gameplay or live uninstall has occurred. The agent acquired no Nexus components. Both initial filename/size/SHA-256 pins remain UNRESOLVED.
+Exact tested versions: Steam Skyrim Special Edition **1.7.104.0**, SKSE64 **2.3.1** (Steam), Address Library All in One (1.7.104.0) **v13**, SkyCraft **0.1.2** with its bundled Prism. Emma acquired both Nexus archives herself; their pins are in `manifests/components.json`. Emma ran the install, launches, playtest and uninstall.
+
+- Works: install (156 adds, 0 overwrites), SKSE start, `SkyCraft.dll ... loaded correctly`, hidden Minecraft start, `nosblox launch skycraft`, uninstall back to the byte-identical original 46 files.
+- Known gap: uninstall stops when Skyrim itself created files during play (`Debug.log`, empty `Creations`, `Mods`, `Data/ShaderCache`). Emma removed them and `repair` finished the exact restore. A fix that keeps and lists such files is in progress.
+- Not tested: `verify --full` on the real game, the desktop app's Get button and drag-and-drop in the native window, Steam offline mode, other Skyrim versions or stores (Xbox/Game Pass is unsupported by SKSE).
+- AI use: code, tests and docs were written by AI agents (Claude, Codex) under Emma's direction and review. Cover art is AI-generated and original.
 
 Observed executable: **1.7.104.0**, Steam build hint **24914197**, SHA-256 **846efccf0c1374d71f892907f46549560f2fcb0a75cb87a3eed438baa0f1402f**. Official sources advertise SkyCraft **0.1.2**, SKSE **2.3.1** and Address Library **v13** for this runtime. Compatibility sources are not a live test.
 

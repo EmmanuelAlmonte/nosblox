@@ -135,3 +135,30 @@ with no concrete defect found.
   of this worktree's disposable `target/` build output before execution, with
   "blocked by policy". It remains untracked/ignored; no alternate deletion was
   attempted. Parent goals index is absent; its workflow was skipped.
+
+## 2026-10-06/07 - Pins, desktop wiring, easy setup and live acceptance
+
+- Emma acquired SKSE64 2.3.1 (Steam) and Address Library All in One
+  (1.7.104.0) v13 from Nexus on 2026-10-06; their pins are recorded in
+  manifests/components.json. Fixed the .7z encoded-header case without
+  SubStreamsInfo, the Address Library format-5 header and a writability probe
+  that wrongly required FILE_DELETE_CHILD on Steam's "Modify" ACL.
+- Desktop: Tauri commands run the CLI as a child process (ADR 0008), with a
+  plan digest bound to `install --expect-plan`; features without a backend are
+  hidden in the Tauri window. Easy setup: Get button, automatic pickup from
+  Downloads/Vortex/MO2, files already in the game folder kept in place, and
+  wrong-file diagnoses. Files are accepted only by their pinned size and SHA-256.
+- Live (Emma ran every real write and launch): install 156 adds / 0 overwrites;
+  SKSE start; SkyCraft load line; hidden Minecraft; playtest. The first launch
+  through nosblox failed: verbatim `\?\` paths made SKSE fail to load
+  SkyCraft.dll (error 2). fix/launch-paths passes ordinary drive paths and
+  refuses unsafe ones; the relaunch loaded SkyCraft. Uninstall stopped with
+  RESTORE_TREE_MISMATCH because Skyrim itself created `Debug.log` and empty
+  `Creations/`, `Mods/`, `Data/ShaderCache/`; after Emma removed them, `repair`
+  restored the 46 original files byte-identically. Details: docs/report-m1.md.
+- Repository: Emma approved the private remote EmmanuelAlmonte/nosblox.
+- Checks on main after the merges: cargo test 220 passed, 8 ignored; clippy and
+  fmt clean; src-tauri 29 passed, 1 ignored; npm 383 tests passed. Not tested:
+  `verify --full` live, the native window's Get button and drag-drop.
+- Open: uninstall should keep and list game-created additions (in progress);
+  release bundling of the CLI and catalog for the desktop app.

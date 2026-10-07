@@ -1,7 +1,34 @@
 # Milestone 1 implementation and gated handoff report
 
-Date: 2026-10-05, America/New_York.
-Status: **fixture implementation ready; real component pins and live acceptance pending**.
+Date: 2026-10-05, America/New_York; live acceptance added 2026-10-07.
+Status: **live acceptance passed 2026-10-07** (see next section). The 2026-10-05
+text below is the original gated handoff and is kept as history.
+
+## Live acceptance 2026-10-07
+
+Machine: Emma's PC, Windows 11 Pro 10.0.26200. Game: Steam Skyrim Special Edition
+1.7.104.0 (SHA-256 846efccf…1402f) in a secondary Steam library, vanilla, 46 files. Components: Emma's own Nexus acquisitions of 2026-10-06 (pins below).
+Emma ran every real write and launch herself; the agent's auto-mode classifier
+refused agent-run writes to the real game. Evidence was read by the coordinator
+from the game folder, the SKSE/SkyCraft logs and nosblox's ledger and sessions.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Isolated rehearsal on a D: copy | PASS | plan 156 adds / 0 overwrites; install, verify, uninstall; 46 files byte-identical afterwards |
+| Real plan | PASS | 156 adds, 0 overwrites, 0 missing; digest 63bca9e4…68de9, unchanged from the dry run |
+| Real install (`--expect-plan`) | PASS | ledger `deployed`; verify: 46 baseline files, 155 touched paths |
+| SKSE startup | PASS | skse64.log: runtime 2.3.1 initialize, hooks, save load |
+| SkyCraft load line | PASS after fix | skse64.log `plugin SkyCraft.dll (00000001 SkyCraft 00010020) loaded correctly`; SkyCraft.log `SkyCraft 0.1.2 loading (runtime 1-7-104-0)` |
+| Hidden Minecraft startup | PASS | SkyCraft.log `Minecraft: started …prismlauncher.exe --launch SkyCraft`, then `Minecraft connected`; prismlauncher.exe and javaw.exe running |
+| Launch through nosblox | FAIL, fixed, PASS | first launch passed verbatim `\\?\G:\…` paths; SKSE logged `couldn't load plugin 2 (handle 0)`. fix/launch-paths passes ordinary paths; session 29648-1791352089326274600-0 loaded SkyCraft |
+| Emma playtest | PASS | Emma played, mined, used `/give`, placed a bed; Activate is G while Minecraft drives the player |
+| Uninstall | STOPPED, repaired, PASS | stopped with RESTORE_TREE_MISMATCH: Skyrim created `Debug.log` and empty `Creations/`, `Mods/`, `Data/ShaderCache/` during play. Emma removed them; `repair` finished. verify: `restored`, 155 touched paths; independent SHA-256 check: 46 files identical, 0 extra, 0 missing |
+| `verify --full` | NOT RUN | needs a full baseline captured at install (`--full-baseline`), not used |
+
+Operational notes from the playtest: start Steam signed in before launching, or
+Skyrim's Steam check restarts it as plain Skyrim without SKSE; Steam offline mode
+works after one online sign-in; Xbox/Game Pass Skyrim is unsupported by SKSE.
+Follow-up in progress: uninstall keeps and lists game-created additions instead of stopping.
 Work Mode: high_risk deploy/restore; standard other modules.
 Minimum Win remains incomplete until the approved live install, Emma playtest and verified uninstall.
 Stop After: Milestone 1 scope only.
@@ -10,7 +37,7 @@ Stop After: Milestone 1 scope only.
 
 Emma must download and supply both original Nexus archives. See [exact instructions](manual-acquisition.md).
 SKSE Steam release 2.3.1 and Address Library All in One (1.7.104.0) v13 are the source-advertised matches.
-Exact archive filenames, byte sizes and SHA-256 remain UNRESOLVED.
+Exact archive filenames, byte sizes and SHA-256 remained UNRESOLVED on 2026-10-05; Emma's 2026-10-06 acquisitions resolved them (pin table below).
 First legitimate acquisition establishes the committed pins with acquired-by Emma / official page / real date provenance after content/runtime sanity checks.
 No agent Nexus download, scraping, account key or challenge bypass was used after that decision.
 
@@ -163,8 +190,8 @@ No missing artifact value was invented.
 | Bundled THIRD-PARTY-NOTICES.md | 1,412 bytes; c37067d07a37ccd7ab6534cc0de1cf7c7f26d1435cc26aa4851b25cbb1c4e3cd; measured verified archive member |
 | SKSE compatibility | Release2.3.1 -> Skyrim1.7.104; [official site](https://skse.silverlock.org/) and [source version header](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.h) |
 | SKSE numeric PE resource | 0.2.3.1 from [official RC](https://github.com/ianpatt/skse64/blob/v2.3.1/skse64_common/skse_version.rc); actual downloaded executable still pending |
-| SKSE actual archive pin | Filename / exact bytes / SHA-256 **UNRESOLVED**; [official Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files) |
-| Address Library compatibility | v13, All in One (1.7.104.0); [author's Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files); filename/bytes/SHA-256 **UNRESOLVED** |
+| SKSE actual archive pin | `Skyrim Script Extender (SKSE64) Steam 30379 2.3.1 2026-08-27T16-52Z s6Og0dG94.7z`, 952,607 bytes, SHA-256 7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250; acquired by Emma 2026-10-06 from the [official Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files) |
+| Address Library pin | `Address Library All in One (1.7.104.0) v13 32444 13 2026-08-27T15-29Z Ae46W7Fw2.zip`, 6,640,552 bytes, SHA-256 be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f; acquired by Emma 2026-10-06 from the [author's Nexus page](https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files) |
 | Address Library header format | [author's binary writer](https://github.com/meh321/AddressLibraryManager/blob/main/Manager.cs); actual downloaded database pending |
 | Bundled Prism/mod versions | Prism11.1.1, Minecraft26.3, Fabric API0.161.0+26.3, e4mc6.2.2; tagged packaging source and observed inner ZIP, [package.ps1](https://github.com/chasmlol/SkyCraft/blob/v0.1.2/tools/package.ps1); no separate dependency artifact claim |
 | SkyCraft source commit | bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32; public GitHub v0.1.2 tag metadata, [source tree](https://github.com/chasmlol/SkyCraft/tree/bfcaf178524b92c2cdeb88e4ce0f13ef9ded6f32); licence MIT, notices path from actual archive |

@@ -4,7 +4,9 @@ Work Mode: standard. `LauncherApi` is defined in `apps/desktop/src/api/types.ts`
 All data reads and product actions go through one injected implementation. The
 composition root constructs `MockApi` only. `TauriApi` is deliberately unused;
 every method throws exactly `not wired yet` and imports no invoke/IPC API.
-The Rust host registers **zero commands**. Nothing here wires nosblox-core.
+Superseded 2026-10-06 by [ADR 0008](../adr/0008-desktop-cli-transport.md): the
+Tauri window now uses `TauriApi`, which runs the nosblox CLI through host commands;
+the browser dev server still uses `MockApi`. The text below is the original mock-phase boundary.
 
 Future names below are proposed shell command names, not existing M1 APIs.
 Existing CLI lifecycle concepts are noted where applicable. Core will own real

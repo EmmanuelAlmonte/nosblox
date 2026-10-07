@@ -18,8 +18,11 @@ ignore it.
 
 Read docs/recon-m1.md and docs/implementation-m1.md before continuing. Emma approved
 manual SKSE acquisition on 2026-10-05 and corrected the canonical design.
-The acquisition contradiction is resolved. Continue implementation on fixtures;
-manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
+The acquisition contradiction is resolved. Emma's acquisitions of 2026-10-06
+established the SKSE 2.3.1 and Address Library v13 pins (manifests/components.json).
+Live acceptance passed on 2026-10-07 (docs/report-m1.md, "Live acceptance"):
+install, SKSE and SkyCraft load, hidden Minecraft startup, launch through nosblox
+and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed now.
 
 ## Scope and specification
 
@@ -55,7 +58,9 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
 
 ## Repository and Rust shape
 
-- This is a new local Git repository. Use git init. Do not create a remote or push.
+- The only remote is Emma's private `origin` (EmmanuelAlmonte/nosblox, approved
+  2026-10-07). Only the coordinator pushes, and only reviewed `main`. Never push
+  elsewhere or make it public without Emma.
 - Maintain a default-deny whitelist .gitignore with narrow source allow rules.
 - Never commit game files, assets, retail executables, generated game trees,
   extracted content, accounts, logs, pre-images or private machine configuration.
@@ -78,8 +83,8 @@ manual pins remain UNRESOLVED until Emma supplies her legitimate acquisitions.
   `git -C nosblox worktree add ..\nosblox-<task> -b <area>/<task> <base-branch>`.
   A branch can be checked out in only one worktree. The desktop UI (mock data)
   lives in `apps/desktop` on `main`; branch new UI work from `main`.
-- Reviewed branches merge into `main` through the coordinator. No remote or push
-  without Emma's approval.
+- Reviewed branches merge into `main` through the coordinator, who pushes `main`
+  to the private `origin`. Agents never push; no other remote without Emma.
 - Remove worktrees with `git worktree remove`, never by deleting the folder.
 - Tests and probes write only inside their own temporary directories and delete
   them when they finish. Report any leftover path you could not remove.
@@ -177,9 +182,12 @@ Approval for one gate does not approve another.
 Approved so far: SkyCraft-0.1.2.zip, 25,111,237 bytes, from the GitHub release
 URL recorded in docs/recon-m1.md; fetching the maintained .7z crate; manual
 acquisition behavior for both components; the separately approved ZIP crate and
-required archive dependencies. No SKSE/Address Library agent download, real Skyrim
-write, game launch, account sign-in, toolchain installation or setting change
-has been approved.
+required archive dependencies. On 2026-10-06/07 Emma approved and herself ran the
+real install, launches and uninstall/repair of SkyCraft on her Steam Skyrim, and
+approved the private GitHub repository EmmanuelAlmonte/nosblox (remote `origin`;
+the coordinator pushes reviewed `main` there). No SKSE/Address Library agent
+download, agent-run real Skyrim write or game launch, account sign-in, toolchain
+installation or setting change has been approved; each new one still needs Emma.
 
 ## Required verification and delivery
 
@@ -200,4 +208,5 @@ has been approved.
 - README states exact tested versions, works/missing, unofficial fan project and
   AI-use notes. Source compatibility is not a tested-version claim.
 - Deliberately stage source-safe files, review the exact diff and check whitespace
-  before any local commit. No remote or push.
+  before any local commit. Agents never push; only the coordinator pushes
+  reviewed `main` to the private `origin`.

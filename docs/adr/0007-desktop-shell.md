@@ -20,7 +20,8 @@ passthrough and port lifecycles retain their distinct data locations and roles.
 
 No Tauri plugins, API package, file picker, game access, network clients, wallet
 connections, keychain, real secrets, hotkey registration, tip window, updater,
-installer or signing. Rust registers zero commands. The persistent top-bar
+installer or signing. Rust registered zero commands (superseded 2026-10-06 by
+[ADR 0008](0008-desktop-cli-transport.md)). The persistent top-bar
 “Mock data” badge and badge tooltip, dev controls and fixture source identify simulation. QR-like illustrations
 are generated locally and deliberately non-payable. Covers use procedural game
 palettes with an accent seam; ports use copper hatching, without game assets.
