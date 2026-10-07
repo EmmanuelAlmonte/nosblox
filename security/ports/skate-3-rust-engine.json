@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "skate-3-rust-engine",
+  "repository": "https://github.com/SK8-ENGINE/skate-3-rust-engine",
+  "commit": "af5640486253bd940d9b21c5029a9f835cd3e087",
+  "licence": "GPL-3.0-only",
+  "checkedAt": "2026-10-07",
+  "release": {
+    "tag": "experimental",
+    "build": 45,
+    "metadata": "release-45.json",
+    "metadataSha256": "UNRESOLVED",
+    "zip": "skate3rust-windows-x64-build-45.zip",
+    "checksum": "skate3rust-windows-x64-build-45.zip.sha256",
+    "zipBytes": 91542810
+  },
+  "build": {
+    "command": ["cargo", "build", "--release", "--locked", "--target", "x86_64-pc-windows-msvc", "-p", "skate-game", "--bin", "skate3rust", "--no-default-features"],
+    "toolchain": "runner-provided stable; record rustc and cargo versions, no rust-toolchain file at this pin",
+    "artifacts": ["target/x86_64-pc-windows-msvc/release/skate3rust.exe"],
+    "optionalArtifacts": ["target/x86_64-pc-windows-msvc/release/skate3rust.pdb"],
+    "excluded": ["support/skate3update.exe", "release.json", "support/skate3setup.exe", "Python/Tk", "steam-relay"],
+    "updaterMitigation": "No updater feature exists. Package only the independently built game executable, optional symbols, licence and source recipe; omit both support/skate3update.exe and release.json. The compiled helper refuses before copying/spawning when release.json is absent. This is packaging mitigation, not removal of updater code."
+  },
+  "knownRisks": [
+    "Upstream build-45 zip contains a self-updater which downloads releases, replaces executables and restarts the game; comparison only, never a distribution candidate.",
+    "Upstream release uses PyInstaller 6.19.0, numpy 2.2.6, Pillow 11.3.0 and Python/Tk helpers. Our scan-only package omits those helpers; first-run asset setup is incomplete.",
+    "Workspace includes UDP/socket2 networking and a separate Steamworks relay. No gameplay or relay is executed by this workflow.",
+    "build.rs and dependency build scripts/proc macros execute arbitrary code on disposable secret-free hosted runners. Hosted runners are not a behaviour sandbox or proof of reproducibility.",
+    "A dependency scan does not cover modified vendored Bevy/SDL code; static findings and source review remain necessary.",
+    "Results are evidence for an explicit human decision about exact hashes, never a safe or malware-free verdict; nosblox port execution stays disabled."
+  ]
+}

@@ -1,0 +1,230 @@
+name: Port security evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      port:
+        description: Reviewed pinned port (no arbitrary repositories or commands)
+        type: choice
+        required: true
+        default: skate-3-rust-engine
+        options:
+          - skate-3-rust-engine
+      virustotal_upload:
+        description: Upload unknown files to VirusTotal (shared with its community)
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+# Only disposable GitHub-hosted runners. No caches or upstream workflow execution.
+# Secrets appear only on the scanner step of separate fresh jobs. All checkouts
+# disable credential persistence, submodules and LFS. No launcher admission occurs.
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate reviewed descriptor
+        env:
+          PORT: ${{ inputs.port }}
+        run: python3 security/port_scan.py validate --port "$PORT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: SK8-ENGINE/skate-3-rust-engine
+          ref: af5640486253bd940d9b21c5029a9f835cd3e087
+          path: upstream
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact upstream HEAD
+        run: test "$(git -C upstream rev-parse HEAD)" = af5640486253bd940d9b21c5029a9f835cd3e087
+      - name: Install pinned audit tools (no upstream code or secrets)
+        run: |
+          cargo install --locked --version 0.22.2 cargo-audit
+          cargo install --locked --version 0.20.2 cargo-deny
+      - name: Dependency policies and static risky API report
+        env:
+          PORT: ${{ inputs.port }}
+        run: python3 security/port_scan.py source --port "$PORT" --out scan-output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: source-report
+          path: scan-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  socket:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate reviewed descriptor
+        env:
+          PORT: ${{ inputs.port }}
+        run: python3 security/port_scan.py validate --port "$PORT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: SK8-ENGINE/skate-3-rust-engine
+          ref: af5640486253bd940d9b21c5029a9f835cd3e087
+          path: upstream
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact upstream HEAD
+        run: test "$(git -C upstream rev-parse HEAD)" = af5640486253bd940d9b21c5029a9f835cd3e087
+      - name: Install pinned Socket CLI (secret absent; no npm hooks)
+        run: npm install -g --ignore-scripts socket@1.1.146
+      - name: Scan only isolated manifests and lockfiles
+        env:
+          PORT: ${{ inputs.port }}
+          SOCKET_CLI_API_TOKEN: ${{ secrets.SOCKET_CLI_API_TOKEN }}
+          SOCKET_SECURITY_API_TOKEN: ${{ secrets.SOCKET_SECURITY_API_TOKEN }}
+        # Script copies just Cargo TOML/lockfiles and exact Python requirements to
+        # runner Temp. It never invokes Cargo, pip, build scripts, auto-manifest,
+        # reachability, upstream socket.json, executable files or upstream tools.
+        run: python3 security/port_scan.py socket --port "$PORT" --out scan-output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: socket-report
+          path: scan-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate reviewed descriptor
+        env:
+          PORT: ${{ inputs.port }}
+        run: python security/port_scan.py validate --port "$env:PORT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: SK8-ENGINE/skate-3-rust-engine
+          ref: af5640486253bd940d9b21c5029a9f835cd3e087
+          path: upstream
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify exact upstream HEAD
+        run: |
+          if ((git -C upstream rev-parse HEAD).Trim() -ne 'af5640486253bd940d9b21c5029a9f835cd3e087') { throw 'Upstream HEAD mismatch' }
+      - name: Build pinned source and hash all packaged outputs
+        env:
+          PORT: ${{ inputs.port }}
+        # Upstream scripts/proc macros are hostile: no user secrets, cached build
+        # outputs or persisted checkout credentials on this disposable runner.
+        # Runner-provided Rust/MSVC/CMake only; missing tools fail visibly.
+        run: python security/port_scan.py build --port "$env:PORT" --out scan-output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: build
+          path: scan-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  malware:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build
+          path: scan-inputs
+      - name: Fresh hash inventory, upstream checksum, Defender and VirusTotal
+        env:
+          PORT: ${{ inputs.port }}
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+          VIRUSTOTAL_UPLOAD: ${{ inputs.virustotal_upload }}
+        # No subprocess ever runs an artifact. Downloads use public release URLs
+        # without keys; VT keys are sent only to www.virustotal.com. UNRESOLVED
+        # release metadata pins block acquisition, not turn into invented hashes.
+        run: python security/port_scan.py malware --port "$env:PORT" --inputs scan-inputs --out scan-output
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: malware-report
+          # Evidence only. Never redistribute the comparison zip or extracted files.
+          path: |
+            scan-output/*-result.json
+            scan-output/*-hashes.json
+            scan-output/virustotal-files.json
+            scan-output/defender-*.txt
+            scan-output/release-45.json
+            scan-output/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  report:
+    needs: [source, socket, build, malware]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        id: evidence
+        continue-on-error: true
+        with:
+          path: scan-inputs
+          # Reports are inert data; missing artifacts still reach the aggregator.
+          pattern: '*-report'
+          merge-multiple: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: build
+          path: scan-inputs/build
+      - name: Aggregate required checks (missing/cancelled evidence blocks)
+        env:
+          PORT: ${{ inputs.port }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          # toJSON(needs) contains the authoritative job outcomes and output maps.
+          export JOB_RESULTS="$(python3 -c 'import json,os; print(json.dumps({k:v["result"] for k,v in json.loads(os.environ["JOB_RESULTS"]).items()}))')"
+          python3 security/port_scan.py report --port "$PORT" --inputs scan-inputs --out scan-output
+      - name: Publish readable job summary
+        if: always()
+        run: |
+          if [ -f scan-output/port-scan-summary.md ]; then
+            cat scan-output/port-scan-summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: port-scan-report
+          path: |
+            scan-output/port-scan-report.json
+            scan-output/port-scan-summary.md
+          if-no-files-found: error
+          retention-days: 7
