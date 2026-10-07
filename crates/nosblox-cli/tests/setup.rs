@@ -780,10 +780,6 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
     let f = Fixture::new();
     let ledger = deploy_with_kept_skse(&f);
     assert_eq!(ledger.state, State::Deployed);
-    let times: Vec<_> = SKSE_TARGETS
-        .iter()
-        .map(|p| fs::metadata(f.game.join(p)).unwrap().modified().unwrap())
-        .collect();
     assert!(
         ledger
             .plan
@@ -829,6 +825,10 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
         b"synthetic papyrus script",
     )
     .unwrap();
+    let times: Vec<_> = SKSE_TARGETS
+        .iter()
+        .map(|p| fs::metadata(f.game.join(p)).unwrap().modified().unwrap())
+        .collect();
     // Uninstall restores the owned change and leaves every kept file alone.
     let output = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
     assert!(
@@ -843,9 +843,7 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
     for ((path, bytes), time) in skse_members().iter().zip(&times) {
         let file = f.game.join(path);
         assert_eq!(fs::read(&file).unwrap(), *bytes, "{path}");
-        if *path != "skse64_loader.exe" && *path != "Data/Scripts/actor.pex" {
-            assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), *time);
-        }
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), *time);
     }
     assert!(f.run(&["verify", "skycraft", "--full"]).status.success());
     assert!(!f.game.join(deploy::OWNER_MARKER).exists());
