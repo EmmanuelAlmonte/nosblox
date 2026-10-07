@@ -9,7 +9,7 @@
     "tag": "experimental",
     "build": 45,
     "metadata": "release-45.json",
-    "metadataSha256": "UNRESOLVED",
+    "metadataSha256": "b7e9ae0d23f3c556484acc293fab4f9a26803b32e92ccae07e76c43ab3ff887e",
     "zip": "skate3rust-windows-x64-build-45.zip",
     "checksum": "skate3rust-windows-x64-build-45.zip.sha256",
     "zipBytes": 91542810
