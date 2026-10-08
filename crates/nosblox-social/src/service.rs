@@ -62,9 +62,7 @@ impl SocialService {
         let client = Client::default();
         let signer = match &identity {
             LoadedIdentity::Local(keys) => Some(EventSigner::Local(keys.clone())),
-            LoadedIdentity::Remote(remote) => Some(EventSigner::Remote(Arc::new(remote::session(
-                remote, &config, auth,
-            )?))),
+            LoadedIdentity::Remote(remote) => Some(EventSigner::remote(remote, &config, auth)?),
             LoadedIdentity::ReadOnly(_) => None,
         };
         let service = Self {
@@ -290,9 +288,7 @@ impl SocialService {
         let signer = signing.signer.as_ref().ok_or_else(internal)?;
         let owner = self.identity.public_key();
         if !signing.confirmed {
-            tokio::time::timeout(self.config.signer_timeout, signer.confirm_user(owner))
-                .await
-                .map_err(|_| remote::unreachable())??;
+            signer.confirm_user(owner).await?;
             signing.confirmed = true;
         }
         let signer = signing.signer.as_ref().ok_or_else(internal)?;

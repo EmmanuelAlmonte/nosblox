@@ -39,10 +39,22 @@ struct StoredIdentity {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredRemote {
     signer: String,
     relays: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_secret"
+    )]
+    protected_connect_secret: Option<String>,
+}
+
+fn present_secret<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 fn corrupt() -> SocialError {
@@ -267,7 +279,15 @@ impl IdentityStore {
                     signer: PublicKey::from_hex(&remote.signer).map_err(|_| corrupt())?,
                     relays: remote.relays,
                     client_keys: self.unlock_keys(&blob)?,
-                    connect_secret: None, // S5: load the protected secret
+                    connect_secret: remote
+                        .protected_connect_secret
+                        .map(|blob| -> Result<String> {
+                            let blob = decode_hex(&blob).ok_or_else(corrupt)?;
+                            let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
+                            let secret = std::str::from_utf8(&plain).map_err(|_| corrupt())?;
+                            Ok(secret.to_owned())
+                        })
+                        .transpose()?,
                 })
             }
             _ => return Err(corrupt()),
@@ -394,6 +414,15 @@ impl IdentityStore {
                 Some(StoredRemote {
                     signer: remote.signer.to_hex(),
                     relays: remote.relays.clone(),
+                    protected_connect_secret: remote
+                        .connect_secret
+                        .as_ref()
+                        .map(|secret| {
+                            self.protector
+                                .protect(secret.as_bytes())
+                                .map(|blob| encode_hex(&blob))
+                        })
+                        .transpose()?,
                 }),
             ),
         };
