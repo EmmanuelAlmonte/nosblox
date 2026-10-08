@@ -3,12 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityPanel, ProfilePanel, RelaysPanel, SocialSettings } from '../src/components/SocialSettings';
 import { SocialFriends, lastSynced } from '../src/components/SocialFriends';
+import { SignerApprovalBanner } from '../src/components/SignerApprovalBanner';
 import { FriendsContent, FriendAvatar } from '../src/components/Friends';
 import { MockApi } from '../src/api/mock';
 import { App } from '../src/App';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { Sidebar } from '../src/components/Sidebar';
-import type { Identity, SocialSnapshot } from '../src/api/types';
+import type { Identity, PublishReport, SignerAuthRequest, SocialSnapshot } from '../src/api/types';
 
 // Existing tests use server rendering. This small hook harness also exercises the
 // actual form handlers and their state changes, without adding a DOM dependency.
@@ -77,8 +78,46 @@ let mounted: ReturnType<typeof mount> | undefined;
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
+const remote: Identity = { ...local, kind: 'remote' };
 const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false };
 describe('identity forms', () => {
+    it.each(['success', 'failure'] as const)('connects a signer, waits for approval and clears the field on %s', async outcome => {
+        const api = new MockApi(0); await api.removeIdentity(true);
+        let resolve: (identity: Identity) => void = () => {};
+        let reject: (error: unknown) => void = () => {};
+        const connect = vi.spyOn(api, 'connectRemoteSigner').mockImplementation(() => new Promise((done, fail) => { resolve = done; reject = fail; }));
+        const changed = vi.fn();
+        mounted = mount(() => React.createElement(IdentityPanel, { api, identity: null, changed }));
+        mounted.click('Use a signer app'); mounted.render();
+        const label = 'Connection string (bunker://...)';
+        expect(mounted.input(label).props).toMatchObject({ type: 'password', autoComplete: 'off', spellCheck: false });
+        expect(mounted.html()).toContain('Copy it from nsec.app, Amber or your bunker.');
+        expect(mounted.html()).toContain('>Connect</button>');
+        mounted.change(label, 'bunker://example'); mounted.render(); mounted.submit(); mounted.render();
+        expect(connect).toHaveBeenCalledExactlyOnceWith('bunker://example');
+        expect(mounted.html()).toContain('Waiting for approval in your signer app...');
+        expect(mounted.input(label).props.value).toBe('');
+        expect(hooks.states).not.toContain('bunker://example');
+        if (outcome === 'success') resolve(remote); else reject('REMOTE_SIGNER_REJECTED: detail');
+        await settle(); mounted.render();
+        expect(hooks.states).not.toContain('bunker://example');
+        if (outcome === 'success') {
+            expect(changed).toHaveBeenCalledOnce(); mounted.click('Use a signer app'); mounted.render();
+        }
+        else {
+            expect(changed).not.toHaveBeenCalled();
+            expect(mounted.html()).toContain('Your signer app refused the request, so nothing was changed.');
+        }
+        expect(mounted.input(label).props.value).toBe('');
+    });
+    it('labels a remote identity, hides backup and explains signer revocation', () => {
+        const api = new MockApi(0);
+        mounted = mount(() => React.createElement(IdentityPanel, { api, identity: remote, changed: () => {} }));
+        expect(mounted.html()).toContain('Signer app');
+        expect(mounted.html()).not.toContain('>Back up</button>');
+        mounted.click('Remove'); mounted.render();
+        expect(mounted.html()).toContain('Also revoke nosblox in your signer app.');
+    });
     it('creates an identity and prompts for backup', async () => {
         const api = new MockApi(0); await api.removeIdentity(true);
         const create = vi.spyOn(api, 'createIdentity'); const changed = vi.fn();
@@ -160,6 +199,26 @@ describe('identity forms', () => {
     });
 });
 describe('friends panel', () => {
+    it.each(['follow', 'unfollow'] as const)('shows remote controls and approval text while %s waits', async action => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(remote);
+        vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
+        vi.spyOn(api, 'syncSocial').mockResolvedValue({ snapshot, answered: [], failed: [] });
+        let resolve: (report: PublishReport) => void = () => {};
+        const call = vi.spyOn(api, action).mockImplementation(() => new Promise<PublishReport>(done => { resolve = done; }));
+        mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed: () => {} }));
+        await settle(); mounted.render();
+        expect(mounted.html()).toContain('Add friend'); expect(mounted.html()).toContain('Unfollow');
+        expect(mounted.html()).not.toContain('Watch-only');
+        if (action === 'follow') {
+            mounted.change('Add friend (npub/nprofile)', 'npub1example'); mounted.render(); mounted.submit();
+        }
+        else { mounted.click('Unfollow'); mounted.render(); mounted.click('Confirm unfollow'); }
+        mounted.render();
+        expect(mounted.html()).toContain('Approve in your signer app...'); expect(call).toHaveBeenCalledOnce();
+        resolve({ snapshot, acceptedBy: [], rejectedBy: [] }); await settle(); mounted.render();
+        expect(mounted.html()).not.toContain('Approve in your signer app...');
+    });
     async function friends() {
         const api = new MockApi(0);
         const get = vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
@@ -234,6 +293,30 @@ describe('friends panel', () => {
     });
 });
 describe('profile and relay forms', () => {
+    it.each(['remote', 'read-only'] as const)('shows profile for signing identities and relays for %s', async kind => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue({ ...local, kind });
+        vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
+        mounted = mount(() => React.createElement(SocialSettings, { api, revision: 0, saved: () => {} }));
+        await settle();
+        const tree = mounted.render();
+        const profile = elements(tree).find(el => el.type === ProfilePanel);
+        expect(Boolean(profile)).toBe(kind === 'remote');
+        if (profile) expect(profile.props.remote).toBe(true);
+        expect(elements(tree).find(el => el.type === RelaysPanel)!.props.remote).toBe(kind === 'remote');
+    });
+    it.each(['profile', 'relays'] as const)('asks for signer approval during remote %s save', async panel => {
+        const api = new MockApi(0);
+        let resolve: (report: PublishReport) => void = () => {};
+        vi.spyOn(api, panel === 'profile' ? 'updateProfile' : 'setRelays').mockImplementation(() => new Promise<PublishReport>(done => { resolve = done; }));
+        mounted = panel === 'profile'
+            ? mount(() => React.createElement(ProfilePanel, { api, profile: null, changed: () => {}, remote: true }))
+            : mount(() => React.createElement(RelaysPanel, { api, initial: [], changed: () => {}, remote: true }));
+        mounted.submit(); mounted.render();
+        expect(mounted.html()).toContain('Approve in your signer app...');
+        resolve({ snapshot, acceptedBy: [], rejectedBy: [] }); await settle(); mounted.render();
+        expect(mounted.html()).not.toContain('Approve in your signer app...');
+    });
     it('replaces saved relay rows with the normalized and deduplicated snapshot', async () => {
         const api = new MockApi(0); const relays = [{ url: ' WSS://EXAMPLE.TEST/ ', read: true, write: false }, { url: 'wss://example.test', read: false, write: true }];
         const normalized = [{ url: 'wss://example.test', read: true, write: true }];
@@ -288,5 +371,65 @@ describe('profile and relay forms', () => {
         expect(set).toHaveBeenCalledWith([{ ...relays[0], url: 'wss://changed.test' }]);
         expect(mounted.html()).toContain('wss://accepted.test: accepted'); expect(mounted.html()).toContain('wss://rejected.test: rejected');
         mounted.click('Add row'); mounted.render(); expect(mounted.html()).toContain('Relay 2 URL');
+    });
+});
+
+describe('signer approval banner', () => {
+    async function banner() {
+        const api = new MockApi(0);
+        let receive: (request: SignerAuthRequest) => void = () => {};
+        const stop = vi.fn();
+        const subscribe = vi.spyOn(api, 'onSignerAuthUrl').mockImplementation(async handler => { receive = handler; return stop; });
+        const open = vi.spyOn(api, 'openSignerAuthUrl').mockResolvedValue(undefined);
+        mounted = mount(() => React.createElement(SignerApprovalBanner, { api })); await settle();
+        const request = { host: 'signer.example.test', url: 'https://signer.example.test/approve' };
+        receive(request); mounted.render();
+        return { api, receive, stop, subscribe, open, request };
+    }
+    it('renders the host, opens only on click, dismisses and unsubscribes', async () => {
+        const { stop, subscribe, open, request } = await banner();
+        expect(subscribe).toHaveBeenCalledOnce(); expect(open).not.toHaveBeenCalled();
+        expect(mounted!.html()).toContain('Your signer app asks you to approve in your browser (signer.example.test).');
+        mounted!.click('Open'); await settle(); mounted!.render();
+        expect(open).toHaveBeenCalledExactlyOnceWith(request.url);
+        mounted!.click('Dismiss'); mounted!.render(); expect(mounted!.html()).toBe('');
+        mounted!.unmount(); expect(stop).toHaveBeenCalledOnce(); mounted = undefined;
+    });
+    it('replaces an older request and opens the newest URL', async () => {
+        const { receive, open } = await banner();
+        receive({ host: 'new.example.test', url: 'https://new.example.test/approve' }); mounted!.render();
+        expect(mounted!.html()).toContain('new.example.test'); expect(mounted!.html()).not.toContain('signer.example.test');
+        mounted!.click('Open'); await settle(); expect(open).toHaveBeenCalledExactlyOnceWith('https://new.example.test/approve');
+    });
+    it('shows plain open errors and clears them for a newer request', async () => {
+        const { receive, open } = await banner();
+        open.mockRejectedValue('REMOTE_SIGNER_REJECTED: detail');
+        mounted!.click('Open'); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('Your signer app refused the request, so nothing was changed.');
+        receive({ host: 'new.example.test', url: 'https://new.example.test/approve' }); mounted!.render();
+        expect(mounted!.html()).not.toContain('role="alert"');
+    });
+    it('ignores the result of an old open after a newer request arrives', async () => {
+        const { receive, open } = await banner();
+        let reject: (error: unknown) => void = () => {};
+        open.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+        mounted!.click('Open'); mounted!.render();
+        receive({ host: 'new.example.test', url: 'https://new.example.test/approve' }); mounted!.render();
+        reject('REMOTE_SIGNER_REJECTED: detail'); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('new.example.test'); expect(mounted!.html()).not.toContain('role="alert"');
+    });
+    it('unsubscribes if listener registration finishes after unmount', async () => {
+        const api = new MockApi(0); const stop = vi.fn();
+        let resolve: (stop: () => void) => void = () => {};
+        vi.spyOn(api, 'onSignerAuthUrl').mockImplementation(() => new Promise(done => { resolve = done; }));
+        mounted = mount(() => React.createElement(SignerApprovalBanner, { api }));
+        mounted.unmount(); resolve(stop); await settle();
+        expect(stop).toHaveBeenCalledOnce(); mounted = undefined;
+    });
+    it('mounts once in App without a feature gate', () => {
+        vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+        const api = new MockApi(0);
+        mounted = mount(() => React.createElement(App, { api, scenarios: api }));
+        expect(elements(mounted.render()).filter(el => el.type === SignerApprovalBanner)).toHaveLength(1);
     });
 });

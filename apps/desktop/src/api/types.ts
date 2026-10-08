@@ -226,7 +226,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi {
+export interface LauncherApi extends SocialApi, SignerApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;

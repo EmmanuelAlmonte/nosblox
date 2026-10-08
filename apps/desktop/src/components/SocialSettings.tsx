@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Identity, ProfileEdit, PublishReport, RelayEntry, SocialApi, SocialProfile, SocialSnapshot } from '../api/types';
+import type { Identity, ProfileEdit, PublishReport, RelayEntry, SignerApi, SocialApi, SocialProfile, SocialSnapshot } from '../api/types';
 import { socialErrorCode, socialErrorMessage } from '../api/socialErrors';
 import { Dialog, Status, type LoadState } from './shared';
 
 const secretInput = { type: 'password', autoComplete: 'off', spellCheck: false } as const;
 export function IdentityPanel({ api, identity, changed, corrupt = false }: {
-    api: SocialApi; identity: Identity | null; changed: () => void; corrupt?: boolean;
+    api: SocialApi & SignerApi; identity: Identity | null; changed: () => void; corrupt?: boolean;
 }) {
-    const [mode, setMode] = useState<'import' | 'restore' | 'watch' | 'backup' | 'remove' | null>(null);
+    const [mode, setMode] = useState<'import' | 'restore' | 'watch' | 'signer' | 'backup' | 'remove' | null>(null);
     const [secret, setSecret] = useState('');
     const [password, setPassword] = useState('');
     const [repeat, setRepeat] = useState('');
@@ -36,6 +36,7 @@ export function IdentityPanel({ api, identity, changed, corrupt = false }: {
             setError(password !== repeat ? 'Passwords must match.' : 'Use at least 8 characters.'); clearSecrets(); return;
         }
         setBusy(true);
+        clearSecrets();
         try {
             if (mode === 'backup') {
                 const request = ++backupRequest.current;
@@ -46,6 +47,7 @@ export function IdentityPanel({ api, identity, changed, corrupt = false }: {
                 if (mode === 'import') await api.importIdentity(secret);
                 if (mode === 'restore') await api.importEncryptedIdentity(secret, password);
                 if (mode === 'watch') await api.watchIdentity(publicKey);
+                if (mode === 'signer') await api.connectRemoteSigner(secret);
                 if (mode === 'remove') await api.removeIdentity(true);
                 setMode(null); setPublicKey(''); changed();
             }
@@ -58,28 +60,32 @@ export function IdentityPanel({ api, identity, changed, corrupt = false }: {
         <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('import'); }}>Import key</button>
         <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('restore'); }}>Restore backup</button>
         <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('watch'); }}>Watch an npub</button>
+        <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('signer'); }}>Use a signer app</button>
     </div> : <>
         {identity && <><p className="mono social-key">{identity.npub}</p><button className="small-btn" onClick={() => void copy(identity.npub)}>Copy npub</button>
-        <p>{identity.kind === 'local' ? 'Key on this PC' : 'Watch-only'}</p>
+        <p>{identity.kind === 'local' ? 'Key on this PC' : identity.kind === 'remote' ? 'Signer app' : 'Watch-only'}</p>
         {identity.kind === 'local' && <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('backup'); }}>Back up</button>}</>}
         <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('remove'); }}>Remove</button>
     </>}</>;
     return <section className="panel" aria-label="Nostr identity"><h2>Nostr identity</h2>{actions}
         {!mode && error && <p className="error-text" role="alert">{error}</p>}
         {!mode && notice && <p role="status">{notice}</p>}
-        {mode && <Dialog title={{ import: 'Import key', restore: 'Restore backup', watch: 'Watch an npub', backup: 'Back up identity', remove: 'Remove identity' }[mode]} onClose={close}>
+        {mode && <Dialog title={{ import: 'Import key', restore: 'Restore backup', watch: 'Watch an npub', signer: 'Use a signer app', backup: 'Back up identity', remove: 'Remove identity' }[mode]} onClose={close}>
             <form onSubmit={e => { e.preventDefault(); if (!busy) void submit(); }}>
                 <fieldset disabled={busy}>
                     {mode === 'remove' && <p>Removing deletes the key from this PC. Without a backup it is lost forever.</p>}
+                    {mode === 'remove' && identity?.kind === 'remote' && <p>Also revoke nosblox in your signer app.</p>}
                     {mode === 'import' && <label className="field">Secret key (nsec or hex)<input {...secretInput} value={secret} onChange={e => setSecret(e.target.value)}/></label>}
                     {mode === 'restore' && <label className="field">Backup (ncryptsec)<input {...secretInput} value={secret} onChange={e => setSecret(e.target.value)}/></label>}
                     {mode === 'watch' && <label className="field">Public key (npub)<input autoComplete="off" spellCheck={false} value={publicKey} onChange={e => setPublicKey(e.target.value)}/></label>}
+                    {mode === 'signer' && <><label className="field">Connection string (bunker://...)<input {...secretInput} value={secret} onChange={e => setSecret(e.target.value)}/></label>
+                    <p className="hint">Copy it from nsec.app, Amber or your bunker.</p></>}
                     {(mode === 'restore' || mode === 'backup' && !backup) && <label className="field">Password<input {...secretInput} value={password} onChange={e => setPassword(e.target.value)}/></label>}
                     {mode === 'backup' && !backup && <label className="field">Repeat password<input {...secretInput} value={repeat} onChange={e => setRepeat(e.target.value)}/></label>}
                     {backup && <><label className="field">Encrypted backup<textarea autoComplete="off" spellCheck={false} readOnly value={backup}/></label>
                     <button type="button" className="btn" onClick={() => void copy(backup)}>Copy backup</button>
                     <p>Anyone with this backup and its password controls your identity. Store it offline.</p></>}
-                    {!backup && <button className="btn btn-play" type="submit">{busy ? 'Working…' : mode === 'remove' ? 'Confirm remove' : mode === 'backup' ? 'Export backup' : mode === 'watch' ? 'Watch identity' : mode === 'restore' ? 'Restore identity' : 'Import identity'}</button>}
+                    {!backup && <button className="btn btn-play" type="submit">{busy ? mode === 'signer' ? 'Waiting for approval in your signer app...' : 'Working…' : mode === 'signer' ? 'Connect' : mode === 'remove' ? 'Confirm remove' : mode === 'backup' ? 'Export backup' : mode === 'watch' ? 'Watch identity' : mode === 'restore' ? 'Restore identity' : 'Import identity'}</button>}
                 </fieldset>
                 <button className="btn" type="button" disabled={busy} onClick={close}>{backup ? 'Close' : 'Cancel'}</button>
             </form>
@@ -92,7 +98,7 @@ export function PublishResults({ report }: { report: PublishReport | null }) {
     return report && <div role="status">{report.acceptedBy.map(url => <p key={url}>{url}: accepted</p>)}
         {report.rejectedBy.map((relay, i) => <p key={`${relay.url}-${i}`}>{relay.url}: rejected — {socialErrorMessage(relay.error)}</p>)}</div>;
 }
-export function ProfilePanel({ api, profile, changed }: { api: SocialApi; profile: SocialProfile | null; changed: () => void }) {
+export function ProfilePanel({ api, profile, changed, remote = false }: { api: SocialApi; profile: SocialProfile | null; changed: () => void; remote?: boolean }) {
     const initial = { name: profile?.name ?? '', displayName: profile?.displayName ?? '', about: profile?.about ?? '' };
     const [fields, setFields] = useState(initial);
     const [baseline, setBaseline] = useState(initial);
@@ -111,9 +117,9 @@ export function ProfilePanel({ api, profile, changed }: { api: SocialApi; profil
         <label className="field">Name<input maxLength={64} value={fields.name} onChange={e => setFields({ ...fields, name: e.target.value })}/></label>
         <label className="field">Display name<input maxLength={64} value={fields.displayName} onChange={e => setFields({ ...fields, displayName: e.target.value })}/></label>
         <label className="field">About<textarea maxLength={500} value={fields.about} onChange={e => setFields({ ...fields, about: e.target.value })}/></label>
-        <button className="btn" type="submit">Save profile</button></fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
+        <button className="btn" type="submit">{busy && remote ? 'Approve in your signer app...' : 'Save profile'}</button></fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
-export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial: RelayEntry[]; changed: () => void }) {
+export function RelaysPanel({ api, initial, changed, remote = false }: { api: SocialApi; initial: RelayEntry[]; changed: () => void; remote?: boolean }) {
     const [relays, setRelays] = useState(initial);
     const [report, setReport] = useState<PublishReport | null>(null);
     const [error, setError] = useState('');
@@ -132,10 +138,10 @@ export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial
             <label className="check"><input type="checkbox" checked={relay.write} onChange={e => change(i, { write: e.target.checked })}/>Write</label>
             <button className="small-btn" type="button" aria-label={`Remove relay ${i + 1}`} onClick={() => setRelays(relays.filter((_, index) => index !== i))}>Remove</button>
         </div>)}
-        <div className="actions"><button className="btn" type="button" onClick={() => setRelays([...relays, { url: '', read: true, write: true }])}>Add row</button><button className="btn" type="submit">Save relays</button></div>
+        <div className="actions"><button className="btn" type="button" onClick={() => setRelays([...relays, { url: '', read: true, write: true }])}>Add row</button><button className="btn" type="submit">{busy && remote ? 'Approve in your signer app...' : 'Save relays'}</button></div>
         </fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
-export function SocialSettings({ api, revision, saved }: { api: SocialApi; revision: number; saved: () => void }) {
+export function SocialSettings({ api, revision, saved }: { api: SocialApi & SignerApi; revision: number; saved: () => void }) {
     const [retryRevision, setRetryRevision] = useState(0);
     const [load, setLoad] = useState<LoadState<{ identity: Identity | null; snapshot: SocialSnapshot | null; corrupt: boolean }>>({ status: 'loading' });
     const retry = () => setRetryRevision(n => n + 1);
@@ -158,7 +164,7 @@ export function SocialSettings({ api, revision, saved }: { api: SocialApi; revis
     return <div className="settings-stack"><Status state={load} retry={retry}/>{load.status === 'ready' && <>
         {load.data.corrupt && <p role="alert" className="error-text">{socialErrorMessage('IDENTITY_CORRUPT:')}</p>}
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
-        {load.data.identity?.kind === 'local' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved}/>}
-        {load.data.identity && <RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} changed={saved}/>}</>}
+        {load.data.identity && load.data.identity.kind !== 'read-only' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved} remote={load.data.identity.kind === 'remote'}/>}
+        {load.data.identity && <RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} changed={saved} remote={load.data.identity.kind === 'remote'}/>}</>}
     </div>;
 }

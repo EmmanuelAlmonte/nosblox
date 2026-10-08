@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LauncherApi, ReviewState, Scenario, ScenarioControl } from './api/types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
+import { SignerApprovalBanner } from './components/SignerApprovalBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { Dialog, useLoad } from './components/shared';
@@ -68,6 +69,7 @@ export function App({ api, scenarios, initial }: {
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setAutoPlay(false); refresh(); };
     return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
+    <SignerApprovalBanner api={api}/>
     <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}>
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
