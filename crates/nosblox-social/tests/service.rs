@@ -1,0 +1,1004 @@
+use nosblox_social::snapshot::{SNAPSHOT_FILE, SnapshotStore};
+use nosblox_social::{
+    ErrorCode, LoadedIdentity, ProfileEdit, RelayEntry, SocialConfig, SocialService,
+};
+use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
+use nostr::filter::Filter;
+use nostr::key::{Keys, PublicKey};
+use nostr::types::Timestamp;
+use nostr_sdk::client::{Client, ReqTarget};
+use nostr_sdk::local_relay::LocalRelay;
+use std::fs;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(1);
+// A newly started fixture relay must not reuse another test's closed "down" port.
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-social-service-{}-{}-{}",
+            std::process::id(),
+            nosblox_social::util::unix_now(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct Fixture {
+    relay: LocalRelay,
+    client: Client,
+    url: String,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let relay = LocalRelay::new();
+        relay.run().await.unwrap();
+        let url = relay
+            .url()
+            .await
+            .to_string()
+            .trim_end_matches('/')
+            .to_string();
+        let client = Client::default();
+        client.add_relay(url.as_str()).and_connect().await.unwrap();
+        client.connect().and_wait(TIMEOUT).await;
+        Self { relay, client, url }
+    }
+
+    fn config(&self, dir: &TempDir) -> SocialConfig {
+        config(dir, vec![entry(&self.url, true, true)])
+    }
+
+    async fn service(&self, dir: &TempDir, keys: &Keys) -> SocialService {
+        SocialService::start(self.config(dir), LoadedIdentity::Local(keys.clone()))
+            .await
+            .unwrap()
+    }
+
+    async fn publish(&self, event: &Event) {
+        let output = self
+            .client
+            .send_event(event)
+            .to([self.url.as_str()])
+            .ok_timeout(TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(output.success.len(), 1);
+        assert!(output.failed.is_empty());
+    }
+
+    async fn newest(&self, owner: PublicKey, kind: Kind) -> Option<Event> {
+        self.client
+            .fetch_events(ReqTarget::single(
+                self.url.as_str(),
+                [Filter::new().author(owner).kind(kind)],
+            ))
+            .timeout(TIMEOUT)
+            .await
+            .unwrap()
+            .into_iter()
+            .max_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| b.id.cmp(&a.id))
+            })
+    }
+
+    async fn shutdown(&self) {
+        self.client.shutdown().await;
+        self.relay.shutdown();
+    }
+}
+
+fn entry(url: &str, read: bool, write: bool) -> RelayEntry {
+    RelayEntry {
+        url: url.into(),
+        read,
+        write,
+    }
+}
+
+fn config(dir: &TempDir, relays: Vec<RelayEntry>) -> SocialConfig {
+    SocialConfig {
+        data_dir: dir.0.clone(),
+        default_relays: relays,
+        discovery_relays: vec![],
+        timeout: TIMEOUT,
+        allow_loopback_ws: true,
+    }
+}
+
+fn down_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    drop(listener);
+    url
+}
+
+fn tag(values: &[&str]) -> Tag {
+    Tag::parse(values.iter().copied()).unwrap()
+}
+
+fn event(keys: &Keys, kind: Kind, time: u64, content: &str, tags: Vec<Tag>) -> Event {
+    EventBuilder::new(kind, content)
+        .tags(tags)
+        .custom_created_at(Timestamp::from_secs(time))
+        .finalize(keys)
+        .unwrap()
+}
+
+fn follows(keys: &Keys, time: u64, contacts: &[PublicKey]) -> Event {
+    event(
+        keys,
+        Kind::ContactList,
+        time,
+        "",
+        contacts.iter().copied().map(Tag::public_key).collect(),
+    )
+}
+
+#[tokio::test]
+async fn fresh_sync_is_empty_and_reports_answered() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = fixture.service(&dir, &keys).await;
+    assert_eq!(service.identity().pubkey, keys.public_key().to_hex());
+    let report = service.sync().await.unwrap();
+    assert!(report.snapshot.contacts.is_empty());
+    assert!(report.snapshot.own_profile.is_none());
+    assert!(report.snapshot.synced_at.is_some());
+    assert!(!report.snapshot.relay_list_published);
+    assert_eq!(report.answered, vec![fixture.url.clone()]);
+    assert!(report.failed.is_empty());
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn follow_is_visible_to_another_service() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let first_dir = TempDir::new();
+    let second_dir = TempDir::new();
+    let keys = Keys::generate();
+    let target = Keys::generate().public_key();
+    let first = fixture.service(&first_dir, &keys).await;
+    let report = first
+        .follow(&target.to_hex(), Some("Friend".into()))
+        .await
+        .unwrap();
+    assert_eq!(report.accepted_by, vec![fixture.url.clone()]);
+    assert!(report.rejected_by.is_empty());
+    assert_eq!(
+        report.snapshot.contacts[0].petname.as_deref(),
+        Some("Friend")
+    );
+    let unchanged = first
+        .follow(&target.to_hex(), Some("Other".into()))
+        .await
+        .unwrap();
+    assert_eq!(unchanged.snapshot, report.snapshot);
+    assert!(unchanged.accepted_by.is_empty() && unchanged.rejected_by.is_empty());
+    let second = fixture.service(&second_dir, &keys).await;
+    let report = second.sync().await.unwrap();
+    assert_eq!(report.snapshot.contacts[0].pubkey, target.to_hex());
+    assert_eq!(
+        report.snapshot.contacts[0].petname.as_deref(),
+        Some("Friend")
+    );
+    first.shutdown().await;
+    second.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn foreign_base_preserves_all_tags_and_content() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let a = Keys::generate().public_key();
+    let b = Keys::generate().public_key();
+    let c = Keys::generate().public_key();
+    let content = r#"{"wss://x":{"read":true}}"#;
+    let tags = vec![
+        tag(&["p", &a.to_hex(), "wss://a", "A", "extra"]),
+        Tag::public_key(b),
+        tag(&["t", "x"]),
+    ];
+    let base = event(
+        &keys,
+        Kind::ContactList,
+        nosblox_social::util::unix_now(),
+        content,
+        tags.clone(),
+    );
+    fixture.publish(&base).await;
+    let service = fixture.service(&dir, &keys).await;
+    service.follow(&c.to_hex(), None).await.unwrap();
+    let newest = fixture
+        .newest(keys.public_key(), Kind::ContactList)
+        .await
+        .unwrap();
+    let mut expected = tags;
+    expected.push(Tag::public_key(c));
+    assert_eq!(newest.tags.iter().cloned().collect::<Vec<_>>(), expected);
+    assert_eq!(newest.content, content);
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn follows_unknown_when_only_relay_is_down_stores_nothing() {
+    let _guard = TEST_LOCK.lock().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = SocialService::start(
+        config(&dir, vec![entry(&down_url(), true, true)]),
+        LoadedIdentity::Local(keys),
+    )
+    .await
+    .unwrap();
+    let before = service.snapshot().await;
+    assert_eq!(
+        service
+            .follow(&Keys::generate().public_key().to_hex(), None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::FollowsUnknown
+    );
+    assert_eq!(service.snapshot().await, before);
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn follows_refresh_stale_cache_before_replacing_the_list() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let x = Keys::generate().public_key();
+    let y = Keys::generate().public_key();
+    let z = Keys::generate().public_key();
+    let service = fixture.service(&dir, &keys).await;
+    service.follow(&x.to_hex(), None).await.unwrap();
+    let base = fixture
+        .newest(keys.public_key(), Kind::ContactList)
+        .await
+        .unwrap();
+    fixture
+        .publish(&follows(&keys, base.created_at.as_secs() + 1, &[y]))
+        .await;
+    let report = service.follow(&z.to_hex(), None).await.unwrap();
+    assert_eq!(
+        report
+            .snapshot
+            .contacts
+            .iter()
+            .map(|c| c.pubkey.clone())
+            .collect::<Vec<_>>(),
+        vec![y.to_hex(), z.to_hex()]
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn unfollow_removes_every_duplicate_and_noncontact_is_noop() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let a = Keys::generate().public_key();
+    let b = Keys::generate().public_key();
+    let tags = vec![
+        Tag::public_key(a),
+        Tag::public_key(b),
+        tag(&["p", &a.to_hex(), "", "alias"]),
+        tag(&["p", &a.to_hex()]),
+        tag(&["t", "x"]),
+    ];
+    fixture
+        .publish(&event(
+            &keys,
+            Kind::ContactList,
+            nosblox_social::util::unix_now(),
+            "keep",
+            tags,
+        ))
+        .await;
+    let service = fixture.service(&dir, &keys).await;
+    let report = service.unfollow(&a.to_hex()).await.unwrap();
+    assert_eq!(report.snapshot.contacts.len(), 1);
+    assert_eq!(report.snapshot.contacts[0].pubkey, b.to_hex());
+    let newest = fixture
+        .newest(keys.public_key(), Kind::ContactList)
+        .await
+        .unwrap();
+    assert_eq!(
+        newest.tags.iter().cloned().collect::<Vec<_>>(),
+        vec![Tag::public_key(b), tag(&["t", "x"])]
+    );
+    assert_eq!(newest.content, "keep");
+    let report = service
+        .unfollow(&Keys::generate().public_key().to_hex())
+        .await
+        .unwrap();
+    assert!(report.accepted_by.is_empty() && report.rejected_by.is_empty());
+    assert_eq!(
+        fixture
+            .newest(keys.public_key(), Kind::ContactList)
+            .await
+            .unwrap()
+            .id,
+        newest.id
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn future_follow_timestamp_is_incremented() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let timestamp = nosblox_social::util::unix_now() + 100;
+    fixture.publish(&follows(&keys, timestamp, &[])).await;
+    let service = fixture.service(&dir, &keys).await;
+    service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .newest(keys.public_key(), Kind::ContactList)
+            .await
+            .unwrap()
+            .created_at
+            .as_secs(),
+        timestamp + 1
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn profile_merges_validates_and_requires_signing_identity() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let watch_dir = TempDir::new();
+    let keys = Keys::generate();
+    let time = nosblox_social::util::unix_now() + 100;
+    let tags = vec![tag(&["t", "preserved"])];
+    fixture
+        .publish(&event(
+            &keys,
+            Kind::Metadata,
+            time,
+            r#"{"name":"old","displayName":"legacy","about":"keep","custom":{"x":1}}"#,
+            tags.clone(),
+        ))
+        .await;
+    let service = fixture.service(&dir, &keys).await;
+    let report = service
+        .update_profile(ProfileEdit {
+            name: Some("".into()),
+            display_name: Some(" New ".into()),
+            about: None,
+        })
+        .await
+        .unwrap();
+    let profile = report.snapshot.own_profile.unwrap();
+    assert_eq!(profile.name, None);
+    assert_eq!(profile.display_name.as_deref(), Some("New"));
+    assert_eq!(profile.about.as_deref(), Some("keep"));
+    let newest = fixture
+        .newest(keys.public_key(), Kind::Metadata)
+        .await
+        .unwrap();
+    let content: serde_json::Value = serde_json::from_str(&newest.content).unwrap();
+    assert!(content.get("name").is_none() && content.get("displayName").is_none());
+    assert_eq!(content["custom"]["x"], 1);
+    assert_eq!(newest.tags.iter().cloned().collect::<Vec<_>>(), tags);
+    assert_eq!(newest.created_at.as_secs(), time + 1);
+    for edit in [
+        ProfileEdit {
+            name: Some("a".repeat(65)),
+            ..Default::default()
+        },
+        ProfileEdit {
+            display_name: Some("a".repeat(65)),
+            ..Default::default()
+        },
+        ProfileEdit {
+            about: Some("a".repeat(501)),
+            ..Default::default()
+        },
+        ProfileEdit {
+            name: Some("a\nb".into()),
+            ..Default::default()
+        },
+        ProfileEdit {
+            about: Some("a\tb".into()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            service.update_profile(edit).await.unwrap_err().code,
+            ErrorCode::ProfileInvalid
+        );
+    }
+    service
+        .update_profile(ProfileEdit {
+            about: Some("first\nsecond".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let watch = SocialService::start(
+        fixture.config(&watch_dir),
+        LoadedIdentity::ReadOnly(keys.public_key()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        watch
+            .update_profile(ProfileEdit::default())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::IdentityReadOnly
+    );
+    assert_eq!(
+        watch
+            .follow(&Keys::generate().public_key().to_hex(), None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::IdentityReadOnly
+    );
+    assert_eq!(
+        watch
+            .unfollow(&Keys::generate().public_key().to_hex())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::IdentityReadOnly
+    );
+    watch.shutdown().await;
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_fetches_contact_names_and_unfollow_prunes_profiles() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let contact = Keys::generate();
+    let timestamp = nosblox_social::util::unix_now();
+    fixture
+        .publish(&follows(&keys, timestamp, &[contact.public_key()]))
+        .await;
+    fixture
+        .publish(&event(
+            &contact,
+            Kind::Metadata,
+            timestamp,
+            r#"{"name":"Alice"}"#,
+            vec![],
+        ))
+        .await;
+    let service = fixture.service(&dir, &keys).await;
+    let report = service.sync().await.unwrap();
+    assert_eq!(
+        report.snapshot.contacts[0]
+            .profile
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Alice")
+    );
+    service
+        .unfollow(&contact.public_key().to_hex())
+        .await
+        .unwrap();
+    assert!(service.snapshot().await.contacts.is_empty());
+    assert!(
+        SnapshotStore::new(&dir.0)
+            .load(&keys.public_key())
+            .unwrap()
+            .profiles
+            .is_empty()
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn set_relays_publishes_markers_and_watch_identity_stores_locally() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let other = Fixture::new().await;
+    let third = Fixture::new().await;
+    let dir = TempDir::new();
+    let watch_dir = TempDir::new();
+    let keys = Keys::generate();
+    let time = nosblox_social::util::unix_now() + 100;
+    fixture
+        .publish(&event(
+            &keys,
+            Kind::RelayList,
+            time,
+            "preserved",
+            vec![tag(&["r", &fixture.url])],
+        ))
+        .await;
+    let service = fixture.service(&dir, &keys).await;
+    let relays = vec![
+        entry(&fixture.url, true, true),
+        entry(&other.url, true, false),
+        entry(&third.url, false, true),
+    ];
+    let report = service.set_relays(relays.clone()).await.unwrap();
+    assert_eq!(report.accepted_by, {
+        let mut urls = vec![fixture.url.clone(), third.url.clone()];
+        urls.sort();
+        urls
+    });
+    assert_eq!(report.snapshot.relays, relays);
+    assert!(report.snapshot.relay_list_published);
+    let newest = fixture
+        .newest(keys.public_key(), Kind::RelayList)
+        .await
+        .unwrap();
+    assert_eq!(newest.created_at.as_secs(), time + 1);
+    assert_eq!(newest.content, "preserved");
+    assert_eq!(
+        newest.tags.iter().cloned().collect::<Vec<_>>(),
+        vec![
+            tag(&["r", &fixture.url]),
+            tag(&["r", &other.url, "read"]),
+            tag(&["r", &third.url, "write"])
+        ]
+    );
+    assert!(
+        other
+            .newest(keys.public_key(), Kind::RelayList)
+            .await
+            .is_none()
+    );
+    let watch_keys = Keys::generate();
+    let watch = SocialService::start(
+        fixture.config(&watch_dir),
+        LoadedIdentity::ReadOnly(watch_keys.public_key()),
+    )
+    .await
+    .unwrap();
+    let report = watch
+        .set_relays(vec![entry(&other.url, true, true)])
+        .await
+        .unwrap();
+    assert_eq!(report.snapshot.relays, vec![entry(&other.url, true, true)]);
+    assert!(report.accepted_by.is_empty() && report.rejected_by.is_empty());
+    assert!(!report.snapshot.relay_list_published);
+    assert!(
+        fixture
+            .newest(watch_keys.public_key(), Kind::RelayList)
+            .await
+            .is_none()
+    );
+    assert!(
+        other
+            .newest(watch_keys.public_key(), Kind::RelayList)
+            .await
+            .is_none()
+    );
+    watch.shutdown().await;
+    service.shutdown().await;
+    fixture.shutdown().await;
+    other.shutdown().await;
+    third.shutdown().await;
+}
+
+#[tokio::test]
+async fn publish_failure_keeps_cached_and_persisted_state_unchanged() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = SocialService::start(
+        config(
+            &dir,
+            vec![
+                entry(&fixture.url, true, false),
+                entry(&down_url(), false, true),
+            ],
+        ),
+        LoadedIdentity::Local(keys.clone()),
+    )
+    .await
+    .unwrap();
+    service.sync().await.unwrap();
+    let before = service.snapshot().await;
+    let saved = fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap();
+    let base = follows(
+        &keys,
+        nosblox_social::util::unix_now(),
+        &[Keys::generate().public_key()],
+    );
+    fixture.publish(&base).await;
+    assert_eq!(
+        service
+            .follow(&Keys::generate().public_key().to_hex(), None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PublishFailed
+    );
+    assert_eq!(service.snapshot().await, before);
+    assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), saved);
+    assert_eq!(
+        service
+            .set_relays(vec![
+                entry(&fixture.url, true, false),
+                entry(&down_url(), false, true)
+            ])
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PublishFailed
+    );
+    assert_eq!(service.snapshot().await, before);
+    assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), saved);
+    assert_eq!(
+        fixture
+            .newest(keys.public_key(), Kind::ContactList)
+            .await
+            .unwrap()
+            .id,
+        base.id
+    );
+    assert_eq!(
+        service
+            .update_profile(ProfileEdit {
+                name: Some("Changed".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::PublishFailed
+    );
+    assert_eq!(service.snapshot().await, before);
+    assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), saved);
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_preserves_exact_snapshot() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let contact = Keys::generate();
+    fixture
+        .publish(&event(
+            &contact,
+            Kind::Metadata,
+            nosblox_social::util::unix_now(),
+            r#"{"name":"Friend"}"#,
+            vec![],
+        ))
+        .await;
+    let first = fixture.service(&dir, &keys).await;
+    first
+        .follow(&contact.public_key().to_hex(), Some("Alias".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        first.snapshot().await.contacts[0]
+            .profile
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Friend")
+    );
+    first
+        .update_profile(ProfileEdit {
+            name: Some("Owner".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    first
+        .set_relays(vec![entry(&fixture.url, true, true)])
+        .await
+        .unwrap();
+    first.sync().await.unwrap();
+    let before = first.snapshot().await;
+    first.shutdown().await;
+    let second = fixture.service(&dir, &keys).await;
+    assert_eq!(second.snapshot().await, before);
+    second.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_all_down_is_unreachable_and_bounded() {
+    let _guard = TEST_LOCK.lock().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let urls = [down_url(), down_url(), down_url()];
+    let service = SocialService::start(
+        config(&dir, urls.iter().map(|u| entry(u, true, true)).collect()),
+        LoadedIdentity::Local(keys),
+    )
+    .await
+    .unwrap();
+    let before = service.snapshot().await;
+    let started = Instant::now();
+    assert_eq!(
+        service.sync().await.unwrap_err().code,
+        ErrorCode::RelayUnreachable
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "Fetches must run concurrently within their timeout"
+    );
+    assert_eq!(service.snapshot().await, before);
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn mixed_relays_report_failure_and_discovery_receives_publication() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let discovery = Fixture::new().await;
+    let replacement = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let down = down_url();
+    let mut config = config(
+        &dir,
+        vec![entry(&fixture.url, true, true), entry(&down, true, true)],
+    );
+    config.discovery_relays = vec![format!("{}/", discovery.url)];
+    let service = SocialService::start(config, LoadedIdentity::Local(keys.clone()))
+        .await
+        .unwrap();
+    let report = service.sync().await.unwrap();
+    assert_eq!(report.answered.len(), 2);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].url, down);
+    let report = service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap();
+    assert_eq!(report.accepted_by.len(), 2);
+    assert_eq!(report.rejected_by.len(), 1);
+    assert_eq!(report.rejected_by[0].url, down);
+    assert!(
+        discovery
+            .newest(keys.public_key(), Kind::ContactList)
+            .await
+            .is_some()
+    );
+    service
+        .set_relays(vec![entry(&replacement.url, true, true)])
+        .await
+        .unwrap();
+    let synced = service.sync().await.unwrap();
+    assert!(synced.failed.is_empty());
+    let mut expected = vec![replacement.url.clone(), discovery.url.clone()];
+    expected.sort();
+    assert_eq!(synced.answered, expected);
+    service.shutdown().await;
+    fixture.shutdown().await;
+    discovery.shutdown().await;
+    replacement.shutdown().await;
+}
+
+#[tokio::test]
+async fn profile_fetch_chunks_all_contacts_and_sync_prunes_external_unfollows() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let time = nosblox_social::util::unix_now();
+    let contacts: Vec<_> = (0..=nosblox_social::PROFILE_FETCH_CHUNK)
+        .map(|_| Keys::generate())
+        .collect();
+    for (i, contact) in contacts.iter().enumerate() {
+        assert!(
+            fixture
+                .relay
+                .add_event(event(
+                    contact,
+                    Kind::Metadata,
+                    time,
+                    &serde_json::json!({"name": format!("Friend {i}")}).to_string(),
+                    vec![]
+                ))
+                .await
+                .unwrap()
+                .is_success()
+        );
+    }
+    fixture
+        .publish(&follows(
+            &keys,
+            time,
+            &contacts.iter().map(Keys::public_key).collect::<Vec<_>>(),
+        ))
+        .await;
+    let service = fixture.service(&dir, &keys).await;
+    let report = service.sync().await.unwrap();
+    assert_eq!(report.snapshot.contacts.len(), contacts.len());
+    for (i, contact) in report.snapshot.contacts.iter().enumerate() {
+        assert_eq!(
+            contact.profile.as_ref().unwrap().name,
+            Some(format!("Friend {i}"))
+        );
+    }
+    fixture.publish(&follows(&keys, time + 1, &[])).await;
+    assert!(service.sync().await.unwrap().snapshot.contacts.is_empty());
+    assert!(
+        SnapshotStore::new(&dir.0)
+            .load(&keys.public_key())
+            .unwrap()
+            .profiles
+            .is_empty()
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn relay_rejection_is_reported_alongside_success() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let rejecting = LocalRelay::builder()
+        .blacklist_kinds(&[Kind::ContactList])
+        .build();
+    rejecting.run().await.unwrap();
+    let rejecting_url = rejecting
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_string();
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = SocialService::start(
+        config(
+            &dir,
+            vec![
+                entry(&fixture.url, true, true),
+                entry(&rejecting_url, true, true),
+            ],
+        ),
+        LoadedIdentity::Local(keys),
+    )
+    .await
+    .unwrap();
+    let report = service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap();
+    assert_eq!(report.accepted_by, vec![fixture.url.clone()]);
+    assert_eq!(report.rejected_by.len(), 1);
+    assert_eq!(report.rejected_by[0].url, rejecting_url);
+    assert!(report.rejected_by[0].error.contains("blocked"));
+    service.shutdown().await;
+    fixture.shutdown().await;
+    rejecting.shutdown();
+}
+
+#[tokio::test]
+async fn follows_query_write_and_discovery_relays_and_serialize_mutations() {
+    let _guard = TEST_LOCK.lock().await;
+    let read = Fixture::new().await;
+    let write = Fixture::new().await;
+    let discovery = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let a = Keys::generate().public_key();
+    let b = Keys::generate().public_key();
+    let c = Keys::generate().public_key();
+    let d = Keys::generate().public_key();
+    let time = nosblox_social::util::unix_now();
+    write.publish(&follows(&keys, time, &[a])).await;
+    discovery.publish(&follows(&keys, time + 1, &[b])).await;
+    let mut cfg = config(
+        &dir,
+        vec![
+            entry(&read.url, true, false),
+            entry(&write.url, false, true),
+        ],
+    );
+    cfg.discovery_relays = vec![discovery.url.clone()];
+    let service = SocialService::start(cfg, LoadedIdentity::Local(keys))
+        .await
+        .unwrap();
+    let c_hex = c.to_hex();
+    let d_hex = d.to_hex();
+    let (first, second) = tokio::join!(service.follow(&c_hex, None), service.follow(&d_hex, None));
+    first.unwrap();
+    second.unwrap();
+    let got = service
+        .snapshot()
+        .await
+        .contacts
+        .into_iter()
+        .map(|c| c.pubkey)
+        .collect::<Vec<_>>();
+    assert_eq!(got[0], b.to_hex());
+    assert_eq!(got.len(), 3);
+    assert!(got.contains(&c.to_hex()) && got.contains(&d.to_hex()));
+    service.shutdown().await;
+    read.shutdown().await;
+    write.shutdown().await;
+    discovery.shutdown().await;
+}
+
+#[tokio::test]
+async fn profile_base_unreachable_keeps_state_and_relative_directory_is_rejected() {
+    let _guard = TEST_LOCK.lock().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let mut cfg = config(&dir, vec![entry(&down_url(), true, true)]);
+    cfg.data_dir = PathBuf::from("relative-social");
+    let error = SocialService::start(cfg, LoadedIdentity::Local(keys.clone()))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::Io);
+    let service = SocialService::start(
+        config(&dir, vec![entry(&down_url(), true, true)]),
+        LoadedIdentity::Local(keys),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service
+            .update_profile(ProfileEdit {
+                name: Some("Name".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::RelayUnreachable
+    );
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    service.shutdown().await;
+}
