@@ -2264,6 +2264,7 @@ name = "nosblox-desktop"
 version = "0.1.0"
 dependencies = [
  "nosblox-social",
+ "nostr-connect",
  "nostr-sdk",
  "tauri",
  "tauri-build",
