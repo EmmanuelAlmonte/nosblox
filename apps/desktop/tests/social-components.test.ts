@@ -1,4 +1,4 @@
-import React, { isValidElement, type ReactElement } from 'react';
+import React, { isValidElement, useState, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityPanel, ProfilePanel, RelaysPanel, SocialSettings } from '../src/components/SocialSettings';
@@ -65,22 +65,40 @@ function mount(component: () => React.ReactElement) {
         hooks.enabled = false; hooks.effects.splice(0).forEach(effect => effect()); return tree;
     };
     let tree = render();
+    // Labelled fields first, then unlabelled inputs named by aria-label.
+    const field = (name: string) => {
+        const label = elements(tree).find(el => el.type === 'label' && text(el) === name);
+        return label ? elements(label).find(el => el.type === 'input' || el.type === 'textarea')
+            : elements(tree).find(el => (el.type === 'input' || el.type === 'textarea') && el.props['aria-label'] === name);
+    };
     return {
         render: () => { tree = render(); return tree; },
         html: () => renderToStaticMarkup(tree),
-        click: (name: string) => { const button = elements(tree).find(el => el.type === 'button' && text(el) === name); expect(button, name).toBeDefined(); (button!.props.onClick as () => void)(); },
+        // Exact text first; choice buttons are named by their title followed by a hint.
+        click: (name: string) => {
+            const buttons = elements(tree).filter(el => el.type === 'button');
+            const button = buttons.find(el => text(el) === name) ?? buttons.find(el => text(el).startsWith(name));
+            expect(button, name).toBeDefined(); (button!.props.onClick as () => void)();
+        },
         change: (name: string, value: string) => {
-            const label = elements(tree).find(el => el.type === 'label' && text(el) === name);
-            const input = elements(label).find(el => el.type === 'input' || el.type === 'textarea');
+            const input = field(name);
             expect(input, name).toBeDefined(); (input!.props.onChange as (e: unknown) => void)({ target: { value } });
         },
-        input: (name: string) => { const label = elements(tree).find(el => el.type === 'label' && text(el) === name); return elements(label).find(el => el.type === 'input' || el.type === 'textarea')!; },
+        input: (name: string) => field(name)!,
         submit: () => { const form = elements(tree).find(el => el.type === 'form')!; (form.props.onSubmit as (e: typeof event) => void)(event); },
         close: () => { const dialog = elements(tree).find(el => typeof el.type === 'function' && 'onClose' in el.props)!; (dialog.props.onClose as () => void)(); },
         unmount: () => hooks.cleanups.forEach(cleanup => cleanup?.()),
     };
 }
 let mounted: ReturnType<typeof mount> | undefined;
+type ReportProps = { report: PublishReport | null; setReport: (report: PublishReport | null) => void };
+// Profile and relay reports are owned by SocialSettings; this stands in for it.
+function withReport<P extends ReportProps>(Panel: (props: P) => React.ReactElement, props: Omit<P, keyof ReportProps>) {
+    return mount(() => React.createElement(function Reported() {
+        const [report, setReport] = useState<PublishReport | null>(null);
+        return Panel({ ...props, report, setReport } as P);
+    }));
+}
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; hooks.context = null; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
@@ -320,8 +338,8 @@ describe('profile and relay forms', () => {
         let resolve: (report: PublishReport) => void = () => {};
         vi.spyOn(api, panel === 'profile' ? 'updateProfile' : 'setRelays').mockImplementation(() => new Promise<PublishReport>(done => { resolve = done; }));
         mounted = panel === 'profile'
-            ? mount(() => React.createElement(ProfilePanel, { api, profile: null, changed: () => {}, remote: true }))
-            : mount(() => React.createElement(RelaysPanel, { api, initial: [], changed: () => {}, remote: true }));
+            ? withReport(ProfilePanel, { api, profile: null, changed: () => {}, remote: true })
+            : withReport(RelaysPanel, { api, initial: [], changed: () => {}, remote: true });
         mounted.submit(); mounted.render();
         expect(mounted.html()).toContain('Approve in your signer app...');
         resolve({ snapshot, acceptedBy: [], rejectedBy: [] }); await settle(); mounted.render();
@@ -331,7 +349,7 @@ describe('profile and relay forms', () => {
         const api = new MockApi(0); const relays = [{ url: ' WSS://EXAMPLE.TEST/ ', read: true, write: false }, { url: 'wss://example.test', read: false, write: true }];
         const normalized = [{ url: 'wss://example.test', read: true, write: true }];
         const set = vi.spyOn(api, 'setRelays').mockResolvedValue({ snapshot: { ...snapshot, relays: normalized }, acceptedBy: [], rejectedBy: [] });
-        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: relays, changed: () => {} }));
+        mounted = withReport(RelaysPanel, { api, initial: relays, changed: () => {} });
         mounted.submit(); await settle(); mounted.render();
         expect(set).toHaveBeenCalledExactlyOnceWith(relays);
         expect(mounted.input('Relay 1 URL').props.value).toBe('wss://example.test');
@@ -367,7 +385,7 @@ describe('profile and relay forms', () => {
     });
     it('sends only changed fields, including empty text to clear', async () => {
         const api = new MockApi(0); const update = vi.spyOn(api, 'updateProfile');
-        mounted = mount(() => React.createElement(ProfilePanel, { api, profile: { name: 'Name', displayName: 'Display', about: 'About', nip05: null }, changed: () => {} }));
+        mounted = withReport(ProfilePanel, { api, profile: { name: 'Name', displayName: 'Display', about: 'About', nip05: null }, changed: () => {} });
         mounted.change('Display name', ''); mounted.render(); mounted.submit(); await settle(); mounted.render();
         expect(update).toHaveBeenCalledExactlyOnceWith({ displayName: '' });
         mounted.change('About', 'New about'); mounted.render(); mounted.submit(); await settle();
@@ -376,11 +394,11 @@ describe('profile and relay forms', () => {
     it('edits relays and shows accepted and rejected results', async () => {
         const api = new MockApi(0); const relays = [{ url: 'wss://example.test', read: true, write: true }];
         const set = vi.spyOn(api, 'setRelays').mockResolvedValue({ snapshot: { ...snapshot, relays: [{ ...relays[0]!, url: 'wss://changed.test' }] }, acceptedBy: ['wss://accepted.test'], rejectedBy: [{ url: 'wss://rejected.test', error: 'PUBLISH_FAILED: detail' }] });
-        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: relays, changed: () => {} }));
+        mounted = withReport(RelaysPanel, { api, initial: relays, changed: () => {} });
         mounted.change('Relay 1 URL', 'wss://changed.test'); mounted.render(); mounted.submit(); await settle(); mounted.render();
         expect(set).toHaveBeenCalledWith([{ ...relays[0], url: 'wss://changed.test' }]);
-        expect(mounted.html()).toContain('wss://accepted.test: accepted'); expect(mounted.html()).toContain('wss://rejected.test: rejected');
-        mounted.click('Add row'); mounted.render(); expect(mounted.html()).toContain('Relay 2 URL');
+        expect(mounted.html()).toContain('Saved to 1 of 2 relays.'); expect(mounted.html()).toContain('rejected.test: ');
+        mounted.click('Add relay'); mounted.render(); expect(mounted.html()).toContain('Relay 2 URL');
     });
 });
 
