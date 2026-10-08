@@ -129,6 +129,7 @@ fn config(dir: &TempDir, relays: Vec<RelayEntry>) -> SocialConfig {
         discovery_relays: vec![],
         timeout: TIMEOUT,
         allow_loopback_ws: true,
+        signer_timeout: Duration::from_secs(3),
     }
 }
 

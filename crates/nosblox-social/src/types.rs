@@ -237,6 +237,8 @@ pub struct SocialConfig {
     pub timeout: Duration,
     /// Allow `ws://127.0.0.1` / `ws://localhost` relays. Tests only; false in production.
     pub allow_loopback_ws: bool,
+    /// Bound on every remote-signer request. `SIGNER_TIMEOUT` in production.
+    pub signer_timeout: Duration,
 }
 
 pub const DEFAULT_RELAYS: [&str; 3] = [
@@ -261,6 +263,7 @@ impl SocialConfig {
             discovery_relays: DISCOVERY_RELAYS.iter().map(|u| (*u).to_string()).collect(),
             timeout: Duration::from_secs(8),
             allow_loopback_ws: false,
+            signer_timeout: SIGNER_TIMEOUT,
         }
     }
 }

@@ -14,7 +14,7 @@ pub trait AuthUrlSink: Send + Sync {
 /// Parses `uri` (trimmed; `bunker://` only, else `INVALID_SIGNER_URI`), validates
 /// its relays with `relays::validate_relay_url(url, config.allow_loopback_ws)`
 /// (1..=MAX_SIGNER_RELAYS valid relays, else `INVALID_SIGNER_URI`), generates
-/// fresh client keys, connects with `SIGNER_TIMEOUT`, forwards https `auth_url`s
+/// fresh client keys, connects with `config.signer_timeout`, forwards https `auth_url`s
 /// to `auth` (others are dropped), and asks the signer for the user's public key.
 /// Errors: timeout/unreachable → `REMOTE_SIGNER_UNREACHABLE`; refusal →
 /// `REMOTE_SIGNER_REJECTED`. The connect secret is never stored or logged.
