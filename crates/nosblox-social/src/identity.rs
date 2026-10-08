@@ -1,13 +1,146 @@
-//! Identity storage (task T1). Contract fixed by the coordinator; fill the bodies.
+//! Identity storage with OS-protected local keys and read-only public keys.
 //!
 //! File: `<data_dir>/identity.json`, written with `util::write_atomic`:
 //! `{"version":1,"kind":"local"|"read-only","pubkey":"<hex>","protectedSecret":"<hex of protector blob>"|null}`
-#![allow(unused_variables, dead_code)] // remove when implemented
-
-use crate::{IdentitySummary, LoadedIdentity, Result};
+use crate::{ErrorCode, IdentityKind, IdentitySummary, LoadedIdentity, Result, SocialError};
+use nostr::key::{Keys, PublicKey, SecretKey};
+use nostr::nips::nip19::{FromBech32, ToBech32};
+use nostr::nips::nip49::{EncryptedSecretKey, KeySecurity};
+use serde::{Deserialize, Serialize};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use zeroize::Zeroizing;
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, GetLastError, LocalFree};
+#[cfg(windows)]
+use windows_sys::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
+#[cfg(windows)]
+use zeroize::Zeroize;
+
+const IDENTITY_FILE: &str = "identity.json";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredIdentity {
+    version: u32,
+    kind: IdentityKind,
+    pubkey: String,
+    #[serde(deserialize_with = "Option::<String>::deserialize")]
+    protected_secret: Option<String>,
+}
+
+fn corrupt() -> SocialError {
+    SocialError::new(
+        ErrorCode::IdentityCorrupt,
+        "The stored identity could not be read. Remove it before importing a backup.",
+    )
+}
+
+fn invalid_key() -> SocialError {
+    SocialError::new(
+        ErrorCode::InvalidKey,
+        "That is not a valid Nostr secret key.",
+    )
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 15) as usize] as char);
+    }
+    out
+}
+
+fn decode_hex(input: &str) -> Option<Vec<u8>> {
+    fn digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        }
+    }
+    if !input.len().is_multiple_of(2) {
+        return None;
+    }
+    input
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?))
+        .collect()
+}
+
+#[cfg(windows)]
+fn protection_error(code: u32) -> SocialError {
+    SocialError::new(
+        ErrorCode::ProtectFailed,
+        format!("Windows could not protect or unlock the key (Win32 error {code})."),
+    )
+}
+
+#[cfg(windows)]
+fn input_blob(bytes: &[u8]) -> Result<CRYPT_INTEGER_BLOB> {
+    Ok(CRYPT_INTEGER_BLOB {
+        cbData: bytes
+            .len()
+            .try_into()
+            .map_err(|_| protection_error(ERROR_INVALID_PARAMETER))?,
+        pbData: bytes.as_ptr().cast_mut(),
+    })
+}
+
+#[cfg(windows)]
+struct DpapiOutput {
+    blob: CRYPT_INTEGER_BLOB,
+    plaintext: bool,
+}
+
+#[cfg(windows)]
+impl DpapiOutput {
+    fn new(plaintext: bool) -> Self {
+        Self {
+            blob: CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: std::ptr::null_mut(),
+            },
+            plaintext,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        if self.blob.cbData == 0 {
+            return &[];
+        }
+        // SAFETY: Called only after DPAPI succeeds; its allocation contains cbData bytes
+        // and remains owned by this guard until Drop.
+        unsafe { std::slice::from_raw_parts(self.blob.pbData, self.blob.cbData as usize) }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DpapiOutput {
+    fn drop(&mut self) {
+        if !self.blob.pbData.is_null() {
+            if self.plaintext && self.blob.cbData != 0 {
+                // SAFETY: DPAPI owns a writable allocation of cbData bytes; this guard
+                // has exclusive access and erases it before releasing it.
+                unsafe {
+                    std::slice::from_raw_parts_mut(self.blob.pbData, self.blob.cbData as usize)
+                }
+                .zeroize();
+            }
+            // SAFETY: DPAPI output is allocated with LocalAlloc and freed exactly once.
+            unsafe { LocalFree(self.blob.pbData.cast()) };
+        }
+    }
+}
 
 /// Encrypts/decrypts the 32-byte secret key at rest.
 pub trait SecretProtector: Send + Sync {
@@ -23,10 +156,50 @@ pub struct DpapiProtector;
 #[cfg(windows)]
 impl SecretProtector for DpapiProtector {
     fn protect(&self, plain: &[u8]) -> Result<Vec<u8>> {
-        todo!("T1")
+        let input = input_blob(plain)?;
+        let entropy = input_blob(b"nosblox-identity-v1")?;
+        let mut output = DpapiOutput::new(false);
+        // SAFETY: Input/entropy slices and the output blob live through the call.
+        // Optional description, reserved and prompt pointers are null; no UI is allowed.
+        let success = unsafe {
+            CryptProtectData(
+                &input,
+                std::ptr::null(),
+                &entropy,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output.blob,
+            )
+        };
+        if success == 0 {
+            // SAFETY: GetLastError reads this thread's error immediately after the failure.
+            return Err(protection_error(unsafe { GetLastError() }));
+        }
+        Ok(output.bytes().to_vec())
     }
     fn unprotect(&self, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-        todo!("T1")
+        let input = input_blob(blob)?;
+        let entropy = input_blob(b"nosblox-identity-v1")?;
+        let mut output = DpapiOutput::new(true);
+        // SAFETY: Input/entropy slices and the output blob live through the call.
+        // Optional description, reserved and prompt pointers are null; no UI is allowed.
+        let success = unsafe {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                &entropy,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output.blob,
+            )
+        };
+        if success == 0 {
+            // SAFETY: GetLastError reads this thread's error immediately after the failure.
+            return Err(protection_error(unsafe { GetLastError() }));
+        }
+        Ok(Zeroizing::new(output.bytes().to_vec()))
     }
 }
 
@@ -48,37 +221,626 @@ impl IdentityStore {
 
     /// `Ok(None)` when no identity.json exists.
     pub fn load(&self) -> Result<Option<LoadedIdentity>> {
-        todo!("T1")
+        let path = self.identity_path()?;
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(corrupt()),
+        };
+        let stored: StoredIdentity = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+        if stored.version != 1 || stored.pubkey.len() != 64 || decode_hex(&stored.pubkey).is_none()
+        {
+            return Err(corrupt());
+        }
+        let pk = PublicKey::from_hex(&stored.pubkey).map_err(|_| corrupt())?;
+        let identity = match (stored.kind, stored.protected_secret) {
+            (IdentityKind::ReadOnly, None) => LoadedIdentity::ReadOnly(pk),
+            (IdentityKind::Local, Some(blob)) => {
+                let blob = decode_hex(&blob).ok_or_else(corrupt)?;
+                let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
+                if plain.len() != 32 {
+                    return Err(corrupt());
+                }
+                let secret = SecretKey::from_slice(&plain).map_err(|_| corrupt())?;
+                let keys = Keys::new(secret);
+                if keys.public_key() != pk {
+                    return Err(corrupt());
+                }
+                LoadedIdentity::Local(keys)
+            }
+            _ => return Err(corrupt()),
+        };
+        Ok(Some(identity))
     }
 
     /// Generates a new key. `IDENTITY_EXISTS` if one is stored.
     pub fn create(&self) -> Result<IdentitySummary> {
-        todo!("T1")
+        self.ensure_missing()?;
+        self.store(LoadedIdentity::Local(Keys::generate()))
     }
 
     /// `nsec1…` or 64-hex secret (whitespace trimmed). `IDENTITY_EXISTS` / `INVALID_KEY`.
     pub fn import_secret(&self, input: &str) -> Result<IdentitySummary> {
-        todo!("T1")
+        self.ensure_missing()?;
+        let input = input.trim();
+        let secret = if input.starts_with("nsec1") {
+            SecretKey::from_bech32(input)
+        } else if input.len() == 64 && input.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            SecretKey::from_hex(input)
+        } else {
+            return Err(invalid_key());
+        }
+        .map_err(|_| invalid_key())?;
+        self.store(LoadedIdentity::Local(Keys::new(secret)))
     }
 
     /// NIP-49 `ncryptsec1…` plus its password. `INVALID_KEY` / `INVALID_PASSWORD` / `IDENTITY_EXISTS`.
     pub fn import_encrypted(&self, ncryptsec: &str, password: &str) -> Result<IdentitySummary> {
-        todo!("T1")
+        self.ensure_missing()?;
+        let encrypted =
+            EncryptedSecretKey::from_bech32(ncryptsec.trim()).map_err(|_| invalid_key())?;
+        let secret = encrypted.decrypt(password).map_err(|_| {
+            SocialError::new(
+                ErrorCode::InvalidPassword,
+                "The backup could not be unlocked.",
+            )
+        })?;
+        self.store(LoadedIdentity::Local(Keys::new(secret)))
     }
 
     /// Watch-only identity from `npub1…` / `nprofile1…` / hex (see `parse_public_key`).
     pub fn import_public(&self, input: &str) -> Result<IdentitySummary> {
-        todo!("T1")
+        self.ensure_missing()?;
+        self.store(LoadedIdentity::ReadOnly(crate::parse_public_key(input)?))
     }
 
     /// NIP-49 backup of the local secret (log_n 16, KeySecurity::Medium).
     /// `IDENTITY_MISSING` / `IDENTITY_READ_ONLY` / `INVALID_PASSWORD` (< MIN_BACKUP_PASSWORD_CHARS chars).
     pub fn export_backup(&self, password: &str) -> Result<String> {
-        todo!("T1")
+        let identity = self.load()?.ok_or_else(|| {
+            SocialError::new(
+                ErrorCode::IdentityMissing,
+                "Create or import an identity first.",
+            )
+        })?;
+        let keys = identity.keys().ok_or_else(|| {
+            SocialError::new(
+                ErrorCode::IdentityReadOnly,
+                "A read-only identity has no secret key to back up.",
+            )
+        })?;
+        if password.chars().count() < crate::MIN_BACKUP_PASSWORD_CHARS {
+            return Err(SocialError::new(
+                ErrorCode::InvalidPassword,
+                "The backup password must contain at least 8 characters.",
+            ));
+        }
+        EncryptedSecretKey::new(keys.secret_key(), password, 16, KeySecurity::Medium)
+            .and_then(|encrypted| encrypted.to_bech32())
+            .map_err(|_| SocialError::new(ErrorCode::Internal, "The backup could not be created."))
     }
 
     /// Deletes identity.json and social-snapshot.json. Absent is success.
     pub fn remove(&self) -> Result<()> {
-        todo!("T1")
+        let path = self.identity_path()?;
+        crate::util::remove_if_exists(&path)?;
+        crate::util::remove_if_exists(&self.dir.join(crate::snapshot::SNAPSHOT_FILE))
+    }
+
+    fn identity_path(&self) -> Result<PathBuf> {
+        if !self.dir.is_absolute() {
+            return Err(SocialError::new(
+                ErrorCode::Io,
+                "data directory must be absolute",
+            ));
+        }
+        Ok(self.dir.join(IDENTITY_FILE))
+    }
+
+    fn ensure_missing(&self) -> Result<()> {
+        if self.identity_path()?.try_exists()? {
+            return Err(SocialError::new(
+                ErrorCode::IdentityExists,
+                "An identity is already stored. Remove it before importing another.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn store(&self, identity: LoadedIdentity) -> Result<IdentitySummary> {
+        let path = self.identity_path()?;
+        let summary = identity.summary();
+        let protected_secret = match identity.keys() {
+            Some(keys) => {
+                let plain = Zeroizing::new(keys.secret_key().to_secret_bytes());
+                Some(encode_hex(&self.protector.protect(plain.as_ref())?))
+            }
+            None => None,
+        };
+        let stored = StoredIdentity {
+            version: 1,
+            kind: summary.kind,
+            pubkey: summary.pubkey.clone(),
+            protected_secret,
+        };
+        let bytes = serde_json::to_vec(&stored).map_err(|_| {
+            SocialError::new(ErrorCode::Internal, "The identity could not be saved.")
+        })?;
+        crate::util::write_atomic(&path, &bytes)?;
+        Ok(summary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nostr::event::{EventBuilder, FinalizeEvent, Kind};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct XorProtector;
+
+    impl SecretProtector for XorProtector {
+        fn protect(&self, plain: &[u8]) -> Result<Vec<u8>> {
+            let mut blob = b"xor".to_vec();
+            blob.extend(plain.iter().map(|byte| byte ^ 0xa5));
+            Ok(blob)
+        }
+
+        fn unprotect(&self, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+            let plain = blob.strip_prefix(b"xor").ok_or_else(|| {
+                SocialError::new(
+                    ErrorCode::ProtectFailed,
+                    "The test blob could not be unlocked.",
+                )
+            })?;
+            Ok(Zeroizing::new(
+                plain.iter().map(|byte| byte ^ 0xa5).collect(),
+            ))
+        }
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "nosblox-social-identity-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(fs::canonicalize(path).unwrap())
+        }
+
+        fn store(&self) -> IdentityStore {
+            IdentityStore::new(self.0.clone(), Arc::new(XorProtector))
+        }
+
+        fn identity_path(&self) -> PathBuf {
+            self.0.join(IDENTITY_FILE)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            // Verify the resolved target is the unique directory this test owns.
+            let resolved = fs::canonicalize(&self.0).unwrap();
+            assert_eq!(resolved, self.0);
+            assert_eq!(
+                resolved.parent(),
+                Some(fs::canonicalize(std::env::temp_dir()).unwrap().as_path())
+            );
+            assert!(
+                resolved
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("nosblox-social-identity-")
+            );
+            fs::remove_dir_all(resolved).unwrap();
+        }
+    }
+
+    fn assert_can_sign(identity: &LoadedIdentity) {
+        let event = EventBuilder::new(Kind::TextNote, "identity storage test")
+            .finalize(identity.keys().unwrap())
+            .unwrap();
+        event.verify().unwrap();
+        assert_eq!(event.pubkey, identity.public_key());
+    }
+
+    fn assert_no_secret(path: &Path, keys: &Keys) {
+        let bytes = fs::read(path).unwrap();
+        let hex = Zeroizing::new(keys.secret_key().to_secret_hex());
+        let nsec = Zeroizing::new(keys.secret_key().to_bech32().unwrap());
+        assert!(
+            !bytes
+                .windows(hex.len())
+                .any(|window| window == hex.as_bytes())
+        );
+        assert!(
+            !bytes
+                .windows(nsec.len())
+                .any(|window| window == nsec.as_bytes())
+        );
+    }
+
+    #[test]
+    fn create_load_and_sign() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        assert!(store.load().unwrap().is_none());
+        let summary = store.create().unwrap();
+        let identity = store.load().unwrap().unwrap();
+        assert_eq!(identity.summary(), summary);
+        assert_eq!(summary.kind, IdentityKind::Local);
+        assert_can_sign(&identity);
+        assert_no_secret(&dir.identity_path(), identity.keys().unwrap());
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.identity_path()).unwrap()).unwrap();
+        assert_eq!(stored.as_object().unwrap().len(), 4);
+        assert_eq!(stored["version"], 1);
+        assert_eq!(stored["kind"], "local");
+        assert!(decode_hex(stored["protectedSecret"].as_str().unwrap()).is_some());
+    }
+
+    #[test]
+    fn existing_identity_precedes_key_parsing() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        let summary = store.create().unwrap();
+        let before = fs::read(dir.identity_path()).unwrap();
+        for result in [
+            store.create(),
+            store.import_secret("garbage"),
+            store.import_encrypted("garbage", "unused"),
+            store.import_public("garbage"),
+        ] {
+            assert_eq!(result.unwrap_err().code, ErrorCode::IdentityExists);
+        }
+        assert_eq!(fs::read(dir.identity_path()).unwrap(), before);
+        assert_eq!(store.load().unwrap().unwrap().summary(), summary);
+    }
+
+    #[test]
+    fn imports_nsec_and_hex_with_whitespace() {
+        let keys = Keys::generate();
+        let nsec = Zeroizing::new(keys.secret_key().to_bech32().unwrap());
+        let hex = Zeroizing::new(keys.secret_key().to_secret_hex());
+        for input in [nsec.as_str(), hex.as_str()] {
+            let dir = TestDir::new();
+            let store = dir.store();
+            let trimmed_input = Zeroizing::new(format!(" \n{input}\t "));
+            let summary = store.import_secret(&trimmed_input).unwrap();
+            assert_eq!(summary.pubkey, keys.public_key().to_hex());
+            let identity = store.load().unwrap().unwrap();
+            assert_eq!(identity.public_key(), keys.public_key());
+            assert_can_sign(&identity);
+            assert_no_secret(&dir.identity_path(), &keys);
+        }
+    }
+
+    #[test]
+    fn invalid_secret_inputs_are_rejected_without_echoing() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        let keys = Keys::generate();
+        let nsec = Zeroizing::new(keys.secret_key().to_bech32().unwrap());
+        let hex = Zeroizing::new(keys.secret_key().to_secret_hex());
+        let bad_nsec = Zeroizing::new(format!("{}broken", nsec.as_str()));
+        let bad_hex = Zeroizing::new(format!("{}broken", hex.as_str()));
+        for input in [
+            "",
+            "garbage",
+            "nsec1",
+            "00",
+            bad_nsec.as_str(),
+            bad_hex.as_str(),
+        ] {
+            let error = store.import_secret(input).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidKey);
+            assert!(!error.to_string().contains(nsec.as_str()));
+            assert!(!error.to_string().contains(hex.as_str()));
+            if !input.is_empty() {
+                assert!(!error.to_string().contains(input));
+            }
+        }
+        let zero_hex = Zeroizing::new("0".repeat(64));
+        assert_eq!(
+            store.import_secret(&zero_hex).unwrap_err().code,
+            ErrorCode::InvalidKey
+        );
+        assert!(!dir.identity_path().exists());
+    }
+
+    #[test]
+    fn imports_npub_as_read_only() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        let pk = Keys::generate().public_key();
+        let summary = store.import_public(&crate::npub(&pk)).unwrap();
+        assert_eq!(summary.kind, IdentityKind::ReadOnly);
+        let identity = store.load().unwrap().unwrap();
+        assert!(matches!(identity, LoadedIdentity::ReadOnly(_)));
+        assert_eq!(identity.public_key(), pk);
+        assert!(identity.keys().is_none());
+        let expected = format!(
+            "{{\"version\":1,\"kind\":\"read-only\",\"pubkey\":\"{}\",\"protectedSecret\":null}}",
+            pk.to_hex()
+        );
+        assert_eq!(fs::read(dir.identity_path()).unwrap(), expected.as_bytes());
+    }
+
+    #[test]
+    fn backup_round_trip_and_wrong_password() {
+        let original_dir = TestDir::new();
+        let original = original_dir.store();
+        let summary = original.create().unwrap();
+        let password = "backup test password";
+        let backup = original.export_backup(password).unwrap();
+        let encrypted = EncryptedSecretKey::from_bech32(&backup).unwrap();
+        assert_eq!(encrypted.log_n(), 16);
+        assert_eq!(encrypted.key_security(), KeySecurity::Medium);
+
+        let restored_dir = TestDir::new();
+        let restored = restored_dir.store();
+        let error = restored
+            .import_encrypted(&backup, "wrong password")
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidPassword);
+        assert!(!error.to_string().contains("wrong password"));
+        assert!(!error.to_string().contains(password));
+        assert!(!restored_dir.identity_path().exists());
+        assert_eq!(
+            restored
+                .import_encrypted(" \ninvalid\t", password)
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidKey
+        );
+        assert_eq!(
+            restored
+                .import_encrypted(&format!(" \n{backup}\t"), password)
+                .unwrap(),
+            summary
+        );
+        let identity = restored.load().unwrap().unwrap();
+        assert_can_sign(&identity);
+        assert_no_secret(&restored_dir.identity_path(), identity.keys().unwrap());
+        assert_eq!(identity.summary(), summary);
+    }
+
+    #[test]
+    fn backup_requires_local_identity_and_eight_characters() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        assert_eq!(
+            store.export_backup("long enough").unwrap_err().code,
+            ErrorCode::IdentityMissing
+        );
+        store
+            .import_public(&crate::npub(&Keys::generate().public_key()))
+            .unwrap();
+        assert_eq!(
+            store.export_backup("long enough").unwrap_err().code,
+            ErrorCode::IdentityReadOnly
+        );
+        store.remove().unwrap();
+        store.create().unwrap();
+        for password in ["", "1234567", "ééééééé"] {
+            let error = store.export_backup(password).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidPassword);
+            if !password.is_empty() {
+                assert!(!error.to_string().contains(password));
+            }
+        }
+    }
+
+    #[test]
+    fn corrupt_files_are_rejected_and_preserved() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        store.create().unwrap();
+        let valid: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.identity_path()).unwrap()).unwrap();
+        let mut cases = vec![("malformed JSON", b"{broken".to_vec())];
+        for (label, field, value) in [
+            ("version", "version", serde_json::json!(2)),
+            ("kind", "kind", serde_json::json!("unknown")),
+            ("bad pubkey", "pubkey", serde_json::json!("not hex")),
+            (
+                "uppercase pubkey",
+                "pubkey",
+                serde_json::json!("A".repeat(64)),
+            ),
+            (
+                "pubkey mismatch",
+                "pubkey",
+                serde_json::json!(Keys::generate().public_key().to_hex()),
+            ),
+            (
+                "local null blob",
+                "protectedSecret",
+                serde_json::Value::Null,
+            ),
+            ("bad blob hex", "protectedSecret", serde_json::json!("gg")),
+            ("odd blob hex", "protectedSecret", serde_json::json!("0")),
+            (
+                "uppercase blob hex",
+                "protectedSecret",
+                serde_json::json!("FF"),
+            ),
+            (
+                "unprotect failure",
+                "protectedSecret",
+                serde_json::json!("00"),
+            ),
+            (
+                "short plaintext",
+                "protectedSecret",
+                serde_json::json!(encode_hex(&XorProtector.protect(&[1; 31]).unwrap())),
+            ),
+            (
+                "long plaintext",
+                "protectedSecret",
+                serde_json::json!(encode_hex(&XorProtector.protect(&[1; 33]).unwrap())),
+            ),
+            (
+                "invalid scalar",
+                "protectedSecret",
+                serde_json::json!(encode_hex(&XorProtector.protect(&[0; 32]).unwrap())),
+            ),
+            (
+                "read-only with blob",
+                "kind",
+                serde_json::json!("read-only"),
+            ),
+        ] {
+            let mut broken = valid.clone();
+            broken[field] = value;
+            cases.push((label, serde_json::to_vec(&broken).unwrap()));
+        }
+        let mut missing_blob = valid.clone();
+        missing_blob
+            .as_object_mut()
+            .unwrap()
+            .remove("protectedSecret");
+        cases.push((
+            "missing blob field",
+            serde_json::to_vec(&missing_blob).unwrap(),
+        ));
+        for (label, bytes) in cases {
+            fs::write(dir.identity_path(), &bytes).unwrap();
+            assert_eq!(
+                store.load().unwrap_err().code,
+                ErrorCode::IdentityCorrupt,
+                "{label}"
+            );
+            assert_eq!(fs::read(dir.identity_path()).unwrap(), bytes, "{label}");
+        }
+    }
+
+    #[test]
+    fn unreadable_identity_is_corrupt_and_preserved() {
+        let dir = TestDir::new();
+        fs::create_dir(dir.identity_path()).unwrap();
+        assert_eq!(
+            dir.store().load().unwrap_err().code,
+            ErrorCode::IdentityCorrupt
+        );
+        assert!(dir.identity_path().is_dir());
+    }
+
+    #[test]
+    fn removal_deletes_identity_and_snapshot_and_is_idempotent() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        store.create().unwrap();
+        let snapshot = dir.0.join(crate::snapshot::SNAPSHOT_FILE);
+        fs::write(&snapshot, b"{}").unwrap();
+        let unrelated = dir.0.join("keep.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        store.remove().unwrap();
+        store.remove().unwrap();
+        assert!(!dir.identity_path().exists());
+        assert!(!snapshot.exists());
+        assert!(store.load().unwrap().is_none());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn all_disk_methods_reject_relative_directories_first() {
+        let store = IdentityStore::new(PathBuf::from("relative"), Arc::new(XorProtector));
+        let errors = [
+            store.load().unwrap_err(),
+            store.create().unwrap_err(),
+            store.import_secret("garbage").unwrap_err(),
+            store.import_encrypted("garbage", "unused").unwrap_err(),
+            store.import_public("garbage").unwrap_err(),
+            store.export_backup("short").unwrap_err(),
+            store.remove().unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.code, ErrorCode::Io);
+            assert_eq!(error.message, "data directory must be absolute");
+        }
+    }
+
+    #[test]
+    fn existing_identity_errors_do_not_echo_secret_input() {
+        let dir = TestDir::new();
+        let store = dir.store();
+        store.create().unwrap();
+        let keys = Keys::generate();
+        let nsec = Zeroizing::new(keys.secret_key().to_bech32().unwrap());
+        let hex = Zeroizing::new(keys.secret_key().to_secret_hex());
+        for input in [nsec.as_str(), hex.as_str()] {
+            let error = store.import_secret(input).unwrap_err();
+            assert_eq!(error.code, ErrorCode::IdentityExists);
+            assert!(!error.to_string().contains(input));
+        }
+    }
+
+    #[test]
+    fn hex_codec_is_lowercase_and_rejects_invalid_encoding() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        let hex = encode_hex(&bytes);
+        assert!(
+            hex.bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        );
+        assert_eq!(decode_hex(&hex).unwrap(), bytes);
+        assert_eq!(decode_hex(""), Some(Vec::new()));
+        for bad in ["a", "AA", "gg", "é", " 00"] {
+            assert!(decode_hex(bad).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_protect_unprotect_round_trip() {
+        let keys = Keys::generate();
+        let plain = Zeroizing::new(keys.secret_key().to_secret_bytes());
+        let blob = DpapiProtector.protect(plain.as_ref()).unwrap();
+        let restored = DpapiProtector.unprotect(&blob).unwrap();
+        assert!(restored.as_slice() == plain.as_ref());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_tampered_blob_fails() {
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        let mut blob = DpapiProtector.protect(plain.as_ref()).unwrap();
+        let last = blob.last_mut().unwrap();
+        *last ^= 1;
+        let error = match DpapiProtector.unprotect(&blob) {
+            Err(error) => error,
+            Ok(_) => panic!("DPAPI accepted a tampered blob"),
+        };
+        assert_eq!(error.code, ErrorCode::ProtectFailed);
+        assert!(error.message.contains("Win32 error "));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_create_load_round_trip() {
+        let dir = TestDir::new();
+        let store = IdentityStore::windows(dir.0.clone());
+        let summary = store.create().unwrap();
+        let identity = IdentityStore::windows(dir.0.clone())
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.summary(), summary);
+        assert_can_sign(&identity);
+        assert_no_secret(&dir.identity_path(), identity.keys().unwrap());
     }
 }
