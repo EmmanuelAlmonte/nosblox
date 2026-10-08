@@ -28,7 +28,8 @@ describe('remote signer Tauri contract', () => {
         for (const payload of [null, undefined, 'https://example.test', [], {}, { host: 'example.test' }, { url: 'https://example.test' },
             { host: 1, url: 'https://example.test' }, { host: 'example.test', url: 1 },
             { host: 'example.test', url: 'http://example.test' }, { host: 'example.test', url: 'javascript:example' },
-            { host: 'example.test', url: 'file:///example' }]) receive({ payload });
+            { host: 'example.test', url: 'file:///example' }, { host: 'example.test', url: 'https://' },
+            { host: 'example.test', url: 'https://?approve' }, { host: 'example.test', url: 'https://[invalid]' }]) receive({ payload });
         expect(handler).not.toHaveBeenCalled();
         const request = { host: 'example.test', url: 'https://example.test/approve' };
         receive({ payload: request });

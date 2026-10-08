@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IdentityPanel, ProfilePanel, RelaysPanel, SocialSettings } from '../src/components/SocialSettings';
 import { SocialFriends, lastSynced } from '../src/components/SocialFriends';
-import { SignerApprovalBanner } from '../src/components/SignerApprovalBanner';
+import { SignerApprovalBanner, SignerApprovalProvider } from '../src/components/SignerApprovalBanner';
 import { FriendsContent, FriendAvatar } from '../src/components/Friends';
 import { MockApi } from '../src/api/mock';
 import { App } from '../src/App';
@@ -14,7 +14,7 @@ import type { Identity, PublishReport, SignerAuthRequest, SocialSnapshot } from 
 // Existing tests use server rendering. This small hook harness also exercises the
 // actual form handlers and their state changes, without adding a DOM dependency.
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void)[], enabled: false,
-    effectCursor: 0, dependencies: [] as (readonly unknown[] | undefined)[], cleanups: [] as (void | (() => void))[] }));
+    effectCursor: 0, dependencies: [] as (readonly unknown[] | undefined)[], cleanups: [] as (void | (() => void))[], context: null as unknown }));
 vi.mock('react', async importOriginal => {
     const actual = await importOriginal<typeof import('react')>();
     return { ...actual,
@@ -36,6 +36,12 @@ vi.mock('react', async importOriginal => {
             if (!(index in hooks.states)) hooks.states[index] = { current: value };
             return hooks.states[index];
         }, useId: () => 'test-id',
+        useContext: () => hooks.context,
+        useCallback: <T,>(callback: T) => {
+            const index = hooks.cursor++;
+            if (!(index in hooks.states)) hooks.states[index] = callback;
+            return hooks.states[index];
+        },
     };
 });
 type Element = ReactElement<Record<string, unknown>>;
@@ -75,7 +81,7 @@ function mount(component: () => React.ReactElement) {
     };
 }
 let mounted: ReturnType<typeof mount> | undefined;
-beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; });
+beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; hooks.context = null; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
 const remote: Identity = { ...local, kind: 'remote' };
@@ -375,13 +381,18 @@ describe('profile and relay forms', () => {
 });
 
 describe('signer approval banner', () => {
+    function ApprovalPreview({ api }: { api: MockApi }) {
+        const provider = SignerApprovalProvider({ api, children: null });
+        hooks.context = provider.props.value;
+        return SignerApprovalBanner({});
+    }
     async function banner() {
         const api = new MockApi(0);
         let receive: (request: SignerAuthRequest) => void = () => {};
         const stop = vi.fn();
         const subscribe = vi.spyOn(api, 'onSignerAuthUrl').mockImplementation(async handler => { receive = handler; return stop; });
         const open = vi.spyOn(api, 'openSignerAuthUrl').mockResolvedValue(undefined);
-        mounted = mount(() => React.createElement(SignerApprovalBanner, { api })); await settle();
+        mounted = mount(() => React.createElement(ApprovalPreview, { api })); await settle();
         const request = { host: 'signer.example.test', url: 'https://signer.example.test/approve' };
         receive(request); mounted.render();
         return { api, receive, stop, subscribe, open, request };
@@ -422,7 +433,7 @@ describe('signer approval banner', () => {
         const api = new MockApi(0); const stop = vi.fn();
         let resolve: (stop: () => void) => void = () => {};
         vi.spyOn(api, 'onSignerAuthUrl').mockImplementation(() => new Promise(done => { resolve = done; }));
-        mounted = mount(() => React.createElement(SignerApprovalBanner, { api }));
+        mounted = mount(() => React.createElement(ApprovalPreview, { api }));
         mounted.unmount(); resolve(stop); await settle();
         expect(stop).toHaveBeenCalledOnce(); mounted = undefined;
     });
@@ -431,5 +442,6 @@ describe('signer approval banner', () => {
         const api = new MockApi(0);
         mounted = mount(() => React.createElement(App, { api, scenarios: api }));
         expect(elements(mounted.render()).filter(el => el.type === SignerApprovalBanner)).toHaveLength(1);
+        expect(elements(mounted.render()).filter(el => el.type === SignerApprovalProvider)).toHaveLength(1);
     });
 });

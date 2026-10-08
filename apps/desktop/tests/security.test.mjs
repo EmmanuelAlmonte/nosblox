@@ -18,8 +18,7 @@ describe('mock runtime boundary', () => {
       const text = readFileSync(file, 'utf8');
       // Signer approval strings are data; opening stays behind the host command.
       const inspected = file.endsWith('mockSocial.ts')
-        ? text.replaceAll("'https://signer.example.test/approve'", "''").replaceAll("url.startsWith('https://')", "url.startsWith('')")
-        : file.endsWith('tauri.ts') ? text.replaceAll("payload.url.startsWith('https://')", "payload.url.startsWith('')") : text;
+        ? text.replace("const exampleSignerAuthUrl = 'https://signer.example.test/approve';", '') : text;
       expect(inspected, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
       if (!file.endsWith('SocialSettings.tsx')) expect(text, file).not.toMatch(/navigator\.clipboard/);
     }

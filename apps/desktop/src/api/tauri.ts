@@ -122,9 +122,13 @@ export class TauriApi implements LauncherApi {
         const stop = await events.listen<unknown>('social://auth-url', event => {
             const payload = event?.payload;
             if (!payload || typeof payload !== 'object' || !('host' in payload) || !('url' in payload)) return;
-            if (typeof payload.host === 'string' && typeof payload.url === 'string' && payload.url.startsWith('https://')) {
-                handler({ host: payload.host, url: payload.url });
+            if (typeof payload.host !== 'string' || typeof payload.url !== 'string') return;
+            try {
+                const url = new URL(payload.url);
+                if (url.protocol !== 'https:' || !url.hostname) return;
             }
+            catch { return; }
+            handler({ host: payload.host, url: payload.url });
         });
         let listening = true;
         return () => { if (listening) { listening = false; void stop(); } };

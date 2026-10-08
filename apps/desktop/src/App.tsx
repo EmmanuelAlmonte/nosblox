@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LauncherApi, ReviewState, Scenario, ScenarioControl } from './api/types';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import { SignerApprovalBanner } from './components/SignerApprovalBanner';
+import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { Dialog, useLoad } from './components/shared';
@@ -67,9 +67,9 @@ export function App({ api, scenarios, initial }: {
             clearTimeout(timer.current); };
     }, []);
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setAutoPlay(false); refresh(); };
-    return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
+    return <SignerApprovalProvider api={api}><div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
-    <SignerApprovalBanner api={api}/>
+    <SignerApprovalBanner/>
     <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}>
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
@@ -81,5 +81,5 @@ export function App({ api, scenarios, initial }: {
     {modal === 'invite' && features.social && <InviteDialog api={api} id={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label><p className="hint">Choose a screen from the top bar after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button><button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}
-  </div>;
+  </div></SignerApprovalProvider>;
 }

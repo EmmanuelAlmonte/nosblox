@@ -3,6 +3,7 @@ import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, Si
 
 // Fixed preview strings only. No keys are generated or saved.
 const exampleIdentity: Identity = { kind: 'local', pubkey: 'example-owner', npub: 'npub1exampleidentityonlynotarealkey' };
+const exampleSignerAuthUrl = 'https://signer.example.test/approve';
 const emptyProfile = { name: null, displayName: null, about: null, nip05: null };
 const clone = <T,>(value: T): T => structuredClone(value);
 const fail = (code: string, message: string): never => { throw new Error(`${code}: ${message}`); };
@@ -51,7 +52,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
     async connectRemoteSigner(uri: string): Promise<Identity> {
         if (!uri.startsWith('bunker://')) return fail('INVALID_SIGNER_URI', 'Use a bunker connection string.');
         const identity = this.addIdentity('remote');
-        const request = { host: 'signer.example.test', url: 'https://signer.example.test/approve' };
+        const request = { host: 'signer.example.test', url: exampleSignerAuthUrl };
         this.signerAuthUrl = request.url;
         for (const handler of this.signerHandlers) handler({ ...request });
         return identity;
@@ -61,7 +62,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
         return () => { this.signerHandlers.delete(handler); };
     }
     async openSignerAuthUrl(url: string): Promise<void> {
-        if (url !== this.signerAuthUrl || !url.startsWith('https://')) return fail('INTERNAL', 'That approval request is no longer current.');
+        if (url !== this.signerAuthUrl) return fail('INTERNAL', 'That approval request is no longer current.');
     }
     async exportIdentityBackup(password: string): Promise<string> {
         if (this.requireIdentity().kind === 'remote') return fail('IDENTITY_REMOTE', 'Back up your key in your signer app.');
