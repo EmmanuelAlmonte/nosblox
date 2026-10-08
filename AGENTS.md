@@ -41,8 +41,12 @@ and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed no
 - The game or port owns its simulation and networking. The launcher never steps
   simulation, relays gameplay traffic, or owns game authority.
 - Keep identity/social, signaling, optional connectivity and game data separate.
-  Do not implement Nostr, multiplayer, UI/Tauri, a catalog or publishing service,
-  port execution, additional stores/titles, or a virtual file system.
+  Do not implement multiplayer, a catalog or publishing service, port execution,
+  additional stores/titles, or a virtual file system.
+- Nostr identity and friends (milestone 2, phase 1) is implemented in
+  `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
+  docs/design/social-m2.md is its specification and lists what is out of scope
+  (presence, invites, DMs, zaps, NIP-05 verification, NIP-46, avatars).
 
 ## Risk and execution bounds
 
@@ -117,7 +121,8 @@ and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed no
   official instructions and pins. Use a maintained crate for guarded .7z reading.
 - minecraft-java is an account requirement delegated to bundled Prism, not an
   installation requirement. Its Store placeholder is informational only.
-- Networking only for approved artifact acquisition; no relays or Nostr keys.
+- Deployment networking only for approved artifact acquisition. Relay traffic
+  and Nostr keys belong to `nosblox-social` only, never to manifests or deploy.
 - Require repository/commit/licence/notices provenance and runtimeDownloads.
   True requires description/sources; SkyCraft's runtime code downloads escape
   install-time checks. tipRecipients are format-only attribution data.
