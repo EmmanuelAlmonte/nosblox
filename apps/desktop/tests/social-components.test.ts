@@ -5,11 +5,15 @@ import { IdentityPanel, ProfilePanel, RelaysPanel, SocialSettings } from '../src
 import { SocialFriends, lastSynced } from '../src/components/SocialFriends';
 import { FriendsContent, FriendAvatar } from '../src/components/Friends';
 import { MockApi } from '../src/api/mock';
+import { App } from '../src/App';
+import { SettingsScreen } from '../src/screens/SettingsScreen';
+import { Sidebar } from '../src/components/Sidebar';
 import type { Identity, SocialSnapshot } from '../src/api/types';
 
 // Existing tests use server rendering. This small hook harness also exercises the
 // actual form handlers and their state changes, without adding a DOM dependency.
-const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void | (() => void))[], enabled: false }));
+const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void)[], enabled: false,
+    effectCursor: 0, dependencies: [] as (readonly unknown[] | undefined)[], cleanups: [] as (void | (() => void))[] }));
 vi.mock('react', async importOriginal => {
     const actual = await importOriginal<typeof import('react')>();
     return { ...actual,
@@ -18,7 +22,14 @@ vi.mock('react', async importOriginal => {
             if (!(index in hooks.states)) hooks.states[index] = typeof initial === 'function' ? (initial as () => T)() : initial;
             return [hooks.states[index], (value: T | ((old: T) => T)) => { hooks.states[index] = typeof value === 'function' ? (value as (old: T) => T)(hooks.states[index] as T) : value; }];
         },
-        useEffect: (effect: () => void | (() => void)) => { if (hooks.enabled) hooks.effects.push(effect); },
+        useEffect: (effect: () => void | (() => void), dependencies?: readonly unknown[]) => {
+            if (!hooks.enabled) return;
+            const index = hooks.effectCursor++;
+            const previous = hooks.dependencies[index];
+            if (previous && dependencies && previous.length === dependencies.length && dependencies.every((value, i) => Object.is(value, previous[i]))) return;
+            hooks.dependencies[index] = dependencies;
+            hooks.effects.push(() => { hooks.cleanups[index]?.(); hooks.cleanups[index] = effect(); });
+        },
         useRef: <T,>(value: T) => {
             const index = hooks.cursor++;
             if (!(index in hooks.states)) hooks.states[index] = { current: value };
@@ -41,15 +52,14 @@ const event = { preventDefault: () => {} };
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function mount(component: () => React.ReactElement) {
     const render = () => {
-        hooks.cursor = 0; hooks.enabled = true;
+        hooks.cursor = 0; hooks.effectCursor = 0; hooks.enabled = true;
         const root = component();
         const tree = (root.type as (props: unknown) => React.ReactElement)(root.props);
-        hooks.enabled = false; return tree;
+        hooks.enabled = false; hooks.effects.splice(0).forEach(effect => effect()); return tree;
     };
     let tree = render();
-    const cleanups = hooks.effects.splice(0).map(effect => effect()).filter((value): value is () => void => typeof value === 'function');
     return {
-        render: () => { tree = render(); hooks.effects.length = 0; return tree; },
+        render: () => { tree = render(); return tree; },
         html: () => renderToStaticMarkup(tree),
         click: (name: string) => { const button = elements(tree).find(el => el.type === 'button' && text(el) === name); expect(button, name).toBeDefined(); (button!.props.onClick as () => void)(); },
         change: (name: string, value: string) => {
@@ -60,12 +70,12 @@ function mount(component: () => React.ReactElement) {
         input: (name: string) => { const label = elements(tree).find(el => el.type === 'label' && text(el) === name); return elements(label).find(el => el.type === 'input' || el.type === 'textarea')!; },
         submit: () => { const form = elements(tree).find(el => el.type === 'form')!; (form.props.onSubmit as (e: typeof event) => void)(event); },
         close: () => { const dialog = elements(tree).find(el => typeof el.type === 'function' && 'onClose' in el.props)!; (dialog.props.onClose as () => void)(); },
-        unmount: () => cleanups.forEach(cleanup => cleanup()),
+        unmount: () => hooks.cleanups.forEach(cleanup => cleanup?.()),
     };
 }
 let mounted: ReturnType<typeof mount> | undefined;
-beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; });
-afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); });
+beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; });
+afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
 const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false };
 describe('identity forms', () => {
@@ -145,7 +155,7 @@ describe('identity forms', () => {
     });
     it('loads identity settings without an identity', async () => {
         const api = new MockApi(0); await api.removeIdentity(true); const saved = vi.fn();
-        mounted = mount(() => React.createElement(SocialSettings, { api, saved })); await settle(); mounted.render();
+        mounted = mount(() => React.createElement(SocialSettings, { api, revision: 0, saved })); await settle(); mounted.render();
         expect(mounted.html()).toContain('Create new');
     });
 });
@@ -175,6 +185,28 @@ describe('friends panel', () => {
         mounted!.click('Unfollow'); mounted!.render(); expect(unfollow).not.toHaveBeenCalled();
         mounted!.click('Confirm unfollow'); await settle(); expect(unfollow).toHaveBeenCalledExactlyOnceWith('friend');
     });
+    it('loads watch-only identity with the snapshot and hides follow controls', async () => {
+        const api = new MockApi(0);
+        const identity = vi.spyOn(api, 'getIdentity').mockResolvedValue({ ...local, kind: 'read-only' });
+        vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
+        const sync = vi.spyOn(api, 'syncSocial').mockResolvedValue({ snapshot, answered: [], failed: [] });
+        mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed: () => {} }));
+        await settle(); mounted.render();
+        expect(identity).toHaveBeenCalledOnce(); expect(sync).toHaveBeenCalledOnce();
+        expect(mounted.html()).toContain('Display');
+        expect(mounted.html()).toContain('Watch-only: you can&#x27;t change this list from nosblox.');
+        expect(mounted.html()).not.toContain('Add friend'); expect(mounted.html()).not.toContain('Unfollow');
+        mounted.click('Sync'); await settle(); expect(sync).toHaveBeenCalledTimes(2);
+    });
+    it('clears a previous form error when opening the unfollow dialog', async () => {
+        const { api } = await friends();
+        vi.spyOn(api, 'follow').mockRejectedValue('SELF_FOLLOW: detail');
+        mounted!.change('Add friend (npub/nprofile)', local.npub); mounted!.render(); mounted!.submit(); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('That&#x27;s your own key.');
+        mounted!.click('Unfollow'); mounted!.render();
+        expect(mounted!.html()).toContain('Unfollow friend'); expect(mounted!.html()).not.toContain('That&#x27;s your own key.');
+        expect(mounted!.html()).not.toContain('role="alert"');
+    });
     it('shows plain errors and retains cached friends when sync fails', async () => {
         const { api, sync } = await friends();
         vi.spyOn(api, 'follow').mockRejectedValue('FOLLOWS_UNKNOWN: detail');
@@ -202,6 +234,44 @@ describe('friends panel', () => {
     });
 });
 describe('profile and relay forms', () => {
+    it('replaces saved relay rows with the normalized and deduplicated snapshot', async () => {
+        const api = new MockApi(0); const relays = [{ url: ' WSS://EXAMPLE.TEST/ ', read: true, write: false }, { url: 'wss://example.test', read: false, write: true }];
+        const normalized = [{ url: 'wss://example.test', read: true, write: true }];
+        const set = vi.spyOn(api, 'setRelays').mockResolvedValue({ snapshot: { ...snapshot, relays: normalized }, acceptedBy: [], rejectedBy: [] });
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: relays, changed: () => {} }));
+        mounted.submit(); await settle(); mounted.render();
+        expect(set).toHaveBeenCalledExactlyOnceWith(relays);
+        expect(mounted.input('Relay 1 URL').props.value).toBe('wss://example.test');
+        expect(mounted.html()).not.toContain('Relay 2 URL');
+        expect(elements(mounted.render()).filter(el => el.type === 'input' && el.props.type === 'checkbox').map(el => el.props.checked)).toEqual([true, true]);
+    });
+    it('reloads cached settings on revision changes and keys the relay panel by its latest relays', async () => {
+        const api = new MockApi(0); const identity = vi.spyOn(api, 'getIdentity');
+        const cached = vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot); const sync = vi.spyOn(api, 'syncSocial');
+        let revision = 0;
+        mounted = mount(() => React.createElement(SocialSettings, { api, revision, saved: () => {} })); await settle();
+        const first = elements(mounted.render()).find(el => el.type === RelaysPanel)!;
+        expect(first.key).toBe(JSON.stringify(snapshot.relays));
+        const relays = [{ url: 'wss://synced.example.test', read: true, write: true }];
+        cached.mockResolvedValue({ ...snapshot, relays }); revision++;
+        mounted.render(); await settle();
+        const next = elements(mounted.render()).find(el => el.type === RelaysPanel)!;
+        expect(next.props.initial).toEqual(relays); expect(next.key).toBe(JSON.stringify(relays)); expect(next.key).not.toBe(first.key);
+        expect(identity).toHaveBeenCalledTimes(2); expect(cached).toHaveBeenCalledTimes(2); expect(sync).not.toHaveBeenCalled();
+    });
+    it('passes friend sync revisions through App and SettingsScreen to SocialSettings', async () => {
+        vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+        const api = new MockApi(0);
+        mounted = mount(() => React.createElement(App, { api, scenarios: api, initial: { page: 'settings', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: null } }));
+        await settle();
+        const tree = mounted.render();
+        const sidebar = elements(tree).find(el => el.type === Sidebar)!;
+        (sidebar.props.changed as () => void)();
+        const screen = elements(mounted.render()).find(el => el.type === SettingsScreen)!;
+        expect(screen.props.revision).toBe(1);
+        const settings = SettingsScreen(screen.props as Parameters<typeof SettingsScreen>[0]);
+        expect(elements(settings).find(el => el.type === SocialSettings)!.props.revision).toBe(1);
+    });
     it('sends only changed fields, including empty text to clear', async () => {
         const api = new MockApi(0); const update = vi.spyOn(api, 'updateProfile');
         mounted = mount(() => React.createElement(ProfilePanel, { api, profile: { name: 'Name', displayName: 'Display', about: 'About', nip05: null }, changed: () => {} }));
@@ -212,7 +282,7 @@ describe('profile and relay forms', () => {
     });
     it('edits relays and shows accepted and rejected results', async () => {
         const api = new MockApi(0); const relays = [{ url: 'wss://example.test', read: true, write: true }];
-        const set = vi.spyOn(api, 'setRelays').mockResolvedValue({ snapshot, acceptedBy: ['wss://accepted.test'], rejectedBy: [{ url: 'wss://rejected.test', error: 'PUBLISH_FAILED: detail' }] });
+        const set = vi.spyOn(api, 'setRelays').mockResolvedValue({ snapshot: { ...snapshot, relays: [{ ...relays[0]!, url: 'wss://changed.test' }] }, acceptedBy: ['wss://accepted.test'], rejectedBy: [{ url: 'wss://rejected.test', error: 'PUBLISH_FAILED: detail' }] });
         mounted = mount(() => React.createElement(RelaysPanel, { api, initial: relays, changed: () => {} }));
         mounted.change('Relay 1 URL', 'wss://changed.test'); mounted.render(); mounted.submit(); await settle(); mounted.render();
         expect(set).toHaveBeenCalledWith([{ ...relays[0], url: 'wss://changed.test' }]);

@@ -5,6 +5,7 @@ import { TauriApi } from './api/tauri';
 import { mockMode } from './features';
 import type { Scenario, ReviewState } from './api/types';
 import './styles.css';
+if (mockMode) document.title = 'nosblox · Mock data';
 const api = mockMode ? new MockApi() : new TauriApi();
 let initial: InitialReview | undefined;
 // Local screenshot review only; production ignores all review URL parameters.

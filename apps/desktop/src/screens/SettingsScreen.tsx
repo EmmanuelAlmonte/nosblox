@@ -11,7 +11,7 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     saved: () => void;
     notify: (message: string) => void;
 }) {
-    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} saved={saved}/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}</section>;
+    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}</section>;
 }
 function MockSettingsScreen({ api, revision, saved, notify }: Parameters<typeof SettingsScreen>[0]) {
     const [load, retry] = useLoad(async () => ({ settings: await api.getSettings(), catalog: await api.listCatalog() }), revision);

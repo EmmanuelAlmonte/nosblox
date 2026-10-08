@@ -72,7 +72,7 @@ export function App({ api, scenarios, initial }: {
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
-      {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
+      {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={() => setModal('tip')} refresh={refresh} notify={notify}/>}
     </main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)}/>}</div>
     {toast && <div className="global-toast" role="status"><span>{toast}</span><button aria-label="Dismiss notification" onClick={() => setToast('')}>×</button></div>}

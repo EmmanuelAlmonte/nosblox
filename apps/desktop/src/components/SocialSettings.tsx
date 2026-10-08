@@ -121,7 +121,7 @@ export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial
     const change = (index: number, edit: Partial<RelayEntry>) => setRelays(relays.map((relay, i) => i === index ? { ...relay, ...edit } : relay));
     const save = async () => {
         setBusy(true); setError(''); setReport(null);
-        try { setReport(await api.setRelays(relays)); changed(); }
+        try { const report = await api.setRelays(relays); setReport(report); setRelays(report.snapshot.relays); changed(); }
         catch (e) { setError(socialErrorMessage(e)); }
         finally { setBusy(false); }
     };
@@ -135,10 +135,10 @@ export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial
         <div className="actions"><button className="btn" type="button" onClick={() => setRelays([...relays, { url: '', read: true, write: true }])}>Add row</button><button className="btn" type="submit">Save relays</button></div>
         </fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
-export function SocialSettings({ api, saved }: { api: SocialApi; saved: () => void }) {
-    const [revision, setRevision] = useState(0);
+export function SocialSettings({ api, revision, saved }: { api: SocialApi; revision: number; saved: () => void }) {
+    const [retryRevision, setRetryRevision] = useState(0);
     const [load, setLoad] = useState<LoadState<{ identity: Identity | null; snapshot: SocialSnapshot | null; corrupt: boolean }>>({ status: 'loading' });
-    const retry = () => setRevision(n => n + 1);
+    const retry = () => setRetryRevision(n => n + 1);
     useEffect(() => {
         let current = true;
         void (async () => {
@@ -153,12 +153,12 @@ export function SocialSettings({ api, saved }: { api: SocialApi; saved: () => vo
             }
         })();
         return () => { current = false; };
-    }, [api, revision]);
+    }, [api, revision, retryRevision]);
     const changed = () => { retry(); saved(); };
     return <div className="settings-stack"><Status state={load} retry={retry}/>{load.status === 'ready' && <>
         {load.data.corrupt && <p role="alert" className="error-text">{socialErrorMessage('IDENTITY_CORRUPT:')}</p>}
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
         {load.data.identity?.kind === 'local' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved}/>}
-        {load.data.identity && <RelaysPanel api={api} initial={load.data.snapshot?.relays ?? []} changed={saved}/>}</>}
+        {load.data.identity && <RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} changed={saved}/>}</>}
     </div>;
 }
