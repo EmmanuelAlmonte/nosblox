@@ -4,9 +4,15 @@ mod admit;
 mod bridge;
 mod social;
 mod spawn;
+use tauri::Manager;
 fn main() {
     tauri::Builder::default()
         .manage(social::SocialHub::from_env())
+        .setup(|app| {
+            app.state::<std::sync::Arc<social::SocialHub>>()
+                .set_app(app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             bridge::games_detect,
             bridge::catalog_list,
@@ -24,6 +30,8 @@ fn main() {
             bridge::verify,
             social::identity_get,
             social::identity_create,
+            social::identity_connect_remote,
+            social::signer_open_auth_url,
             social::identity_import,
             social::identity_import_encrypted,
             social::identity_watch,

@@ -107,6 +107,10 @@ impl Fixture {
         };
         let server = signer.clone();
         let task = tokio::spawn(async move { server.serve(actions).await.unwrap() });
+        // The signer subscribes with `since(now)`; a request created before that
+        // subscription exists can fall in an earlier second and never reach it.
+        // A real signer app is already listening, so give this one time to subscribe.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
         Self {
             relay,
             client,

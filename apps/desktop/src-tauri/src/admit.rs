@@ -1,7 +1,7 @@
 //! Admission for values that reach the CLI or the Windows shell from outside the
 //! host: file and folder paths the player typed or dropped, component ids from the
 //! window, and the official page address read from the CLI's component listing.
-//! The window never supplies an address; it can only name a listed component.
+//! Signer approval addresses are also checked before reaching the shell.
 use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::path::{Component, Path};
@@ -10,7 +10,7 @@ use std::path::{Component, Path};
 pub(crate) const COMPONENT_IDS: [&str; 2] = ["skse64", "address-library"];
 /// Longest path accepted from the window, in UTF-16 units (the Windows maximum).
 const MAX_PATH_UNITS: usize = 32_767;
-/// The only pages nosblox opens: an official Skyrim Special Edition mod page on Nexus Mods.
+/// Official Skyrim Special Edition component pages on Nexus Mods.
 const NEXUS_PAGE: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/";
 
 pub(crate) fn component_id(id: &str) -> Result<&'static str, String> {
@@ -32,6 +32,35 @@ pub(crate) fn official_page(url: &str) -> Result<&str, String> {
         }
         _ => Err("PAGE_REFUSED: the listed source page is not an official Nexus Mods Skyrim Special Edition page".into()),
     }
+}
+
+pub(crate) fn signer_approval_url(url: &str) -> Result<&str, String> {
+    let refused = || "PAGE_REFUSED: Use a secure approval link from your signer app.".to_string();
+    if !url.is_ascii()
+        || url.len() > 2048
+        || url
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(refused());
+    }
+    let rest = url.strip_prefix("https://").ok_or_else(refused)?;
+    if rest.split('/').next().unwrap_or_default().contains('@') {
+        return Err(refused());
+    }
+    let parsed = tauri::Url::parse(url).map_err(|_| refused())?;
+    if parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || rest
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return Err(refused());
+    }
+    Ok(url)
 }
 
 /// DOS device names open a device instead of a file in every folder (`C:\Downloads\CON`).
@@ -105,6 +134,16 @@ pub(crate) fn windows_local_path(raw: &str) -> Result<PathBuf, String> {
 /// "open" verb: no command interpreter, no arguments, no working directory.
 #[cfg(windows)]
 pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
+    shell_open(official_page(url)?.to_string())
+}
+
+#[cfg(windows)]
+pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
+    shell_open(signer_approval_url(url)?.to_string())
+}
+
+#[cfg(windows)]
+fn shell_open(target: String) -> Result<(), String> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         System::Com::{
@@ -112,7 +151,7 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
         },
         UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     };
-    let file: Vec<u16> = official_page(url)?.encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     // A short-lived thread of our own: ShellExecute wants COM initialised as a
     // single-threaded apartment, and this thread's apartment is ours to tear down.
     std::thread::Builder::new()
@@ -155,6 +194,12 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
     official_page(url)?;
+    Err("OPEN_UNSUPPORTED: opening the browser is available on Windows only".into())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
+    signer_approval_url(url)?;
     Err("OPEN_UNSUPPORTED: opening the browser is available on Windows only".into())
 }
 
