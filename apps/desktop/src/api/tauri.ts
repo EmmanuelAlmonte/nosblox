@@ -1,3 +1,5 @@
+import type { Identity, ProfileEdit, PublishReport, RelayEntry, SocialSnapshot, SyncReport } from './types';
+import { contactFriend, identityProfile } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 // Real API for the Tauri window only. It talks to the Rust host through the global
@@ -107,7 +109,23 @@ export class TauriApi implements LauncherApi {
         try { return await this.core().invoke<T>(command, args); }
         catch (error) { throw error instanceof Error ? error : new Error(typeof error === 'string' ? error : JSON.stringify(error)); }
     }
-    async getProfile(): Promise<Profile> { return { displayName: 'Local user', avatarInitial: 'L', npub: '' }; }
+    getIdentity(): Promise<Identity | null> { return this.invoke('identity_get'); }
+    createIdentity(): Promise<Identity> { return this.invoke('identity_create'); }
+    importIdentity(secret: string): Promise<Identity> { return this.invoke('identity_import', { secret }); }
+    importEncryptedIdentity(ncryptsec: string, password: string): Promise<Identity> { return this.invoke('identity_import_encrypted', { ncryptsec, password }); }
+    watchIdentity(publicKey: string): Promise<Identity> { return this.invoke('identity_watch', { publicKey }); }
+    exportIdentityBackup(password: string): Promise<string> { return this.invoke('identity_export_backup', { password }); }
+    removeIdentity(confirmed: boolean): Promise<void> { return this.invoke('identity_remove', { confirmed }); }
+    getSocial(): Promise<SocialSnapshot | null> { return this.invoke('social_get'); }
+    syncSocial(): Promise<SyncReport> { return this.invoke('social_sync'); }
+    follow(target: string, petname?: string): Promise<PublishReport> { return this.invoke('social_follow', { target, petname }); }
+    unfollow(pubkey: string): Promise<PublishReport> { return this.invoke('social_unfollow', { pubkey }); }
+    updateProfile(edit: ProfileEdit): Promise<PublishReport> { return this.invoke('social_profile_update', { edit }); }
+    setRelays(relays: RelayEntry[]): Promise<PublishReport> { return this.invoke('social_relays_set', { relays }); }
+    async getProfile(): Promise<Profile> {
+        const identity = await this.getIdentity();
+        return identityProfile(identity, identity ? await this.getSocial() : null);
+    }
     async listCatalog(): Promise<LauncherPackage[]> {
         const manifests = await this.invoke<Manifest[]>('catalog_list');
         return Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
@@ -270,7 +288,7 @@ export class TauriApi implements LauncherApi {
         await result;
         if (failure) throw failure.error;
     }
-    async listFriends(): Promise<Friend[]> { return []; }
+    async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
     async listInvites(): Promise<Invite[]> { return []; }
     async sendInvite(_friend: string, _id: string): Promise<string> { return unsupported(); }
     async respondInvite(_id: string, _accept: boolean): Promise<string | null> { return unsupported(); }

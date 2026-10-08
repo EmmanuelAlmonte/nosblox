@@ -35,15 +35,16 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
             settings: { status: 'ready', data: defaultSettings },
         }));
         expect(html).toContain('nosblox');
+        for (const text of ['profile-avatar', 'Emma', 'connection-dot', 'top-right', 'No relays']) expect(html).toContain(text);
         expect(html).toMatch(/>Discover<.*>Library</);
-        for (const text of ['>Create<', 'profile-avatar', 'Emma', 'connection-dot', 'Mock data', 'top-right'])
+        for (const text of ['>Create<', 'Mock data'])
             expect(html.includes(text), text).toBe(!real);
     });
     it('gates the rail and the example date panels even when rendered directly', async () => {
         const { Sidebar, SidebarPackages } = await modules(real);
         const rail = renderToStaticMarkup(React.createElement(Sidebar, { api, revision: 0, open: noop, notify: noop, showPackages: true }));
-        expect(rail.includes('class="rail"')).toBe(!real);
-        expect(rail.includes('Friends')).toBe(!real);
+        expect(rail.includes('class="rail"')).toBe(true);
+        expect(rail.includes('Friends')).toBe(true);
         const panels = renderToStaticMarkup(React.createElement(SidebarPackages, { catalog: catalogFixtures, open: noop }));
         for (const text of ['Continue playing', 'Recently added', 'Last played Oct'])
             expect(panels.includes(text)).toBe(!real);
@@ -55,21 +56,21 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         }));
         expect(html.includes('<dialog')).toBe(!real);
         expect(html.includes('Mock data')).toBe(!real);
-        expect(html.includes('Game sidebar')).toBe(!real);
-        expect(html.includes('layout-full')).toBe(real);
+        expect(html.includes('Game sidebar')).toBe(true);
+        expect(html.includes('layout-full')).toBe(false);
         expect(html).not.toContain('>Settings<');
         expect(reviewShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyT' })).toBe(real ? null : 'tip');
         expect(reviewShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyD' })).toBe(real ? null : 'dev');
         expect(reviewShortcut({ ctrlKey: false, shiftKey: true, code: 'KeyT' })).toBeNull();
     });
-    it('guards Settings and Create directly and rejects their production initial routes', async () => {
+    it('opens Settings in both modes and rejects the mock Create production route', async () => {
         const { App, Create, SettingsScreen } = await modules(real);
         expect(renderToStaticMarkup(React.createElement(Create, { api, revision: 0 })).includes('<section')).toBe(!real);
-        expect(renderToStaticMarkup(React.createElement(SettingsScreen, { api, revision: 0, saved: noop, notify: noop })).includes('>Settings<')).toBe(!real);
+        expect(renderToStaticMarkup(React.createElement(SettingsScreen, { api, revision: 0, saved: noop, notify: noop })).includes('>Settings<')).toBe(true);
         for (const page of ['settings', 'create'] as const) {
             const html = renderToStaticMarkup(React.createElement(App, { api, scenarios: { setScenario: noop },
                 initial: { page, packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: null } }));
-            expect(html.includes('class="discover"')).toBe(real);
+            expect(html.includes('class="discover"')).toBe(real && page === 'create');
         }
     });
     it('shows a featured hero alone for a single production package', async () => {

@@ -1,0 +1,677 @@
+//! Relay I/O for identity and friends (task T2). Signing happens here with the
+//! identity's `Keys`; the nostr-sdk `Client` never holds a signer.
+
+use crate::relays::{validate_relay_list, validate_relay_url};
+use crate::snapshot::{SnapshotStore, StoredSocial, contacts_from_event};
+use crate::util::unix_now;
+use crate::{
+    ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
+    MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayEntry, RelayFailure,
+    Result, SocialConfig, SocialError, SocialSnapshot, SyncReport, parse_public_key,
+};
+use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
+use nostr::filter::Filter;
+use nostr::key::{Keys, PublicKey};
+use nostr::message::{RelayMessage, SubscriptionId};
+use nostr::types::Timestamp;
+use nostr_sdk::client::Client;
+use nostr_sdk::relay::{RelayNotification, RelayStatus};
+use std::collections::{BTreeSet, HashMap};
+use std::future::poll_fn;
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
+
+pub struct SocialService {
+    config: SocialConfig,
+    identity: LoadedIdentity,
+    store: SnapshotStore,
+    /// Also serializes every read-modify-publish operation.
+    state: Mutex<StoredSocial>,
+    client: nostr_sdk::client::Client,
+}
+
+impl SocialService {
+    /// Loads the stored state, builds a client, adds the effective relays plus
+    /// discovery relays, and starts connecting without waiting.
+    pub async fn start(config: SocialConfig, identity: LoadedIdentity) -> Result<Self> {
+        if !config.data_dir.is_absolute() {
+            return Err(SocialError::new(
+                ErrorCode::Io,
+                "The social data folder must be an absolute path.",
+            ));
+        }
+        let store = SnapshotStore::new(&config.data_dir);
+        let state = store.load(&identity.public_key())?;
+        let client = Client::default();
+        let service = Self {
+            config,
+            identity,
+            store,
+            state: Mutex::new(state),
+            client,
+        };
+        {
+            let state = service.state.lock().await;
+            service.reconcile(&state).await?;
+        }
+        Ok(service)
+    }
+
+    pub fn identity(&self) -> IdentitySummary {
+        self.identity.summary()
+    }
+
+    /// Cached state, no network.
+    pub async fn snapshot(&self) -> SocialSnapshot {
+        self.state.lock().await.to_snapshot(&self.config)
+    }
+
+    /// Fetches the owner's kinds 0, 3, 10002, then kind 0 for every contact.
+    pub async fn sync(&self) -> Result<SyncReport> {
+        let mut state = self.state.lock().await;
+        let read_set = self.urls(&state, true, false);
+        let (events, answered, failed) = self
+            .fetch(
+                read_set.clone(),
+                Filter::new().author(self.identity.public_key()).kinds([
+                    Kind::Metadata,
+                    Kind::ContactList,
+                    Kind::RelayList,
+                ]),
+            )
+            .await;
+        if answered.is_empty() {
+            return Err(unreachable(ErrorCode::RelayUnreachable));
+        }
+        let mut next = state.clone();
+        // Contacts must be offered before their profiles.
+        for event in &events {
+            next.offer(event);
+        }
+        self.reconcile(&next).await?;
+        self.fetch_profiles(&mut next, read_set).await;
+        next.prune_profiles();
+        next.synced_at = Some(unix_now());
+        self.store.save(&next)?;
+        *state = next;
+        Ok(SyncReport {
+            snapshot: state.to_snapshot(&self.config),
+            answered,
+            failed,
+        })
+    }
+
+    pub async fn follow(&self, target: &str, petname: Option<String>) -> Result<PublishReport> {
+        self.edit_follows(target, petname, true).await
+    }
+
+    pub async fn unfollow(&self, target: &str) -> Result<PublishReport> {
+        self.edit_follows(target, None, false).await
+    }
+
+    pub async fn update_profile(&self, edit: ProfileEdit) -> Result<PublishReport> {
+        let keys = self.signing_keys()?;
+        for (value, limit, newline) in [
+            (&edit.name, MAX_NAME_CHARS, false),
+            (&edit.display_name, MAX_NAME_CHARS, false),
+            (&edit.about, MAX_ABOUT_CHARS, true),
+        ] {
+            if value.as_ref().is_some_and(|s| {
+                s.chars().count() > limit
+                    || s.chars().any(|c| c.is_control() && !(newline && c == '\n'))
+            }) {
+                return Err(SocialError::new(
+                    ErrorCode::ProfileInvalid,
+                    "Profile text is too long or contains unsupported control characters.",
+                ));
+            }
+        }
+        let mut state = self.state.lock().await;
+        let mut next = self.base(&state, Kind::Metadata, false).await?;
+        let base = next.metadata_event.as_ref();
+        let mut object = base
+            .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.content).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        for (key, value) in [
+            ("name", edit.name),
+            ("display_name", edit.display_name),
+            ("about", edit.about),
+        ] {
+            if let Some(value) = value {
+                if key == "display_name" {
+                    object.remove("displayName");
+                }
+                let value = value.trim();
+                if value.is_empty() {
+                    object.remove(key);
+                } else {
+                    object.insert(key.into(), value.into());
+                }
+            }
+        }
+        let event = build_event(
+            keys,
+            Kind::Metadata,
+            serde_json::Value::Object(object).to_string(),
+            base.map(|e| e.tags.iter().cloned().collect())
+                .unwrap_or_default(),
+            base,
+        )?;
+        let (accepted_by, rejected_by) =
+            self.publish(&event, self.urls(&state, false, true)).await?;
+        next.offer(&event);
+        self.commit(&mut state, next).await?;
+        Ok(PublishReport {
+            snapshot: state.to_snapshot(&self.config),
+            accepted_by,
+            rejected_by,
+        })
+    }
+
+    pub async fn set_relays(&self, relays: Vec<RelayEntry>) -> Result<PublishReport> {
+        let relays = validate_relay_list(&relays, self.config.allow_loopback_ws)?;
+        let mut state = self.state.lock().await;
+        let mut next = state.clone();
+        let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys() {
+            let new_urls = relays.iter().map(|r| r.url.clone()).collect();
+            self.add_urls(&new_urls).await?;
+            let mut read_urls = self.urls(&state, true, false);
+            read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
+            let (events, _, _) = self
+                .fetch(
+                    read_urls,
+                    Filter::new()
+                        .author(self.identity.public_key())
+                        .kind(Kind::RelayList),
+                )
+                .await;
+            for event in events {
+                next.offer(&event);
+            }
+            let tags = relays
+                .iter()
+                .map(|r| {
+                    let mut values = vec!["r".to_string(), r.url.clone()];
+                    if !r.read {
+                        values.push("write".into());
+                    } else if !r.write {
+                        values.push("read".into());
+                    }
+                    Tag::parse(values).map_err(|_| internal())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let event = build_event(
+                keys,
+                Kind::RelayList,
+                next.relay_list_event
+                    .as_ref()
+                    .map(|e| e.content.clone())
+                    .unwrap_or_default(),
+                tags,
+                next.relay_list_event.as_ref(),
+            )?;
+            let mut urls = self.urls(&state, false, true);
+            urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
+            // New relays must be in the pool before explicit publication.
+            self.add_urls(&urls).await?;
+            let result = self.publish(&event, urls).await;
+            if result.is_err() {
+                self.reconcile(&state).await?;
+            }
+            let result = result?;
+            next.offer(&event);
+            result
+        } else {
+            (vec![], vec![])
+        };
+        next.local_relays = Some(relays);
+        self.commit(&mut state, next).await?;
+        Ok(PublishReport {
+            snapshot: state.to_snapshot(&self.config),
+            accepted_by,
+            rejected_by,
+        })
+    }
+
+    pub async fn shutdown(&self) {
+        self.client.shutdown().await;
+    }
+
+    fn signing_keys(&self) -> Result<&Keys> {
+        self.identity.keys().ok_or_else(|| {
+            SocialError::new(
+                ErrorCode::IdentityReadOnly,
+                "This identity can only read. Import its secret key to make changes.",
+            )
+        })
+    }
+
+    fn urls(&self, state: &StoredSocial, read: bool, write: bool) -> BTreeSet<String> {
+        state
+            .effective_relays(&self.config)
+            .into_iter()
+            .filter(|r| (read && r.read) || (write && r.write))
+            .map(|r| r.url)
+            .chain(self.config.discovery_relays.iter().cloned())
+            .map(|url| validate_relay_url(&url, self.config.allow_loopback_ws).unwrap_or(url))
+            .collect()
+    }
+
+    async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
+        for url in urls {
+            validate_relay_url(url, self.config.allow_loopback_ws)?;
+            self.client
+                .add_relay(url.as_str())
+                .connect_timeout(self.config.timeout)
+                .await
+                .map_err(|_| internal())?;
+        }
+        self.client.connect().await;
+        Ok(())
+    }
+
+    async fn reconcile(&self, state: &StoredSocial) -> Result<()> {
+        let urls = self.urls(state, true, true);
+        self.add_urls(&urls).await?;
+        for url in self.client.relays().await.keys() {
+            let normalized = validate_relay_url(url.as_str(), self.config.allow_loopback_ws)?;
+            if !urls.contains(&normalized) {
+                self.client
+                    .remove_relay(url)
+                    .await
+                    .map_err(|_| internal())?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn fetch(
+        &self,
+        urls: BTreeSet<String>,
+        filter: Filter,
+    ) -> (Vec<Event>, Vec<String>, Vec<RelayFailure>) {
+        let mut tasks = JoinSet::new();
+        let mut pending = HashMap::new();
+        for url in urls {
+            let client = self.client.clone();
+            let filter = filter.clone();
+            let timeout = self.config.timeout;
+            let reported_url = url.clone();
+            let handle = tasks.spawn(async move {
+                // Client::fetch_events hides stream errors; use each explicit relay instead.
+                let result = tokio::time::timeout(timeout, async {
+                    let relay = client
+                        .relay(url.as_str())
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "The relay is unavailable.".to_string())?;
+                    relay
+                        .try_connect()
+                        .timeout(timeout)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    // SDK streams can end silently on timeout or disconnect. Require a
+                    // completion for this request, with only the outer deadline in force.
+                    let id = SubscriptionId::generate();
+                    let mut notifications = relay.notifications();
+                    let mut stream = relay
+                        .stream_events(filter)
+                        .with_id(id.clone())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let mut events = BTreeSet::new();
+                    while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                        events.insert(event.map_err(|e| e.to_string())?);
+                        // Preserve nostr-sdk 0.45's fetch_events buffer limit.
+                        if events.len() > 10_000 {
+                            return Err("The relay sent too many events.".to_string());
+                        }
+                    }
+                    while let Some(notification) =
+                        poll_fn(|cx| notifications.as_mut().poll_next(cx)).await
+                    {
+                        match notification {
+                            RelayNotification::Message { message } => match message.as_ref() {
+                                RelayMessage::EndOfStoredEvents(subscription_id)
+                                    if subscription_id.as_ref() == &id =>
+                                {
+                                    return Ok(events);
+                                }
+                                RelayMessage::Closed {
+                                    subscription_id,
+                                    message,
+                                } if subscription_id.as_ref() == &id => {
+                                    // CLOSED before EOSE is never a complete answer.
+                                    return Err(if message.is_empty() {
+                                        "The relay closed the request.".to_string()
+                                    } else {
+                                        message.to_string()
+                                    });
+                                }
+                                _ => {}
+                            },
+                            RelayNotification::RelayStatus {
+                                status:
+                                    RelayStatus::Disconnected
+                                    | RelayStatus::Terminated
+                                    | RelayStatus::Banned
+                                    | RelayStatus::Sleeping
+                                    | RelayStatus::Shutdown,
+                            } => {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err("The relay disconnected before answering.".to_string())
+                })
+                .await;
+                (url, result)
+            });
+            pending.insert(handle.id(), reported_url);
+        }
+        let mut events = Vec::new();
+        let mut answered = Vec::new();
+        let mut failed = Vec::new();
+        while let Some(result) = tasks.join_next_with_id().await {
+            if let Ok((id, (url, result))) = result {
+                pending.remove(&id);
+                match result {
+                    Ok(Ok(got)) => {
+                        events.extend(got);
+                        answered.push(url);
+                    }
+                    Ok(Err(error)) => failed.push(RelayFailure { url, error }),
+                    Err(_) => failed.push(RelayFailure {
+                        url,
+                        error: "The relay did not answer in time.".into(),
+                    }),
+                }
+            } else if let Err(error) = result
+                && let Some(url) = pending.remove(&error.id())
+            {
+                failed.push(RelayFailure {
+                    url,
+                    error: "The relay request stopped unexpectedly.".into(),
+                });
+            }
+        }
+        answered.sort();
+        failed.sort_by(|a, b| a.url.cmp(&b.url));
+        (events, answered, failed)
+    }
+
+    async fn base(&self, state: &StoredSocial, kind: Kind, follows: bool) -> Result<StoredSocial> {
+        let (events, answered, failed) = self
+            .fetch(
+                self.urls(state, true, follows),
+                Filter::new().author(self.identity.public_key()).kind(kind),
+            )
+            .await;
+        if answered.is_empty() {
+            return Err(unreachable(if follows {
+                ErrorCode::FollowsUnknown
+            } else {
+                ErrorCode::RelayUnreachable
+            }));
+        }
+        let mut next = state.clone();
+        let mut rejected = Vec::new();
+        for event in &events {
+            if !next.offer(event)
+                && event.kind == kind
+                && event.pubkey == self.identity.public_key()
+                && event.verify().is_ok()
+            {
+                rejected.push(event);
+            }
+        }
+        let base = if follows {
+            next.contacts_event.as_ref()
+        } else {
+            next.metadata_event.as_ref()
+        };
+        if (base.is_none() && !failed.is_empty())
+            || rejected
+                .iter()
+                .any(|event| base.is_none_or(|base| event.created_at > base.created_at))
+        {
+            return Err(SocialError::new(
+                if follows {
+                    ErrorCode::FollowsUnknown
+                } else {
+                    ErrorCode::RelayUnreachable
+                },
+                "The current information could not be read safely. Your saved information has not changed.",
+            ));
+        }
+        Ok(next)
+    }
+
+    async fn publish(
+        &self,
+        event: &Event,
+        urls: BTreeSet<String>,
+    ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
+        let mut tasks = JoinSet::new();
+        let mut pending = HashMap::new();
+        for url in urls {
+            let client = self.client.clone();
+            let event = event.clone();
+            let timeout = self.config.timeout;
+            let reported_url = url.clone();
+            let handle = tasks.spawn(async move {
+                let result = tokio::time::timeout(timeout, async {
+                    let relay = client
+                        .relay(url.as_str())
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "The relay is unavailable.".to_string())?;
+                    relay
+                        .try_connect()
+                        .timeout(timeout)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    client
+                        .send_event(&event)
+                        .to([url.as_str()])
+                        .ok_timeout(timeout)
+                        .authentication_timeout(timeout)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+                (url, result)
+            });
+            pending.insert(handle.id(), reported_url);
+        }
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+        while let Some(result) = tasks.join_next_with_id().await {
+            if let Ok((id, (url, result))) = result {
+                pending.remove(&id);
+                match result {
+                    Ok(Ok(output)) => {
+                        accepted.extend(output.success.keys().map(|u| {
+                            validate_relay_url(u.as_str(), self.config.allow_loopback_ws)
+                                .unwrap_or_else(|_| u.to_string())
+                        }));
+                        rejected.extend(output.failed.into_iter().map(|(u, error)| {
+                            RelayFailure {
+                                url: validate_relay_url(u.as_str(), self.config.allow_loopback_ws)
+                                    .unwrap_or_else(|_| u.to_string()),
+                                error,
+                            }
+                        }));
+                    }
+                    Ok(Err(error)) => rejected.push(RelayFailure { url, error }),
+                    Err(_) => rejected.push(RelayFailure {
+                        url,
+                        error: "The relay could not accept the update in time.".into(),
+                    }),
+                }
+            } else if let Err(error) = result
+                && let Some(url) = pending.remove(&error.id())
+            {
+                rejected.push(RelayFailure {
+                    url,
+                    error: "The relay request stopped unexpectedly.".into(),
+                });
+            }
+        }
+        if accepted.is_empty() {
+            return Err(SocialError::new(
+                ErrorCode::PublishFailed,
+                "No relay accepted the update. Your saved information has not changed.",
+            ));
+        }
+        accepted.sort();
+        rejected.sort_by(|a, b| a.url.cmp(&b.url));
+        Ok((accepted, rejected))
+    }
+
+    async fn commit(&self, state: &mut StoredSocial, next: StoredSocial) -> Result<()> {
+        self.reconcile(&next).await?;
+        self.store.save(&next)?;
+        *state = next;
+        Ok(())
+    }
+
+    async fn fetch_profiles(&self, state: &mut StoredSocial, urls: BTreeSet<String>) {
+        let contacts = state
+            .contacts_event
+            .as_ref()
+            .map(contacts_from_event)
+            .unwrap_or_default();
+        let authors: Vec<_> = contacts.into_iter().map(|(pk, _, _)| pk).collect();
+        for chunk in authors.chunks(PROFILE_FETCH_CHUNK) {
+            let (events, _, _) = self
+                .fetch(
+                    urls.clone(),
+                    Filter::new()
+                        .authors(chunk.iter().copied())
+                        .kind(Kind::Metadata),
+                )
+                .await;
+            for event in events {
+                state.offer(&event);
+            }
+        }
+    }
+
+    async fn edit_follows(
+        &self,
+        target: &str,
+        petname: Option<String>,
+        follow: bool,
+    ) -> Result<PublishReport> {
+        let keys = self.signing_keys()?;
+        let target = parse_public_key(target)?;
+        if follow && target == self.identity.public_key() {
+            return Err(SocialError::new(
+                ErrorCode::SelfFollow,
+                "You cannot follow your own identity.",
+            ));
+        }
+        let mut state = self.state.lock().await;
+        let mut next = self.base(&state, Kind::ContactList, true).await?;
+        let base = next.contacts_event.as_ref();
+        let contacts = base.map(contacts_from_event).unwrap_or_default();
+        let following = base.is_some_and(|e| e.tags.iter().any(|tag| is_contact_tag(tag, target)));
+        if following == follow {
+            self.commit(&mut state, next).await?;
+            return Ok(PublishReport {
+                snapshot: state.to_snapshot(&self.config),
+                accepted_by: vec![],
+                rejected_by: vec![],
+            });
+        }
+        if follow && contacts.len() >= MAX_CONTACTS {
+            return Err(SocialError::new(
+                ErrorCode::TooManyFollows,
+                "Your follow list has reached its limit.",
+            ));
+        }
+        let mut tags: Vec<_> = base
+            .map(|e| e.tags.iter().cloned().collect())
+            .unwrap_or_default();
+        if follow {
+            let mut values = vec!["p".into(), target.to_hex()];
+            if let Some(petname) = petname {
+                values.extend([
+                    String::new(),
+                    petname.chars().take(MAX_PETNAME_CHARS).collect(),
+                ]);
+            }
+            tags.push(Tag::parse(values).map_err(|_| internal())?);
+        } else {
+            tags.retain(|tag| !is_contact_tag(tag, target));
+        }
+        let event = build_event(
+            keys,
+            Kind::ContactList,
+            base.map(|e| e.content.clone()).unwrap_or_default(),
+            tags,
+            base,
+        )?;
+        let (accepted_by, rejected_by) =
+            self.publish(&event, self.urls(&state, false, true)).await?;
+        next.offer(&event);
+        if follow {
+            let (events, _, _) = self
+                .fetch(
+                    self.urls(&next, true, false),
+                    Filter::new().author(target).kind(Kind::Metadata),
+                )
+                .await;
+            for event in events {
+                next.offer(&event);
+            }
+        }
+        self.commit(&mut state, next).await?;
+        Ok(PublishReport {
+            snapshot: state.to_snapshot(&self.config),
+            accepted_by,
+            rejected_by,
+        })
+    }
+}
+
+fn is_contact_tag(tag: &Tag, target: PublicKey) -> bool {
+    let values = tag.as_slice();
+    values.first().map(String::as_str) == Some("p")
+        && values.get(1).and_then(|v| PublicKey::from_hex(v).ok()) == Some(target)
+}
+
+fn build_event(
+    keys: &Keys,
+    kind: Kind,
+    content: String,
+    tags: Vec<Tag>,
+    base: Option<&Event>,
+) -> Result<Event> {
+    let timestamp = unix_now().max(
+        base.map(|e| e.created_at.as_secs().saturating_add(1))
+            .unwrap_or(0),
+    );
+    EventBuilder::new(kind, content)
+        .tags(tags)
+        .custom_created_at(Timestamp::from_secs(timestamp))
+        .finalize(keys)
+        .map_err(|_| internal())
+}
+
+fn unreachable(code: ErrorCode) -> SocialError {
+    SocialError::new(
+        code,
+        "No relay answered. Connect to a relay before changing your information.",
+    )
+}
+
+fn internal() -> SocialError {
+    SocialError::new(
+        ErrorCode::Internal,
+        "The social update could not be prepared.",
+    )
+}

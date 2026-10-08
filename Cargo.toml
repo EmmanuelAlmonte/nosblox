@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nosblox-core", "crates/nosblox-cli"]
+members = ["crates/nosblox-core", "crates/nosblox-cli", "crates/nosblox-social"]
 resolver = "3"
 
 [workspace.package]

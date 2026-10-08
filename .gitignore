@@ -36,6 +36,12 @@
 !crates/nosblox-cli/tests/
 !crates/nosblox-core/tests/*.rs
 !crates/nosblox-cli/tests/*.rs
+!crates/nosblox-social/
+!crates/nosblox-social/Cargo.toml
+!crates/nosblox-social/src/
+!crates/nosblox-social/src/*.rs
+!crates/nosblox-social/tests/
+!crates/nosblox-social/tests/*.rs
 # Do not permit generated trees, archives, binaries, local configuration,
 # credentials, pre-images, runtime evidence, or game assets.
 !apps/
