@@ -1,15 +1,38 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Contact, Identity, SocialApi, SocialSnapshot } from '../api/types';
-import { contactName } from '../api/socialMapping';
+import { contactName, shortNpub } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
 import './social.css';
+import './social-friends.css';
 
 export function lastSynced(syncedAt: number | null, now = Date.now()): string {
     if (syncedAt === null) return 'Not synced yet';
     const minutes = Math.max(0, Math.floor((now / 1000 - syncedAt) / 60));
     return `Last synced ${minutes === 0 ? 'just now' : minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'} ago` : minutes < 1440 ? `${Math.floor(minutes / 60)} hour${Math.floor(minutes / 60) === 1 ? '' : 's'} ago` : `${Math.floor(minutes / 1440)} day${Math.floor(minutes / 1440) === 1 ? '' : 's'} ago`}`;
 }
+/** Contacts shown by short npub have no displayName, name or petname. */
+const named = (contact: Contact): boolean => Boolean(contact.profile?.displayName || contact.profile?.name || contact.petname);
+/** Named contacts alphabetically (case-insensitive), npub-only contacts last; never mutates the input. */
+export function sortContacts(contacts: readonly Contact[]): Contact[] {
+    return [...contacts].sort((a, b) => named(a) !== named(b) ? (named(a) ? -1 : 1)
+        : named(a) ? contactName(a).localeCompare(contactName(b), undefined, { sensitivity: 'base' }) : 0);
+}
+export function matchesContact(contact: Contact, query: string): boolean {
+    const needle = query.toLowerCase();
+    return [contactName(contact), contact.profile?.nip05, contact.petname, contact.npub]
+        .some(value => value?.toLowerCase().includes(needle));
+}
+export const AVATAR_TINTS = 6;
+/** Deterministic tint index derived from the pubkey. */
+export function avatarTint(pubkey: string): number {
+    let hash = 0;
+    for (const char of pubkey) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return hash % AVATAR_TINTS;
+}
+export const avatarInitial = (contact: Contact): string => named(contact) ? (Array.from(contactName(contact))[0] ?? '?').toUpperCase() : '?';
+const SEARCH_THRESHOLD = 8;
+
 export function SocialFriends({ api, revision, settings, changed }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
 }) {
@@ -22,6 +45,9 @@ export function SocialFriends({ api, revision, settings, changed }: {
     const [target, setTarget] = useState('');
     const [petname, setPetname] = useState('');
     const [removing, setRemoving] = useState<Contact | null>(null);
+    const [adding, setAdding] = useState(false);
+    const [query, setQuery] = useState('');
+    const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
     useEffect(() => {
@@ -43,33 +69,58 @@ export function SocialFriends({ api, revision, settings, changed }: {
         return () => { current = false; };
         // changed only refreshes the header; it does not change this request's inputs.
     }, [api, revision]);
+    // The test harness renders without a DOM, so the ref can stay empty.
+    useEffect(() => { if (adding) targetInput.current?.focus?.(); }, [adding]);
     const act = async (action: 'sync' | 'follow' | 'unfollow') => {
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             const report = action === 'sync' ? await api.syncSocial() : action === 'follow' ? await api.follow(target, petname || undefined) : await api.unfollow(removing!.pubkey);
             setSnapshot(report.snapshot); changed();
-            if (action === 'follow') { setTarget(''); setPetname(''); }
+            if (action === 'follow') { setTarget(''); setPetname(''); setAdding(false); }
             if (action === 'unfollow') setRemoving(null);
         }
         catch (e) { setError(socialErrorMessage(e)); }
         finally { setBusy(false); setSigning(false); }
     };
-    return <section className="panel social-friends" aria-label="Friends"><h2>Friends</h2>
+    const cancelAdd = () => { setAdding(false); setTarget(''); setPetname(''); };
+    const canSign = Boolean(identity && identity.kind !== 'read-only');
+    const syncing = busy && !signing;
+    const total = snapshot?.contacts.length ?? 0;
+    const searchable = total > SEARCH_THRESHOLD;
+    const needle = searchable ? query.trim() : '';
+    const shown = snapshot ? sortContacts(snapshot.contacts).filter(contact => !needle || matchesContact(contact, needle)) : [];
+    return <section className="panel social-friends" aria-label="Friends">
+        <div className="social-friends-head">
+            <h2>Friends{snapshot && <span className="count" aria-label={`${total} friend${total === 1 ? '' : 's'}`}>{total}</span>}</h2>
+            {!loading && snapshot && <button className="small-btn" disabled={busy} onClick={() => void act('sync')}>{syncing ? 'Syncing…' : 'Sync'}</button>}
+        </div>
         {loading ? <p role="status">Loading friends…</p> : snapshot ? <>
-            <button className="small-btn" disabled={busy} onClick={() => void act('sync')}>Sync</button><p className="hint">{lastSynced(snapshot.syncedAt)}</p>
+            <p className="hint social-synced">{lastSynced(snapshot.syncedAt)}</p>
             {identity?.kind === 'read-only' && <p className="hint">Watch-only: you can't change this list from nosblox.</p>}
-            {snapshot.contacts.length === 0 && <p>No friends yet.</p>}
-            {snapshot.contacts.map(contact => <div className="social-contact" key={contact.pubkey}><div className="who"><strong>{contactName(contact)}</strong>
-                {contact.profile?.nip05 && <p className="hint">says they are {contact.profile.nip05}</p>}</div>
-                {identity && identity.kind !== 'read-only' && <button className="small-btn" disabled={busy} aria-label={`Unfollow ${contactName(contact)}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}</div>)}
-            {identity && identity.kind !== 'read-only' && <form onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
-                <label className="field">Add friend (npub/nprofile)<input autoComplete="off" spellCheck={false} value={target} onChange={e => setTarget(e.target.value)}/></label>
+            {canSign && !adding && <button className="small-btn social-add-toggle" onClick={() => setAdding(true)}>Add friend</button>}
+            {canSign && adding && <form className="social-add" onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
+                <label className="field">Add friend (npub/nprofile)<input ref={targetInput} autoComplete="off" spellCheck={false} value={target} onChange={e => setTarget(e.target.value)}/></label>
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
-                <button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity.kind === 'remote' ? 'Approve in your signer app...' : 'Add friend'}</button></fieldset></form>}
-        </> : !error && <p>Add an identity in <button className="small-btn" onClick={settings}>Settings</button> to see your friends.</p>}
+                <div className="actions"><button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Add'}</button>
+                    <button className="btn" type="button" onClick={cancelAdd}>Cancel</button></div></fieldset></form>}
+            {total === 0 && <><p>No friends yet.</p>{canSign && <p className="hint">Add one with their npub.</p>}</>}
+            {searchable && <label className="social-search"><span className="social-visually-hidden">Search friends</span>
+                <input type="search" autoComplete="off" spellCheck={false} placeholder="Search friends" value={query} onChange={e => setQuery(e.target.value)}/></label>}
+            {needle && shown.length === 0 && <p className="hint">{`No friends match "${needle}".`}</p>}
+            {shown.length > 0 && <ul className="social-contacts">{shown.map(contact => {
+                const name = contactName(contact); const nip05 = contact.profile?.nip05;
+                return <li className="social-contact" key={contact.pubkey}>
+                    <span className={`social-avatar tint-${avatarTint(contact.pubkey)}`} aria-hidden="true">{avatarInitial(contact)}</span>
+                    <div className="who"><strong className="social-line" title={name}>{name}</strong>
+                        {nip05 ? <span className="hint social-line" title={`claims ${nip05}`}>{`claims ${nip05}`}</span>
+                            : <span className="hint social-line mono" title={contact.npub}>{shortNpub(contact.npub)}</span>}</div>
+                    {canSign && <button className="social-unfollow" disabled={busy} aria-label={`Unfollow ${name}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}
+                </li>;
+            })}</ul>}
+        </> : !error && <><p>Add a Nostr identity to see your friends.</p><button className="btn" onClick={settings}>Open Settings</button></>}
         {error && !removing && <p className="error-text" role="alert">{error}</p>}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>
-            <button className="btn" disabled={busy} onClick={() => void act('unfollow')}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Confirm unfollow'}</button>
+            <button className="btn btn-danger" disabled={busy} onClick={() => void act('unfollow')}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Confirm unfollow'}</button>
             <button className="btn" disabled={busy} onClick={() => { setRemoving(null); setError(''); }}>Cancel</button>
             {error && <p className="error-text" role="alert">{error}</p>}</Dialog>}
     </section>;

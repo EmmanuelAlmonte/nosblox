@@ -217,6 +217,7 @@ describe('friends panel', () => {
         expect(mounted.html()).toContain('Add friend'); expect(mounted.html()).toContain('Unfollow');
         expect(mounted.html()).not.toContain('Watch-only');
         if (action === 'follow') {
+            mounted.click('Add friend'); mounted.render();
             mounted.change('Add friend (npub/nprofile)', 'npub1example'); mounted.render(); mounted.submit();
         }
         else { mounted.click('Unfollow'); mounted.render(); mounted.click('Confirm unfollow'); }
@@ -237,7 +238,7 @@ describe('friends panel', () => {
         const { get, sync } = await friends();
         expect(get).toHaveBeenCalledOnce(); expect(sync).toHaveBeenCalledOnce();
         expect(get.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
-        expect(mounted!.html()).toContain('Display'); expect(mounted!.html()).toContain('says they are friend@example.test');
+        expect(mounted!.html()).toContain('Display'); expect(mounted!.html()).toContain('claims friend@example.test');
         expect(mounted!.html()).not.toMatch(/verified|presence-|online|unknown/i);
         expect(mounted!.html()).toContain('Not synced yet');
     });
@@ -245,6 +246,7 @@ describe('friends panel', () => {
         const { api } = await friends();
         const follow = vi.spyOn(api, 'follow').mockResolvedValue({ snapshot, acceptedBy: [], rejectedBy: [] });
         const unfollow = vi.spyOn(api, 'unfollow').mockResolvedValue({ snapshot, acceptedBy: [], rejectedBy: [] });
+        mounted!.click('Add friend'); mounted!.render();
         mounted!.change('Add friend (npub/nprofile)', 'npub1example'); mounted!.change('Nickname (optional)', 'Buddy'); mounted!.render(); mounted!.submit(); await settle(); mounted!.render();
         expect(follow).toHaveBeenCalledExactlyOnceWith('npub1example', 'Buddy');
         mounted!.click('Unfollow'); mounted!.render(); expect(unfollow).not.toHaveBeenCalled();
@@ -266,6 +268,7 @@ describe('friends panel', () => {
     it('clears a previous form error when opening the unfollow dialog', async () => {
         const { api } = await friends();
         vi.spyOn(api, 'follow').mockRejectedValue('SELF_FOLLOW: detail');
+        mounted!.click('Add friend'); mounted!.render();
         mounted!.change('Add friend (npub/nprofile)', local.npub); mounted!.render(); mounted!.submit(); await settle(); mounted!.render();
         expect(mounted!.html()).toContain('That&#x27;s your own key.');
         mounted!.click('Unfollow'); mounted!.render();
@@ -275,6 +278,7 @@ describe('friends panel', () => {
     it('shows plain errors and retains cached friends when sync fails', async () => {
         const { api, sync } = await friends();
         vi.spyOn(api, 'follow').mockRejectedValue('FOLLOWS_UNKNOWN: detail');
+        mounted!.click('Add friend'); mounted!.render();
         mounted!.change('Add friend (npub/nprofile)', 'npub1example'); mounted!.render(); mounted!.submit(); await settle(); mounted!.render();
         expect(mounted!.html()).toContain("Couldn&#x27;t confirm your current friends list with any relay, so nothing was changed. Try again.");
         sync.mockRejectedValue('RELAY_UNREACHABLE: detail'); mounted!.click('Sync'); await settle(); mounted!.render();
@@ -283,8 +287,8 @@ describe('friends panel', () => {
     it('links to Settings and skips sync without an identity', async () => {
         const api = new MockApi(0); await api.removeIdentity(true); const sync = vi.spyOn(api, 'syncSocial'); const settings = vi.fn();
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings, changed: () => {} })); await settle(); mounted.render();
-        expect(sync).not.toHaveBeenCalled(); expect(mounted.html()).toContain('Add an identity in');
-        mounted.click('Settings'); expect(settings).toHaveBeenCalledOnce();
+        expect(sync).not.toHaveBeenCalled(); expect(mounted.html()).toContain('Add a Nostr identity to see your friends.');
+        mounted.click('Open Settings'); expect(settings).toHaveBeenCalledOnce();
     });
     it('formats relative sync times', () => {
         expect(lastSynced(null)).toBe('Not synced yet'); expect(lastSynced(100, 100_000)).toBe('Last synced just now');
