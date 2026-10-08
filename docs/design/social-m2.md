@@ -37,10 +37,17 @@ A kind-3 event replaces the whole follow list. Publishing from a stale or empty
 base silently erases a player's follows in every Nostr app. Therefore:
 
 1. Before any follow/unfollow, fetch the owner's kind 3 from every read, write
-   and discovery relay. If **no relay answers**, fail `FOLLOWS_UNKNOWN` and
-   change nothing.
-2. The base is the newest valid kind 3 among fetched and stored events. If
-   relays answered and neither has one, the base is empty (new account).
+   and discovery relay. A relay has **answered** only when it sent EOSE before
+   the timeout. nostr-sdk 0.45's `fetch_events(..).timeout(..)` returns `Ok`
+   with partial results on timeout, so it must not set its own timeout; the
+   outer `tokio::time::timeout` decides, and expiry is a failure. If **no relay
+   answers**, fail `FOLLOWS_UNKNOWN` and change nothing.
+2. The base is the newest valid kind 3 among fetched and stored events. The
+   base may be empty (new account) only when **every** queried relay answered
+   and none returned one and nothing is stored; otherwise `FOLLOWS_UNKNOWN`.
+   If any fetched owner kind 3 with a valid signature is newer than the chosen
+   base but was rejected (for example over the size limit), fail
+   `FOLLOWS_UNKNOWN`: never build on an older list than one we have seen.
 3. Keep every base tag verbatim and in order (including non-`p` tags) and the
    base `content` verbatim. Follow appends `["p", <hex>]`, or
    `["p", <hex>, "", <petname>]` when a petname is given. Unfollow removes every
@@ -51,7 +58,11 @@ base silently erases a player's follows in every Nostr app. Therefore:
    `PUBLISH_FAILED`, stored state unchanged. Otherwise store the new event.
 
 The same base/merge/monotonic rules apply to kind 0 (profile; unknown JSON keys
-kept; base unreadable → `RELAY_UNREACHABLE`) and kind 10002.
+kept; failures use `RELAY_UNREACHABLE` instead of `FOLLOWS_UNKNOWN`). Kind 10002
+replaces every tag by design, so its base only supplies `created_at` and
+`content`: fetch it best-effort from old read ∪ new read ∪ discovery relays
+and never fail because the old relays are down (the player may be replacing
+dead relays); use the newest of fetched and stored.
 
 ## Crate contract
 
