@@ -1,7 +1,9 @@
-.social-key { overflow-wrap: anywhere; }
+.social-key { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.social-key .mono { min-width: 0; overflow-wrap: anywhere; }
 .signer-approval { margin: 12px 0; flex-shrink: 0; overflow-wrap: anywhere; }
-.social-relay { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
-.social-relay .field { flex: 1 1 260px; margin: 0; }
+.social-relay { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.social-relay .social-relay-url { flex: 1 1 260px; min-width: 0; background: var(--bg); padding: 8px 12px; font-size: 14px; }
+.social-relay .check { margin: 0; }
 .settings-stack fieldset, .social-friends fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .social-friends .field { margin-top: 12px; }
 .social-contact { display: flex; align-items: center; gap: 10px; margin: 16px 0; }

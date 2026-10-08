@@ -1,0 +1,12 @@
+/* Nostr identity, profile and relay panels. Component CSS loads before
+   styles.css, so selectors here are specific enough to win over base rules. */
+.settings-stack .settings-body { display: grid; gap: 12px; min-width: 0; }
+.settings-stack .settings-body > * { margin: 0; }
+.settings-stack .panel.settings-identity > h2 { justify-content: flex-start; flex-wrap: wrap; }
+.settings-stack .panel.settings-identity > h2 .badge { font-family: var(--font-body); }
+.settings-stack .settings-counter { margin-top: -6px; text-align: right; }
+.settings-stack .settings-results ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.settings-choices { display: grid; gap: 8px; }
+.settings-choices .settings-choice { display: grid; gap: 2px; justify-items: start; width: 100%; padding: 12px 14px; text-align: left; }
+.settings-choices .settings-choice strong { font-weight: 600; }
+.settings-choices .settings-choice.is-primary { border-color: var(--accent); }
