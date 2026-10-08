@@ -18,6 +18,11 @@ const messages: Record<SocialErrorCode, string> = {
     PROFILE_INVALID: 'Check your profile: names can have 64 characters and about can have 500.',
     IO: "Your saved social data couldn't be read or written.",
     INTERNAL: 'The action could not finish. Try again.',
+    INVALID_SIGNER_URI: 'Paste the bunker:// connection string from your signer app.',
+    REMOTE_SIGNER_UNREACHABLE: "Your signer app didn't answer in time. Check it is open and online, then try again.",
+    REMOTE_SIGNER_REJECTED: 'Your signer app refused the request, so nothing was changed.',
+    REMOTE_SIGNER_MISMATCH: 'Your signer app answered with a different key. Remove this identity and connect again.',
+    IDENTITY_REMOTE: 'Your key lives in your signer app. Back it up there.',
 };
 function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
 export function socialErrorCode(e: unknown): SocialErrorCode | null {

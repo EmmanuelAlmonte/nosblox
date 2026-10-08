@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { SignerApprovalBanner, SignerApprovalContext } from './SignerApprovalBanner';
 export type LoadState<T> = {
     status: 'loading';
 } | {
@@ -51,17 +52,19 @@ export function Dialog({ title, children, onClose, restoreFocus }: {
 }) {
     const dialog = useRef<HTMLDialogElement>(null);
     const heading = useId();
+    const registerDialog = useContext(SignerApprovalContext)?.registerDialog;
     const closeRef = useRef(onClose);
     closeRef.current = onClose;
     useEffect(() => {
         const node = dialog.current!;
         const previous = restoreFocus ?? document.activeElement;
         node.showModal();
-        return () => { node.close(); if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body)
+        const unregister = registerDialog?.(heading);
+        return () => { unregister?.(); node.close(); if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body)
             previous.focus();
         else
             document.getElementById('stage')?.focus(); };
-    }, []);
+    }, [registerDialog, heading]);
     return <dialog ref={dialog} aria-labelledby={heading} onCancel={event => { event.preventDefault(); closeRef.current(); }} onKeyDown={event => {
             // Native modal dialogs make the rest of the window inert. Explicit wrap also
             // keeps Tab within the dialog on WebView versions with different defaults.
@@ -82,7 +85,7 @@ export function Dialog({ title, children, onClose, restoreFocus }: {
                 event.preventDefault();
                 first.focus();
             }
-        }}><div className="modal-heading"><h2 id={heading}>{title}</h2><button className="small-btn" aria-label="Close dialog" onClick={onClose}>×</button></div>{children}</dialog>;
+        }}><div className="modal-heading"><h2 id={heading}>{title}</h2><button className="small-btn" aria-label="Close dialog" onClick={onClose}>×</button></div><SignerApprovalBanner dialogId={heading}/>{children}</dialog>;
 }
 export function Badge({ kind, children }: {
     kind?: 'port' | 'mashup' | 'ok' | 'warn' | 'bad' | 'plain';

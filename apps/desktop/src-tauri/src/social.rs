@@ -1,10 +1,17 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
 use nosblox_social::{
+    remote::{self, AuthUrlSink},
     ErrorCode, IdentityStore, IdentitySummary, ProfileEdit, PublishReport, RelayEntry,
     SocialConfig, SocialError, SocialService, SocialSnapshot, SyncReport,
 };
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::PathBuf,
+    sync::{Arc, Mutex as StdMutex, Weak},
+};
 use tauri::async_runtime::Mutex;
+use tauri::Emitter;
 
 struct Ready {
     store: IdentityStore,
@@ -15,6 +22,46 @@ pub(crate) struct SocialHub {
     init: Result<Ready, String>,
     service: Mutex<Option<Arc<SocialService>>>,
     identity_mutation: Mutex<()>,
+    app: StdMutex<Option<tauri::AppHandle>>,
+    auth_url: StdMutex<Option<String>>,
+}
+
+struct HubAuthSink(Weak<SocialHub>);
+
+impl AuthUrlSink for HubAuthSink {
+    fn auth_url(&self, url: String) {
+        let Some(hub) = self.0.upgrade() else {
+            return;
+        };
+        let Ok(parsed) = tauri::Url::parse(&url) else {
+            return;
+        };
+        let Some(host) = parsed.host_str() else {
+            return;
+        };
+        let mut latest = hub.auth_url.lock().unwrap();
+        *latest = Some(url.clone());
+        let app = hub.app.lock().unwrap().clone();
+        if let Some(app) = app {
+            let payload = BTreeMap::from([("host", host), ("url", url.as_str())]);
+            let _ = app.emit("social://auth-url", payload);
+        }
+    }
+}
+
+fn decide_auth_url(latest: Option<&str>, url: &str) -> Result<(), String> {
+    let valid = latest == Some(url)
+        && tauri::Url::parse(url)
+            .is_ok_and(|parsed| parsed.scheme() == "https" && parsed.host_str().is_some());
+    if valid {
+        Ok(())
+    } else {
+        Err(SocialError::new(
+            ErrorCode::InvalidSignerUri,
+            "That approval link did not come from your signer app.",
+        )
+        .to_string())
+    }
 }
 
 fn config_from(
@@ -85,7 +132,29 @@ impl SocialHub {
             init,
             service: Mutex::new(None),
             identity_mutation: Mutex::new(()),
+            app: StdMutex::new(None),
+            auth_url: StdMutex::new(None),
         })
+    }
+
+    pub(crate) fn set_app(&self, app: tauri::AppHandle) {
+        *self.app.lock().unwrap() = Some(app);
+    }
+
+    fn auth_sink(self: &Arc<Self>) -> Arc<dyn AuthUrlSink> {
+        Arc::new(HubAuthSink(Arc::downgrade(self)))
+    }
+
+    fn open_auth_url_with(
+        &self,
+        url: &str,
+        open: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut latest = self.auth_url.lock().unwrap();
+        decide_auth_url(latest.as_deref(), url)?;
+        open(url)?;
+        *latest = None;
+        Ok(())
     }
 
     #[cfg(all(test, windows))]
@@ -122,9 +191,13 @@ impl SocialHub {
             return Ok(None);
         };
         let service = Arc::new(
-            SocialService::start(self.ready()?.config.clone(), identity)
-                .await
-                .map_err(|e| e.to_string())?,
+            SocialService::start_with(
+                self.ready()?.config.clone(),
+                identity,
+                Some(self.auth_sink()),
+            )
+            .await
+            .map_err(|e| e.to_string())?,
         );
         *self.service.lock().await = Some(Arc::clone(&service));
         Ok(Some(service))
@@ -174,6 +247,29 @@ impl SocialHub {
 
     async fn identity_create(self: &Arc<Self>) -> Result<IdentitySummary, String> {
         self.change_identity(IdentityStore::create).await
+    }
+
+    async fn identity_connect_remote(
+        self: &Arc<Self>,
+        uri: String,
+    ) -> Result<IdentitySummary, String> {
+        let _mutation = self.identity_mutation.lock().await;
+        if self.store_job(IdentityStore::load).await?.is_some() {
+            return Err(SocialError::new(
+                ErrorCode::IdentityExists,
+                "An identity is already stored. Remove it before importing another.",
+            )
+            .to_string());
+        }
+        let remote = remote::connect(&uri, &self.ready()?.config, Some(self.auth_sink()))
+            .await
+            .map_err(|e| e.to_string())?;
+        let summary = self
+            .store_job(move |store| store.store_remote(&remote))
+            .await?;
+        self.stop_service().await;
+        self.start_stored().await?;
+        Ok(summary)
     }
 
     async fn identity_import(self: &Arc<Self>, secret: String) -> Result<IdentitySummary, String> {
@@ -283,6 +379,27 @@ pub(crate) async fn identity_create(
     hub: tauri::State<'_, Arc<SocialHub>>,
 ) -> Result<IdentitySummary, String> {
     hub.identity_create().await
+}
+
+#[tauri::command]
+pub(crate) async fn identity_connect_remote(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    uri: String,
+) -> Result<IdentitySummary, String> {
+    hub.identity_connect_remote(uri).await
+}
+
+#[tauri::command]
+pub(crate) async fn signer_open_auth_url(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    url: String,
+) -> Result<(), String> {
+    let hub = Arc::clone(hub.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        hub.open_auth_url_with(&url, crate::admit::open_signer_approval)
+    })
+    .await
+    .map_err(|_| "OPEN_FAILED: The browser could not be opened.".to_string())?
 }
 
 #[tauri::command]

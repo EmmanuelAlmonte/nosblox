@@ -17,6 +17,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
     const [identity, setIdentity] = useState<Identity | null>(null);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
+    const [signing, setSigning] = useState(false);
     const [error, setError] = useState('');
     const [target, setTarget] = useState('');
     const [petname, setPetname] = useState('');
@@ -43,7 +44,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
         // changed only refreshes the header; it does not change this request's inputs.
     }, [api, revision]);
     const act = async (action: 'sync' | 'follow' | 'unfollow') => {
-        setBusy(true); setError('');
+        setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             const report = action === 'sync' ? await api.syncSocial() : action === 'follow' ? await api.follow(target, petname || undefined) : await api.unfollow(removing!.pubkey);
             setSnapshot(report.snapshot); changed();
@@ -51,7 +52,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
             if (action === 'unfollow') setRemoving(null);
         }
         catch (e) { setError(socialErrorMessage(e)); }
-        finally { setBusy(false); }
+        finally { setBusy(false); setSigning(false); }
     };
     return <section className="panel social-friends" aria-label="Friends"><h2>Friends</h2>
         {loading ? <p role="status">Loading friends…</p> : snapshot ? <>
@@ -60,15 +61,15 @@ export function SocialFriends({ api, revision, settings, changed }: {
             {snapshot.contacts.length === 0 && <p>No friends yet.</p>}
             {snapshot.contacts.map(contact => <div className="social-contact" key={contact.pubkey}><div className="who"><strong>{contactName(contact)}</strong>
                 {contact.profile?.nip05 && <p className="hint">says they are {contact.profile.nip05}</p>}</div>
-                {identity?.kind === 'local' && <button className="small-btn" disabled={busy} aria-label={`Unfollow ${contactName(contact)}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}</div>)}
-            {identity?.kind === 'local' && <form onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
+                {identity && identity.kind !== 'read-only' && <button className="small-btn" disabled={busy} aria-label={`Unfollow ${contactName(contact)}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}</div>)}
+            {identity && identity.kind !== 'read-only' && <form onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
                 <label className="field">Add friend (npub/nprofile)<input autoComplete="off" spellCheck={false} value={target} onChange={e => setTarget(e.target.value)}/></label>
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
-                <button className="btn" type="submit" disabled={!target.trim()}>Add friend</button></fieldset></form>}
+                <button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity.kind === 'remote' ? 'Approve in your signer app...' : 'Add friend'}</button></fieldset></form>}
         </> : !error && <p>Add an identity in <button className="small-btn" onClick={settings}>Settings</button> to see your friends.</p>}
         {error && !removing && <p className="error-text" role="alert">{error}</p>}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>
-            <button className="btn" disabled={busy} onClick={() => void act('unfollow')}>Confirm unfollow</button>
+            <button className="btn" disabled={busy} onClick={() => void act('unfollow')}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Confirm unfollow'}</button>
             <button className="btn" disabled={busy} onClick={() => { setRemoving(null); setError(''); }}>Cancel</button>
             {error && <p className="error-text" role="alert">{error}</p>}</Dialog>}
     </section>;
