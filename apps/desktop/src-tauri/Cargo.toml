@@ -12,6 +12,9 @@ tauri-build = { version = "=2.7.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.12.1", features = [] }
+# Nostr identity and friends (docs/design/social-m2.md). Path dependency into the
+# root workspace; its own deps are pinned there with "=".
+nosblox-social = { path = "../../../crates/nosblox-social" }
 
 # Windows-only CLI transport: CreateProcessW with a PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
 # Opening an official component page: ShellExecuteW "open" after CoInitializeEx.
@@ -19,3 +22,8 @@ tauri = { version = "=2.12.1", features = [] }
 # the extra features add no crates.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# In-process relay for social command tests (same pinned version as the crate).
+nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros"] }

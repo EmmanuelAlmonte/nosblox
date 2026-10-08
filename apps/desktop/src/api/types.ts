@@ -264,3 +264,51 @@ export interface LauncherApi {
 export interface ScenarioControl {
     setScenario(scenario: Scenario, review: ReviewState): void;
 }
+
+// ---- Nostr identity and friends (docs/design/social-m2.md) ----------------
+// Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
+export type IdentityKind = 'local' | 'read-only';
+export interface Identity { kind: IdentityKind; pubkey: string; npub: string; }
+export interface RelayEntry { url: string; read: boolean; write: boolean; }
+/** Claimed kind-0 fields only; nip05 is never verified in phase 1. No pictures. */
+export interface SocialProfile { name: string | null; displayName: string | null; about: string | null; nip05: string | null; }
+/** Per field: omitted = unchanged, '' = remove, text = set. */
+export interface ProfileEdit { name?: string; displayName?: string; about?: string; }
+export interface Contact { pubkey: string; npub: string; petname: string | null; relayHint: string | null; profile: SocialProfile | null; }
+export interface SocialSnapshot {
+    owner: string;
+    ownProfile: SocialProfile | null;
+    contacts: Contact[];
+    relays: RelayEntry[];
+    /** Unix seconds of the last sync where at least one relay answered. */
+    syncedAt: number | null;
+    relayListPublished: boolean;
+}
+export interface RelayFailure { url: string; error: string; }
+export interface SyncReport { snapshot: SocialSnapshot; answered: string[]; failed: RelayFailure[]; }
+export interface PublishReport { snapshot: SocialSnapshot; acceptedBy: string[]; rejectedBy: RelayFailure[]; }
+/** Stable error codes; errors arrive as "CODE: message". */
+export type SocialErrorCode =
+    | 'IDENTITY_EXISTS' | 'IDENTITY_MISSING' | 'IDENTITY_READ_ONLY' | 'IDENTITY_CORRUPT'
+    | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
+    | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
+    | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL';
+export interface SocialApi {
+    getIdentity(): Promise<Identity | null>;
+    createIdentity(): Promise<Identity>;
+    /** nsec1… or 64-hex secret. */
+    importIdentity(secret: string): Promise<Identity>;
+    importEncryptedIdentity(ncryptsec: string, password: string): Promise<Identity>;
+    /** Watch-only: npub1…, nprofile1… or 64-hex public key. */
+    watchIdentity(publicKey: string): Promise<Identity>;
+    /** NIP-49 ncryptsec1… backup; password at least 8 characters. */
+    exportIdentityBackup(password: string): Promise<string>;
+    removeIdentity(confirmed: boolean): Promise<void>;
+    /** Cached state, no network; null when no identity. */
+    getSocial(): Promise<SocialSnapshot | null>;
+    syncSocial(): Promise<SyncReport>;
+    follow(target: string, petname?: string): Promise<PublishReport>;
+    unfollow(pubkey: string): Promise<PublishReport>;
+    updateProfile(edit: ProfileEdit): Promise<PublishReport>;
+    setRelays(relays: RelayEntry[]): Promise<PublishReport>;
+}

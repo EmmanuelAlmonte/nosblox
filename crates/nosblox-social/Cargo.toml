@@ -1,0 +1,28 @@
+[package]
+name = "nosblox-social"
+version = "0.1.0"
+# Explicit fields, no workspace inheritance: the desktop app (its own workspace
+# and lockfile) depends on this crate by path.
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[dependencies]
+nostr-sdk = { version = "=0.45.4" }
+# nip59 only works around nostr 0.45.5: feature nip49 alone fails to compile
+# (Error::crypto is gated on nip46/nip59). Drop it when upstream fixes the gate.
+nostr = { version = "=0.45.5", features = ["nip49", "nip59"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tokio = { version = "1.53.2", features = ["rt", "time", "sync"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "time", "sync"] }
+
+[lints.clippy]
+all = "warn"

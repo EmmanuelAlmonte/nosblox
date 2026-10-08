@@ -1,0 +1,98 @@
+use serde::Serialize;
+use std::fmt;
+
+/// Stable error codes. The desktop UI matches on the `CODE:` prefix of
+/// `SocialError`'s `Display`, so never rename a variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    /// create/import while an identity is already stored.
+    IdentityExists,
+    /// An operation needs an identity and none is stored.
+    IdentityMissing,
+    /// A signing operation on a watch-only (public key) identity.
+    IdentityReadOnly,
+    /// identity.json is unreadable, malformed, or its secret does not match its public key.
+    IdentityCorrupt,
+    /// Input is not a valid nsec / hex secret / npub / nprofile / ncryptsec.
+    InvalidKey,
+    /// Backup password too short, or ncryptsec decryption failed.
+    InvalidPassword,
+    /// The OS secret protection (DPAPI) failed.
+    ProtectFailed,
+    /// Relay URL is not wss:// (or loopback ws:// when allowed), or is malformed.
+    InvalidRelayUrl,
+    /// Relay list empty, over the limit, or lacks a read or a write relay.
+    InvalidRelayList,
+    /// No relay answered a fetch.
+    RelayUnreachable,
+    /// The current follow list could not be confirmed, so editing it could erase follows.
+    FollowsUnknown,
+    /// No relay accepted a published event.
+    PublishFailed,
+    /// Following yourself.
+    SelfFollow,
+    /// Follow list would exceed MAX_CONTACTS.
+    TooManyFollows,
+    /// Profile edit exceeds a field limit or contains control characters.
+    ProfileInvalid,
+    /// Filesystem error in the data directory.
+    Io,
+    /// Unexpected internal failure (a bug).
+    Internal,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::IdentityExists => "IDENTITY_EXISTS",
+            Self::IdentityMissing => "IDENTITY_MISSING",
+            Self::IdentityReadOnly => "IDENTITY_READ_ONLY",
+            Self::IdentityCorrupt => "IDENTITY_CORRUPT",
+            Self::InvalidKey => "INVALID_KEY",
+            Self::InvalidPassword => "INVALID_PASSWORD",
+            Self::ProtectFailed => "PROTECT_FAILED",
+            Self::InvalidRelayUrl => "INVALID_RELAY_URL",
+            Self::InvalidRelayList => "INVALID_RELAY_LIST",
+            Self::RelayUnreachable => "RELAY_UNREACHABLE",
+            Self::FollowsUnknown => "FOLLOWS_UNKNOWN",
+            Self::PublishFailed => "PUBLISH_FAILED",
+            Self::SelfFollow => "SELF_FOLLOW",
+            Self::TooManyFollows => "TOO_MANY_FOLLOWS",
+            Self::ProfileInvalid => "PROFILE_INVALID",
+            Self::Io => "IO",
+            Self::Internal => "INTERNAL",
+        }
+    }
+}
+
+/// `Display` is `"CODE: message"`. Messages are plain English for the player and
+/// must never contain secret key material or passwords.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SocialError {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+impl SocialError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SocialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code.as_str(), self.message)
+    }
+}
+
+impl std::error::Error for SocialError {}
+
+impl From<std::io::Error> for SocialError {
+    fn from(e: std::io::Error) -> Self {
+        Self::new(ErrorCode::Io, e.to_string())
+    }
+}
