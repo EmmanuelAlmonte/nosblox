@@ -64,6 +64,7 @@ pub async fn connect(
         signer: remote_signer_public_key,
         relays: normalized,
         client_keys,
+        connect_secret: None, // S5: keep the URI secret
     })
 }
 

@@ -133,6 +133,7 @@ impl Fixture {
             signer: *self.signer.bunker_uri().remote_signer_public_key().unwrap(),
             relays: vec![self.url.clone()],
             client_keys: Keys::generate(),
+            connect_secret: None,
         }
     }
 
@@ -322,6 +323,7 @@ async fn absent_signer_times_out_and_service_start_does_not_wait() {
         signer: Keys::generate().public_key(),
         relays: vec![url.to_string()],
         client_keys: Keys::generate(),
+        connect_secret: None,
     };
     let uri = NostrConnectUri::Bunker {
         remote_signer_public_key: identity.signer,
@@ -382,6 +384,7 @@ fn stored_remote() -> RemoteIdentity {
         signer: Keys::generate().public_key(),
         relays: vec!["ws://127.0.0.1:1".into()],
         client_keys: Keys::generate(),
+        connect_secret: None,
     }
 }
 

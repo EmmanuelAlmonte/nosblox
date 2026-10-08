@@ -267,6 +267,7 @@ impl IdentityStore {
                     signer: PublicKey::from_hex(&remote.signer).map_err(|_| corrupt())?,
                     relays: remote.relays,
                     client_keys: self.unlock_keys(&blob)?,
+                    connect_secret: None, // S5: load the protected secret
                 })
             }
             _ => return Err(corrupt()),

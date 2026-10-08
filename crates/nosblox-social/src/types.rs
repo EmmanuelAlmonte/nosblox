@@ -69,6 +69,10 @@ pub struct RemoteIdentity {
     /// Normalized signer relay URLs (1..=MAX_SIGNER_RELAYS).
     pub relays: Vec<String>,
     pub client_keys: Keys,
+    /// The bunker URI's connect secret, if it had one. DPAPI-protected at rest.
+    /// Sessions first connect without it (NIP-46 single use) and retry with it
+    /// only if the signer refuses (some signers require it on every connect).
+    pub connect_secret: Option<String>,
 }
 
 impl LoadedIdentity {

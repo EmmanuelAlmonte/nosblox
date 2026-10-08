@@ -23,7 +23,7 @@ defaults, multiple accounts.
 | Connection string | `bunker://<signer-pubkey>?relay=wss://…&secret=…` only | What nsec.app and Amber hand out; no QR dependency |
 | Signer relays | Validated like social relays (`wss://`, loopback only when allowed), 1–4 relays | Same plaintext rule |
 | Session key | nosblox generates a client key per connection; its secret is DPAPI-protected in `identity.json` exactly like a local key | Whoever holds it can ask the signer for signatures |
-| Connect secret | Used once during connect, never stored | NIP-46: single use |
+| Connect secret | Stored DPAPI-protected next to the session key. Each new session connects without it first; only if the signer refuses that connect does nosblox retry once with the stored secret | Signers differ: NIP-46 intends single use, but the rust-nostr reference signer requires the secret on every connect (found in the 2026-10-08 live test) |
 | User pubkey | Asked from the signer at connect and stored; on every service start the signer's answer must match the stored pubkey, else `REMOTE_SIGNER_MISMATCH` | Detects a swapped signer |
 | Timeouts | 60 s per signer request (the player may be approving on a phone); relay operations keep their own timeout | Human in the loop |
 | Approval URLs (`auth_url`) | The signer may send an https URL for the player to approve in a browser. nosblox never opens it automatically: it shows the host and an Open button. The open command only accepts the exact URL most recently received from the connected signer, https only | A remote party must not be able to open arbitrary URLs |
