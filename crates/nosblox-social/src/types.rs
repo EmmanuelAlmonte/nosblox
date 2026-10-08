@@ -24,6 +24,9 @@ pub const MAX_RELAY_LIST_EVENT_BYTES: usize = 64 * 1024;
 /// Authors per kind-0 fetch filter when loading contact profiles.
 pub const PROFILE_FETCH_CHUNK: usize = 250;
 pub const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
+pub const MAX_SIGNER_RELAYS: usize = 4;
+/// Bound on every remote-signer request (the player may approve on a phone).
+pub const SIGNER_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---- Identity -------------------------------------------------------------
 
@@ -34,6 +37,8 @@ pub enum IdentityKind {
     Local,
     /// Public key only ("watch"). Can read, cannot publish.
     ReadOnly,
+    /// NIP-46 remote signer (signer app). Can sign; the key never touches this PC.
+    Remote,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +55,20 @@ pub struct IdentitySummary {
 pub enum LoadedIdentity {
     Local(Keys),
     ReadOnly(PublicKey),
+    Remote(RemoteIdentity),
+}
+
+/// A NIP-46 connection. `client_keys` is nosblox's session key for this signer
+/// (DPAPI-protected at rest); whoever holds it can ask the signer for signatures.
+#[derive(Clone)]
+pub struct RemoteIdentity {
+    /// The user's public key, as reported by the signer at connect.
+    pub user: PublicKey,
+    /// The remote signer's public key (from the bunker URI).
+    pub signer: PublicKey,
+    /// Normalized signer relay URLs (1..=MAX_SIGNER_RELAYS).
+    pub relays: Vec<String>,
+    pub client_keys: Keys,
 }
 
 impl LoadedIdentity {
@@ -57,13 +76,18 @@ impl LoadedIdentity {
         match self {
             Self::Local(keys) => keys.public_key(),
             Self::ReadOnly(pk) => *pk,
+            Self::Remote(remote) => remote.user,
         }
     }
+    /// Local secret keys only. Remote identities sign through `signer::EventSigner`.
     pub fn keys(&self) -> Option<&Keys> {
         match self {
             Self::Local(keys) => Some(keys),
-            Self::ReadOnly(_) => None,
+            Self::ReadOnly(_) | Self::Remote(_) => None,
         }
+    }
+    pub fn can_sign(&self) -> bool {
+        !matches!(self, Self::ReadOnly(_))
     }
     pub fn summary(&self) -> IdentitySummary {
         let pk = self.public_key();
@@ -71,6 +95,7 @@ impl LoadedIdentity {
             kind: match self {
                 Self::Local(_) => IdentityKind::Local,
                 Self::ReadOnly(_) => IdentityKind::ReadOnly,
+                Self::Remote(_) => IdentityKind::Remote,
             },
             pubkey: pk.to_hex(),
             npub: npub(&pk),

@@ -320,6 +320,14 @@ impl IdentityStore {
             .map_err(|_| SocialError::new(ErrorCode::Internal, "The backup could not be created."))
     }
 
+    /// Persists a connected remote signer: kind `"remote"`, `"remote": {"signer": "<hex>", "relays": [..]}`,
+    /// `protectedSecret` = the protected `client_keys` secret. `IDENTITY_EXISTS` if one is stored.
+    /// (Task S1; `load` must return `LoadedIdentity::Remote` for such files.)
+    pub fn store_remote(&self, remote: &crate::RemoteIdentity) -> Result<IdentitySummary> {
+        let _ = remote;
+        todo!("S1")
+    }
+
     /// Deletes identity.json and social-snapshot.json. Absent is success.
     pub fn remove(&self) -> Result<()> {
         let path = self.identity_path()?;

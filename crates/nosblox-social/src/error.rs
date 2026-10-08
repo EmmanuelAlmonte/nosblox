@@ -40,6 +40,17 @@ pub enum ErrorCode {
     Io,
     /// Unexpected internal failure (a bug).
     Internal,
+    /// Not a valid `bunker://` connection string, or its relays are not allowed.
+    InvalidSignerUri,
+    /// The signer did not answer in time, or none of its relays was reachable.
+    RemoteSignerUnreachable,
+    /// The player or the signer refused the request.
+    RemoteSignerRejected,
+    /// The signer reported a different user key, or returned an event that is
+    /// not exactly the one requested.
+    RemoteSignerMismatch,
+    /// An operation that needs a local secret (backup) on a signer-app identity.
+    IdentityRemote,
 }
 
 impl ErrorCode {
@@ -62,6 +73,11 @@ impl ErrorCode {
             Self::ProfileInvalid => "PROFILE_INVALID",
             Self::Io => "IO",
             Self::Internal => "INTERNAL",
+            Self::InvalidSignerUri => "INVALID_SIGNER_URI",
+            Self::RemoteSignerUnreachable => "REMOTE_SIGNER_UNREACHABLE",
+            Self::RemoteSignerRejected => "REMOTE_SIGNER_REJECTED",
+            Self::RemoteSignerMismatch => "REMOTE_SIGNER_MISMATCH",
+            Self::IdentityRemote => "IDENTITY_REMOTE",
         }
     }
 }
