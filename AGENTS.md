@@ -46,7 +46,8 @@ and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed no
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification and lists what is out of scope
-  (presence, invites, DMs, zaps, NIP-05 verification, NIP-46, avatars).
+  (presence, invites, DMs, zaps, NIP-05 verification, avatars). The NIP-46
+  remote signer (phase 2) follows docs/design/social-m2-signer.md.
 
 ## Risk and execution bounds
 
