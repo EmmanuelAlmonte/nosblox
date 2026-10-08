@@ -24,7 +24,8 @@ pub trait AuthUrlSink: Send + Sync {
 /// fresh client keys, connects with `config.signer_timeout`, forwards https `auth_url`s
 /// to `auth` (others are dropped), and asks the signer for the user's public key.
 /// Errors: timeout/unreachable → `REMOTE_SIGNER_UNREACHABLE`; refusal →
-/// `REMOTE_SIGNER_REJECTED`. The connect secret is never stored or logged.
+/// `REMOTE_SIGNER_REJECTED`. Returns the connect secret for protected storage;
+/// never logs it or includes it in errors.
 pub async fn connect(
     uri: &str,
     config: &SocialConfig,
@@ -45,7 +46,7 @@ pub async fn connect(
         NostrConnectUri::Bunker {
             remote_signer_public_key,
             relays,
-            secret,
+            secret: secret.clone(),
         },
         client_keys.clone(),
         config.signer_timeout,
@@ -64,24 +65,30 @@ pub async fn connect(
         signer: remote_signer_public_key,
         relays: normalized,
         client_keys,
-        connect_secret: None, // S5: keep the URI secret
+        connect_secret: secret,
     })
 }
 
-/// Builds a client for an already-connected signer (no connect secret), sets the
+/// Builds a client for an already-connected signer, using its connect secret
+/// only when `with_secret` is true. Sets the
 /// stored user key only after the signer confirms it: the first call to
 /// `get_public_key` must equal `remote.user`, else `REMOTE_SIGNER_MISMATCH`.
 pub fn session(
     remote: &RemoteIdentity,
     config: &SocialConfig,
     auth: Option<Arc<dyn AuthUrlSink>>,
+    with_secret: bool,
 ) -> Result<NostrConnect> {
     let (relays, _) = validated_relays(remote.relays.iter().map(String::as_str), config)?;
     let mut client = NostrConnect::new(
         NostrConnectUri::Bunker {
             remote_signer_public_key: remote.signer,
             relays,
-            secret: None,
+            secret: if with_secret {
+                remote.connect_secret.clone()
+            } else {
+                None
+            },
         },
         remote.client_keys.clone(),
         config.signer_timeout,
