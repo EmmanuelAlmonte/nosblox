@@ -12,9 +12,12 @@ use crate::{
 use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, PublicKey};
+use nostr::message::{MachineReadablePrefix, RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
+use nostr_sdk::relay::{RelayNotification, RelayStatus};
 use std::collections::{BTreeSet, HashMap};
+use std::future::poll_fn;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
@@ -171,7 +174,21 @@ impl SocialService {
         let mut state = self.state.lock().await;
         let mut next = state.clone();
         let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys() {
-            next = self.base(&state, Kind::RelayList, false).await?;
+            let new_urls = relays.iter().map(|r| r.url.clone()).collect();
+            self.add_urls(&new_urls).await?;
+            let mut read_urls = self.urls(&state, true, false);
+            read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
+            let (events, _, _) = self
+                .fetch(
+                    read_urls,
+                    Filter::new()
+                        .author(self.identity.public_key())
+                        .kind(Kind::RelayList),
+                )
+                .await;
+            for event in events {
+                next.offer(&event);
+            }
             let tags = relays
                 .iter()
                 .map(|r| {
@@ -294,11 +311,58 @@ impl SocialService {
                         .timeout(timeout)
                         .await
                         .map_err(|e| e.to_string())?;
-                    relay
-                        .fetch_events(filter)
-                        .timeout(timeout)
+                    // SDK streams can end silently on timeout or disconnect. Require a
+                    // completion for this request, with only the outer deadline in force.
+                    let id = SubscriptionId::generate();
+                    let mut notifications = relay.notifications();
+                    let mut stream = relay
+                        .stream_events(filter)
+                        .with_id(id.clone())
                         .await
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| e.to_string())?;
+                    let mut events = BTreeSet::new();
+                    while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+                        events.insert(event.map_err(|e| e.to_string())?);
+                        // Preserve nostr-sdk 0.45's fetch_events buffer limit.
+                        if events.len() > 10_000 {
+                            return Err("The relay sent too many events.".to_string());
+                        }
+                    }
+                    while let Some(notification) =
+                        poll_fn(|cx| notifications.as_mut().poll_next(cx)).await
+                    {
+                        match notification {
+                            RelayNotification::Message { message } => match message.as_ref() {
+                                RelayMessage::EndOfStoredEvents(subscription_id)
+                                    if subscription_id.as_ref() == &id =>
+                                {
+                                    return Ok(events);
+                                }
+                                RelayMessage::Closed {
+                                    subscription_id,
+                                    message,
+                                } if subscription_id.as_ref() == &id => {
+                                    if MachineReadablePrefix::parse(message).is_none() {
+                                        return Ok(events);
+                                    }
+                                    return Err(message.to_string());
+                                }
+                                _ => {}
+                            },
+                            RelayNotification::RelayStatus {
+                                status:
+                                    RelayStatus::Disconnected
+                                    | RelayStatus::Terminated
+                                    | RelayStatus::Banned
+                                    | RelayStatus::Sleeping
+                                    | RelayStatus::Shutdown,
+                            } => {
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err("The relay disconnected before answering.".to_string())
                 })
                 .await;
                 (url, result)
@@ -337,7 +401,7 @@ impl SocialService {
     }
 
     async fn base(&self, state: &StoredSocial, kind: Kind, follows: bool) -> Result<StoredSocial> {
-        let (events, answered, _) = self
+        let (events, answered, failed) = self
             .fetch(
                 self.urls(state, true, follows),
                 Filter::new().author(self.identity.public_key()).kind(kind),
@@ -351,8 +415,34 @@ impl SocialService {
             }));
         }
         let mut next = state.clone();
-        for event in events {
-            next.offer(&event);
+        let mut rejected = Vec::new();
+        for event in &events {
+            if !next.offer(event)
+                && event.kind == kind
+                && event.pubkey == self.identity.public_key()
+                && event.verify().is_ok()
+            {
+                rejected.push(event);
+            }
+        }
+        let base = if follows {
+            next.contacts_event.as_ref()
+        } else {
+            next.metadata_event.as_ref()
+        };
+        if (base.is_none() && !failed.is_empty())
+            || rejected
+                .iter()
+                .any(|event| base.is_none_or(|base| event.created_at > base.created_at))
+        {
+            return Err(SocialError::new(
+                if follows {
+                    ErrorCode::FollowsUnknown
+                } else {
+                    ErrorCode::RelayUnreachable
+                },
+                "The current information could not be read safely. Your saved information has not changed.",
+            ));
         }
         Ok(next)
     }
