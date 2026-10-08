@@ -1,3 +1,5 @@
+import { MockSocialApi } from './mockSocial';
+import { identityProfile } from './socialMapping';
 import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, inviteFixtures, skycraftFiles } from './fixtures';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
@@ -12,7 +14,7 @@ const exampleFiles: Record<string, string> = {
 };
 const exampleFolders = { downloads: 'C:\\Users\\you\\Downloads', vortex: 'C:\\Users\\you\\AppData\\Roaming\\Vortex\\downloads\\skyrimse', mo2: 'C:\\Users\\you\\AppData\\Local\\ModOrganizer\\Skyrim Special Edition\\downloads' };
 const exampleWrongFile = { path: `${exampleFolders.downloads}\\skse64_2_00_20_gog.7z`, component: 'skse', code: 'GOG_BUILD', message: 'This is SKSE for the GOG version of Skyrim. nosblox needs the Steam version.' };
-export class MockApi implements LauncherApi, ScenarioControl {
+export class MockApi extends MockSocialApi implements LauncherApi, ScenarioControl {
     private packages = copy(catalogFixtures);
     private settings = copy(defaultSettings);
     private invites = copy(inviteFixtures);
@@ -25,7 +27,7 @@ export class MockApi implements LauncherApi, ScenarioControl {
     /** When the player pressed Get for each component (simulated download start). */
     private opened = new Map<string, number>();
     private found = new Map<string, FoundComponentFile>();
-    constructor(private latency = 300) { }
+    constructor(private latency = 300) { super(); }
     /** The simulated download finishes this long after Get: 3 s at the default latency, at once in tests. */
     private get downloadDelay(): number { return this.latency * 10; }
     private async wait(): Promise<void> { if (this.latency)
@@ -70,7 +72,7 @@ export class MockApi implements LauncherApi, ScenarioControl {
         }
         pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
     }
-    async getProfile() { await this.read(); return { displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' }; }
+    async getProfile() { await this.read(); return identityProfile(await this.getIdentity(), await this.getSocial()); }
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
     async getPackage(id: string) { await this.read(); if (this.review === 'empty')
         throw new Error('No package available. Return to Discover.'); return copy(this.find(id)); }

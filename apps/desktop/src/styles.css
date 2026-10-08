@@ -1295,7 +1295,7 @@ button:disabled,.btn-play:disabled,.accept:disabled,
   }
 }
 
-/* The real launcher has no social rail at any viewport size. */
+/* Layouts without a friends sidebar fill the available width. */
 .layout.layout-full {
   grid-template-columns:minmax(0,1fr);
 }

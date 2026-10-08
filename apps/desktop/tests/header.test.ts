@@ -3,12 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Header, connectionLabel, menuFocusIndex, tipPaymentsLabel } from '../src/components/Header';
 import { defaultSettings } from '../src/api/fixtures';
-import type { Profile, Settings } from '../src/api/types';
+import type { Profile, Settings, SocialSnapshot } from '../src/api/types';
 import type { LoadState } from '../src/components/shared';
 
 const profile: LoadState<Profile> = { status: 'ready', data: { displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' } };
 const settings: LoadState<Settings> = { status: 'ready', data: defaultSettings };
-const markup = (page: 'discover' | 'settings' = 'discover', profileState: LoadState<Profile> = profile, settingsState: LoadState<Settings> = settings) => renderToStaticMarkup(React.createElement(Header, { page, profile: profileState, settings: settingsState, navigate: () => {}, mockLabel: 'Mock data' }));
+const social: LoadState<SocialSnapshot> = { status: 'ready', data: { owner: 'example', ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false } };
+const markup = (page: 'discover' | 'settings' = 'discover', profileState: LoadState<Profile> = profile, settingsState: LoadState<Settings> = settings) => renderToStaticMarkup(React.createElement(Header, { page, profile: profileState, settings: settingsState, social: settingsState.status === 'ready' ? social : settingsState, navigate: () => {}, mockLabel: 'Mock data' }));
 
 describe('header', () => {
     it('shows the profile name and initial without protocol chips or extra controls', () => {
@@ -24,9 +25,9 @@ describe('header', () => {
     it('has one labelled connection indicator and a described tooltip', () => {
         const html = markup();
         expect(html.match(/class="header-tooltip-anchor connection-indicator"/g)).toHaveLength(1);
-        expect(html).toContain('aria-label="Connected · 3 relays"');
+        expect(html).toContain('aria-label="3 relays"');
         expect(html).toMatch(/connection-indicator" role="img" tabindex="0"[^>]*aria-describedby=/);
-        expect(html).toContain('role="tooltip">Connected · 3 relays');
+        expect(html).toContain('role="tooltip">3 relays');
     });
     it('preserves nav, mock badge and the Settings current state', () => {
         expect(markup()).toMatch(/>Discover<.*>Library<.*>Create</);
@@ -39,18 +40,18 @@ describe('header', () => {
         expect(markup('discover', { status: 'error', message: 'failed' })).toContain('Profile unavailable');
     });
     it('renders the connection loading and failure states accessibly', () => {
-        expect(markup('discover', profile, { status: 'loading' })).toContain('aria-label="Connecting…"');
-        expect(markup('discover', profile, { status: 'error', message: 'failed' })).toContain('aria-label="Connection unavailable"');
+        expect(markup('discover', profile, { status: 'loading' })).toContain('aria-label="Loading relays…"');
+        expect(markup('discover', profile, { status: 'error', message: 'failed' })).toContain('aria-label="Relays unavailable"');
     });
 });
 
 describe('header labels and keyboard movement', () => {
     it('handles relay count, singular, zero, loading and failure', () => {
-        expect(connectionLabel(settings)).toBe('Connected · 3 relays');
-        expect(connectionLabel({ status: 'ready', data: { ...defaultSettings, relays: ['one'] } })).toBe('Connected · 1 relay');
-        expect(connectionLabel({ status: 'ready', data: { ...defaultSettings, relays: [] } })).toBe('Disconnected · No relays');
-        expect(connectionLabel({ status: 'loading' })).toBe('Connecting…');
-        expect(connectionLabel({ status: 'error', message: 'failed' })).toBe('Connection unavailable');
+        expect(connectionLabel(social)).toBe('3 relays');
+        expect(connectionLabel({ status: 'ready', data: { ...social.data, relays: [{ url: 'one', read: true, write: true }] } })).toBe('1 relay');
+        expect(connectionLabel({ status: 'ready', data: { ...social.data, relays: [] } })).toBe('No relays');
+        expect(connectionLabel({ status: 'loading' })).toBe('Loading relays…');
+        expect(connectionLabel({ status: 'error', message: 'failed' })).toBe('Relays unavailable');
     });
     it('gives the payment method context, including unavailable settings', () => {
         expect(tipPaymentsLabel(settings)).toBe('Tip payments · Phone QR');

@@ -1,0 +1,99 @@
+import { defaultSettings, friendFixtures } from './fixtures';
+import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SocialApi, SocialSnapshot, SyncReport } from './types';
+
+// Fixed preview strings only. No keys are generated or saved.
+const exampleIdentity: Identity = { kind: 'local', pubkey: 'example-owner', npub: 'npub1exampleidentityonlynotarealkey' };
+const emptyProfile = { name: null, displayName: null, about: null, nip05: null };
+const clone = <T,>(value: T): T => structuredClone(value);
+const fail = (code: string, message: string): never => { throw new Error(`${code}: ${message}`); };
+const publicKeyValid = (key: string): boolean => /^(npub1|nprofile1).+/.test(key) || /^[a-fA-F0-9]{64}$/.test(key);
+const passwordValid = (password: string) => { if ([...password].length < 8) fail('INVALID_PASSWORD', 'Use at least 8 characters.'); };
+function freshSnapshot(owner: string): SocialSnapshot {
+    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false };
+}
+export class MockSocialApi implements SocialApi {
+    private identity: Identity | null = clone(exampleIdentity);
+    private snapshot: SocialSnapshot = {
+        ...freshSnapshot(exampleIdentity.pubkey), ownProfile: { ...emptyProfile, displayName: 'Emma' },
+        contacts: friendFixtures.map(friend => ({ pubkey: friend.id, npub: friend.npub, petname: null, relayHint: null, profile: { ...emptyProfile, displayName: friend.name } })),
+    };
+    private requireIdentity(local = false): Identity {
+        if (!this.identity) return fail('IDENTITY_MISSING', 'Add an identity first.');
+        if (local && this.identity.kind !== 'local') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
+        return this.identity;
+    }
+    private addIdentity(kind: IdentityKind, publicKey?: string): Identity {
+        if (this.identity) return fail('IDENTITY_EXISTS', 'An identity is already present.');
+        this.identity = { ...exampleIdentity, kind, ...(publicKey ? { pubkey: publicKey, npub: publicKey.startsWith('npub1') ? publicKey : exampleIdentity.npub } : {}) };
+        this.snapshot = freshSnapshot(this.identity.pubkey);
+        return clone(this.identity);
+    }
+    private report(): PublishReport {
+        return { snapshot: clone(this.snapshot), acceptedBy: this.snapshot.relays.filter(r => r.write).map(r => r.url), rejectedBy: [] };
+    }
+    async getIdentity(): Promise<Identity | null> { return clone(this.identity); }
+    async createIdentity(): Promise<Identity> { return this.addIdentity('local'); }
+    async importIdentity(secret: string): Promise<Identity> {
+        if (!/^nsec1.+/.test(secret) && !/^[a-fA-F0-9]{64}$/.test(secret)) return fail('INVALID_KEY', 'That key is invalid.');
+        return this.addIdentity('local');
+    }
+    async importEncryptedIdentity(ncryptsec: string, password: string): Promise<Identity> {
+        passwordValid(password);
+        if (!/^ncryptsec1.+/.test(ncryptsec)) return fail('INVALID_KEY', 'That backup is invalid.');
+        return this.addIdentity('local');
+    }
+    async watchIdentity(publicKey: string): Promise<Identity> {
+        if (!publicKeyValid(publicKey)) return fail('INVALID_KEY', 'That public key is invalid.');
+        return this.addIdentity('read-only', publicKey);
+    }
+    async exportIdentityBackup(password: string): Promise<string> {
+        this.requireIdentity(true); passwordValid(password);
+        return 'ncryptsec1examplebackuponlynotarealkey';
+    }
+    async removeIdentity(confirmed: boolean): Promise<void> {
+        if (!confirmed) return fail('INTERNAL', 'Confirm removal first.');
+        this.identity = null; this.snapshot = freshSnapshot('');
+    }
+    async getSocial(): Promise<SocialSnapshot | null> { return this.identity ? clone(this.snapshot) : null; }
+    async syncSocial(): Promise<SyncReport> {
+        this.requireIdentity(); this.snapshot.syncedAt = Math.floor(Date.now() / 1000);
+        return { snapshot: clone(this.snapshot), answered: this.snapshot.relays.filter(r => r.read).map(r => r.url), failed: [] };
+    }
+    async follow(target: string, petname?: string): Promise<PublishReport> {
+        const identity = this.requireIdentity(true);
+        if (!publicKeyValid(target)) return fail('INVALID_KEY', 'That public key is invalid.');
+        if (target === identity.npub || target === identity.pubkey) return fail('SELF_FOLLOW', 'That is your own key.');
+        const existing = this.snapshot.contacts.find(c => c.npub === target || c.pubkey === target);
+        if (existing) return { ...this.report(), acceptedBy: [] };
+        this.snapshot.contacts.push({ pubkey: target, npub: target.startsWith('npub1') ? target : 'npub1examplecontactonly', petname: petname || null, relayHint: null, profile: null });
+        return this.report();
+    }
+    async unfollow(pubkey: string): Promise<PublishReport> {
+        this.requireIdentity(true);
+        const before = this.snapshot.contacts.length;
+        this.snapshot.contacts = this.snapshot.contacts.filter(c => c.pubkey !== pubkey);
+        return { ...this.report(), ...(before === this.snapshot.contacts.length ? { acceptedBy: [] } : {}) };
+    }
+    async updateProfile(edit: ProfileEdit): Promise<PublishReport> {
+        this.requireIdentity(true);
+        for (const field of ['name', 'displayName', 'about'] as const) {
+            const value = edit[field];
+            if (value !== undefined && ([...value].length > (field === 'about' ? 500 : 64) || [...value].some(c => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && !(field === 'about' && c === '\n')))) return fail('PROFILE_INVALID', 'Check the profile text.');
+        }
+        const profile = { ...emptyProfile, ...this.snapshot.ownProfile };
+        for (const field of ['name', 'displayName', 'about'] as const) if (edit[field] !== undefined) profile[field] = edit[field] || null;
+        this.snapshot.ownProfile = profile;
+        return this.report();
+    }
+    async setRelays(relays: RelayEntry[]): Promise<PublishReport> {
+        this.requireIdentity();
+        if (!relays.length || new Set(relays.map(r => r.url)).size !== relays.length || relays.some(r => !r.read && !r.write)) return fail('INVALID_RELAY_LIST', 'Check the relay list.');
+        for (const relay of relays) {
+            try { const url = new URL(relay.url); if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password) return fail('INVALID_RELAY_URL', 'Use a secure relay address.'); }
+            catch { return fail('INVALID_RELAY_URL', 'Use a secure relay address.'); }
+        }
+        this.snapshot.relays = clone(relays);
+        this.snapshot.relayListPublished = this.identity?.kind === 'local';
+        return { ...this.report(), ...(this.identity?.kind === 'read-only' ? { acceptedBy: [] } : {}) };
+    }
+}

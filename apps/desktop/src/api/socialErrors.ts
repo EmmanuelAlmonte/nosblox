@@ -1,0 +1,30 @@
+import type { SocialErrorCode } from './types';
+
+const messages: Record<SocialErrorCode, string> = {
+    FOLLOWS_UNKNOWN: "Couldn't confirm your current friends list with any relay, so nothing was changed. Try again.",
+    PUBLISH_FAILED: 'No relay accepted the change, so nothing was changed.',
+    RELAY_UNREACHABLE: "Couldn't reach any relay.",
+    INVALID_KEY: "That key isn't valid.",
+    INVALID_PASSWORD: 'Wrong password, or the password is too short (8 characters minimum).',
+    IDENTITY_READ_ONLY: "This identity is watch-only, so it can't make changes.",
+    IDENTITY_CORRUPT: "Your saved identity can't be read. Remove it and import your backup.",
+    SELF_FOLLOW: "That's your own key.",
+    IDENTITY_EXISTS: 'Remove your current identity before adding another.',
+    IDENTITY_MISSING: 'Create or import an identity in Settings first.',
+    PROTECT_FAILED: "Your key couldn't be protected on this PC.",
+    INVALID_RELAY_URL: 'Use a valid secure relay address starting with wss://.',
+    INVALID_RELAY_LIST: 'Check your relay list for duplicates and read or write permissions.',
+    TOO_MANY_FOLLOWS: 'Your friends list has reached its limit.',
+    PROFILE_INVALID: 'Check your profile: names can have 64 characters and about can have 500.',
+    IO: "Your saved social data couldn't be read or written.",
+    INTERNAL: 'The action could not finish. Try again.',
+};
+function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
+export function socialErrorCode(e: unknown): SocialErrorCode | null {
+    const code = errorText(e).match(/^([A-Z_]+):/)?.[1];
+    return code && Object.hasOwn(messages, code) ? code as SocialErrorCode : null;
+}
+export function socialErrorMessage(e: unknown): string {
+    const code = socialErrorCode(e);
+    return code ? messages[code] : errorText(e).replace(/^[A-Z_]+:\s*/, '') || 'The action could not finish. Try again.';
+}

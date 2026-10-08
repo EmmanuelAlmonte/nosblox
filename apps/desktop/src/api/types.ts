@@ -164,7 +164,7 @@ export interface Friend {
     id: string;
     name: string;
     npub: string;
-    presence: 'playing' | 'online' | 'offline';
+    presence: 'playing' | 'online' | 'offline' | 'unknown';
     activity: string;
     packageId?: string;
     /** Computed on every mock read when packageId is present. */
@@ -226,7 +226,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi {
+export interface LauncherApi extends SocialApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;

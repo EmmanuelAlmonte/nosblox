@@ -1,3 +1,4 @@
+import { SocialFriends } from './SocialFriends';
 import { features } from '../features';
 import type { LauncherApi, LauncherPackage } from '../api/types';
 import { gameLookup } from '../api/fixtures';
@@ -22,11 +23,11 @@ export function SidebarPackages({ catalog, open }: { catalog: LauncherPackage[];
         </section>;
     })}</>;
 }
-export function Sidebar({ api, revision, open, notify, showPackages }: {
+export function Sidebar({ api, revision, open, notify, showPackages, settings = () => {}, changed = () => {} }: {
     api: LauncherApi; revision: number; open: (id: string) => void;
-    notify: (message: string) => void; showPackages: boolean;
+    notify: (message: string) => void; showPackages: boolean; settings?: () => void; changed?: () => void;
 }) {
-    return features.social ? <MockSidebar api={api} revision={revision} open={open} notify={notify} showPackages={showPackages}/> : null;
+    return features.social ? <MockSidebar api={api} revision={revision} open={open} notify={notify} showPackages={showPackages}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed}/></aside>;
 }
 function MockSidebar({ api, revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
     const [load] = useLoad(() => api.listCatalog(), revision);

@@ -14,7 +14,17 @@ describe('mock runtime boundary', () => {
   it('contains no network, wallet, file-picker or real launch code in runtime sources', () => {
     const walk = (directory) => readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? walk(join(directory, entry.name)) : /\.(tsx?|css)$/.test(entry.name) ? [join(directory, entry.name)] : []);
     const files = walk(fileURLToPath(new URL('../src', import.meta.url)));
-    for (const file of files) { const text = readFileSync(file, 'utf8'); expect(text, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|navigator\.clipboard|type="file"|from ['"]@tauri/); }
+    for (const file of files) {
+      const text = readFileSync(file, 'utf8');
+      expect(text, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
+      if (!file.endsWith('SocialSettings.tsx')) expect(text, file).not.toMatch(/navigator\.clipboard/);
+    }
+  });
+  it('keeps social secrets out of logs, URLs and browser storage', () => {
+    for (const name of ['SocialSettings.tsx', 'SocialFriends.tsx']) {
+      const text = readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
+      expect(text).not.toMatch(/console\.|localStorage|sessionStorage|URLSearchParams|location\./);
+    }
   });
   it('bundles the three fonts and their OFL licences', () => { const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8'); for (const name of ['unbounded', 'onest', 'jetbrainsmono']) { expect(css).toContain(`/fonts/${name}.ttf`); expect(readFileSync(new URL(`../public/fonts/${name}.ttf`, import.meta.url)).length).toBeGreaterThan(10000); expect(readFileSync(new URL(`../public/fonts/${name}-OFL.txt`, import.meta.url), 'utf8')).toContain('SIL OPEN FONT LICENSE'); } });
   it('keeps mock mode visible and scenario controls dev-only', () => { const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8'); expect(app).toContain('Mock data'); expect(app).toContain('import.meta.env.DEV'); expect(app).toContain("event.code === 'KeyD'"); });

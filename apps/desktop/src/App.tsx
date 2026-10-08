@@ -18,12 +18,13 @@ export interface InitialReview {
     modal: 'tip' | 'invite' | null;
 }
 const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', 'in-place': 'SKSE already in the Skyrim folder', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
-function MockHeader({ api, revision, settingsRevision, ...props }: {
+function LauncherHeader({ api, revision, settingsRevision, ...props }: {
     api: LauncherApi; revision: number; settingsRevision: number;
-} & Omit<Parameters<typeof Header>[0], 'profile' | 'settings'>) {
+} & Omit<Parameters<typeof Header>[0], 'profile' | 'settings' | 'social'>) {
     const [settings] = useLoad(() => api.getSettings(), settingsRevision + revision);
-    const [profile] = useLoad(() => api.getProfile(), revision);
-    return <Header {...props} profile={profile} settings={settings}/>;
+    const [profile] = useLoad(() => api.getProfile(), settingsRevision + revision);
+    const [social] = useLoad(() => api.getSocial(), settingsRevision + revision);
+    return <Header {...props} profile={profile} settings={settings} social={social}/>;
 }
 export function reviewShortcut(event: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'code'>): 'dev' | 'tip' | null {
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyD' && import.meta.env.DEV && mockMode) return 'dev';
@@ -40,6 +41,7 @@ export function App({ api, scenarios, initial }: {
     const [autoPlay, setAutoPlay] = useState(false);
     const [revision, setRevision] = useState(0);
     const [settingsRevision, setSettingsRevision] = useState(0);
+    const [socialRevision, setSocialRevision] = useState(0);
     const [modal, setModal] = useState<'tip' | 'invite' | 'dev' | null>(initial?.modal ?? null);
     const [scenario, setScenario] = useState<Scenario>(initial?.scenario ?? 'fresh');
     const [review, setReview] = useState<ReviewState>(initial?.review ?? 'normal');
@@ -64,15 +66,15 @@ export function App({ api, scenarios, initial }: {
             clearTimeout(timer.current); };
     }, []);
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setAutoPlay(false); refresh(); };
-    return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><>{mockMode ? <MockHeader api={api} revision={revision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel="Mock data" openScenarios={import.meta.env.DEV ? () => setModal('dev') : undefined}/> : <Header page={page} navigate={navigate} profile={{ status: 'loading' }} settings={{ status: 'loading' }} mockLabel=""/>}</>
+    return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
-    <div className={features.social ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}>
+    <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}>
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
       {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={() => setModal('tip')} refresh={refresh} notify={notify}/>}
-    </main>{features.social && <Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'}/>}</div>
+    </main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)}/>}</div>
     {toast && <div className="global-toast" role="status"><span>{toast}</span><button aria-label="Dismiss notification" onClick={() => setToast('')}>×</button></div>}
     {modal === 'invite' && features.social && <InviteDialog api={api} id={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
