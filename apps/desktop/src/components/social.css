@@ -1,4 +1,5 @@
 .social-key { overflow-wrap: anywhere; }
+.signer-approval { margin: 12px 0; flex-shrink: 0; overflow-wrap: anywhere; }
 .social-relay { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 16px; }
 .social-relay .field { flex: 1 1 260px; margin: 0; }
 .settings-stack fieldset, .social-friends fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
