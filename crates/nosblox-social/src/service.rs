@@ -12,7 +12,7 @@ use crate::{
 use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, PublicKey};
-use nostr::message::{MachineReadablePrefix, RelayMessage, SubscriptionId};
+use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
 use nostr_sdk::relay::{RelayNotification, RelayStatus};
@@ -342,10 +342,12 @@ impl SocialService {
                                     subscription_id,
                                     message,
                                 } if subscription_id.as_ref() == &id => {
-                                    if MachineReadablePrefix::parse(message).is_none() {
-                                        return Ok(events);
-                                    }
-                                    return Err(message.to_string());
+                                    // CLOSED before EOSE is never a complete answer.
+                                    return Err(if message.is_empty() {
+                                        "The relay closed the request.".to_string()
+                                    } else {
+                                        message.to_string()
+                                    });
                                 }
                                 _ => {}
                             },
