@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Contact, SocialApi, SocialSnapshot } from '../api/types';
+import type { Contact, Identity, SocialApi, SocialSnapshot } from '../api/types';
 import { contactName } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
@@ -14,6 +14,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
 }) {
     const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
+    const [identity, setIdentity] = useState<Identity | null>(null);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
@@ -24,12 +25,12 @@ export function SocialFriends({ api, revision, settings, changed }: {
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
     useEffect(() => {
         let current = true;
-        setLoading(true); setError(''); setSnapshot(null);
+        setLoading(true); setError(''); setSnapshot(null); setIdentity(null);
         void (async () => {
             try {
-                const cached = await api.getSocial();
+                const [cached, identity] = await Promise.all([api.getSocial(), api.getIdentity()]);
                 if (!current) return;
-                setSnapshot(cached); setLoading(false);
+                setSnapshot(cached); setIdentity(identity); setLoading(false);
                 if (!cached) return;
                 setBusy(true);
                 const report = await api.syncSocial();
@@ -55,14 +56,15 @@ export function SocialFriends({ api, revision, settings, changed }: {
     return <section className="panel social-friends" aria-label="Friends"><h2>Friends</h2>
         {loading ? <p role="status">Loading friends…</p> : snapshot ? <>
             <button className="small-btn" disabled={busy} onClick={() => void act('sync')}>Sync</button><p className="hint">{lastSynced(snapshot.syncedAt)}</p>
+            {identity?.kind === 'read-only' && <p className="hint">Watch-only: you can't change this list from nosblox.</p>}
             {snapshot.contacts.length === 0 && <p>No friends yet.</p>}
             {snapshot.contacts.map(contact => <div className="social-contact" key={contact.pubkey}><div className="who"><strong>{contactName(contact)}</strong>
                 {contact.profile?.nip05 && <p className="hint">says they are {contact.profile.nip05}</p>}</div>
-                <button className="small-btn" disabled={busy} aria-label={`Unfollow ${contactName(contact)}`} onClick={() => setRemoving(contact)}>Unfollow</button></div>)}
-            <form onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
+                {identity?.kind === 'local' && <button className="small-btn" disabled={busy} aria-label={`Unfollow ${contactName(contact)}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}</div>)}
+            {identity?.kind === 'local' && <form onSubmit={e => { e.preventDefault(); if (!busy) void act('follow'); }}><fieldset disabled={busy}>
                 <label className="field">Add friend (npub/nprofile)<input autoComplete="off" spellCheck={false} value={target} onChange={e => setTarget(e.target.value)}/></label>
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
-                <button className="btn" type="submit" disabled={!target.trim()}>Add friend</button></fieldset></form>
+                <button className="btn" type="submit" disabled={!target.trim()}>Add friend</button></fieldset></form>}
         </> : !error && <p>Add an identity in <button className="small-btn" onClick={settings}>Settings</button> to see your friends.</p>}
         {error && !removing && <p className="error-text" role="alert">{error}</p>}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>

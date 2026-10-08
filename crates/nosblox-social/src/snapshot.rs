@@ -123,8 +123,8 @@ impl StoredSocial {
         }
     }
 
-    /// The relays in effect: relay list event, else `local_relays`, else
-    /// `config.default_relays`.
+    /// The first source with valid URLs: relay list event, `local_relays`, then
+    /// `config.default_relays`. Invalid entries are skipped; valid URLs normalized.
     pub fn effective_relays(&self, config: &SocialConfig) -> Vec<RelayEntry> {
         if let Some(event) = &self.relay_list_event {
             let relays = relays_from_event_with(event, config.allow_loopback_ws);
@@ -132,11 +132,26 @@ impl StoredSocial {
                 return relays;
             }
         }
-        self.local_relays
-            .as_ref()
-            .filter(|relays| !relays.is_empty())
-            .unwrap_or(&config.default_relays)
-            .clone()
+        for source in [
+            self.local_relays.as_deref().unwrap_or_default(),
+            &config.default_relays,
+        ] {
+            let relays: Vec<_> = source
+                .iter()
+                .filter_map(|relay| {
+                    validate_relay_url(&relay.url, config.allow_loopback_ws)
+                        .ok()
+                        .map(|url| RelayEntry {
+                            url,
+                            ..relay.clone()
+                        })
+                })
+                .collect();
+            if !relays.is_empty() {
+                return relays;
+            }
+        }
+        Vec::new()
     }
 
     /// Public view for the UI. Contacts in follow-list order, each with its cached profile.
@@ -477,6 +492,51 @@ mod tests {
             "ws://127.0.0.1:1234"
         );
         assert!(state.to_snapshot(&config).relay_list_published);
+    }
+
+    #[test]
+    fn effective_relays_filter_and_normalize_each_fallback_source() {
+        let keys = Keys::generate();
+        let mut state = StoredSocial::empty(&keys.public_key());
+        let mut config = SocialConfig::production(std::env::temp_dir());
+        let entry = |url: &str| RelayEntry {
+            url: url.into(),
+            read: true,
+            write: true,
+        };
+        config.default_relays = vec![entry("invalid"), entry(" WSS://DEFAULT.EXAMPLE/ ")];
+        state.local_relays = Some(vec![entry("ws://127.0.0.1:7777")]);
+        assert_eq!(
+            state.effective_relays(&config),
+            vec![entry("wss://default.example")]
+        );
+        state
+            .local_relays
+            .as_mut()
+            .unwrap()
+            .push(entry(" WSS://LOCAL.EXAMPLE/ "));
+        assert_eq!(
+            state.effective_relays(&config),
+            vec![entry("wss://local.example")]
+        );
+        state.offer(&event(
+            &keys,
+            Kind::RelayList,
+            1,
+            "",
+            vec![
+                tag(&["r", "https://invalid"]),
+                tag(&["r", "WSS://EVENT.EXAMPLE/"]),
+            ],
+        ));
+        assert_eq!(
+            state.effective_relays(&config),
+            vec![entry("wss://event.example")]
+        );
+        state.relay_list_event = None;
+        state.local_relays = None;
+        config.default_relays = vec![entry("invalid")];
+        assert!(state.effective_relays(&config).is_empty());
     }
 
     #[test]

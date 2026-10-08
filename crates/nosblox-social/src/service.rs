@@ -72,7 +72,7 @@ impl SocialService {
         let read_set = self.urls(&state, true, false);
         let (events, answered, failed) = self
             .fetch(
-                read_set.clone(),
+                read_set,
                 Filter::new().author(self.identity.public_key()).kinds([
                     Kind::Metadata,
                     Kind::ContactList,
@@ -89,6 +89,7 @@ impl SocialService {
             next.offer(event);
         }
         self.reconcile(&next).await?;
+        let read_set = self.urls(&next, true, false);
         self.fetch_profiles(&mut next, read_set).await;
         next.prune_profiles();
         next.synced_at = Some(unix_now());
@@ -254,13 +255,15 @@ impl SocialService {
             .filter(|r| (read && r.read) || (write && r.write))
             .map(|r| r.url)
             .chain(self.config.discovery_relays.iter().cloned())
-            .map(|url| validate_relay_url(&url, self.config.allow_loopback_ws).unwrap_or(url))
+            .filter_map(|url| validate_relay_url(&url, self.config.allow_loopback_ws).ok())
             .collect()
     }
 
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
         for url in urls {
-            validate_relay_url(url, self.config.allow_loopback_ws)?;
+            let Ok(url) = validate_relay_url(url, self.config.allow_loopback_ws) else {
+                continue;
+            };
             self.client
                 .add_relay(url.as_str())
                 .connect_timeout(self.config.timeout)
@@ -275,7 +278,10 @@ impl SocialService {
         let urls = self.urls(state, true, true);
         self.add_urls(&urls).await?;
         for url in self.client.relays().await.keys() {
-            let normalized = validate_relay_url(url.as_str(), self.config.allow_loopback_ws)?;
+            let Ok(normalized) = validate_relay_url(url.as_str(), self.config.allow_loopback_ws)
+            else {
+                continue;
+            };
             if !urls.contains(&normalized) {
                 self.client
                     .remove_relay(url)
