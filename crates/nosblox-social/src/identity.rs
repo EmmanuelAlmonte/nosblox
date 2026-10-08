@@ -1,8 +1,11 @@
-//! Identity storage with OS-protected local keys and read-only public keys.
+//! Identity storage with OS-protected local and signer client keys.
 //!
 //! File: `<data_dir>/identity.json`, written with `util::write_atomic`:
-//! `{"version":1,"kind":"local"|"read-only","pubkey":"<hex>","protectedSecret":"<hex of protector blob>"|null}`
-use crate::{ErrorCode, IdentityKind, IdentitySummary, LoadedIdentity, Result, SocialError};
+//! Remote identities additionally store the signer public key and relay URLs.
+use crate::{
+    ErrorCode, IdentityKind, IdentitySummary, LoadedIdentity, MAX_SIGNER_RELAYS, RemoteIdentity,
+    Result, SocialError,
+};
 use nostr::key::{Keys, PublicKey, SecretKey};
 use nostr::nips::nip19::{FromBech32, ToBech32};
 use nostr::nips::nip49::{EncryptedSecretKey, KeySecurity};
@@ -24,13 +27,22 @@ use zeroize::Zeroize;
 const IDENTITY_FILE: &str = "identity.json";
 
 #[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StoredIdentity {
     version: u32,
     kind: IdentityKind,
     pubkey: String,
     #[serde(deserialize_with = "Option::<String>::deserialize")]
     protected_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<StoredRemote>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredRemote {
+    signer: String,
+    relays: Vec<String>,
 }
 
 fn corrupt() -> SocialError {
@@ -233,20 +245,29 @@ impl IdentityStore {
             return Err(corrupt());
         }
         let pk = PublicKey::from_hex(&stored.pubkey).map_err(|_| corrupt())?;
-        let identity = match (stored.kind, stored.protected_secret) {
-            (IdentityKind::ReadOnly, None) => LoadedIdentity::ReadOnly(pk),
-            (IdentityKind::Local, Some(blob)) => {
-                let blob = decode_hex(&blob).ok_or_else(corrupt)?;
-                let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
-                if plain.len() != 32 {
-                    return Err(corrupt());
-                }
-                let secret = SecretKey::from_slice(&plain).map_err(|_| corrupt())?;
-                let keys = Keys::new(secret);
+        let identity = match (stored.kind, stored.protected_secret, stored.remote) {
+            (IdentityKind::ReadOnly, None, None) => LoadedIdentity::ReadOnly(pk),
+            (IdentityKind::Local, Some(blob), None) => {
+                let keys = self.unlock_keys(&blob)?;
                 if keys.public_key() != pk {
                     return Err(corrupt());
                 }
                 LoadedIdentity::Local(keys)
+            }
+            (IdentityKind::Remote, Some(blob), Some(remote)) => {
+                if remote.signer.len() != 64
+                    || decode_hex(&remote.signer).is_none()
+                    || remote.relays.is_empty()
+                    || remote.relays.len() > MAX_SIGNER_RELAYS
+                {
+                    return Err(corrupt());
+                }
+                LoadedIdentity::Remote(RemoteIdentity {
+                    user: pk,
+                    signer: PublicKey::from_hex(&remote.signer).map_err(|_| corrupt())?,
+                    relays: remote.relays,
+                    client_keys: self.unlock_keys(&blob)?,
+                })
             }
             _ => return Err(corrupt()),
         };
@@ -303,6 +324,12 @@ impl IdentityStore {
                 "Create or import an identity first.",
             )
         })?;
+        if matches!(identity, LoadedIdentity::Remote(_)) {
+            return Err(SocialError::new(
+                ErrorCode::IdentityRemote,
+                "Your key lives in your signer app.",
+            ));
+        }
         let keys = identity.keys().ok_or_else(|| {
             SocialError::new(
                 ErrorCode::IdentityReadOnly,
@@ -324,8 +351,8 @@ impl IdentityStore {
     /// `protectedSecret` = the protected `client_keys` secret. `IDENTITY_EXISTS` if one is stored.
     /// (Task S1; `load` must return `LoadedIdentity::Remote` for such files.)
     pub fn store_remote(&self, remote: &crate::RemoteIdentity) -> Result<IdentitySummary> {
-        let _ = remote;
-        todo!("S1")
+        self.ensure_missing()?;
+        self.store(LoadedIdentity::Remote(remote.clone()))
     }
 
     /// Deletes identity.json and social-snapshot.json. Absent is success.
@@ -358,7 +385,18 @@ impl IdentityStore {
     fn store(&self, identity: LoadedIdentity) -> Result<IdentitySummary> {
         let path = self.identity_path()?;
         let summary = identity.summary();
-        let protected_secret = match identity.keys() {
+        let (keys, remote) = match &identity {
+            LoadedIdentity::Local(keys) => (Some(keys), None),
+            LoadedIdentity::ReadOnly(_) => (None, None),
+            LoadedIdentity::Remote(remote) => (
+                Some(&remote.client_keys),
+                Some(StoredRemote {
+                    signer: remote.signer.to_hex(),
+                    relays: remote.relays.clone(),
+                }),
+            ),
+        };
+        let protected_secret = match keys {
             Some(keys) => {
                 let plain = Zeroizing::new(keys.secret_key().to_secret_bytes());
                 Some(encode_hex(&self.protector.protect(plain.as_ref())?))
@@ -370,12 +408,23 @@ impl IdentityStore {
             kind: summary.kind,
             pubkey: summary.pubkey.clone(),
             protected_secret,
+            remote,
         };
         let bytes = serde_json::to_vec(&stored).map_err(|_| {
             SocialError::new(ErrorCode::Internal, "The identity could not be saved.")
         })?;
         crate::util::write_atomic(&path, &bytes)?;
         Ok(summary)
+    }
+
+    fn unlock_keys(&self, blob: &str) -> Result<Keys> {
+        let blob = decode_hex(blob).ok_or_else(corrupt)?;
+        let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
+        if plain.len() != 32 {
+            return Err(corrupt());
+        }
+        let secret = SecretKey::from_slice(&plain).map_err(|_| corrupt())?;
+        Ok(Keys::new(secret))
     }
 }
 

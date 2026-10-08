@@ -1,0 +1,474 @@
+use nosblox_social::remote;
+use nosblox_social::snapshot::SNAPSHOT_FILE;
+use nosblox_social::{
+    ErrorCode, LoadedIdentity, ProfileEdit, RelayEntry, RemoteIdentity, SocialConfig, SocialService,
+};
+#[cfg(windows)]
+use nosblox_social::{IdentityKind, IdentityStore};
+use nostr::event::{Event, Kind};
+use nostr::filter::Filter;
+use nostr::key::{Keys, PublicKey};
+use nostr::nips::nip46::{NostrConnectRequest, NostrConnectUri};
+use nostr_connect::signer::{
+    NostrConnectKeys, NostrConnectRemoteSigner, NostrConnectSignerActions,
+};
+use nostr_sdk::client::Client;
+use nostr_sdk::local_relay::LocalRelay;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-social-remote-{}-{}-{}",
+            std::process::id(),
+            nosblox_social::util::unix_now(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct Actions {
+    reject_sign: bool,
+    public_key_requests: Arc<AtomicUsize>,
+    signature_requests: Arc<AtomicUsize>,
+}
+
+impl NostrConnectSignerActions for Actions {
+    fn approve(&self, _client: &PublicKey, request: &NostrConnectRequest) -> bool {
+        match request {
+            NostrConnectRequest::GetPublicKey => {
+                self.public_key_requests.fetch_add(1, Ordering::Relaxed);
+            }
+            NostrConnectRequest::SignEvent(_) => {
+                self.signature_requests.fetch_add(1, Ordering::Relaxed);
+                return !self.reject_sign;
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+struct Fixture {
+    relay: LocalRelay,
+    client: Client,
+    signer: NostrConnectRemoteSigner,
+    task: JoinHandle<()>,
+    user: PublicKey,
+    url: String,
+    public_key_requests: Arc<AtomicUsize>,
+    signature_requests: Arc<AtomicUsize>,
+}
+
+impl Fixture {
+    async fn new(reject_sign: bool, secret: Option<String>) -> Self {
+        let relay = LocalRelay::new();
+        relay.run().await.unwrap();
+        let url = relay
+            .url()
+            .await
+            .to_string()
+            .trim_end_matches('/')
+            .to_string();
+        let client = Client::default();
+        client.add_relay(url.as_str()).and_connect().await.unwrap();
+        let user = Keys::generate();
+        let signer = NostrConnectRemoteSigner::new(
+            NostrConnectKeys::new(Keys::generate(), user.clone()),
+            [url.as_str()],
+            secret,
+            None,
+        )
+        .unwrap();
+        let public_key_requests = Arc::new(AtomicUsize::new(0));
+        let signature_requests = Arc::new(AtomicUsize::new(0));
+        let actions = Actions {
+            reject_sign,
+            public_key_requests: public_key_requests.clone(),
+            signature_requests: signature_requests.clone(),
+        };
+        let server = signer.clone();
+        let task = tokio::spawn(async move { server.serve(actions).await.unwrap() });
+        Self {
+            relay,
+            client,
+            signer,
+            task,
+            user: user.public_key(),
+            url,
+            public_key_requests,
+            signature_requests,
+        }
+    }
+
+    fn config(&self, dir: &TempDir) -> SocialConfig {
+        config(dir, &self.url)
+    }
+
+    fn identity(&self) -> RemoteIdentity {
+        RemoteIdentity {
+            user: self.user,
+            signer: *self.signer.bunker_uri().remote_signer_public_key().unwrap(),
+            relays: vec![self.url.clone()],
+            client_keys: Keys::generate(),
+        }
+    }
+
+    async fn events(&self, owner: PublicKey) -> Vec<Event> {
+        self.client
+            .fetch_events(Filter::new().author(owner).kinds([
+                Kind::ContactList,
+                Kind::Metadata,
+                Kind::RelayList,
+            ]))
+            .timeout(TIMEOUT)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+
+    async fn shutdown(self) {
+        self.task.abort();
+        // Wait for the task to release its client before stopping the test relay.
+        let _ = self.task.await;
+        self.client.shutdown().await;
+        self.relay.shutdown();
+    }
+}
+
+fn config(dir: &TempDir, url: &str) -> SocialConfig {
+    SocialConfig {
+        data_dir: dir.0.clone(),
+        default_relays: vec![RelayEntry {
+            url: url.into(),
+            read: true,
+            write: true,
+        }],
+        discovery_relays: vec![],
+        timeout: TIMEOUT,
+        allow_loopback_ws: true,
+        signer_timeout: TIMEOUT,
+    }
+}
+
+#[tokio::test]
+async fn connect_asks_signer_for_user_key() {
+    let dir = TempDir::new();
+    let fixture = Fixture::new(false, Some("single-use-test-secret".into())).await;
+    let identity = remote::connect(
+        &format!("  {}  ", fixture.signer.bunker_uri()),
+        &fixture.config(&dir),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(identity.user, fixture.user);
+    assert_eq!(
+        identity.relays.as_slice(),
+        std::slice::from_ref(&fixture.url)
+    );
+    assert_eq!(fixture.public_key_requests.load(Ordering::Relaxed), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn remote_service_signs_all_social_operations_and_confirms_once() {
+    let dir = TempDir::new();
+    let fixture = Fixture::new(false, None).await;
+    let service = SocialService::start_with(
+        fixture.config(&dir),
+        LoadedIdentity::Remote(fixture.identity()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.public_key_requests.load(Ordering::Relaxed), 0);
+    let target = Keys::generate().public_key();
+    let report = service
+        .follow(&target.to_hex(), Some("friend".into()))
+        .await
+        .unwrap();
+    assert_eq!(report.snapshot.contacts[0].pubkey, target.to_hex());
+    let events = fixture.events(fixture.user).await;
+    let follow = events
+        .iter()
+        .find(|event| event.kind == Kind::ContactList)
+        .unwrap();
+    assert_eq!(follow.pubkey, fixture.user);
+    assert!(follow.verify().is_ok());
+    assert_eq!(
+        follow.tags.first().unwrap().as_slice(),
+        ["p", &target.to_hex(), "", "friend"]
+    );
+    let report = service
+        .update_profile(ProfileEdit {
+            name: Some("Remote player".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        report.snapshot.own_profile.unwrap().name.as_deref(),
+        Some("Remote player")
+    );
+    service
+        .set_relays(fixture.config(&dir).default_relays)
+        .await
+        .unwrap();
+    assert!(
+        service
+            .unfollow(&target.to_hex())
+            .await
+            .unwrap()
+            .snapshot
+            .contacts
+            .is_empty()
+    );
+    assert_eq!(fixture.public_key_requests.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.signature_requests.load(Ordering::Relaxed), 4);
+    let events = fixture.events(fixture.user).await;
+    assert!(events.iter().any(|event| event.kind == Kind::Metadata));
+    assert!(events.iter().any(|event| event.kind == Kind::RelayList));
+    assert!(
+        events
+            .iter()
+            .all(|event| event.pubkey == fixture.user && event.verify().is_ok())
+    );
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn rejected_signature_changes_nothing() {
+    let dir = TempDir::new();
+    let fixture = Fixture::new(true, None).await;
+    let service = SocialService::start(
+        fixture.config(&dir),
+        LoadedIdentity::Remote(fixture.identity()),
+    )
+    .await
+    .unwrap();
+    let before = service.snapshot().await;
+    let error = service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RemoteSignerRejected);
+    assert_eq!(service.snapshot().await, before);
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    assert!(fixture.events(fixture.user).await.is_empty());
+    assert_eq!(fixture.signature_requests.load(Ordering::Relaxed), 1);
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn swapped_user_is_rejected_before_signing() {
+    let dir = TempDir::new();
+    let fixture = Fixture::new(false, None).await;
+    let mut identity = fixture.identity();
+    identity.user = Keys::generate().public_key();
+    let owner = identity.user;
+    let service = SocialService::start(fixture.config(&dir), LoadedIdentity::Remote(identity))
+        .await
+        .unwrap();
+    let before = service.snapshot().await;
+    let error = service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RemoteSignerMismatch);
+    assert_eq!(service.snapshot().await, before);
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    assert!(fixture.events(owner).await.is_empty());
+    assert!(fixture.events(fixture.user).await.is_empty());
+    assert_eq!(fixture.signature_requests.load(Ordering::Relaxed), 0);
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn absent_signer_times_out_and_service_start_does_not_wait() {
+    let dir = TempDir::new();
+    let relay = LocalRelay::new();
+    relay.run().await.unwrap();
+    let url = relay.url().await;
+    let config = config(&dir, url.as_str());
+    let identity = RemoteIdentity {
+        user: Keys::generate().public_key(),
+        signer: Keys::generate().public_key(),
+        relays: vec![url.to_string()],
+        client_keys: Keys::generate(),
+    };
+    let uri = NostrConnectUri::Bunker {
+        remote_signer_public_key: identity.signer,
+        relays: vec![url],
+        secret: Some("absent-signer-test-secret".into()),
+    };
+    let started = Instant::now();
+    let error = remote::connect(&uri.to_string(), &config, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::RemoteSignerUnreachable);
+    assert!(!error.to_string().contains("absent-signer-test-secret"));
+    assert!(started.elapsed() <= TIMEOUT + Duration::from_secs(2));
+    let service = tokio::time::timeout(
+        Duration::from_secs(1),
+        SocialService::start_with(config, LoadedIdentity::Remote(identity), None),
+    )
+    .await
+    .expect("Service startup must not wait for signer approval")
+    .unwrap();
+    service.shutdown().await;
+    relay.shutdown();
+}
+
+#[tokio::test]
+async fn invalid_signer_uris_hide_the_secret() {
+    let dir = TempDir::new();
+    let config = config(&dir, "ws://127.0.0.1:1");
+    let pk = Keys::generate().public_key().to_hex();
+    let client_uri = NostrConnectUri::client_with_secret(
+        Keys::generate().public_key(),
+        [nostr::types::RelayUrl::parse("ws://127.0.0.1:1").unwrap()],
+        "nosblox test",
+        "uri-test-secret",
+    );
+    let mut too_many = format!("bunker://{pk}?secret=uri-test-secret");
+    for port in 1..=5 {
+        too_many.push_str(&format!("&relay=ws://127.0.0.1:{port}"));
+    }
+    for uri in [
+        client_uri.to_string(),
+        "garbage uri-test-secret".into(),
+        format!("bunker://{pk}?relay=https://example.com&secret=uri-test-secret"),
+        too_many,
+        format!("bunker://{pk}?secret=uri-test-secret"),
+    ] {
+        let error = remote::connect(&uri, &config, None).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::InvalidSignerUri);
+        assert!(!error.to_string().contains("uri-test-secret"));
+    }
+}
+
+#[cfg(windows)]
+fn stored_remote() -> RemoteIdentity {
+    RemoteIdentity {
+        user: Keys::generate().public_key(),
+        signer: Keys::generate().public_key(),
+        relays: vec!["ws://127.0.0.1:1".into()],
+        client_keys: Keys::generate(),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn dpapi_remote_identity_round_trip_and_backup_refusal() {
+    let dir = TempDir::new();
+    let store = IdentityStore::windows(dir.0.clone());
+    let remote = stored_remote();
+    let summary = store.store_remote(&remote).unwrap();
+    assert_eq!(summary.kind, IdentityKind::Remote);
+    assert_eq!(summary.pubkey, remote.user.to_hex());
+    let loaded = store.load().unwrap().unwrap();
+    assert!(loaded.can_sign());
+    assert!(loaded.keys().is_none());
+    let LoadedIdentity::Remote(loaded) = loaded else {
+        panic!("Expected a remote identity")
+    };
+    assert_eq!(loaded.user, remote.user);
+    assert_eq!(loaded.signer, remote.signer);
+    assert_eq!(loaded.relays, remote.relays);
+    assert!(loaded.client_keys.secret_key() == remote.client_keys.secret_key());
+    let bytes = fs::read(dir.0.join("identity.json")).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    let secret = zeroize::Zeroizing::new(remote.client_keys.secret_key().to_secret_hex());
+    assert!(!text.contains(secret.as_str()));
+    assert_eq!(
+        store.store_remote(&remote).unwrap_err().code,
+        ErrorCode::IdentityExists
+    );
+    assert_eq!(
+        store.export_backup("password123").unwrap_err().code,
+        ErrorCode::IdentityRemote
+    );
+    assert_eq!(
+        store.export_backup("").unwrap_err().code,
+        ErrorCode::IdentityRemote
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn corrupt_remote_identity_is_rejected_and_preserved() {
+    let dir = TempDir::new();
+    let store = IdentityStore::windows(dir.0.clone());
+    store.store_remote(&stored_remote()).unwrap();
+    let path = dir.0.join("identity.json");
+    let valid: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut cases = Vec::new();
+    for field in ["version", "kind", "pubkey", "protectedSecret", "remote"] {
+        let mut broken = valid.clone();
+        broken.as_object_mut().unwrap().remove(field);
+        cases.push(broken);
+    }
+    for field in ["signer", "relays"] {
+        let mut broken = valid.clone();
+        broken["remote"].as_object_mut().unwrap().remove(field);
+        cases.push(broken);
+    }
+    for (field, value) in [
+        ("extra", serde_json::json!(true)),
+        ("version", serde_json::json!(2)),
+        ("kind", serde_json::json!("local")),
+        ("pubkey", serde_json::json!("gg".repeat(32))),
+        ("pubkey", serde_json::json!("AA".repeat(32))),
+        ("protectedSecret", serde_json::json!("00")),
+        ("protectedSecret", serde_json::json!("0")),
+        ("protectedSecret", serde_json::json!("FF")),
+        ("protectedSecret", serde_json::Value::Null),
+        ("remote", serde_json::Value::Null),
+    ] {
+        let mut broken = valid.clone();
+        broken[field] = value;
+        cases.push(broken);
+    }
+    for (field, value) in [
+        ("extra", serde_json::json!(true)),
+        ("signer", serde_json::json!("not hex")),
+        ("signer", serde_json::json!("AA".repeat(32))),
+        ("relays", serde_json::json!([])),
+        ("relays", serde_json::json!(vec!["wss://example.com"; 5])),
+        ("relays", serde_json::json!([1])),
+    ] {
+        let mut broken = valid.clone();
+        broken["remote"][field] = value;
+        cases.push(broken);
+    }
+    for broken in cases {
+        let bytes = serde_json::to_vec(&broken).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(store.load().unwrap_err().code, ErrorCode::IdentityCorrupt);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
