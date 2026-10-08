@@ -109,9 +109,9 @@ describe('catalog data for UI review', () => {
     it('returns a detached example profile, and no example identity from the real API', async () => {
         const api = new MockApi(0);
         const profile = await api.getProfile();
-        expect(profile).toEqual({ displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' });
+        expect(profile).toEqual({ displayName: 'Emma', avatarInitial: 'E', npub: 'npub1exampleidentityonlynotarealkey' });
         profile.displayName = 'changed';
         expect((await api.getProfile()).displayName).toBe('Emma');
-        expect(await new TauriApi().getProfile()).toEqual({ displayName: 'Local user', avatarInitial: 'L', npub: '' });
+        await expect(new TauriApi().getProfile()).rejects.toThrow('Tauri IPC is unavailable.');
     });
 });

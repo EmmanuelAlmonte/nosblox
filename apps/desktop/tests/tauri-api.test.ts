@@ -178,13 +178,13 @@ describe('real Tauri IPC: honest package mapping', () => {
         expect(games.map(g => [g.id, g.title, g.source, g.policy])).toEqual([['skyrim', 'Skyrim Special Edition', 'Steam', 'allowed'], ['deadlock', 'Deadlock', 'Steam', 'mods-off'], ['minecraft', 'Minecraft Java', 'Microsoft Store', 'allowed']]);
         expect(games[0]?.note).toContain('not proof');
     });
-    it('returns empty social data and refuses unsupported payment, invite and settings actions', async () => {
-        const { api, invoke } = setup();
+    it('reads empty cached friends and refuses unsupported payment, invite and settings actions', async () => {
+        const { api, invoke } = setup(() => null);
         expect(await api.listFriends()).toEqual([]); expect(await api.listInvites()).toEqual([]); expect(await api.resolveTipRecipients('skycraft')).toEqual([]);
         await expect(api.payTip('nwc')).rejects.toThrow('no real backend');
         await expect(api.sendInvite('alex', 'skycraft')).rejects.toThrow('no real backend');
         await expect(api.saveSettings(await api.getSettings())).rejects.toThrow('no real backend');
-        expect(invoke).not.toHaveBeenCalled();
+        expect(invoke.mock.calls).toEqual([['social_get', undefined]]);
     });
 });
 describe('real install plan dialog', () => {

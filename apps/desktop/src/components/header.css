@@ -29,6 +29,9 @@
 }
 .connection-indicator {
   padding:10px;
+  gap:8px;
+  white-space:nowrap;
+  font-size:12px;
   border-radius:50%
 }
 .connection-dot {
@@ -38,7 +41,7 @@
   border:1px solid var(--muted);
   background:transparent
 }
-.connection-indicator[data-state=connected] .connection-dot {
+.connection-indicator[data-state=configured] .connection-dot {
   background:var(--ok);
   border-color:var(--ok)
 }

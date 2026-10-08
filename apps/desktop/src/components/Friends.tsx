@@ -49,7 +49,7 @@ export function FriendsHeading({ visibility }: { visibility?: Settings['friendsV
 }
 
 export function FriendAvatar({ friend }: { friend: Friend }) {
-    return <span className={`friend-avatar presence-${friend.presence}`} aria-hidden="true"><span>{friend.name.slice(0, 1).toUpperCase()}</span></span>;
+    return <span className={`friend-avatar${friend.presence === 'unknown' ? '' : ` presence-${friend.presence}`}`} aria-hidden="true"><span>{friend.name.slice(0, 1).toUpperCase()}</span></span>;
 }
 
 function JoinabilityLabel({ value }: { value: Joinability }) {
@@ -61,7 +61,7 @@ export function FriendsContent({ friends, invites, busy, respond, open }: {
     respond: (id: string, accept: boolean) => void; open: (id: string) => void;
 }) {
     return <>{invites.map(invite => <div className="invite-card" key={invite.id}><p><b>{invite.friend.name}</b> invited you to {invite.packageTitle}</p><div className="row"><button className="small-btn accept" disabled={busy} aria-label={`Accept ${invite.packageTitle} invite: ${invite.joinability.label}`} onClick={() => respond(invite.id, true)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => respond(invite.id, false)}>Not now</button></div><JoinabilityLabel value={invite.joinability}/></div>)}
-        {friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div><div className="what">{friend.activity} · {friend.presence}</div></div>{friend.packageId && <>
+        {friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div>{friend.presence !== 'unknown' && <div className="what">{friend.activity} · {friend.presence}</div>}</div>{friend.packageId && <>
             <button className="small-btn" aria-label={`${friend.joinability?.canJoin ? 'Join' : 'View'} ${friend.name}’s package: ${friend.joinability?.label ?? 'Availability unknown'}`} onClick={() => open(friend.packageId!)}>{friend.joinability?.canJoin ? 'Join' : 'View'}</button>
             <div className="friend-join-support"><JoinabilityLabel value={friend.joinability ?? { canJoin: false, label: 'Availability unknown' }}/></div>
         </>}</div>)}
@@ -71,7 +71,7 @@ export function FriendsContent({ friends, invites, busy, respond, open }: {
 export function InviteFriendRow({ friend, checked, busy, select }: {
     friend: Friend; checked: boolean; busy: boolean; select: (checked: boolean) => void;
 }) {
-    return <label className="friend check friend-invite-row"><input type="checkbox" checked={checked} disabled={busy} onChange={e => select(e.target.checked)}/><FriendAvatar friend={friend}/><span>{friend.name}<span className="friend-invite-presence">{friend.presence} · {friend.npub.slice(0, 12)}…</span></span></label>;
+    return <label className="friend check friend-invite-row"><input type="checkbox" checked={checked} disabled={busy} onChange={e => select(e.target.checked)}/><FriendAvatar friend={friend}/><span>{friend.name}<span className="friend-invite-presence">{friend.presence !== 'unknown' && `${friend.presence} · `}{friend.npub.slice(0, 12)}…</span></span></label>;
 }
 
 export function Friends({ api, revision, open, notify }: {
