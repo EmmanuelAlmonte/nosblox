@@ -108,6 +108,21 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   to an SDK channel lag is found on the next sync. The report says per relay whether the
   scan was complete; a same-timestamp bucket larger than a page, the byte budget or the
   event cap makes it incomplete (`truncated: true`), never silently complete.
+- S2.2b Honest accounting (after review wave 2): a relay has *answered* only when it sent
+  EOSE; deliveries without EOSE are partial and, if no relay answered, the sync fails with
+  state unchanged. The report never claims a scan was complete: it gives per relay `eose`,
+  pages, events, bytes and `stoppedBy` (byte budget, event cap, stalled page — a non-empty
+  page that brings no new ids, whatever its size). SDK event limits allow up to 16 tags so
+  malformed wraps reach the inbox and are counted as rejections rather than silently
+  dropped; byte limits stay as in S2.2a.
+- Residual risks accepted on 2026-10-09 (coordinator, reversible; re-checked in S8.1):
+  (R1) the SDK's default WebSocket transport assembles messages up to 64 MiB before its
+  own limits apply, per relay and transiently — the same exposure as the M2 social client;
+  hardening item H1 replaces the transport with one that bounds frames and messages (needs
+  an ADR for direct `async-wsocket`/`tokio-tungstenite` dependencies). (R2) Anyone who can
+  write to a public inbox relay can flood it so that one relay hides older messages; no
+  client can prove a relay delivered everything. Mitigations: several inbox relays, private
+  relays (S7), and full-window rescans on every sync.
 - S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
   restart B and the invite is still listed once.
 - S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
@@ -165,10 +180,15 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   settings (private relays and private-only mode) live in their own file,
   `relay-privacy.json`, written atomically and loaded strictly: if it is unreadable the
   social service refuses to start (fail closed) instead of falling back to public relays;
-  a quarantined or damaged `social-snapshot.json` never changes them. A kind 10002 is not
-  published while its preserved base `content` mentions the host of any private relay
-  (the save fails with a plain explanation; nothing is rewritten silently). After any
-  failed save the client's relay pool is restored to the previous state. (S7.1a.) Signaling
+  a quarantined or damaged `social-snapshot.json` never changes them. No owner event (kind 0
+  profile, kind 3 follow list, kind 10002 relay list) is published to a non-private relay
+  while anything it carries forward (content, unknown JSON fields, tags) mentions a private
+  relay — compared as text and, for IP literals, as parsed addresses, so other spellings of
+  the same IP (expanded or compressed IPv6, mapped forms) are caught. The operation fails
+  with its own error code `PRIVATE_RELAY_MENTIONED` and a plain explanation; nothing is
+  rewritten silently. After any failed save the client's relay pool is restored to the
+  previous state. Privacy fields in snapshots written by the unreleased intermediate commit
+  7d77f6a are not migrated: that build never shipped. (S7.1a.) Signaling
   prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.

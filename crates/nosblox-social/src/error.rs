@@ -42,6 +42,10 @@ pub enum ErrorCode {
     Internal,
     /// An outgoing signaling message failed validation.
     SignalInvalid,
+    /// The signaling recipient is not on the current follow allowlist.
+    SignalNotContact,
+    /// Signaling state is malformed, unsupported, or belongs to another owner.
+    SignalStateCorrupt,
 }
 
 impl ErrorCode {
@@ -65,6 +69,8 @@ impl ErrorCode {
             Self::Io => "IO",
             Self::Internal => "INTERNAL",
             Self::SignalInvalid => "SIGNAL_INVALID",
+            Self::SignalNotContact => "SIGNAL_NOT_CONTACT",
+            Self::SignalStateCorrupt => "SIGNAL_STATE_CORRUPT",
         }
     }
 }
