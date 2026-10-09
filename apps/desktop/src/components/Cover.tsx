@@ -109,6 +109,14 @@ export function Cover({ games, port = false, lazy = true }: {
         <div className="icons game-badges">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus" aria-hidden="true">+</span>}<GameBadge game={g}/></span>)}</div>
     </div>;
 }
+const isGameId = (id: string): id is GameId => Object.hasOwn(gameLookup, id);
+/** Small row art from the bundled covers; games without art, or failed images, keep the text badge. */
+export function Thumbnail({ games, fallback }: { games: string[]; fallback: string }) {
+    const [failed, setFailed] = useState(false);
+    const art = games.filter(isGameId).slice(0, 2);
+    if (art.length === 0 || failed) return <span className="gicon" aria-hidden="true">{fallback}</span>;
+    return <span className={`thumb${art.length > 1 ? ' thumb-mashup' : ''}`} aria-hidden="true">{art.map(game => <img key={game} src={`/art/${game}.webp`} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)}/>)}</span>;
+}
 export function ExampleCode({ seed }: {
     seed: string;
 }) {

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Friend, Invite, Joinability, LauncherApi, Settings } from '../api/types';
-import { Dialog, messageOf, Status, useLoad } from './shared';
+import { Dialog, messageOf, Status, useLoad, type Notify } from './shared';
 import './friends.css';
 
 function FriendTooltip({ label, text, children, info = false }: {
@@ -78,7 +78,7 @@ export function Friends({ api, revision, open, notify }: {
     api: LauncherApi;
     revision: number;
     open: (id: string) => void;
-    notify: (message: string) => void;
+    notify: Notify;
 }) {
     const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), invites: await api.listInvites(), settings: await api.getSettings() }), revision);
     const [error, setError] = useState('');
@@ -88,7 +88,7 @@ export function Friends({ api, revision, open, notify }: {
         if (packageId)
             open(packageId);
         else
-            notify('Invite dismissed.');
+            notify('Invite dismissed.', 'info');
         retry();
     }
     catch (e) {
@@ -104,7 +104,7 @@ export function InviteDialog({ api, id, revision, onClose, notify }: {
     id: string;
     revision: number;
     onClose: () => void;
-    notify: (message: string) => void;
+    notify: Notify;
 }) {
     const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), pkg: await api.getPackage(id) }), revision);
     const [selected, setSelected] = useState<string[]>([]);

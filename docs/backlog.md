@@ -12,7 +12,11 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| S1 review wave 1 of 2 (read-only) | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12060-9bef-7c00-83fb-fe3fe5cccb55 | 2026-10-09 | running |
+
+Codex's workspace sandbox blocks network sockets, so the coordinator runs relay and
+socket tests outside it. nosblox-core and nosblox-cli suites need Windows: on macOS
+they fail identically on `main` and on every branch (platform, not regressions).
 
 ## Criteria
 
@@ -20,25 +24,27 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 |---|---|---|---|---|
 | M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
-| P1 | Desktop polish: crash screens, toast tones, library art, real title | — | in-progress | branch `ui/polish` 1910ff3; review pending |
-| S1 | Signaling envelope and inbox policy | M2 | todo | |
-| S2 | Signaling service: send, subscribe, store | S1 | todo | |
+| P1 | Desktop polish: crash screens, toast tones, library art, real title | — | done | merge e81f09a; reviews 01a1204b (3 medium) and 01a12055 (2 medium), all fixed; last 2 fixes coordinator-verified (473 tests, 1024px check) |
+| S1 | Signaling envelope and inbox policy | M2 | in-progress | `signal/s1-envelope` add35bb; nosblox-social 104 tests pass (48 new); review running |
+| S2 | Signaling service: send, subscribe, store (also: persist replay ids, evict by expiry) | S1 | todo | |
 | S3 | Invite/session state machine with compatibility lock | S2 | todo | |
 | S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
 | S5 | Private presence | S2 | todo | |
-| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | S1 | todo | |
+| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1–S7.2 | Private relay marking and NIP-42 AUTH | S2 | todo | |
-| S7.3 | Decision D5: plaintext `ws://` to LAN relays | — | needs-emma | recommended: allow RFC1918/link-local only, per-relay warning |
+| S7.3 | Plaintext `ws://` for RFC1918/link-local relays with a per-relay warning (D5 decided) | S7.1–S7.2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 
-## Decisions waiting for Emma (none block current work)
+## Decisions
 
-- D4: nosblox tunnel helper for WAN play. Recommended: not now; revisit after S6.5.
-- D5: plaintext `ws://` to private LAN relays. Recommended: RFC1918/link-local only,
-  with an explicit per-relay warning; `wss://` elsewhere.
+- D4 (Emma, 2026-10-09): no nosblox tunnel helper now; revisit only after S6.5.
+- D5 (Emma, 2026-10-09): plaintext `ws://` only for RFC1918/link-local IP-literal
+  relays after a per-relay warning; `wss://` everywhere else.
+
+None pending.

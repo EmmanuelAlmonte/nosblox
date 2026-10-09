@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import type { LauncherApi, PaymentMethod, PaymentResult, PreparedTip, Visibility } from '../api/types';
 import { methodNames, routePayment, splitTip, visibilityText } from '../api/policy';
-import { Dialog, messageOf, Status, useLoad } from './shared';
+import { Dialog, messageOf, Status, useLoad, type Notify } from './shared';
 import { ExampleCode } from './Cover';
 export function TipDialog({ api, packageId, onClose, notify, revision }: {
     api: LauncherApi;
     packageId: string;
     onClose: () => void;
-    notify: (message: string) => void;
+    notify: Notify;
     revision: number;
 }) {
     const [load, retry] = useLoad(async () => ({ recipients: await api.resolveTipRecipients(packageId), settings: await api.getSettings(), pkg: await api.getPackage(packageId) }), revision);

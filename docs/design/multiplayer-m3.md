@@ -35,16 +35,18 @@ Status of each criterion lives in `docs/backlog.md`.
 | ID | Topic | Decision | Why |
 |---|---|---|---|
 | D1 | Envelope | NIP-59 gift wrap (kind 1059, ephemeral wrap key) around a NIP-44 seal, rumor kind `NOSBLOX_SIGNAL_KIND = 7470` (provisional, app-private; never published unwrapped) with JSON content schema v1 | Existing standard, already compiled in (`nostr` feature `nip59`); hides sender, content and real time from relays |
-| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`, and the wrap's NIP-40 expiration duration is `TTL + 2 days` (expiration is anchored to the backdated time, `nip59.rs:384`) | Otherwise relays may drop a fresh message immediately, or a stale one may look fresh |
+| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`. Every wrap's NIP-40 expiration duration is the same `24 h + 2 days` regardless of message type (expiration is anchored to the backdated time, `nip59.rs:384`); the real TTL lives only inside the encryption | Otherwise relays may drop a fresh message immediately, a stale one may look fresh, or relays could infer the message type from the expiration |
 | D3 | Consent | Messages are accepted only from the owner's current follow list (allowlist), and only addressed to the owner (rumor `p` tag). Accepting nothing automatically: invites are shown; join details (`session`) are sent only after the invitee accepts; the host can revoke | Architecture §4.6: "a mutual follow is not consent"; join address only after mutual consent |
-| D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. A nosblox tunnel helper (iroh QUIC or similar) stays a recorded Emma decision, recommended "not now" until the WAN success matrix shows need | Keeps "never through the launcher" literally true |
-| D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for non-loopback relays. Plaintext `ws://` to a LAN relay (for example Emma's Netstr) is a Tier-3 decision, recommended "allow only for RFC1918/link-local addresses after an explicit per-relay warning" — not implemented until decided | Widening transport security is not a routine choice |
+| D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. **Decided by Emma 2026-10-09: no nosblox tunnel helper (iroh QUIC or similar) now**; revisit only after the S6.5 WAN success matrix | Keeps "never through the launcher" literally true |
+| D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for every other relay. **Decided by Emma 2026-10-09:** plaintext `ws://` is allowed only when the host is an IP literal in RFC1918 (10/8, 172.16/12, 192.168/16) or link-local (169.254/16, fe80::/10), and only after the player confirms a per-relay warning that traffic to it is unencrypted (stored with the relay entry). DNS names, CGNAT 100.64/10, IPv6 ULA and public addresses still require `wss://`. This extends social-m2's relay URL rule for these entries only | Lets a private LAN relay such as Emma's Netstr work without widening anything else |
 | D6 | Presence | Private presence only, gift-wrapped to each followed contact, off by default, TTL 10 minutes with refresh every 4 minutes while on; public NIP-38 is out of scope | Privacy default; presence reveals activity |
 | D7 | State | Signaling state in `<data_dir>/signal-state.json` (separate from `social-snapshot.json`), atomic temp → fsync → rename like the snapshot, bounded sizes | Plane separation, crash safety |
 
 ## Message schema v1 (rumor content)
 
 All messages: `{"v":1,"type":<type>,"id":<32 lowercase hex>,"sentAt":<unix s>,"expiresAt":<unix s>, ...}`.
+Every id (`id`, `inviteId`, `sessionId`) is 32 lowercase hex; `packageSha256` is 64 lowercase hex.
+Replay protection is per sender: the key is (sender, `id`), plus the wrap event id.
 `sentAt` must equal the rumor `created_at`. Content ≤ 8 KiB. Unknown `v`/`type` or
 unknown fields are rejected. Maximum TTL (`expiresAt - sentAt`) per type:
 
@@ -76,10 +78,15 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   oversize content, unknown version/type/field, `sentAt` ≠ rumor `created_at`, expired,
   TTL over the type maximum, more than 5 minutes in the future, recipient `p` tag ≠ self,
   sender not on the allowlist.
-- S1.4 Replay: the same message id (and the same wrap id) is accepted once; the
-  dedupe set is bounded.
-- S1.5 Wrap NIP-40 expiration = backdated `created_at` + TTL + 2 days (D2), verified on
-  the built event.
+- S1.4 Replay: the same (sender, id), and the same wrap id, is accepted once until the
+  message expires; the set is bounded, and when it is full of unexpired entries new
+  messages are refused rather than old entries forgotten.
+- S1.5 Wrap NIP-40 expiration = backdated `created_at` + 24 h + 2 days for every type (D2),
+  verified on the built event.
+- S1.8 Before any signature check or decryption, refuse wraps whose content exceeds the
+  NIP-44 v2 maximum payload (87,472 base64 characters) or whose outer tags are not the
+  expected `p` (+ optional `expiration`) shape. The decrypted seal must be kind 13 and
+  signed by the rumor's author.
 - S1.6 One `LocalRelay` round trip: publish a wrap, fetch it by `#p`, open and accept it.
 - S1.7 `cargo test -p nosblox-social`, `cargo clippy --all-targets -- -D warnings`,
   `cargo fmt --check` pass; existing tests unchanged and passing.
@@ -90,7 +97,8 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   else ours), records accepted/rejected relays, never sends to non-contacts.
 - S2.2 Subscribes to kind 1059 `#p`=self since `now − 2 days − 24 h`; accepted messages
   land in `signal-state.json` (atomic write, bounded, restart-safe); rejected ones are
-  counted, not stored.
+  counted, not stored. Replay ids persist there and are evicted by message expiry, not
+  first-in-first-out, so a replayed wrap is refused after a restart or a presence burst.
 - S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
   restart B and the invite is still listed once.
 - S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
@@ -122,21 +130,22 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S5.3 "Playing" is set from the supervised session state, not from the webview.
 
 ### S6 — Connectivity (`crates/nosblox-connect`)
-- S6.1 Candidate gathering: LAN interface addresses (no public-IP lookup service),
+- S6.1 Candidate gathering: the primary LAN address per IP family, found by a UDP routing
+  lookup that sends no packets (no public-IP lookup service; other interfaces are not listed),
   and the game-provided link where the package declares one (SkyCraft: the link the
   player pastes or the game shows; never scraped from game memory).
 - S6.2 Reachability check from the guest: TCP connect with timeout to an `address`
   candidate, reporting reachable/unreachable without sending game bytes.
 - S6.3 Fixture tests with loopback listeners; no external hosts.
 - S6.4 Manual: two Windows PCs on one LAN join SkyCraft through an invite (Emma).
-- S6.5 Manual WAN matrix using the game's own link (Emma); decision D4 revisited.
+- S6.5 Manual WAN matrix using the game's own link (Emma); D4 (no tunnel helper) revisited only if it shows need.
 
 ### S7 — Private relays
 - S7.1 Relay entries may be marked private; signaling prefers private relays when both
   sides share one.
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
-- S7.3 D5 decision recorded before any `ws://` LAN support.
+- S7.3 D5 as decided: `validate_relay_url` accepts `ws://` exactly for RFC1918/link-local IP literals when the entry carries `plaintextConfirmed: true`; every boundary address (first/last in and just outside each range, DNS names, CGNAT, ULA, public) has a test; the UI shows the warning before saving such a relay.
 
 ### S8 — Production acceptance
 - S8.1 Independent review of S1–S7 (auth/key handling is high risk: one Codex and one

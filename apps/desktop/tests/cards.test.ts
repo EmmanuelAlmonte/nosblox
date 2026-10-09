@@ -7,7 +7,7 @@ import { primaryAction } from '../src/api/policy';
 import type { LauncherPackage, ProgressStep } from '../src/api/types';
 import { PackageCard, cardActionLabel, launchFromCard } from '../src/components/PackageCard';
 import { PackagePrimaryAction } from '../src/screens/PackageScreen';
-import { Cover } from '../src/components/Cover';
+import { Cover, Thumbnail } from '../src/components/Cover';
 
 const render = (pkg: LauncherPackage) => renderToStaticMarkup(React.createElement(PackageCard, { pkg, api: new MockApi(0), open: () => {} }));
 describe('catalog cards', () => {
@@ -88,5 +88,25 @@ describe('blocked Details action', () => {
         expect(html).toContain('package-blocked-action');
         expect(html).not.toContain('btn-play');
         if (action.kind === 'blocked') expect(html).not.toContain(action.reason);
+    });
+});
+
+describe('library thumbnails', () => {
+    const thumb = (games: string[], fallback = 'XX') => renderToStaticMarkup(React.createElement(Thumbnail, { games, fallback }));
+    it('splits a mashup across both bundled covers', () => {
+        const html = thumb(['skyrim', 'minecraft']);
+        expect(html).toContain('class="thumb thumb-mashup"');
+        expect(html).toContain('src="/art/skyrim.webp"');
+        expect(html).toContain('src="/art/minecraft.webp"');
+        expect(html).toContain('aria-hidden="true"');
+    });
+    it('uses one cover for a single game', () => {
+        const html = thumb(['hl2']);
+        expect(html).toContain('class="thumb"');
+        expect(html.match(/<img/g)).toHaveLength(1);
+    });
+    it.each([[['rainbow-six-siege']], [['constructor']], [[]]])('keeps the text badge without bundled art: %j', games => {
+        const html = thumb(games, 'RA');
+        expect(html).toBe('<span class="gicon" aria-hidden="true">RA</span>');
     });
 });
