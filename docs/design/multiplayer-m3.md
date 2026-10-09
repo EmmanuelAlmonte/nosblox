@@ -163,8 +163,13 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S5.0 Presence travels in ephemeral gift wraps (kind 21059: same seal and rumor, relays do
   not store it) to live subscribers only, never in stored kind 1059 wraps, so the stored
   inbox that every sync rescans holds only invites, responses, sessions and revokes.
-- S5.1 Off by default; turning it on sends `presence` to followed contacts and refreshes
-  every 4 min; turning it off sends `offline` once.
+- S5.1 Off by default. Presence goes only to friends the player picks ("share my status
+  with"), at most 64, chosen from the follow list; nobody is picked by default. Fan-out to a
+  whole follow list (often hundreds) would be heavy and would tell everyone followed when the
+  player is online. Turning it on sends `presence` to the picked friends and refreshes every
+  4 min; turning it off, or unpicking a friend, sends `offline` to them once. Unfollowing a
+  friend unpicks them. Received presence is accepted only from followed contacts and is kept
+  in memory only (never written to disk).
 - S5.2 Received presence older than its `expiresAt` reads as `unknown`.
 - S5.3 "Playing" is set from the supervised session state, not from the webview.
 
