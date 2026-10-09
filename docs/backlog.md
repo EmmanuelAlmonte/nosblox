@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S2 review wave 1 of 2 (read-only) | `../nosblox-signal-s2` / `signal/s2-service` 77f3088 | 01a12091-bd61-7120-a44a-6afe00a10e2f | 2026-10-09 | running |
+| S2 fixes after review wave 1 (FAIL: 1 high, 2 medium) | `../nosblox-signal-s2` / `signal/s2-service` | 01a1209e-6b4b-7160-b383-bbb65056eaa1 | 2026-10-09 | running |
 | S7.1a private-only fix | `../nosblox-relays-s7a` / `social/s7a-private-relays` | 01a1209b-b85d-7f52-b1c9-34fc753fce79 | 2026-10-09 | running |
 
 S2 and S7.1a run in parallel with disjoint files: S2 owns signal/service.rs, store.rs, inbox.rs,
@@ -34,11 +34,11 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
 | P1 | Desktop polish: crash screens, toast tones, library art, real title | — | done | merge e81f09a; reviews 01a1204b (3 medium) and 01a12055 (2 medium), all fixed; last 2 fixes coordinator-verified (473 tests, 1024px check) |
 | S1 | Signaling envelope and inbox policy | M2 | done | merge aeb6b93; reviews 01a12060 (FAIL, fixed) and 01a12074 (PASS); 122 social tests pass |
-| S2 | Signaling service: send, fetch inbox, persist (replay ids by expiry, input cap, clock high-water mark) | S1 | in-progress | `signal/s2-service` 1570a26 (Codex 01a1207a…b904) merged with main; 192 social tests pass outside sandbox; review running |
+| S2 | Signaling service: send, fetch inbox, persist (replay ids by expiry, input cap, clock high-water mark) | S1 | in-progress | 1570a26; review 01a12091 FAIL (byte bounds before SDK buffering, paging past relay caps, SDK lag reported as completion); spec 4c867fb (S2.2a); fixes running; wave 2 of 2 next |
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | todo | |
 | S4 | Desktop integration of invites and sessions | S3b, P1 | todo | |
-| S5 | Private presence | S2 | todo | |
+| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0) | S2 | todo | |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
