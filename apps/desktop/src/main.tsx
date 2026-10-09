@@ -2,9 +2,11 @@ import { createRoot } from 'react-dom/client';
 import { App, type InitialReview, type Page } from './App';
 import { MockApi } from './api/mock';
 import { TauriApi } from './api/tauri';
-import { mockMode } from './features';
+import { mockMode, windowTitle } from './features';
 import type { Scenario, ReviewState } from './api/types';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles.css';
+document.title = windowTitle();
 const api = mockMode ? new MockApi() : new TauriApi();
 let initial: InitialReview | undefined;
 // Local screenshot review only; production ignores all review URL parameters.
@@ -24,4 +26,4 @@ if (import.meta.env.DEV && api instanceof MockApi) {
     };
     api.setScenario(initial.scenario, initial.review);
 }
-createRoot(document.getElementById('root')!).render(<App api={api} scenarios={api instanceof MockApi ? api : { setScenario() { throw new Error('Mock scenarios are unavailable in the desktop app.'); } }} initial={initial}/>);
+createRoot(document.getElementById('root')!).render(<ErrorBoundary scope="window"><App api={api} scenarios={api instanceof MockApi ? api : { setScenario() { throw new Error('Mock scenarios are unavailable in the desktop app.'); } }} initial={initial}/></ErrorBoundary>);

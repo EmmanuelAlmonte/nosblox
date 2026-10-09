@@ -3,7 +3,7 @@ import type { InstallPlan, LauncherApi, LauncherPackage, PrimaryAction, Progress
 import { missingGameMessage, primaryAction } from '../api/policy';
 import { features, mockMode } from '../features';
 import { Cover } from '../components/Cover';
-import { Badge, Dialog, messageOf, Status, useLoad } from '../components/shared';
+import { Badge, Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
 export function PackagePrimaryAction({ action, driftBlocked, reasonId, busy, planning, onClick }: {
     action: PrimaryAction;
@@ -43,6 +43,25 @@ export function RealPlanDetails({ plan, approval, setApproval, downloadApproval,
     return <><p>nosblox records every original file first, then writes exactly these files into your game folder. If any step fails, it rolls back.</p><div className="confirm-box"><h3>Game folder</h3><code>{plan.gameRoot ?? 'Not detected'}</code><h3>What will be added</h3>{paths(plan.adds, 'Nothing is added.')}<h3>What will be overwritten</h3>{paths(plan.overwrites, 'Nothing is overwritten.')}{kept.length > 0 && <><h3>Already installed, kept as they are</h3><p>These files already have the verified bytes. nosblox does not write them, does not own them and never removes them. Launch still checks the loader’s hash.</p>{paths(kept, '')}</>}{notes.length > 0 && <><h3>SKSE and Address Library files</h3><ul className="list">{notes.map(item => <li key={item.id}>{item.note}</li>)}</ul></>}<h3>External state</h3>{plan.externalState.length ? <ul className="list">{plan.externalState.map(item => <li key={item}>{item}</li>)}</ul> : <p>None.</p>}<h3>First launch</h3>{plan.firstLaunch.map(note => <div key={note}>{note}</div>)}{downloads.length > 0 && <><h3>Downloads</h3><ul className="list">{downloads.map(file => <li key={`${file.filename}-${file.sha256}`}><b>{file.filename}</b> · {file.size.toLocaleString('en-US')} bytes<br/>From <code>{file.source_url}</code><br/>SHA-256 <code>{file.sha256}</code></li>)}</ul></>}{native.length > 0 && <><h3>Native code to approve</h3><ul className="list">{native.map(file => <li key={`${file.name}-${file.sha256}`}><b>{file.name}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code><br/>From <code>{file.source}</code></li>)}</ul></>}</div><p>Uninstall puts every file back. Saves and runtime state are kept unless you choose otherwise.</p>{plan.missing.length > 0 && <div className="warn-text"><b>Still needed before install</b><ul className="list">{plan.missing.map(item => <li key={item}>{item}</li>)}</ul><p>Check the files in What you need first.</p></div>}{plan.downloadApprovalRequired && <label className="check"><input type="checkbox" checked={downloadApproval} onChange={e => setDownloadApproval(e.target.checked)}/>I approve downloading exactly these files from these sources.</label>}{plan.trustApprovalRequired && <label className="check"><input type="checkbox" checked={approval} onChange={e => setApproval(e.target.checked)}/>I approve running these exact native file hashes. Approval is consent, not a safety verdict.</label>}</>;
 }
 
+export type Operation = 'install' | 'launch' | 'uninstall' | 'repair';
+/**
+ * The toast for an operation that finished after its package screen closed, whose
+ * inline progress and errors nobody saw. A launch reports only failures: when its
+ * stream ends, the game's own window has already told the player what happened.
+ */
+export function backgroundResult(title: string, operation: Operation, outcome: { error: string } | { last: ProgressStep | null }): { message: string; tone: ToastTone } | null {
+    if ('error' in outcome)
+        return { message: `Couldn’t ${operation} ${title}. ${outcome.error}`, tone: 'error' };
+    if (outcome.last?.state === 'rolled-back')
+        return { message: `Couldn’t ${operation} ${title}. Every change was rolled back.`, tone: 'error' };
+    switch (operation) {
+        case 'install': return { message: `${title} is installed.`, tone: 'success' };
+        case 'uninstall': return { message: `${title} is uninstalled.`, tone: 'success' };
+        case 'repair': return { message: `Repair of ${title} finished.`, tone: 'success' };
+        case 'launch': return null;
+    }
+}
+
 export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, refresh, notify }: {
     api: LauncherApi;
     id: string;
@@ -52,7 +71,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     invite: () => void;
     tip: () => void;
     refresh: () => void;
-    notify: (message: string) => void;
+    notify: Notify;
 }) {
     const [load, retry] = useLoad(() => api.getPackage(id), `${id}-${revision}`);
     const [plan, setPlan] = useState<InstallPlan | null>(null);
@@ -84,7 +103,15 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     });
     const pkg = loaded && loaded.id === 'skycraft' ? { ...loaded, components: setup.components } : loaded;
     // Takes a factory so a synchronous refusal from the real API is shown as an error, not thrown.
-    const run = async (open: () => AsyncIterable<ProgressStep>, thenLaunch = false) => {
+    // Operations keep running after the screen closes; their outcome then becomes a toast.
+    const run = async (open: () => AsyncIterable<ProgressStep>, operation: Operation, thenLaunch = false) => {
+        const title = loaded?.title ?? id;
+        let phase = operation;
+        const away = (outcome: Parameters<typeof backgroundResult>[2]) => {
+            const result = mounted.current ? null : backgroundResult(title, phase, outcome);
+            if (result)
+                notify(result.message, result.tone);
+        };
         setBusy(true);
         setError('');
         try {
@@ -94,13 +121,17 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
                 if (mounted.current)
                     setProgress(step);
             }
+            away({ last });
             // Mock only: the real API refuses an unconfirmed launch.
-            if (thenLaunch && last?.state === 'installed')
+            if (thenLaunch && last?.state === 'installed') {
+                phase = 'launch';
                 for await (const step of api.launch(id))
                     if (mounted.current)
                         setProgress(step);
+            }
         }
         catch (e) {
+            away({ error: messageOf(e) });
             if (mounted.current) {
                 setError(messageOf(e));
                 // Real API: show the refreshed CLI status, not a stale start step.
@@ -119,13 +150,13 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
         setError('');
         if (primaryAction(target).kind === 'play') {
             if (mockMode)
-                await run(() => api.launch(id));
+                await run(() => api.launch(id), 'launch');
             else
                 setLaunchOpen(true);
             return;
         }
         if (target.state === 'playing') {
-            notify('Already playing.');
+            notify('Already playing.', 'info');
             return;
         }
         setPlanning(true);
@@ -166,14 +197,14 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
         <div className="panel"><h2>Before you play</h2><ul className="list"><li>Back up your Skyrim saves. Early mods can break them.</li><li>Budget about 3 GB of RAM for the hidden Minecraft.</li><li>Friends join your Minecraft world over SkyCraft’s link. Each keeps their own Skyrim.</li></ul><h2 className="subhead">What this mod’s code can do</h2><div className="cap"><p><b>Network.</b> Prism downloads Minecraft, Fabric and Java on first run. Code downloaded at runtime escapes install-time checks.</p><p><b>Start programs.</b> Launches its bundled Prism launcher. Prism also starts Minecraft.</p><p><b>Files.</b> Writes worlds and account data to %LOCALAPPDATA%\SkyCraft, and logs beside Skyrim’s SKSE logs. Worlds and saves are kept by default.</p></div></div></div> : pkg.kind === 'port' ? <div className="two"><div className="panel"><h2>Owned content</h2><p>{pkg.port?.ownedContent}</p><p className="hint">The native runtime uses your installed game content.</p><h2 className="subhead">Port build status</h2><p>{pkg.port?.build}</p><h3>Save location</h3><code>{pkg.port?.saveLocation}</code></div><div className="panel"><h2>Host and join roles</h2><h3>Host · server</h3><p>{pkg.port?.host}</p><h3>Join · client</h3><p>{pkg.port?.join}</p><p className="hint">{pkg.id === 'bo2rust' ? 'Host and join on this PC using loopback.' : 'Single-player port.'}</p>{pkg.isLocal && <><Badge kind="port">Local</Badge><p>Local package.</p></>}</div></div> : <div className="two"><div className="panel" ref={pkg.gamePresent ? requirements : undefined} tabIndex={-1}><h2>What you need</h2><p>{pkg.readiness}</p><p>{pkg.description}</p></div><div className="panel"><h2>Before you play</h2><p>Check this release’s requirements before playing.</p></div></div>}
       <div className="panel metadata"><h2>Release details</h2><div className="meta">Version: {pkg.version} · Licence: {pkg.licence}</div><label className="field">Archive sha256<code>{pkg.sha256 ?? 'Not provided'}</code></label>{api.verify && ['installed', 'restored', 'recovered'].includes(pkg.state) && <button className="btn" disabled={busy} onClick={() => { setError(''); void api.verify!(id).then(setVerification).catch(e => setError(messageOf(e))); }}>Verify files</button>}{!pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state) && <button className="btn uninstall" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>Uninstall</button>}</div>
     </>}
-    {repairOpen && api.repair && <Dialog title={`Repair ${pkg?.title ?? 'package'}?`} onClose={() => setRepairOpen(false)}><p>Resume finishes the interrupted install or uninstall. Roll back puts every original file back instead.</p><label className="check"><input type="checkbox" checked={rollback} onChange={e => setRollback(e.target.checked)}/>Roll back to the original files</label><div className="actions"><button className="btn" onClick={() => { setRepairOpen(false); void run(() => api.repair!(id, rollback, true)); }}>Confirm repair</button><button className="btn" onClick={() => setRepairOpen(false)}>Cancel</button></div></Dialog>}
-    {launchOpen && <Dialog title={`Launch ${pkg?.title ?? 'package'}?`} onClose={() => setLaunchOpen(false)}><p>Back up your saves. Prism may ask for sign-in and download Minecraft or Java.</p><label className="field">Reviewed command<code>{pkg?.launchCommand ?? 'Not installed'}</code></label><p>The game folder is the working directory. No additional arguments. nosblox checks the game and loader hashes before it starts anything.</p><div className="actions"><button className="btn btn-play" disabled={!pkg?.launchCommand} onClick={() => { setLaunchOpen(false); void run(() => api.launch(id, { confirmed: true })); }}>Confirm launch</button><button className="btn" onClick={() => setLaunchOpen(false)}>Cancel</button></div></Dialog>}
+    {repairOpen && api.repair && <Dialog title={`Repair ${pkg?.title ?? 'package'}?`} onClose={() => setRepairOpen(false)}><p>Resume finishes the interrupted install or uninstall. Roll back puts every original file back instead.</p><label className="check"><input type="checkbox" checked={rollback} onChange={e => setRollback(e.target.checked)}/>Roll back to the original files</label><div className="actions"><button className="btn" onClick={() => { setRepairOpen(false); void run(() => api.repair!(id, rollback, true), 'repair'); }}>Confirm repair</button><button className="btn" onClick={() => setRepairOpen(false)}>Cancel</button></div></Dialog>}
+    {launchOpen && <Dialog title={`Launch ${pkg?.title ?? 'package'}?`} onClose={() => setLaunchOpen(false)}><p>Back up your saves. Prism may ask for sign-in and download Minecraft or Java.</p><label className="field">Reviewed command<code>{pkg?.launchCommand ?? 'Not installed'}</code></label><p>The game folder is the working directory. No additional arguments. nosblox checks the game and loader hashes before it starts anything.</p><div className="actions"><button className="btn btn-play" disabled={!pkg?.launchCommand} onClick={() => { setLaunchOpen(false); void run(() => api.launch(id, { confirmed: true }), 'launch'); }}>Confirm launch</button><button className="btn" onClick={() => setLaunchOpen(false)}>Cancel</button></div></Dialog>}
     {plan && <Dialog title={`Install ${pkg?.title ?? 'package'}`} onClose={() => setPlan(null)} restoreFocus={planFocus.current}>{mockMode ? <><p>{pkg?.kind === 'port' ? 'Prepare the port runtime and assets in nosblox’s data folder. The original game stays in place.' : 'nosblox adds SkyCraft to your Skyrim Data folder. Manual SKSE and Address Library components are separate prerequisites.'}</p><div className="confirm-box"><h3>What will be added</h3><ul className="list">{plan.adds.map(path => <li key={path}><code>{path}</code></li>)}</ul><div><b>Nothing is overwritten.</b> {plan.overwrites.length} overwrite operations.</div><h3>External state</h3>{plan.externalState.map(path => <code key={path}>{path}</code>)}<h3>First launch</h3>{plan.firstLaunch.map(note => <div key={note}>{note}</div>)}</div><p>Uninstall puts every file back. Saves and runtime state are kept unless you choose otherwise.</p>{plan.missing.length > 0 && <p className="warn-text">{plan.missing.join(' and ')} still needed. Check the files in What you need first.</p>}{plan.trustApprovalRequired && <label className="check"><input type="checkbox" checked={approval} onChange={e => setApproval(e.target.checked)}/>I approve this Unverified release version after reading its capabilities.</label>}</> : <RealPlanDetails plan={plan} approval={approval} setApproval={setApproval} downloadApproval={downloadApproval} setDownloadApproval={setDownloadApproval}/>}<div className="actions"><button className="btn btn-play" disabled={!planReady(plan, approval, downloadApproval)} onClick={() => { const missing = plan.missing.length > 0; setPlan(null); if (missing) {
         requirements.current?.focus();
         requirements.current?.scrollIntoView({ block: 'center' });
     }
     else
-        void run(() => api.install(id, { confirmed: true, expectPlan: plan.digest ?? '', approveDownload: downloadApproval, approveNative: approval }), mockMode); }}>{plan.missing.length ? 'Go to requirements' : mockMode ? 'Install and play' : 'Confirm install'}</button><button className="btn" onClick={() => setPlan(null)}>Cancel</button></div></Dialog>}
-    {removeOpen && <Dialog title={`Uninstall ${pkg?.title ?? 'package'}?`} onClose={() => setRemoveOpen(false)}><p>{pkg?.kind === 'port' ? 'Remove the port runtime. Original game content and saves stay in place.' : 'Uninstall puts every file back. Your Skyrim saves and logs are kept.'}</p>{pkg?.kind === 'passthrough' && <><label className="check"><input type="checkbox" checked={removeState} onChange={e => setRemoveState(e.target.checked)}/>Also remove AppData\Local\SkyCraft</label><p className="hint">Off by default. That folder contains Minecraft worlds, account data and bundled Prism.</p></>}<div className="actions"><button className="btn" onClick={() => { setRemoveOpen(false); void run(() => api.uninstall(id, { removeExternalState: removeState, confirmed: true })); }}>Confirm uninstall</button><button className="btn" onClick={() => setRemoveOpen(false)}>Cancel</button></div></Dialog>}
+        void run(() => api.install(id, { confirmed: true, expectPlan: plan.digest ?? '', approveDownload: downloadApproval, approveNative: approval }), 'install', mockMode); }}>{plan.missing.length ? 'Go to requirements' : mockMode ? 'Install and play' : 'Confirm install'}</button><button className="btn" onClick={() => setPlan(null)}>Cancel</button></div></Dialog>}
+    {removeOpen && <Dialog title={`Uninstall ${pkg?.title ?? 'package'}?`} onClose={() => setRemoveOpen(false)}><p>{pkg?.kind === 'port' ? 'Remove the port runtime. Original game content and saves stay in place.' : 'Uninstall puts every file back. Your Skyrim saves and logs are kept.'}</p>{pkg?.kind === 'passthrough' && <><label className="check"><input type="checkbox" checked={removeState} onChange={e => setRemoveState(e.target.checked)}/>Also remove AppData\Local\SkyCraft</label><p className="hint">Off by default. That folder contains Minecraft worlds, account data and bundled Prism.</p></>}<div className="actions"><button className="btn" onClick={() => { setRemoveOpen(false); void run(() => api.uninstall(id, { removeExternalState: removeState, confirmed: true }), 'uninstall'); }}>Confirm uninstall</button><button className="btn" onClick={() => setRemoveOpen(false)}>Cancel</button></div></Dialog>}
   </section>;
 }

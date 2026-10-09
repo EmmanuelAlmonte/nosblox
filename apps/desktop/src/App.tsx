@@ -5,7 +5,8 @@ import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
-import { Dialog, useLoad } from './components/shared';
+import { Dialog, useLoad, type ToastTone } from './components/shared';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Create, Discover, Library } from './screens/CatalogScreens';
 import { PackageScreen } from './screens/PackageScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
@@ -26,6 +27,10 @@ function LauncherHeader({ api, revision, settingsRevision, ...props }: {
     const [social] = useLoad(() => api.getSocial(), settingsRevision + revision);
     return <Header {...props} profile={profile} settings={settings} social={social}/>;
 }
+const toastIcons: Record<ToastTone, string> = { success: '✓', info: 'i', error: '!' };
+export function Toast({ message, tone, dismiss }: { message: string; tone: ToastTone; dismiss: () => void }) {
+    return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}><span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span>{message}</span><button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
+}
 export function reviewShortcut(event: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'code'>): 'dev' | 'tip' | null {
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyD' && import.meta.env.DEV && mockMode) return 'dev';
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyT' && features.tips) return 'tip';
@@ -45,12 +50,12 @@ export function App({ api, scenarios, initial }: {
     const [modal, setModal] = useState<'tip' | 'invite' | 'dev' | null>(initial?.modal ?? null);
     const [scenario, setScenario] = useState<Scenario>(initial?.scenario ?? 'fresh');
     const [review, setReview] = useState<ReviewState>(initial?.review ?? 'normal');
-    const [toast, setToast] = useState('');
+    const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
     const stage = useRef<HTMLElement>(null);
     const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const refresh = () => setRevision(n => n + 1);
-    const notify = (message: string) => { setToast(message); if (timer.current)
-        clearTimeout(timer.current); timer.current = setTimeout(() => setToast(''), 7000); };
+    const notify = (message: string, tone: ToastTone = 'success') => { setToast({ message, tone }); if (timer.current)
+        clearTimeout(timer.current); timer.current = tone === 'error' ? null : setTimeout(() => setToast(null), 7000); };
     const navigate = (next: Page) => { setPage(next); setAutoPlay(false); stage.current?.scrollTo({ top: 0 }); };
     const open = (id: string, play = false) => { setPackageId(id); setAutoPlay(play); setPage('package'); stage.current?.scrollTo({ top: 0 }); };
     useEffect(() => { stage.current?.focus(); }, [page, packageId]);
@@ -68,14 +73,14 @@ export function App({ api, scenarios, initial }: {
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setAutoPlay(false); refresh(); };
     return <div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
-    <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}>
+    <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
       {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={() => setModal('tip')} refresh={refresh} notify={notify}/>}
-    </main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)}/>}</div>
-    {toast && <div className="global-toast" role="status"><span>{toast}</span><button aria-label="Dismiss notification" onClick={() => setToast('')}>×</button></div>}
+    </ErrorBoundary></main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)}/>}</div>
+    {toast && <Toast {...toast} dismiss={() => setToast(null)}/>}
     {modal === 'invite' && features.social && <InviteDialog api={api} id={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label><p className="hint">Choose a screen from the top bar after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button><button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}

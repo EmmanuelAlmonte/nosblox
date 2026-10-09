@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LauncherApi } from '../src/api/types';
 import { catalogFixtures, defaultSettings } from '../src/api/fixtures';
+import indexHtml from '../index.html?raw';
 
 const noop = () => {};
 const api = {} as LauncherApi; // Static presentation never invokes an API or mutates an installation.
@@ -39,6 +40,11 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         expect(html).toMatch(/>Discover<.*>Library</);
         for (const text of ['>Create<', 'Mock data'])
             expect(html.includes(text), text).toBe(!real);
+    });
+    it('labels only the mock window title, starting from a plain base title', async () => {
+        const { windowTitle } = await modules(real);
+        expect(windowTitle()).toBe(real ? 'nosblox' : 'nosblox · Mock data');
+        expect(indexHtml).toContain('<title>nosblox</title>');
     });
     it('gates the rail and the example date panels even when rendered directly', async () => {
         const { Sidebar, SidebarPackages } = await modules(real);
