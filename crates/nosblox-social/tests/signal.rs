@@ -4,14 +4,20 @@
 use nosblox_social::ErrorCode;
 use nosblox_social::signal::{
     Inbox, Join, MAX_FUTURE_SKEW_SECS, MAX_INVITE_RESPONSE_TTL_SECS, MAX_INVITE_TTL_SECS,
-    MAX_PRESENCE_TTL_SECS, MAX_REVOKE_TTL_SECS, MAX_SESSION_TTL_SECS, MAX_SIGNAL_CONTENT_BYTES,
-    NOSBLOX_SIGNAL_KIND, REPLAY_CAPACITY, Rejection, SignalMessage, WRAP_TIMESTAMP_TWEAK_SECS,
-    open, seal,
+    MAX_PRESENCE_TTL_SECS, MAX_REVOKE_TTL_SECS, MAX_SEAL_JSON_BYTES, MAX_SESSION_TTL_SECS,
+    MAX_SIGNAL_CONTENT_BYTES, MAX_WRAP_CONTENT_CHARS, NOSBLOX_SIGNAL_KIND, REPLAY_CAPACITY,
+    Rejection, ReplayEntry, SignalMessage, WRAP_EXPIRATION_SECS, WRAP_TIMESTAMP_TWEAK_SECS, open,
+    seal,
 };
-use nostr::event::{Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag};
+use nostr::event::{
+    Event, EventBuilder, EventId, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent,
+};
 use nostr::filter::Filter;
 use nostr::key::Keys;
-use nostr::nips::nip59::{GiftWrapBuilder, UnwrappedGift};
+use nostr::nips::{
+    nip44,
+    nip59::{GiftWrapBuilder, UnwrappedGift},
+};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
 use nostr_sdk::local_relay::LocalRelay;
@@ -90,6 +96,52 @@ fn raw(sender: &Keys, recipient: &Keys, value: &Value) -> Event {
         7470,
         vec![Tag::public_key(recipient.public_key())],
     )
+}
+
+fn rumor(sender: &Keys, recipient: &Keys) -> UnsignedEvent {
+    EventBuilder::new(Kind::Custom(7470), invite().to_string())
+        .custom_created_at(Timestamp::from_secs(NOW))
+        .tag(Tag::public_key(recipient.public_key()))
+        .finalize_unsigned(sender.public_key())
+}
+
+fn inner_seal(
+    sender: &Keys,
+    recipient: &Keys,
+    rumor_json: &str,
+    kind: Kind,
+    tags: Vec<Tag>,
+) -> Event {
+    let encrypted = nip44::encrypt(
+        sender.secret_key(),
+        &recipient.public_key(),
+        rumor_json,
+        nip44::Version::V2,
+    )
+    .unwrap();
+    EventBuilder::new(kind, encrypted)
+        .tags(tags)
+        .finalize(sender)
+        .unwrap()
+}
+
+fn wrap_seal_json(recipient: &Keys, seal_json: &str) -> Event {
+    let ephemeral = Keys::generate();
+    let encrypted = nip44::encrypt(
+        ephemeral.secret_key(),
+        &recipient.public_key(),
+        seal_json,
+        nip44::Version::V2,
+    )
+    .unwrap();
+    EventBuilder::new(Kind::GiftWrap, encrypted)
+        .tag(Tag::public_key(recipient.public_key()))
+        .finalize(&ephemeral)
+        .unwrap()
+}
+
+fn wrap_seal(recipient: &Keys, seal: &Event) -> Event {
+    wrap_seal_json(recipient, &serde_json::to_string(seal).unwrap())
 }
 
 fn rejected(value: Value, expected: Rejection) {
@@ -258,6 +310,260 @@ fn invalid_ciphertext_with_a_valid_outer_signature_is_rejected() {
         .finalize(&sender)
         .unwrap();
     assert_eq!(open(&recipient, &wrap), Err(Rejection::TamperedWrap));
+}
+
+#[test]
+fn wrap_size_is_checked_before_signature_verification_or_decryption() {
+    let signer = Keys::generate();
+    let recipient = Keys::generate();
+    for (size, expected) in [
+        (87_472, Rejection::TamperedWrap),
+        (87_473, Rejection::OversizeWrap),
+    ] {
+        // Invalid base64 cannot decrypt, even with a valid signature.
+        let mut wrap = EventBuilder::new(Kind::GiftWrap, "!".repeat(size))
+            .tag(Tag::public_key(recipient.public_key()))
+            .finalize(&signer)
+            .unwrap();
+        assert!(wrap.verify().is_ok());
+        assert_eq!(open(&recipient, &wrap), Err(expected));
+        // The oversize rejection must also precede the signature check.
+        wrap.created_at = Timestamp::from_secs(0);
+        assert!(wrap.verify().is_err());
+        assert_eq!(open(&recipient, &wrap), Err(expected));
+    }
+}
+
+#[test]
+fn odd_outer_tags_are_checked_before_signature_verification_or_decryption() {
+    let signer = Keys::generate();
+    let recipient = Keys::generate();
+    let p = Tag::public_key(recipient.public_key());
+    let expiry = Tag::expiration(Timestamp::from_secs(NOW + 259_200));
+    for tags in [
+        vec![],
+        vec![expiry.clone()],
+        vec![p.clone(), p.clone()],
+        vec![p.clone(), expiry.clone(), expiry.clone()],
+        vec![p.clone(), Tag::parse(["x", "unexpected"]).unwrap()],
+        vec![Tag::parse(["p"]).unwrap()],
+        vec![p.clone(), Tag::parse(["expiration"]).unwrap()],
+        vec![Tag::parse(["p", &recipient.public_key().to_hex(), "extra"]).unwrap()],
+        vec![p.clone(), Tag::parse(["expiration", "1", "extra"]).unwrap()],
+        vec![Tag::parse(["p", &"a".repeat(65)]).unwrap()],
+        vec![
+            p.clone(),
+            Tag::parse(["expiration", &"1".repeat(65)]).unwrap(),
+        ],
+        vec![p.clone(), Tag::parse([&"x".repeat(65), "value"]).unwrap()],
+    ] {
+        let mut wrap = EventBuilder::new(Kind::GiftWrap, "not base64")
+            .tags(tags)
+            .finalize(&signer)
+            .unwrap();
+        assert_eq!(open(&recipient, &wrap), Err(Rejection::OversizeWrap));
+        wrap.created_at = Timestamp::from_secs(0);
+        assert!(wrap.verify().is_err());
+        assert_eq!(open(&recipient, &wrap), Err(Rejection::OversizeWrap));
+    }
+}
+
+#[test]
+fn legal_outer_tags_allow_optional_expiration_in_either_order() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let seal = inner_seal(
+        &sender,
+        &recipient,
+        &serde_json::to_string(&rumor(&sender, &recipient)).unwrap(),
+        Kind::Seal,
+        vec![],
+    );
+    for tags in [
+        vec![Tag::public_key(recipient.public_key())],
+        vec![
+            Tag::public_key(recipient.public_key()),
+            Tag::expiration(Timestamp::from_secs(NOW + 259_200)),
+        ],
+        vec![
+            Tag::expiration(Timestamp::from_secs(NOW + 259_200)),
+            Tag::public_key(recipient.public_key()),
+        ],
+    ] {
+        let ephemeral = Keys::generate();
+        let content = nip44::encrypt(
+            ephemeral.secret_key(),
+            &recipient.public_key(),
+            serde_json::to_string(&seal).unwrap(),
+            nip44::Version::V2,
+        )
+        .unwrap();
+        let wrap = EventBuilder::new(Kind::GiftWrap, content)
+            .tags(tags)
+            .finalize(&ephemeral)
+            .unwrap();
+        assert_eq!(open(&recipient, &wrap).unwrap().message, model(&invite()));
+    }
+}
+
+#[test]
+fn decrypted_seal_json_is_bounded_before_parsing() {
+    let recipient = Keys::generate();
+    for (size, expected) in [
+        (27_908, Rejection::TamperedWrap),
+        (27_909, Rejection::OversizeWrap),
+    ] {
+        let wrap = wrap_seal_json(&recipient, &"!".repeat(size));
+        assert!(wrap.content.len() <= 87_472);
+        assert_eq!(open(&recipient, &wrap), Err(expected));
+    }
+}
+
+#[test]
+fn seal_content_is_bounded_before_its_signature_check_or_decryption() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    for (size, expected) in [
+        (27_396, Rejection::TamperedWrap),
+        (27_397, Rejection::OversizeWrap),
+    ] {
+        let mut seal = EventBuilder::new(Kind::Seal, "!".repeat(size))
+            .finalize(&sender)
+            .unwrap();
+        assert!(seal.verify().is_ok());
+        assert_eq!(
+            open(&recipient, &wrap_seal(&recipient, &seal)),
+            Err(expected)
+        );
+        seal.created_at = Timestamp::from_secs(0);
+        assert!(seal.verify().is_err());
+        assert_eq!(
+            open(&recipient, &wrap_seal(&recipient, &seal)),
+            Err(expected)
+        );
+    }
+}
+
+#[test]
+fn validly_signed_wrong_kind_seal_is_rejected() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let seal = inner_seal(
+        &sender,
+        &recipient,
+        &serde_json::to_string(&rumor(&sender, &recipient)).unwrap(),
+        Kind::TextNote,
+        vec![],
+    );
+    assert!(seal.verify().is_ok());
+    assert_eq!(
+        open(&recipient, &wrap_seal(&recipient, &seal)),
+        Err(Rejection::TamperedWrap)
+    );
+}
+
+#[test]
+fn validly_signed_seal_with_tags_is_rejected() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let seal = inner_seal(
+        &sender,
+        &recipient,
+        &serde_json::to_string(&rumor(&sender, &recipient)).unwrap(),
+        Kind::Seal,
+        vec![Tag::public_key(recipient.public_key())],
+    );
+    assert!(seal.verify().is_ok());
+    assert_eq!(
+        open(&recipient, &wrap_seal(&recipient, &seal)),
+        Err(Rejection::TamperedWrap)
+    );
+}
+
+#[test]
+fn forged_rumor_author_is_rejected() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let impersonated = Keys::generate();
+    let wrap = GiftWrapBuilder::new(recipient.public_key(), rumor(&impersonated, &recipient))
+        .finalize(&sender)
+        .unwrap();
+    assert!(wrap.verify().is_ok());
+    assert_eq!(open(&recipient, &wrap), Err(Rejection::TamperedWrap));
+}
+
+#[test]
+fn invalid_inner_signature_with_a_valid_seal_id_is_rejected() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let mut seal = inner_seal(
+        &sender,
+        &recipient,
+        &serde_json::to_string(&rumor(&sender, &recipient)).unwrap(),
+        Kind::Seal,
+        vec![],
+    );
+    let unrelated = EventBuilder::new(Kind::TextNote, "unrelated")
+        .finalize(&sender)
+        .unwrap();
+    seal.sig = unrelated.sig;
+    assert!(seal.verify_id());
+    assert!(!seal.verify_signature());
+    let wrap = wrap_seal(&recipient, &seal);
+    assert!(wrap.verify().is_ok());
+    assert_eq!(open(&recipient, &wrap), Err(Rejection::TamperedWrap));
+}
+
+#[test]
+fn rumor_id_must_match_when_present_and_may_be_absent() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    for id in [
+        None,
+        Some(rumor(&sender, &recipient).compute_id()),
+        Some(EventId::from_byte_array([0; 32])),
+    ] {
+        let mut rumor = rumor(&sender, &recipient);
+        rumor.id = id;
+        let seal = inner_seal(
+            &sender,
+            &recipient,
+            &serde_json::to_string(&rumor).unwrap(),
+            Kind::Seal,
+            vec![],
+        );
+        let result = open(&recipient, &wrap_seal(&recipient, &seal));
+        if id == Some(EventId::from_byte_array([0; 32])) {
+            assert_eq!(result, Err(Rejection::TamperedWrap));
+        } else {
+            assert_eq!(result.unwrap().message, model(&invite()));
+        }
+    }
+}
+
+#[test]
+fn malformed_seal_and_rumor_json_share_the_authentication_rejection() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    for content in [
+        "".to_owned(),
+        "{".to_owned(),
+        "[]".to_owned(),
+        "null".to_owned(),
+        format!("{}0{}", "[".repeat(200), "]".repeat(200)),
+    ] {
+        // NIP-44 cannot encrypt empty plaintext; a space is equally invalid JSON.
+        let content = if content.is_empty() { " " } else { &content };
+        assert_eq!(
+            open(&recipient, &wrap_seal_json(&recipient, content)),
+            Err(Rejection::TamperedWrap)
+        );
+        let seal = inner_seal(&sender, &recipient, content, Kind::Seal, vec![]);
+        assert_eq!(
+            open(&recipient, &wrap_seal(&recipient, &seal)),
+            Err(Rejection::TamperedWrap)
+        );
+    }
 }
 
 #[test]
@@ -519,13 +825,12 @@ fn tampering_with_an_already_seen_wrap_is_still_authenticated() {
 }
 
 #[test]
-fn replay_history_is_bounded_and_evicts_the_oldest_accepted_entry() {
+fn replay_history_refuses_new_messages_at_capacity_without_forgetting_live_entries() {
     let sender = Keys::generate();
     let recipient = Keys::generate();
     let mut inbox = inbox(&recipient, &sender);
     let mut first = None;
-    let mut second = None;
-    for i in 0..=REPLAY_CAPACITY {
+    for i in 0..REPLAY_CAPACITY {
         let mut value = invite();
         value["id"] = json!(format!("{i:032x}"));
         let wrap = seal(&sender, &recipient.public_key(), &model(&value)).unwrap();
@@ -534,17 +839,208 @@ fn replay_history_is_bounded_and_evicts_the_oldest_accepted_entry() {
         if i == 0 {
             first = Some(wrap.clone());
         }
-        if i == 1 {
-            second = Some(wrap);
-        }
     }
     assert_eq!(inbox.replay_len(), REPLAY_CAPACITY);
+    let before = inbox.replay_entries();
+    let mut extra = invite();
+    extra["id"] = json!("f".repeat(32));
+    let extra_wrap = seal(&sender, &recipient.public_key(), &model(&extra)).unwrap();
     assert_eq!(
-        inbox.accept(&second.unwrap(), NOW),
+        inbox.accept(&extra_wrap, NOW),
+        Err(Rejection::ReplayCapacity)
+    );
+    assert_eq!(inbox.replay_entries(), before);
+    assert_eq!(
+        inbox.accept(&first.unwrap(), NOW),
         Err(Rejection::Duplicate)
     );
-    assert!(inbox.accept(&first.unwrap(), NOW).is_ok());
     assert_eq!(inbox.replay_len(), REPLAY_CAPACITY);
+}
+
+#[test]
+fn two_senders_may_each_use_the_same_message_id() {
+    let sender = Keys::generate();
+    let other = Keys::generate();
+    let recipient = Keys::generate();
+    let mut inbox = Inbox::new(
+        recipient.clone(),
+        HashSet::from([sender.public_key(), other.public_key()]),
+    );
+    let message = model(&invite());
+    for sender in [&sender, &other] {
+        let wrap = seal(sender, &recipient.public_key(), &message).unwrap();
+        assert_eq!(
+            inbox.accept(&wrap, NOW).unwrap().sender,
+            sender.public_key()
+        );
+        assert_eq!(inbox.accept(&wrap, NOW), Err(Rejection::Duplicate));
+        let rewrapped = seal(sender, &recipient.public_key(), &message).unwrap();
+        assert_eq!(inbox.accept(&rewrapped, NOW), Err(Rejection::Duplicate));
+    }
+    assert_eq!(inbox.replay_len(), 2);
+}
+
+#[test]
+fn replay_entry_is_forgotten_only_at_its_message_expiry() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let mut inbox = inbox(&recipient, &sender);
+    let wrap = seal(&sender, &recipient.public_key(), &model(&presence())).unwrap();
+    assert!(inbox.accept(&wrap, NOW).is_ok());
+    assert_eq!(
+        inbox.replay_entries(),
+        vec![ReplayEntry {
+            sender: sender.public_key(),
+            message_id: MESSAGE_ID.into(),
+            wrap_id: wrap.id,
+            expires_at: NOW + 600,
+        }]
+    );
+    assert_eq!(inbox.accept(&wrap, NOW + 599), Err(Rejection::Duplicate));
+    assert_eq!(inbox.replay_len(), 1);
+    assert_eq!(inbox.accept(&wrap, NOW + 600), Err(Rejection::Expired));
+    assert_eq!(inbox.replay_len(), 0);
+    let mut fresh = presence();
+    fresh["sentAt"] = json!(NOW + 600);
+    fresh["expiresAt"] = json!(NOW + 1200);
+    let fresh_wrap = seal(&sender, &recipient.public_key(), &model(&fresh)).unwrap();
+    assert!(inbox.accept(&fresh_wrap, NOW + 600).is_ok());
+}
+
+#[test]
+fn expiry_pruning_is_not_fifo_and_runs_even_for_rejected_input() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let mut inbox = inbox(&recipient, &sender);
+    let long = seal(&sender, &recipient.public_key(), &model(&invite())).unwrap();
+    let mut short = presence();
+    short["id"] = json!("a".repeat(32));
+    let short = seal(&sender, &recipient.public_key(), &model(&short)).unwrap();
+    assert!(inbox.accept(&long, NOW).is_ok());
+    assert!(inbox.accept(&short, NOW).is_ok());
+    let unrelated = EventBuilder::new(Kind::TextNote, "unrelated")
+        .finalize(&sender)
+        .unwrap();
+    assert_eq!(
+        inbox.accept(&unrelated, NOW + 600),
+        Err(Rejection::NotForUs)
+    );
+    assert_eq!(inbox.replay_len(), 1);
+    assert_eq!(inbox.replay_entries().first().unwrap().wrap_id, long.id);
+    assert_eq!(inbox.accept(&long, NOW + 600), Err(Rejection::Duplicate));
+}
+
+#[test]
+fn saved_replay_entries_restore_both_replay_keys() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let mut original = inbox(&recipient, &sender);
+    let message = model(&invite());
+    let first = seal(&sender, &recipient.public_key(), &message).unwrap();
+    assert!(original.accept(&first, NOW).is_ok());
+    let saved = original.replay_entries();
+    let mut restored = Inbox::with_replay_entries(
+        recipient.clone(),
+        HashSet::from([sender.public_key()]),
+        saved.clone(),
+    )
+    .unwrap();
+    assert_eq!(restored.replay_entries(), saved);
+    assert_eq!(restored.accept(&first, NOW), Err(Rejection::Duplicate));
+    let second = seal(&sender, &recipient.public_key(), &message).unwrap();
+    assert_eq!(restored.accept(&second, NOW), Err(Rejection::Duplicate));
+    // Isolate the wrap-id key: even a saved entry with another message id
+    // must refuse this same authenticated wrap.
+    let mut wrap_only = saved;
+    wrap_only.first_mut().unwrap().message_id = "a".repeat(32);
+    let mut restored = Inbox::with_replay_entries(
+        recipient.clone(),
+        HashSet::from([sender.public_key()]),
+        wrap_only,
+    )
+    .unwrap();
+    assert_eq!(restored.accept(&first, NOW), Err(Rejection::Duplicate));
+    assert!(restored.accept(&second, NOW).is_ok());
+}
+
+#[test]
+fn restored_entries_prune_by_expiry_and_free_capacity() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let entries: Vec<_> = (0..REPLAY_CAPACITY)
+        .map(|i| ReplayEntry {
+            sender: sender.public_key(),
+            message_id: format!("{i:032x}"),
+            wrap_id: EventId::from_hex(&format!("{i:064x}")).unwrap(),
+            expires_at: if i == 1 { NOW + 600 } else { NOW + 86400 },
+        })
+        .collect();
+    let mut inbox = Inbox::with_replay_entries(
+        recipient.clone(),
+        HashSet::from([sender.public_key()]),
+        entries,
+    )
+    .unwrap();
+    let wrap = seal(&sender, &recipient.public_key(), &model(&invite())).unwrap();
+    assert_eq!(
+        inbox.accept(&wrap, NOW + 599),
+        Err(Rejection::ReplayCapacity)
+    );
+    assert!(inbox.accept(&wrap, NOW + 600).is_ok());
+    assert_eq!(inbox.replay_len(), REPLAY_CAPACITY);
+    assert!(
+        inbox
+            .replay_entries()
+            .iter()
+            .any(|entry| entry.message_id == format!("{:032x}", 0))
+    );
+    assert!(
+        !inbox
+            .replay_entries()
+            .iter()
+            .any(|entry| entry.message_id == format!("{:032x}", 1))
+    );
+}
+
+#[test]
+fn restoring_oversized_or_ambiguous_replay_state_fails_without_eviction() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    let entry = ReplayEntry {
+        sender: sender.public_key(),
+        message_id: MESSAGE_ID.into(),
+        wrap_id: EventId::from_byte_array([0; 32]),
+        expires_at: NOW + 86400,
+    };
+    let too_many = vec![entry.clone(); REPLAY_CAPACITY + 1];
+    assert!(matches!(
+        Inbox::with_replay_entries(recipient.clone(), HashSet::new(), too_many),
+        Err(Rejection::ReplayCapacity)
+    ));
+    assert!(matches!(
+        Inbox::with_replay_entries(
+            recipient.clone(),
+            HashSet::new(),
+            vec![entry.clone(), entry.clone()]
+        ),
+        Err(Rejection::Duplicate)
+    ));
+    let mut same_wrap = entry.clone();
+    same_wrap.message_id = "a".repeat(32);
+    assert!(matches!(
+        Inbox::with_replay_entries(
+            recipient.clone(),
+            HashSet::new(),
+            vec![entry.clone(), same_wrap]
+        ),
+        Err(Rejection::Duplicate)
+    ));
+    let mut same_message = entry.clone();
+    same_message.wrap_id = EventId::from_byte_array([1; 32]);
+    assert!(matches!(
+        Inbox::with_replay_entries(recipient, HashSet::new(), vec![entry, same_message]),
+        Err(Rejection::Duplicate)
+    ));
 }
 
 #[test]
@@ -560,20 +1056,14 @@ fn rejected_messages_do_not_consume_replay_history() {
 }
 
 #[test]
-fn wrap_expiration_equals_backdated_created_at_plus_ttl_plus_two_days() {
+fn wrap_expiration_equals_backdated_created_at_plus_three_days_for_every_type() {
     let sender = Keys::generate();
     let recipient = Keys::generate();
-    for (value, ttl) in [
-        (presence(), 600),
-        (invite(), 86400),
-        (response(), 86400),
-        (session(), 43200),
-        (revoke(), 86400),
-    ] {
+    for value in [presence(), invite(), response(), session(), revoke()] {
         let wrap = seal(&sender, &recipient.public_key(), &model(&value)).unwrap();
         assert_eq!(
             wrap.tags.expiration().unwrap().as_secs(),
-            wrap.created_at.as_secs() + ttl + 172800
+            wrap.created_at.as_secs() + 259_200
         );
     }
 }
@@ -584,6 +1074,9 @@ fn constants_match_the_schema_and_freshness_decision() {
     assert_eq!(MAX_SIGNAL_CONTENT_BYTES, 8192);
     assert_eq!(MAX_FUTURE_SKEW_SECS, 300);
     assert_eq!(WRAP_TIMESTAMP_TWEAK_SECS, 172800);
+    assert_eq!(WRAP_EXPIRATION_SECS, 259_200);
+    assert_eq!(MAX_WRAP_CONTENT_CHARS, 87_472);
+    assert_eq!(MAX_SEAL_JSON_BYTES, 27_908);
     assert_eq!(MAX_PRESENCE_TTL_SECS, 600);
     assert_eq!(MAX_INVITE_TTL_SECS, 86400);
     assert_eq!(MAX_INVITE_RESPONSE_TTL_SECS, 86400);
@@ -603,35 +1096,47 @@ fn outgoing_ids_are_exactly_32_lowercase_hex_characters() {
         ] {
             let mut value = invite();
             value[field] = json!(bad);
-            assert_eq!(
-                model(&value).validate().unwrap_err().code,
-                ErrorCode::SignalInvalid
-            );
+            let error = model(&value).validate().unwrap_err();
+            assert_eq!(error.code, ErrorCode::SignalInvalid);
+            assert!(error.to_string().contains("32 lowercase hexadecimal"));
         }
     }
     let mut value = session();
     value["descriptor"]["sessionId"] = json!("A".repeat(32));
-    assert!(model(&value).validate().is_err());
+    assert!(
+        model(&value)
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("32 lowercase hexadecimal")
+    );
 }
 
 #[test]
-fn package_hashes_are_exactly_64_hex_characters() {
+fn package_hashes_are_exactly_64_lowercase_hex_characters() {
     for mut value in [invite(), session()] {
         let hash = if value["type"] == "session" {
             &mut value["descriptor"]["packageSha256"]
         } else {
             &mut value["packageSha256"]
         };
-        *hash = json!("A".repeat(64));
+        *hash = json!("a".repeat(64));
         assert!(model(&value).validate().is_ok());
-        for bad in ["a".repeat(63), "a".repeat(65), "g".repeat(64)] {
+        for bad in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "g".repeat(64),
+            "A".repeat(64),
+        ] {
             let mut invalid = value.clone();
             if invalid["type"] == "session" {
                 invalid["descriptor"]["packageSha256"] = json!(bad);
             } else {
                 invalid["packageSha256"] = json!(bad);
             }
-            assert!(model(&invalid).validate().is_err());
+            let error = model(&invalid).validate().unwrap_err();
+            assert!(error.to_string().contains("64 lowercase hexadecimal"));
+            rejected(invalid, Rejection::InvalidMessage);
         }
     }
 }
@@ -817,6 +1322,63 @@ fn outgoing_content_size_is_measured_in_serialized_utf8_bytes() {
 }
 
 #[test]
+fn maximal_legal_escaped_eight_kib_messages_seal_and_open() {
+    let sender = Keys::generate();
+    let recipient = Keys::generate();
+    for mut value in [invite(), session()] {
+        // Exercise u64 metadata widths and each bounded text field's maximum.
+        value["sentAt"] = json!(u64::MAX - 86400);
+        value["expiresAt"] = json!(
+            u64::MAX - 86400
+                + if value["type"] == "invite" {
+                    86400
+                } else {
+                    43200
+                }
+        );
+        let package = if value["type"] == "invite" {
+            value["note"] = json!("\"".repeat(140));
+            &mut value
+        } else {
+            value["descriptor"]["join"] = json!({"kind":"game-link", "value":"\"".repeat(512)});
+            value["descriptor"]["gameVersion"] = json!("\\".repeat(140));
+            &mut value["descriptor"]
+        };
+        package["packageVersion"] = json!("\\".repeat(140));
+        package["packageId"] = json!("");
+        let remaining = 8192 - value.to_string().len();
+        // Quotes cost two serialized bytes and escape again in rumor JSON.
+        // An ASCII byte fills an odd remainder; no schema limit is exceeded.
+        let padding = format!(
+            "{}{}",
+            "\"".repeat(remaining / 2),
+            if remaining % 2 == 1 { "a" } else { "" }
+        );
+        if value["type"] == "invite" {
+            value["packageId"] = json!(padding);
+        } else {
+            value["descriptor"]["packageId"] = json!(padding);
+        }
+        assert_eq!(value.to_string().len(), 8192);
+        let message = model(&value);
+        assert!(message.validate().is_ok());
+        assert_eq!(serde_json::to_string(&message).unwrap().len(), 8192);
+        let wrap = seal(&sender, &recipient.public_key(), &message).unwrap();
+        assert!(wrap.content.len() <= 87_472);
+        let opened = open(&recipient, &wrap).unwrap();
+        assert_eq!(opened.sender, sender.public_key());
+        assert_eq!(opened.message, message);
+        assert_eq!(
+            inbox(&recipient, &sender)
+                .accept(&wrap, u64::MAX - 86400)
+                .unwrap()
+                .message,
+            message
+        );
+    }
+}
+
+#[test]
 fn outgoing_unknown_version_is_refused_before_encryption() {
     let sender = Keys::generate();
     let recipient = Keys::generate();
@@ -884,6 +1446,7 @@ fn incoming_schema_violations_have_a_typed_rejection() {
         ("id", json!("invalid")),
         ("inviteId", json!("A".repeat(32))),
         ("packageSha256", json!("bad")),
+        ("packageSha256", json!("A".repeat(64))),
         ("note", json!("line\nbreak")),
         ("note", json!("a".repeat(141))),
         ("sentAt", json!(-1)),

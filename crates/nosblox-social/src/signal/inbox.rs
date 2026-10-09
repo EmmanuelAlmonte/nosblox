@@ -1,7 +1,7 @@
 use super::{MAX_FUTURE_SKEW_SECS, REPLAY_CAPACITY, SignalMessage, open};
 use nostr::event::{Event, EventId};
 use nostr::key::{Keys, PublicKey};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::fmt;
 
 /// Typed incoming outcomes. `NotForUs` means ignore an unrelated event kind.
@@ -10,6 +10,7 @@ use std::fmt;
 pub enum Rejection {
     TamperedWrap,
     NotForUs,
+    OversizeWrap,
     OversizeContent,
     UnknownVersion,
     UnknownType,
@@ -22,6 +23,7 @@ pub enum Rejection {
     RecipientMismatch,
     SenderNotAllowed,
     Duplicate,
+    ReplayCapacity,
 }
 
 impl fmt::Display for Rejection {
@@ -34,6 +36,10 @@ impl fmt::Display for Rejection {
             Self::NotForUs => (
                 "SIGNAL_NOT_FOR_US",
                 "This event kind is not nosblox signaling.",
+            ),
+            Self::OversizeWrap => (
+                "SIGNAL_OVERSIZE_WRAP",
+                "The signaling envelope exceeds its size or outer tag limits.",
             ),
             Self::OversizeContent => (
                 "SIGNAL_OVERSIZE_CONTENT",
@@ -80,6 +86,10 @@ impl fmt::Display for Rejection {
                 "SIGNAL_DUPLICATE",
                 "This signaling message or wrap has already been accepted.",
             ),
+            Self::ReplayCapacity => (
+                "SIGNAL_REPLAY_CAPACITY",
+                "The inbox replay history is full of unexpired messages.",
+            ),
         };
         write!(f, "{code}: {message}")
     }
@@ -93,14 +103,24 @@ pub struct Accepted {
     pub message: SignalMessage,
 }
 
+/// Replay state for S2 to persist separately from social state. Keep the whole
+/// entry until expires_at, including entries from no-longer-followed senders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplayEntry {
+    pub sender: PublicKey,
+    pub message_id: String,
+    pub wrap_id: EventId,
+    pub expires_at: u64,
+}
+
 /// In-memory policy only. No key-formatting Debug implementation, social state,
 /// disk reads/writes, networking or implicit clock reads.
 pub struct Inbox {
     owner: Keys,
     allowlist: HashSet<PublicKey>,
-    message_ids: HashSet<String>,
+    message_ids: HashSet<(PublicKey, String)>,
     wrap_ids: HashSet<EventId>,
-    oldest: VecDeque<(String, EventId)>,
+    replay: Vec<ReplayEntry>,
 }
 
 impl Inbox {
@@ -110,8 +130,32 @@ impl Inbox {
             allowlist,
             message_ids: HashSet::new(),
             wrap_ids: HashSet::new(),
-            oldest: VecDeque::new(),
+            replay: Vec::new(),
         }
+    }
+
+    /// Restore saved replay state without dropping any entry. Oversized or
+    /// ambiguous snapshots are refused; expiry is pruned at the next accept.
+    pub fn with_replay_entries(
+        owner: Keys,
+        allowlist: HashSet<PublicKey>,
+        entries: Vec<ReplayEntry>,
+    ) -> std::result::Result<Self, Rejection> {
+        if entries.len() > REPLAY_CAPACITY {
+            return Err(Rejection::ReplayCapacity);
+        }
+        let mut inbox = Self::new(owner, allowlist);
+        for entry in entries {
+            if !inbox
+                .message_ids
+                .insert((entry.sender, entry.message_id.clone()))
+                || !inbox.wrap_ids.insert(entry.wrap_id)
+            {
+                return Err(Rejection::Duplicate);
+            }
+            inbox.replay.push(entry);
+        }
+        Ok(inbox)
     }
 
     pub fn owner(&self) -> PublicKey {
@@ -124,12 +168,32 @@ impl Inbox {
     }
 
     pub fn replay_len(&self) -> usize {
-        self.oldest.len()
+        self.replay.len()
+    }
+
+    /// A snapshot for persistence. Entries expire only when accept receives a
+    /// caller-supplied clock; reading this snapshot never reads the system clock.
+    pub fn replay_entries(&self) -> Vec<ReplayEntry> {
+        self.replay.clone()
+    }
+
+    fn prune_expired(&mut self, now: u64) {
+        self.replay.retain(|entry| {
+            if now >= entry.expires_at {
+                self.message_ids
+                    .remove(&(entry.sender, entry.message_id.clone()));
+                self.wrap_ids.remove(&entry.wrap_id);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// `now` is Unix seconds (production callers use `crate::util::unix_now`).
     /// Rejected input never consumes replay capacity.
     pub fn accept(&mut self, wrap: &Event, now: u64) -> std::result::Result<Accepted, Rejection> {
+        self.prune_expired(now);
         // Authenticate even previously accepted event IDs: Event is mutable, so
         // an attacker could present altered content under a remembered ID.
         let opened = open(&self.owner, wrap)?;
@@ -142,19 +206,21 @@ impl Inbox {
         if opened.message.sent_at().saturating_sub(now) > MAX_FUTURE_SKEW_SECS {
             return Err(Rejection::FutureMessage);
         }
-        if self.message_ids.contains(opened.message.id()) || self.wrap_ids.contains(&wrap.id) {
+        let message_key = (opened.sender, opened.message.id().to_owned());
+        if self.message_ids.contains(&message_key) || self.wrap_ids.contains(&wrap.id) {
             return Err(Rejection::Duplicate);
         }
-        if self.oldest.len() >= REPLAY_CAPACITY
-            && let Some((message_id, wrap_id)) = self.oldest.pop_front()
-        {
-            self.message_ids.remove(&message_id);
-            self.wrap_ids.remove(&wrap_id);
+        if self.replay.len() >= REPLAY_CAPACITY {
+            return Err(Rejection::ReplayCapacity);
         }
-        let id = opened.message.id().to_owned();
-        self.message_ids.insert(id.clone());
+        self.replay.push(ReplayEntry {
+            sender: opened.sender,
+            message_id: message_key.1.clone(),
+            wrap_id: wrap.id,
+            expires_at: opened.message.expires_at(),
+        });
+        self.message_ids.insert(message_key);
         self.wrap_ids.insert(wrap.id);
-        self.oldest.push_back((id, wrap.id));
         Ok(Accepted {
             sender: opened.sender,
             message: opened.message,

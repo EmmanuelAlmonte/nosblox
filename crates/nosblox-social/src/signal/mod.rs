@@ -8,14 +8,16 @@ mod envelope;
 mod inbox;
 mod message;
 
-pub use envelope::{Opened, open, seal};
-pub use inbox::{Accepted, Inbox, Rejection};
+pub use envelope::{MAX_SEAL_JSON_BYTES, MAX_WRAP_CONTENT_CHARS, Opened, open, seal};
+pub use inbox::{Accepted, Inbox, Rejection, ReplayEntry};
 pub use message::{Join, PresenceState, SessionDescriptor, SignalMessage};
 
 pub const NOSBLOX_SIGNAL_KIND: u16 = 7470;
 pub const MAX_SIGNAL_CONTENT_BYTES: usize = 8192;
 pub const MAX_FUTURE_SKEW_SECS: u64 = 300;
 pub const WRAP_TIMESTAMP_TWEAK_SECS: u64 = 172800;
+/// D2: identical relay-visible lifetime for every message type.
+pub const WRAP_EXPIRATION_SECS: u64 = 86_400 + 172_800;
 
 pub const MAX_PRESENCE_TTL_SECS: u64 = 600;
 pub const MAX_INVITE_TTL_SECS: u64 = 86400;
@@ -23,5 +25,5 @@ pub const MAX_INVITE_RESPONSE_TTL_SECS: u64 = 86400;
 pub const MAX_SESSION_TTL_SECS: u64 = 43200;
 pub const MAX_REVOKE_TTL_SECS: u64 = 86400;
 
-/// Oldest accepted entries are evicted when this in-memory limit is reached.
+/// Unexpired entries are never evicted; a full inbox refuses new messages.
 pub const REPLAY_CAPACITY: usize = 1024;

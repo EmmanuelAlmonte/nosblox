@@ -299,10 +299,13 @@ fn validate_package(id: &str, version: &str, sha256: Option<&str>) -> Result<()>
     validate_text(id, None)?;
     validate_text(version, None)?;
     if let Some(hash) = sha256
-        && (hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        && (hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     {
         return Err(invalid(
-            "The package hash must be 64 hexadecimal characters.",
+            "The package hash must be 64 lowercase hexadecimal characters.",
         ));
     }
     Ok(())
