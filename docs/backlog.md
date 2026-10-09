@@ -14,6 +14,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 |---|---|---|---|---|
 | P1 review (read-only) | `../nosblox-ui-polish` / `ui/polish` | 01a1204b-d6e0-74c2-9c2d-68d0e2d31833 | 2026-10-09 | running |
 | S1 implementer | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12050-57d8-75b1-9871-ade8c51cd936 | 2026-10-09 | running |
+| S6.1–S6.3 implementer | `../nosblox-connect-s6` / `connect/s6-reachability` | 01a12051-8fdd-75c2-b970-3d531ab74286 | 2026-10-09 | running |
 
 ## Criteria
 
@@ -27,7 +28,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | S3 | Invite/session state machine with compatibility lock | S2 | todo | |
 | S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
 | S5 | Private presence | S2 | todo | |
-| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | S1 | todo | |
+| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | in-progress | branch `connect/s6-reachability` |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1–S7.2 | Private relay marking and NIP-42 AUTH | S2 | todo | |
