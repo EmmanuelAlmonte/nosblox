@@ -202,8 +202,16 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   with its own error code `PRIVATE_RELAY_MENTIONED` and a plain explanation; nothing is
   rewritten silently. After any failed save the client's relay pool is restored to the
   previous state. Privacy fields in snapshots written by the unreleased intermediate commit
-  7d77f6a are not migrated: that build never shipped. (S7.1a.) Signaling
-  prefers a private relay both sides share (S7.1b, with S3b/S5).
+  7d77f6a are not migrated: that build never shipped. (S7.1a.)
+- S7.1b Signaling and private relays. A friend's private relays are never published, so
+  "shared" means a private relay both people added themselves (for example the LAN relay).
+  The signaling service is in private-only mode exactly when every relay it is given is
+  private: it then contacts only those relays (no recipient kind 10050/10002 lookup, no
+  discovery relay, not even a connection), sends to them and reads its inbox from them;
+  a friend receives only through a private relay they also use, and the desktop says so.
+  Outside private-only mode, sends go to the recipient's inbox relays (S2 order) plus the
+  owner's private write relays, and the inbox is read from all read relays including
+  private ones. Switching between the modes takes effect before the next operation.
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
 - S7.3 D5 as decided: `validate_relay_url` keeps its rules; a new entry-level check accepts
