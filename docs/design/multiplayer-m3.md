@@ -99,6 +99,15 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   land in `signal-state.json` (atomic write, bounded, restart-safe); rejected ones are
   counted, not stored. Replay ids persist there and are evicted by message expiry, not
   first-in-first-out, so a replayed wrap is refused after a restart or a presence burst.
+- S2.2a Transport bounds (from review): the signaling client sets relay limits before the
+  SDK buffers anything (kind 1059 events ≤ 100,000 bytes and ≤ 4 tags; relay messages
+  ≤ 128 KiB) and each sync has an aggregate byte budget across relays. Each relay is paged
+  newest-first with `until` until a page brings no new event ids or the window start is
+  reached, so a relay's own result cap (500 on nostr-sdk's LocalRelay) cannot hide an older
+  message. There is no stored cursor: every sync rescans the whole window, so an event lost
+  to an SDK channel lag is found on the next sync. The report says per relay whether the
+  scan was complete; a same-timestamp bucket larger than a page, the byte budget or the
+  event cap makes it incomplete (`truncated: true`), never silently complete.
 - S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
   restart B and the invite is still listed once.
 - S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
@@ -124,6 +133,9 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   `cargo test`/clippy/fmt.
 
 ### S5 — Presence (private)
+- S5.0 Presence travels in ephemeral gift wraps (kind 21059: same seal and rumor, relays do
+  not store it) to live subscribers only, never in stored kind 1059 wraps, so the stored
+  inbox that every sync rescans holds only invites, responses, sessions and revokes.
 - S5.1 Off by default; turning it on sends `presence` to followed contacts and refreshes
   every 4 min; turning it off sends `offline` once.
 - S5.2 Received presence older than its `expiresAt` reads as `unknown`.
@@ -149,7 +161,14 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   to **private-only mode** (`StoredSocial.private_only`): the relays in use are exactly
   the private relays, no published list, local list, default or discovery relay is
   contacted for reads or publishes, and a kind 10002 fetched later does not change that.
-  Saving a list that has non-private entries leaves private-only mode. (S7.1a.) Signaling
+  Saving a list that has non-private entries leaves private-only mode. The privacy
+  settings (private relays and private-only mode) live in their own file,
+  `relay-privacy.json`, written atomically and loaded strictly: if it is unreadable the
+  social service refuses to start (fail closed) instead of falling back to public relays;
+  a quarantined or damaged `social-snapshot.json` never changes them. A kind 10002 is not
+  published while its preserved base `content` mentions the host of any private relay
+  (the save fails with a plain explanation; nothing is rewritten silently). After any
+  failed save the client's relay pool is restored to the previous state. (S7.1a.) Signaling
   prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
