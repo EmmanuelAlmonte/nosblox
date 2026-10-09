@@ -7,8 +7,10 @@
 pub mod error;
 pub mod identity;
 pub mod relays;
+pub mod remote;
 pub mod service;
 pub mod signal;
+pub mod signer;
 pub mod snapshot;
 mod transport;
 pub mod types;

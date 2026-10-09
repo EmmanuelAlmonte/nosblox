@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 nostr-sdk = { version = "=0.45.4" }
+# NIP-46 remote signer client (docs/design/social-m2-signer.md).
+nostr-connect = { version = "=0.45.2" }
 # nip59 only works around nostr 0.45.5: feature nip49 alone fails to compile
 # (Error::crypto is gated on nip46/nip59). Drop it when upstream fixes the gate.
 nostr = { version = "=0.45.5", features = ["nip49", "nip59"] }

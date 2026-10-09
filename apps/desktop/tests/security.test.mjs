@@ -16,12 +16,15 @@ describe('mock runtime boundary', () => {
     const files = walk(fileURLToPath(new URL('../src', import.meta.url)));
     for (const file of files) {
       const text = readFileSync(file, 'utf8');
-      expect(text, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
+      // Signer approval strings are data; opening stays behind the host command.
+      const inspected = file.endsWith('mockSocial.ts')
+        ? text.replace("const exampleSignerAuthUrl = 'https://signer.example.test/approve';", '') : text;
+      expect(inspected, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
       if (!file.endsWith('SocialSettings.tsx')) expect(text, file).not.toMatch(/navigator\.clipboard/);
     }
   });
   it('keeps social secrets out of logs, URLs and browser storage', () => {
-    for (const name of ['SocialSettings.tsx', 'SocialFriends.tsx']) {
+    for (const name of ['SocialSettings.tsx', 'SocialFriends.tsx', 'SignerApprovalBanner.tsx']) {
       const text = readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
       expect(text).not.toMatch(/console\.|localStorage|sessionStorage|URLSearchParams|location\./);
     }
