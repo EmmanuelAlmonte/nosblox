@@ -5,7 +5,7 @@ use super::{
     Accepted, FlowError, HostedInvite, Inbox, InviteBook, ReceivedInvite, SentRecord,
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, seal,
 };
-use crate::relays::validate_relay_url;
+use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, LoadedIdentity, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry, RelayFailure,
@@ -15,7 +15,7 @@ use nostr::event::{Event, EventId, Kind};
 use nostr::filter::{Filter, MatchEventOptions};
 use nostr::key::{Keys, PublicKey};
 use nostr::message::{RelayMessage, SubscriptionId};
-use nostr::types::Timestamp;
+use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::Client;
 use nostr_sdk::relay::{RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
 use serde::{Deserialize, Serialize};
@@ -165,15 +165,22 @@ impl SignalService {
     pub async fn set_relays(&self, relays: Vec<RelayEntry>) -> Result<()> {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
         let _operation = self.operation.lock().await;
-        let urls = relays
-            .iter()
-            .map(|r| r.url.clone())
-            .chain(self.config.discovery_relays.iter().cloned())
-            .collect();
-        self.add_urls(&urls).await?;
-        {
+        let urls = base_urls(&relays, &self.config.discovery_relays);
+        // Remove the previous mode's relays before add_urls can reconnect the
+        // pool. The operation lock prevents any fetch or send during the switch.
+        self.remove_relays_except(&urls).await;
+        let previous = {
             let mut settings = lock(&self.settings);
-            settings.relays = relays;
+            std::mem::replace(&mut settings.relays, relays)
+        };
+        // Install the new mode before any new connection, including if this
+        // operation is cancelled while the SDK is adding the new relay pool.
+        if let Err(error) = self.add_urls(&urls).await {
+            self.remove_relays_except(&base_urls(&previous, &self.config.discovery_relays))
+                .await;
+            lock(&self.settings).relays = previous;
+            let _ = self.add_urls(&self.base_urls()).await;
+            return Err(error);
         }
         self.remove_temporary_relays().await;
         Ok(())
@@ -472,12 +479,17 @@ impl SignalService {
     }
 
     fn base_urls(&self) -> BTreeSet<String> {
-        lock(&self.settings)
+        base_urls(&lock(&self.settings).relays, &self.config.discovery_relays)
+    }
+
+    fn with_private_writes(&self, recipient_urls: BTreeSet<String>) -> BTreeSet<String> {
+        let private = lock(&self.settings)
             .relays
             .iter()
+            .filter(|r| r.private && r.write)
             .map(|r| r.url.clone())
-            .chain(self.config.discovery_relays.iter().cloned())
-            .collect()
+            .collect();
+        with_private_writes(recipient_urls, private)
     }
 
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
@@ -493,17 +505,28 @@ impl SignalService {
     }
 
     async fn remove_temporary_relays(&self) {
-        let keep = self.base_urls();
-        for url in self.client.relays().await.keys() {
-            if validate_relay_url(url.as_str(), self.config.allow_loopback_ws)
-                .is_ok_and(|url| !keep.contains(&url))
-            {
-                let _ = self.client.remove_relay(url).await;
+        self.remove_relays_except(&self.base_urls()).await;
+    }
+
+    async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
+        // Compare SDK URL identities, without reapplying the stricter public
+        // URL rule to an already-admitted private plaintext LAN relay.
+        let keep: BTreeSet<_> = urls
+            .iter()
+            .filter_map(|url| RelayUrl::parse(url).ok())
+            .collect();
+        for url in self.client.relays().all().await.keys() {
+            if !keep.contains(url) {
+                let _ = self.client.remove_relay(url).force().await;
             }
         }
     }
 
     async fn inbox_relays(&self, recipient: &PublicKey) -> (BTreeSet<String>, &'static str) {
+        let private_only = private_only(&lock(&self.settings).relays);
+        if private_only {
+            return (self.owner_urls(false), "private");
+        }
         let mut urls = self.owner_urls(true);
         urls.extend(self.config.discovery_relays.iter().cloned());
         let fetched = self
@@ -534,20 +557,22 @@ impl SignalService {
         if let Some(event) = newest(Kind::InboxRelays) {
             let urls = inbox_urls(event, self.config.allow_loopback_ws);
             if !urls.is_empty() {
-                return (urls, "nip17");
+                return (self.with_private_writes(urls), "nip17");
             }
         }
         if let Some(event) = newest(Kind::RelayList) {
             let urls = inbox_urls(event, self.config.allow_loopback_ws);
             if !urls.is_empty() {
-                return (urls, "nip65");
+                return (self.with_private_writes(urls), "nip65");
             }
         }
         (
-            self.owner_urls(false)
-                .into_iter()
-                .take(MAX_INBOX_RELAYS)
-                .collect(),
+            self.with_private_writes(
+                self.owner_urls(false)
+                    .into_iter()
+                    .take(MAX_INBOX_RELAYS)
+                    .collect(),
+            ),
             "fallback",
         )
     }
@@ -862,13 +887,17 @@ async fn fetch_relay(
 fn normalize_relays(relays: Vec<RelayEntry>, allow_loopback: bool) -> Result<Vec<RelayEntry>> {
     let mut result: Vec<RelayEntry> = vec![];
     for relay in relays {
-        let url = validate_relay_url(&relay.url, allow_loopback)?;
+        let url = validate_relay_entry(&relay, allow_loopback)?;
         if !relay.read && !relay.write {
             continue;
         }
         if let Some(existing) = result.iter_mut().find(|r| r.url == url) {
             existing.read |= relay.read;
             existing.write |= relay.write;
+            // Like social relay admission, duplicate private choices win.
+            existing.private |= relay.private;
+            existing.plaintext_confirmed |= relay.plaintext_confirmed;
+            validate_relay_entry(existing, allow_loopback)?;
         } else {
             result.push(RelayEntry { url, ..relay });
         }
@@ -877,6 +906,34 @@ fn normalize_relays(relays: Vec<RelayEntry>, allow_loopback: bool) -> Result<Vec
         return Err(relay_list_error());
     }
     Ok(result)
+}
+
+fn private_only(relays: &[RelayEntry]) -> bool {
+    !relays.is_empty() && relays.iter().all(|relay| relay.private)
+}
+
+fn base_urls(relays: &[RelayEntry], discovery: &[String]) -> BTreeSet<String> {
+    let mut urls: BTreeSet<_> = relays.iter().map(|r| r.url.clone()).collect();
+    if !private_only(relays) {
+        urls.extend(discovery.iter().cloned());
+    }
+    urls
+}
+
+fn with_private_writes(
+    recipient_urls: BTreeSet<String>,
+    mut private_urls: BTreeSet<String>,
+) -> BTreeSet<String> {
+    // The recipient selection still has its S2 cap. Reserve room for every
+    // private write relay; trim only additional recipient URLs if the union
+    // would exceed MAX_RELAYS. Overlap consumes no extra slot.
+    let additional: Vec<_> = recipient_urls
+        .into_iter()
+        .filter(|url| !private_urls.contains(url))
+        .take(MAX_RELAYS.saturating_sub(private_urls.len()))
+        .collect();
+    private_urls.extend(additional);
+    private_urls
 }
 
 fn relay_list_error() -> SocialError {
@@ -1547,6 +1604,135 @@ mod tests {
             error.message,
             "This sender or action is not allowed for this invite state."
         );
+    }
+
+    #[test]
+    fn private_only_requires_a_nonempty_list_and_duplicate_private_flags_win() {
+        let public = RelayEntry::public("wss://relay.example", true, true);
+        let private = RelayEntry {
+            private: true,
+            plaintext_confirmed: true,
+            ..public.clone()
+        };
+        assert!(!private_only(&[]));
+        assert!(private_only(std::slice::from_ref(&private)));
+        assert!(!private_only(&[private.clone(), public.clone()]));
+        let discovery = vec!["wss://discovery.example".into()];
+        assert_eq!(
+            base_urls(std::slice::from_ref(&private), &discovery),
+            BTreeSet::from(["wss://relay.example".into()])
+        );
+        assert_eq!(
+            base_urls(&[], &discovery),
+            BTreeSet::from([discovery[0].clone()])
+        );
+        assert_eq!(
+            base_urls(&[private.clone(), public.clone()], &discovery),
+            BTreeSet::from(["wss://relay.example".into(), discovery[0].clone()])
+        );
+        for entries in [vec![private.clone(), public.clone()], vec![public, private]] {
+            let normalized = normalize_relays(entries, false).unwrap();
+            assert_eq!(normalized.len(), 1);
+            assert!(normalized[0].private);
+            assert!(normalized[0].plaintext_confirmed);
+            assert!(private_only(&normalized));
+        }
+    }
+
+    #[test]
+    fn private_write_union_deduplicates_and_reserves_private_slots_within_sixteen() {
+        let private: BTreeSet<_> = (0..9)
+            .map(|i| format!("wss://private{i}.example"))
+            .collect();
+        let recipients: BTreeSet<_> = (0..8).map(|i| format!("wss://inbox{i}.example")).collect();
+        let expected: BTreeSet<_> = (0..7)
+            .map(|i| format!("wss://inbox{i}.example"))
+            .chain((0..9).map(|i| format!("wss://private{i}.example")))
+            .collect();
+        assert_eq!(with_private_writes(recipients, private.clone()), expected);
+        // Eight recipient URLs, one shared with the nine private write relays:
+        // the entire union fits, and the shared URL consumes only one slot.
+        let recipients = (0..7)
+            .map(|i| format!("wss://inbox{i}.example"))
+            .chain(["wss://private0.example".into()])
+            .collect();
+        assert_eq!(with_private_writes(recipients, private.clone()), expected);
+        assert_eq!(
+            with_private_writes(BTreeSet::new(), private.clone()),
+            private
+        );
+        let all_private: BTreeSet<_> = (0..16)
+            .map(|i| format!("wss://private{i}.example"))
+            .collect();
+        assert_eq!(
+            with_private_writes(
+                BTreeSet::from(["wss://inbox.example".into()]),
+                all_private.clone()
+            ),
+            all_private
+        );
+    }
+
+    #[test]
+    fn signaling_active_entry_admission_matches_the_spec_fixture_table() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            url: String,
+            private: bool,
+            plaintext_confirmed: bool,
+            accepted: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/data/relay_url_cases.json")).unwrap();
+        for case in cases {
+            let relay = RelayEntry {
+                url: case.url.clone(),
+                read: true,
+                write: true,
+                private: case.private,
+                plaintext_confirmed: case.plaintext_confirmed,
+            };
+            let result = normalize_relays(vec![relay.clone()], false);
+            assert_eq!(result.is_ok(), case.accepted, "{}", case.url);
+            match result {
+                Ok(normalized) => {
+                    assert_eq!(normalized.len(), 1);
+                    assert_eq!(
+                        normalized[0].url,
+                        validate_relay_entry(&relay, false).unwrap()
+                    );
+                    assert_eq!(normalized[0].private, case.private);
+                    assert_eq!(normalized[0].plaintext_confirmed, case.plaintext_confirmed);
+                    assert!(normalized[0].read && normalized[0].write);
+                }
+                Err(error) => assert_eq!(error.code, ErrorCode::InvalidRelayUrl),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn removing_old_pool_entries_includes_plaintext_lan_urls_without_connecting() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let service = offline_flow_service(&dir, &owner, Keys::generate().public_key()).await;
+        // Adding without connect is socket-free. The old URL-only cleanup
+        // skipped this LAN URL, leaving it eligible for later pool connects.
+        service
+            .client
+            .add_relay("ws://192.168.1.1:8080")
+            .await
+            .unwrap();
+        service
+            .client
+            .add_relay("wss://discovery.example")
+            .capabilities(nostr_sdk::relay::RelayCapabilities::GOSSIP)
+            .await
+            .unwrap();
+        assert_eq!(service.client.relays().all().await.len(), 2);
+        service.set_relays(vec![]).await.unwrap();
+        assert!(service.client.relays().all().await.is_empty());
+        service.shutdown().await;
     }
 
     #[test]
