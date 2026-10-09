@@ -136,6 +136,18 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S3.3 Revoke and expiry make an invite unjoinable on the invitee side.
 - S3.4 Compatibility lock: a descriptor whose package id/version/sha256 does not match
   the invitee's installed package yields "update/install required", never a launch.
+- S3.5 Integration (S3b): the book persists in `signal-state.json` and is validated on
+  load like live data (ids, limits, descriptors, package consistency, state/field
+  agreement; else `SIGNAL_STATE_CORRUPT`, bytes untouched). Flow messages are sent only by
+  the invite operations, to the book entry's counterparty, and state commits only after a
+  relay accepted; the public raw `send` carries presence only. A sync applies messages in
+  (sentAt, type: invite < response < session < revoke, id) order. A revoke for an invite
+  not yet received is kept, bounded and bound to its sender, until the maximum invite
+  lifetime has passed, so a later-arriving invite starts out revoked.
+- S3.6 Residual risk R3 (accepted): the relay accepts before the local save, so a crash
+  or save failure in between leaves the counterparty ahead (for example the host sees the
+  guest's accept while the guest still shows Pending). Every such split fails closed:
+  no session details reach anyone who has not accepted. S8.1 re-checks.
 
 ### S4 — Desktop integration (Tauri commands + UI)
 - S4.1 Tauri commands mirror S2/S3 (send invite, respond, revoke, list invites,
@@ -184,7 +196,9 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   profile, kind 3 follow list, kind 10002 relay list) is published to a non-private relay
   while anything it carries forward (content, unknown JSON fields, tags) mentions a private
   relay — compared as text and, for IP literals, as parsed addresses, so other spellings of
-  the same IP (expanded or compressed IPv6, mapped forms) are caught. The operation fails
+  the same IP (expanded or compressed IPv6, mapped forms) are caught. A private relay whose
+  host is also the host of a public relay the event is sent to is matched by its full URL
+  only, since that host is already public (two relays on one machine, one marked public). The operation fails
   with its own error code `PRIVATE_RELAY_MENTIONED` and a plain explanation; nothing is
   rewritten silently. After any failed save the client's relay pool is restored to the
   previous state. Privacy fields in snapshots written by the unreleased intermediate commit
