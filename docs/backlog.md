@@ -12,9 +12,11 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| P1 review wave 2 (read-only) | `../nosblox-ui-polish` / `ui/polish` | 01a12055-797e-7dc0-a7f5-230954744c06 | 2026-10-09 | running |
-| S1 implementer | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12050-57d8-75b1-9871-ade8c51cd936 | 2026-10-09 | running |
-| S6.1–S6.3 implementer | `../nosblox-connect-s6` / `connect/s6-reachability` | 01a12051-8fdd-75c2-b970-3d531ab74286 | 2026-10-09 | running |
+| S1 review wave 1 of 2 (read-only) | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12060-9bef-7c00-83fb-fe3fe5cccb55 | 2026-10-09 | running |
+
+Codex's workspace sandbox blocks network sockets, so the coordinator runs relay and
+socket tests outside it. nosblox-core and nosblox-cli suites need Windows: on macOS
+they fail identically on `main` and on every branch (platform, not regressions).
 
 ## Criteria
 
@@ -22,13 +24,13 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 |---|---|---|---|---|
 | M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
-| P1 | Desktop polish: crash screens, toast tones, library art, real title | — | in-progress | `ui/polish` 1910ff3 + fixes 53773ed; wave 1 FAIL (3 medium, fixed), wave 2 of 2 running |
-| S1 | Signaling envelope and inbox policy | M2 | in-progress | branch `signal/s1-envelope` |
-| S2 | Signaling service: send, subscribe, store | S1 | todo | |
+| P1 | Desktop polish: crash screens, toast tones, library art, real title | — | done | merge e81f09a; reviews 01a1204b (3 medium) and 01a12055 (2 medium), all fixed; last 2 fixes coordinator-verified (473 tests, 1024px check) |
+| S1 | Signaling envelope and inbox policy | M2 | in-progress | `signal/s1-envelope` add35bb; nosblox-social 104 tests pass (48 new); review running |
+| S2 | Signaling service: send, subscribe, store (also: persist replay ids, evict by expiry) | S1 | todo | |
 | S3 | Invite/session state machine with compatibility lock | S2 | todo | |
 | S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
 | S5 | Private presence | S2 | todo | |
-| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | in-progress | branch `connect/s6-reachability` |
+| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1–S7.2 | Private relay marking and NIP-42 AUTH | S2 | todo | |

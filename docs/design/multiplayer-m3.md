@@ -90,7 +90,8 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   else ours), records accepted/rejected relays, never sends to non-contacts.
 - S2.2 Subscribes to kind 1059 `#p`=self since `now − 2 days − 24 h`; accepted messages
   land in `signal-state.json` (atomic write, bounded, restart-safe); rejected ones are
-  counted, not stored.
+  counted, not stored. Replay ids persist there and are evicted by message expiry, not
+  first-in-first-out, so a replayed wrap is refused after a restart or a presence burst.
 - S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
   restart B and the invite is still listed once.
 - S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
@@ -122,7 +123,8 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S5.3 "Playing" is set from the supervised session state, not from the webview.
 
 ### S6 — Connectivity (`crates/nosblox-connect`)
-- S6.1 Candidate gathering: LAN interface addresses (no public-IP lookup service),
+- S6.1 Candidate gathering: the primary LAN address per IP family, found by a UDP routing
+  lookup that sends no packets (no public-IP lookup service; other interfaces are not listed),
   and the game-provided link where the package declares one (SkyCraft: the link the
   player pastes or the game shows; never scraped from game memory).
 - S6.2 Reachability check from the guest: TCP connect with timeout to an `address`
