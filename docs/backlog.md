@@ -13,7 +13,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S4b implementer (invite and session screens) | `../nosblox-desktop-s4b` / `desktop/s4b-invite-ui` | 01a1218c-17d3-78a3-9e36-037b114373d6 | 2026-10-09 | running |
-| S5 crate review wave 1 | `../nosblox-signal-s5` / `signal/s5-presence` | 01a12191-246d-7e51-9439-f15b6ba49100 | 2026-10-09 | running (8b73825: 337 social tests) |
+| S5 crate fixes (review 01a12191 FAIL: pre-verify flood, tie order, 21059 in stored scan, CLOSED, stored presence) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a12198-fff6-74d2-a474-507f1262cd6b | 2026-10-09 | running; spec bb0d143 |
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
