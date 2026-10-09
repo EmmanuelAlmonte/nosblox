@@ -13,13 +13,14 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S2 review wave 1 of 2 (read-only) | `../nosblox-signal-s2` / `signal/s2-service` 77f3088 | 01a12091-bd61-7120-a44a-6afe00a10e2f | 2026-10-09 | running |
-| S7.1a + S7.3 implementer | `../nosblox-relays-s7a` / `social/s7a-private-relays` | 01a1208b-7939-77f2-9a0b-054a50dc062a | 2026-10-09 | running |
+| S7.1a private-only fix | `../nosblox-relays-s7a` / `social/s7a-private-relays` | 01a1209b-b85d-7f52-b1c9-34fc753fce79 | 2026-10-09 | running |
 
 S2 and S7.1a run in parallel with disjoint files: S2 owns signal/service.rs, store.rs, inbox.rs,
 error.rs, lib.rs re-exports and tests/signal_service.rs; S7.1a owns types.rs, relays.rs,
 snapshot.rs, service.rs, tests/service.rs and the desktop relay editor. RelayEntry gains fields
 in S7.1a, so whichever merges second gets a coordinator compile fix. On macOS the Tauri crate's
-7 `bridge::` tests fail on `main` too (they drive the Windows CLI); 19 pass.
+7 `bridge::` tests fail on `main` too (they drive the Windows CLI); 19 pass. Its clippy fails on
+macOS on `main` too (`admit.rs` MAX_PATH_UNITS unused outside Windows).
 
 Codex's workspace sandbox blocks network sockets, so the coordinator runs relay and
 socket tests outside it. nosblox-core and nosblox-cli suites need Windows: on macOS
@@ -41,7 +42,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
-| S7.1a + S7.3 | Private relay entries (never published) and LAN `ws://` per D5, crate + desktop UI | M2 | in-progress | `social/s7a-private-relays` |
+| S7.1a + S7.3 | Private relay entries (never published) and LAN `ws://` per D5, crate + desktop UI | M2 | in-progress | first pass c334319 (Codex 01a1208b): 182 social, 536 desktop, Tauri social tests pass; private-only mode (spec e17077f) being added; review after |
 | S7.1b | Signaling prefers shared private relays | S2, S7.1a | todo | |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
