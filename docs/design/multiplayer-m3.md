@@ -180,10 +180,15 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   settings (private relays and private-only mode) live in their own file,
   `relay-privacy.json`, written atomically and loaded strictly: if it is unreadable the
   social service refuses to start (fail closed) instead of falling back to public relays;
-  a quarantined or damaged `social-snapshot.json` never changes them. A kind 10002 is not
-  published while its preserved base `content` mentions the host of any private relay
-  (the save fails with a plain explanation; nothing is rewritten silently). After any
-  failed save the client's relay pool is restored to the previous state. (S7.1a.) Signaling
+  a quarantined or damaged `social-snapshot.json` never changes them. No owner event (kind 0
+  profile, kind 3 follow list, kind 10002 relay list) is published to a non-private relay
+  while anything it carries forward (content, unknown JSON fields, tags) mentions a private
+  relay — compared as text and, for IP literals, as parsed addresses, so other spellings of
+  the same IP (expanded or compressed IPv6, mapped forms) are caught. The operation fails
+  with its own error code `PRIVATE_RELAY_MENTIONED` and a plain explanation; nothing is
+  rewritten silently. After any failed save the client's relay pool is restored to the
+  previous state. Privacy fields in snapshots written by the unreleased intermediate commit
+  7d77f6a are not migrated: that build never shipped. (S7.1a.) Signaling
   prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
