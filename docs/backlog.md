@@ -12,7 +12,8 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| — | — | — | — | — |
+| P1 review (read-only) | `../nosblox-ui-polish` / `ui/polish` | 01a1204b-d6e0-74c2-9c2d-68d0e2d31833 | 2026-10-09 | running |
+| S1 implementer | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12050-57d8-75b1-9871-ade8c51cd936 | 2026-10-09 | running |
 
 ## Criteria
 
@@ -21,7 +22,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
 | P1 | Desktop polish: crash screens, toast tones, library art, real title | — | in-progress | branch `ui/polish` 1910ff3; review pending |
-| S1 | Signaling envelope and inbox policy | M2 | todo | |
+| S1 | Signaling envelope and inbox policy | M2 | in-progress | branch `signal/s1-envelope` |
 | S2 | Signaling service: send, subscribe, store | S1 | todo | |
 | S3 | Invite/session state machine with compatibility lock | S2 | todo | |
 | S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
