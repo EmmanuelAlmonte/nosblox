@@ -1,12 +1,14 @@
 //! Connection admission and socket revocation independent of SDK retry workers.
+// Native sink handling is adapted from nostr-sdk 0.45.4 (MIT):
+// Copyright (c) 2022-2023 Yuki Kishimoto; (c) 2023-2025 Rust Nostr Developers.
+// Source provenance and the full permission notice are in ADR 0009.
 
 use async_wsocket::Message;
-use futures::{Sink, Stream};
+use futures::stream::SplitSink;
+use futures::{Sink, Stream, StreamExt};
 use nostr::types::Url;
 use nostr_sdk::error::Error;
-use nostr_sdk::transport::websocket::{
-    DefaultWebsocketTransport, WebSocketSink, WebSocketStream, WebSocketTransport,
-};
+use nostr_sdk::transport::websocket::{WebSocketSink, WebSocketStream, WebSocketTransport};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::{Future, poll_fn};
@@ -17,6 +19,140 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use tokio::time::{Instant, Sleep};
+use tokio_tungstenite::tungstenite::{
+    Message as NativeMessage,
+    client::IntoClientRequest,
+    http::HeaderValue,
+    protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
+};
+
+/// Receive limits are fixed per client; callers cannot opt out of the bounds.
+#[derive(Clone, Copy)]
+pub(crate) enum TransportLimits {
+    Social,
+    Signaling,
+}
+
+impl TransportLimits {
+    fn config(self) -> WebSocketConfig {
+        let size = match self {
+            Self::Social => 2_097_152,
+            Self::Signaling => 1_048_576,
+        };
+        WebSocketConfig::default()
+            .max_frame_size(Some(size))
+            .max_message_size(Some(size))
+            .read_buffer_size(16_384)
+    }
+}
+
+type NativeSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn bounded_connect(
+    url: &Url,
+    proxy: Option<SocketAddr>,
+    limits: TransportLimits,
+) -> Result<(WebSocketSink, WebSocketStream), Error> {
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(Error::transport)?;
+    // Keep the locked SDK's header, rather than identifying this as a new client.
+    request
+        .headers_mut()
+        .insert("user-agent", HeaderValue::from_static("nostr-sdk/0.45.4"));
+    let host = url
+        .host_str()
+        .ok_or_else(|| Error::transport("Missing relay host."))?;
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| Error::transport("Missing relay port."))?;
+    let destination = format!("{host}:{port}");
+    let tcp = match proxy {
+        // Pass the destination to the proxy without local DNS resolution. The
+        // address spelling also preserves upstream's bracketed IPv6 handling.
+        Some(proxy) => tokio_socks::tcp::Socks5Stream::connect(proxy, destination)
+            .await
+            .map_err(Error::transport)?
+            .into_inner(),
+        None => tokio_happy_eyeballs::connect(destination)
+            .await
+            .map_err(Error::transport)?,
+    };
+    // Upstream boxes this handshake to avoid large-future stack overflow on
+    // Windows. Connector None preserves rustls/webpki and server-name checks.
+    let (socket, _) = Box::pin(tokio_tungstenite::client_async_tls_with_config(
+        request,
+        tcp,
+        Some(limits.config()),
+        None,
+    ))
+    .await
+    .map_err(Error::transport)?;
+    let (sink, stream) = socket.split();
+    Ok((
+        Box::pin(NativeSink(sink)),
+        Box::pin(stream.map(|result| result.map_err(Error::transport).and_then(from_native))),
+    ))
+}
+
+fn to_native(message: Message) -> NativeMessage {
+    match message {
+        Message::Text(text) => NativeMessage::Text(text.into()),
+        Message::Binary(bytes) => NativeMessage::Binary(bytes.into()),
+        Message::Ping(bytes) => NativeMessage::Ping(bytes.into()),
+        Message::Pong(bytes) => NativeMessage::Pong(bytes.into()),
+        Message::Close(frame) => NativeMessage::Close(frame.map(|frame| CloseFrame {
+            code: CloseCode::from(frame.code),
+            reason: frame.reason.into(),
+        })),
+    }
+}
+
+fn from_native(message: NativeMessage) -> Result<Message, Error> {
+    Ok(match message {
+        NativeMessage::Text(text) => Message::Text(text.to_string()),
+        NativeMessage::Binary(bytes) => Message::Binary(bytes.to_vec()),
+        NativeMessage::Ping(bytes) => Message::Ping(bytes.to_vec()),
+        NativeMessage::Pong(bytes) => Message::Pong(bytes.to_vec()),
+        NativeMessage::Close(frame) => Message::Close(frame.map(Into::into)),
+        // Tungstenite never emits raw frames while reading. Refuse one instead
+        // of using upstream's unreachable!(), so this conversion cannot panic.
+        NativeMessage::Frame(_) => return Err(Error::transport("Unexpected raw WebSocket frame.")),
+    })
+}
+
+struct NativeSink(SplitSink<NativeSocket, NativeMessage>);
+
+// Follow nostr-sdk's explicit sink handling: sink_map_err can panic (#984).
+impl Sink<Message> for NativeSink {
+    type Error = Error;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        Pin::new(&mut self.0)
+            .poll_ready(cx)
+            .map_err(Error::transport)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Error> {
+        Pin::new(&mut self.0)
+            .start_send(to_native(message))
+            .map_err(Error::transport)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        Pin::new(&mut self.0)
+            .poll_flush(cx)
+            .map_err(Error::transport)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        Pin::new(&mut self.0)
+            .poll_close(cx)
+            .map_err(Error::transport)
+    }
+}
 
 type ConnectFuture<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
@@ -496,6 +632,7 @@ fn refused() -> Error {
 pub(crate) struct PolicyTransport {
     policy: ConnectionPolicy,
     incoming: Option<IncomingLimit>,
+    limits: TransportLimits,
 }
 
 impl fmt::Debug for PolicyTransport {
@@ -506,10 +643,11 @@ impl fmt::Debug for PolicyTransport {
 }
 
 impl PolicyTransport {
-    pub(crate) fn new(policy: ConnectionPolicy) -> Self {
+    pub(crate) fn new(policy: ConnectionPolicy, limits: TransportLimits) -> Self {
         Self {
             policy,
             incoming: None,
+            limits,
         }
     }
 
@@ -524,7 +662,7 @@ impl PolicyTransport {
 
 impl WebSocketTransport for PolicyTransport {
     fn support_ping(&self) -> bool {
-        DefaultWebsocketTransport.support_ping()
+        true
     }
 
     fn connect<'a>(
@@ -537,7 +675,8 @@ impl WebSocketTransport for PolicyTransport {
             url,
             move || {
                 let url = url.clone();
-                Box::pin(async move { DefaultWebsocketTransport.connect(&url, proxy).await })
+                let limits = self.limits;
+                Box::pin(async move { bounded_connect(&url, proxy, limits).await })
             },
             |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
         ))
@@ -552,6 +691,182 @@ mod tests {
     use std::task::Wake;
     use tokio::sync::oneshot;
     use tokio::time::Instant;
+
+    #[test]
+    fn client_configs_match_adr_limits_and_keep_other_defaults() {
+        for (limits, size) in [
+            (TransportLimits::Signaling, 1_048_576),
+            (TransportLimits::Social, 2_097_152),
+        ] {
+            let config = limits.config();
+            assert_eq!(config.max_frame_size, Some(size));
+            assert_eq!(config.max_message_size, Some(size));
+            assert_eq!(config.read_buffer_size, 16_384);
+            let default = WebSocketConfig::default();
+            assert_eq!(config.write_buffer_size, default.write_buffer_size);
+            assert_eq!(config.max_write_buffer_size, default.max_write_buffer_size);
+            assert_eq!(
+                config.accept_unmasked_frames,
+                default.accept_unmasked_frames
+            );
+        }
+    }
+
+    #[test]
+    fn message_conversions_preserve_all_sdk_variants_and_refuse_raw_frames() {
+        for message in [
+            Message::Text("Nostr 🦀".into()),
+            Message::Binary(vec![0, 255, 128]),
+            Message::Ping(vec![1, 2]),
+            Message::Pong(vec![3, 4]),
+            Message::Close(None),
+            Message::Close(Some(
+                CloseFrame {
+                    code: CloseCode::Normal,
+                    reason: "done 🦀".into(),
+                }
+                .into(),
+            )),
+        ] {
+            assert_eq!(from_native(to_native(message.clone())).unwrap(), message);
+        }
+        let raw = NativeMessage::Frame(
+            tokio_tungstenite::tungstenite::protocol::frame::Frame::ping(Vec::new()),
+        );
+        assert_eq!(from_native(raw).unwrap_err().kind(), ErrorKind::Transport);
+    }
+
+    #[tokio::test]
+    async fn header_and_unfinished_fragment_capacity_errors_without_sockets() {
+        use tokio::io::{AsyncWriteExt, duplex};
+        use tokio_tungstenite::tungstenite::error::CapacityError;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::protocol::frame::{
+            Frame,
+            coding::{Data, OpCode},
+        };
+
+        for (limits, expected) in [
+            (TransportLimits::Signaling, 1_048_576),
+            (TransportLimits::Social, 2_097_152),
+        ] {
+            let mut header = vec![0x81, 127];
+            header.extend_from_slice(&((expected + 1) as u64).to_be_bytes());
+            let mut cases = vec![header];
+            for opcode in [Data::Text, Data::Binary] {
+                let mut bytes = Vec::new();
+                Frame::message(vec![b'x'; expected / 2], OpCode::Data(opcode), false)
+                    .format(&mut bytes)
+                    .unwrap();
+                Frame::message(
+                    vec![b'x'; expected - expected / 2],
+                    OpCode::Data(Data::Continue),
+                    false,
+                )
+                .format(&mut bytes)
+                .unwrap();
+                Frame::message(vec![b'x'], OpCode::Data(Data::Continue), false)
+                    .format(&mut bytes)
+                    .unwrap();
+                cases.push(bytes);
+            }
+            for bytes in cases {
+                let (client, mut peer) = duplex(bytes.len());
+                let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                    client,
+                    Role::Client,
+                    Some(limits.config()),
+                )
+                .await;
+                peer.write_all(&bytes).await.unwrap();
+                // Keep peer alive: failure cannot depend on EOF or a final fragment.
+                let error = tokio::time::timeout(Duration::from_secs(2), socket.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    tokio_tungstenite::tungstenite::Error::Capacity(
+                        CapacityError::MessageTooLong { size, max_size }
+                    ) if size == expected + 1 && max_size == expected
+                ));
+                drop(peer);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_messages_pass_and_one_extra_byte_fails_without_sockets() {
+        use tokio::io::{AsyncWriteExt, duplex};
+        use tokio_tungstenite::tungstenite::error::CapacityError;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::protocol::frame::{
+            Frame,
+            coding::{Data, OpCode},
+        };
+
+        for (limits, expected) in [
+            (TransportLimits::Signaling, 1_048_576),
+            (TransportLimits::Social, 2_097_152),
+        ] {
+            for (opcode, fill) in [(Data::Text, b'x'), (Data::Binary, 255)] {
+                for fragmented in [false, true] {
+                    for extra in [0, 1] {
+                        let mut bytes = Vec::new();
+                        if fragmented {
+                            Frame::message(vec![fill; expected / 2], OpCode::Data(opcode), false)
+                                .format(&mut bytes)
+                                .unwrap();
+                            Frame::message(
+                                vec![fill; expected - expected / 2 + extra],
+                                OpCode::Data(Data::Continue),
+                                true,
+                            )
+                            .format(&mut bytes)
+                            .unwrap();
+                        } else {
+                            Frame::message(
+                                vec![fill; expected + extra],
+                                OpCode::Data(opcode),
+                                true,
+                            )
+                            .format(&mut bytes)
+                            .unwrap();
+                        }
+                        let (client, mut peer) = duplex(bytes.len());
+                        let mut socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                            client,
+                            Role::Client,
+                            Some(limits.config()),
+                        )
+                        .await;
+                        peer.write_all(&bytes).await.unwrap();
+                        let received = tokio::time::timeout(Duration::from_secs(2), socket.next())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        if extra == 1 {
+                            assert!(matches!(received.unwrap_err(),
+                                tokio_tungstenite::tungstenite::Error::Capacity(
+                                    CapacityError::MessageTooLong { size, max_size }
+                                ) if size == expected + 1 && max_size == expected
+                            ));
+                        } else {
+                            let message = from_native(received.unwrap()).unwrap();
+                            let expected_message = if opcode == Data::Text {
+                                Message::Text("x".repeat(expected))
+                            } else {
+                                Message::Binary(vec![255; expected])
+                            };
+                            assert_eq!(message, expected_message);
+                        }
+                        drop(peer);
+                    }
+                }
+            }
+        }
+    }
 
     #[derive(Debug)]
     struct Socket(Arc<AtomicUsize>);
@@ -1199,7 +1514,7 @@ mod tests {
         policy.extend_allowed([url().as_str()]);
         policy.set_allowed([url().as_str()]).await;
         assert!(lock(&policy.shared.state).allowed.is_empty());
-        let transport = PolicyTransport::new(policy);
+        let transport = PolicyTransport::new(policy, TransportLimits::Social);
         assert!(transport.support_ping());
         assert_eq!(format!("{transport:?}"), "PolicyTransport");
         assert!(transport.connect(&url(), None).await.is_err());

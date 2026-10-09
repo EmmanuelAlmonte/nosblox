@@ -8,7 +8,7 @@ use crate::signer::EventSigner;
 use crate::snapshot::{
     RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial, contacts_from_event,
 };
-use crate::transport::{ConnectionPolicy, PolicyTransport};
+use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
@@ -86,7 +86,10 @@ impl SocialService {
         };
         let policy = ConnectionPolicy::new(config.timeout);
         let client = Client::builder()
-            .websocket_transport(PolicyTransport::new(policy.clone()))
+            .websocket_transport(PolicyTransport::new(
+                policy.clone(),
+                TransportLimits::Social,
+            ))
             .build();
         let signer = match &identity {
             LoadedIdentity::Local(keys) => Some(EventSigner::Local(keys.clone())),
@@ -983,7 +986,10 @@ mod tests {
                 privacy: RelayPrivacy::default(),
             }),
             client: Client::builder()
-                .websocket_transport(PolicyTransport::new(policy.clone()))
+                .websocket_transport(PolicyTransport::new(
+                    policy.clone(),
+                    TransportLimits::Social,
+                ))
                 .build(),
             policy,
             signer: Mutex::new(SigningState {
@@ -1112,7 +1118,10 @@ mod tests {
             identity: LoadedIdentity::Local(keys.clone()),
             state: Mutex::new(state.clone()),
             client: Client::builder()
-                .websocket_transport(PolicyTransport::new(policy.clone()))
+                .websocket_transport(PolicyTransport::new(
+                    policy.clone(),
+                    TransportLimits::Social,
+                ))
                 .build(),
             policy,
             signer: Mutex::new(SigningState {

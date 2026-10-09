@@ -19,6 +19,10 @@ nostr = { version = "=0.45.5", features = ["nip49", "nip59"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tokio = { version = "1.53.2", features = ["rt", "time", "sync"] }
+# Bounded native WebSocket connector (ADR 0009); already locked transitively.
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake", "stream", "rustls-tls-webpki-roots"] }
+tokio-happy-eyeballs = "=0.1.0"
+tokio-socks = "=0.5.3"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
