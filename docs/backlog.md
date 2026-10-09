@@ -50,7 +50,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
-| P4 | Sidebar (friends, invites) hidden at 1024–1099 px: styles.css hides `.rail` below 1100 px since 5c94c7d while the window's minWidth is 1024, so incoming invites can be missed at narrow widths | S4b | todo | found 2026-10-09 during the S4b visual check |
+| P4 | Sidebar (friends, invites) reachable at the window minimum width | S4b | done | styles.css hid `.rail` below 1100 px since 5c94c7d while tauri.conf.json minWidth is 1024; now a 240 px rail at 900–1099 px and hidden only below 900 px; tests/layout-css.test.mjs ties the rule to minWidth; visual check at 1024 px (no horizontal scroll) |
 
 ## Decisions
 

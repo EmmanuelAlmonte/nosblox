@@ -1404,11 +1404,9 @@ button:disabled,.btn-play:disabled,.accept:disabled,
   }
 }
 @media(max-width:1099px) {
+  /* The window's minimum width is 1024 px: keep friends and invites reachable. */
   .layout {
-    grid-template-columns:minmax(0,1fr)
-  }
-  .rail {
-    display:none
+    grid-template-columns:minmax(0,1fr) 240px
   }
   .app {
     padding:0 18px
@@ -1433,6 +1431,14 @@ button:disabled,.btn-play:disabled,.accept:disabled,
   }
   .feature .cover {
     min-height:270px
+  }
+}
+@media(max-width:899px) {
+  .layout {
+    grid-template-columns:minmax(0,1fr)
+  }
+  .rail {
+    display:none
   }
 }
 @media(prefers-reduced-motion:reduce) {
