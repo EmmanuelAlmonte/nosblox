@@ -35,7 +35,7 @@ Status of each criterion lives in `docs/backlog.md`.
 | ID | Topic | Decision | Why |
 |---|---|---|---|
 | D1 | Envelope | NIP-59 gift wrap (kind 1059, ephemeral wrap key) around a NIP-44 seal, rumor kind `NOSBLOX_SIGNAL_KIND = 7470` (provisional, app-private; never published unwrapped) with JSON content schema v1 | Existing standard, already compiled in (`nostr` feature `nip59`); hides sender, content and real time from relays |
-| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`. Every wrap's NIP-40 expiration duration is the same `24 h + 2 days` regardless of message type (expiration is anchored to the backdated time, `nip59.rs:384`); the real TTL lives only inside the encryption | Otherwise relays may drop a fresh message immediately, a stale one may look fresh, or relays could infer the message type from the expiration |
+| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`. Every wrap's NIP-40 expiration duration is the same `24 h + 2 days` regardless of message type (expiration is anchored to the backdated time, `nip59.rs:384`); the real TTL lives only inside the encryption. Exception (S5.0): presence uses ephemeral kind 21059 wraps, not backdated, with expiration = the presence `expiresAt`; the kind already tells relays it is live traffic, so the uniform expiration would hide nothing | Otherwise relays may drop a fresh message immediately, a stale one may look fresh, or relays could infer the message type from the expiration |
 | D3 | Consent | Messages are accepted only from the owner's current follow list (allowlist), and only addressed to the owner (rumor `p` tag). Accepting nothing automatically: invites are shown; join details (`session`) are sent only after the invitee accepts; the host can revoke | Architecture §4.6: "a mutual follow is not consent"; join address only after mutual consent |
 | D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. **Decided by Emma 2026-10-09: no nosblox tunnel helper (iroh QUIC or similar) now**; revisit only after the S6.5 WAN success matrix | Keeps "never through the launcher" literally true |
 | D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for every other relay. **Decided by Emma 2026-10-09:** plaintext `ws://` is allowed only when the host is an IP literal in RFC1918 (10/8, 172.16/12, 192.168/16) or link-local (169.254/16, fe80::/10), and only after the player confirms a per-relay warning that traffic to it is unencrypted (stored with the relay entry). DNS names, CGNAT 100.64/10, IPv6 ULA and public addresses still require `wss://`. This extends social-m2's relay URL rule for these entries only | Lets a private LAN relay such as Emma's Netstr work without widening anything else |
@@ -81,7 +81,7 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S1.4 Replay: the same (sender, id), and the same wrap id, is accepted once until the
   message expires; the set is bounded, and when it is full of unexpired entries new
   messages are refused rather than old entries forgotten.
-- S1.5 Wrap NIP-40 expiration = backdated `created_at` + 24 h + 2 days for every type (D2),
+- S1.5 Wrap NIP-40 expiration = backdated `created_at` + 24 h + 2 days for every stored (kind 1059) type (D2; presence is the S5.0 exception),
   verified on the built event.
 - S1.8 Before any signature check or decryption, refuse wraps whose content exceeds the
   NIP-44 v2 maximum payload (87,472 base64 characters) or whose outer tags are not the
@@ -170,7 +170,11 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   4 min; turning it off, or unpicking a friend, sends `offline` to them once. Unfollowing a
   friend unpicks them. Received presence is accepted only from followed contacts and is kept
   in memory only (never written to disk).
-- S5.2 Received presence older than its `expiresAt` reads as `unknown`.
+- S5.2 Received presence older than its `expiresAt` reads as `unknown`. When two statuses from
+  one contact carry the same `sentAt`, `offline` wins; otherwise the later `sentAt`, then the
+  higher id. Incoming signaling traffic is rate limited per relay connection in the transport
+  (the socket is not read faster than the limit), so a flooding relay cannot force unbounded
+  signature checks; presence also has its own per-sender and per-second limits.
 - S5.3 "Playing" is set from the supervised session state, not from the webview.
 
 ### S6 — Connectivity (`crates/nosblox-connect`)
