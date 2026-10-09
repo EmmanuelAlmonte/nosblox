@@ -12,7 +12,11 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S5 crate review wave 2 (final) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a121ad-b843-76f1-9f93-0193da0a924e | 2026-10-09 | running (8816f5e: 345 social tests) |
+| H1 implementer (bounded WebSocket transport, ADR 0009) | `../nosblox-social-h1` / `social/h1-bounded-ws` | 01a121c0-84f6-70b2-afc7-f074d575bb8e | 2026-10-09 | running |
+| S5 desktop (presence commands, sharing choices, friends panel) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121c0-84f6-7d03-ba3c-9f3f7c81f954 | 2026-10-09 | running |
+
+H1 owns crates/nosblox-social (transport, client construction), the lock files and ADR 0009; S5 desktop
+owns apps/desktop/** except the desktop lock file edges, and never edits crates/.
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -37,7 +41,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | done (not a clean review pass) | merge 8ead497; reviews 01a120e2 FAIL (raw send bypass, unvalidated book, lost early revoke → fixed 619e6fb, Codex 01a120eb) and 01a12100 (those resolved; 2 new findings fixed by coordinator 7817f08; cap reached); spec S3.5, R3 accepted; 267 social tests, clippy, fmt on main; S8.1 re-checks |
 | S4 | Desktop integration of invites and sessions (S4a commands + API, S4b UI) | S3b, S7.1b, P1 | done (not a clean review pass) | S4a merge 494c4bb (reviews 01a12171, 01a12183; fixes 8233952, 3bcee15); S4b merge 698533c (review 01a1219e: prototype-name crash and bidi spoofing in game links fixed 06fde8c, mutation-checked); main: 796 desktop tests, typecheck, lint, build; visual check of panel and join dialog at 1280 px; S8.1 re-checks; P4 tracks the narrow-width sidebar |
-| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | in-progress | crate part running; desktop part after S4b |
+| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | in-progress | crate merged 1a071be (not a clean review pass: reviews 01a12191 FAIL → 8816f5e, 01a121ad FAIL → 7f78d91; cap reached; transport rate limit 2000/s; mutation-checked; 347 social tests); desktop part running |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
@@ -45,7 +49,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy transport for both clients (ADR 0009) | S3b, S7.1a | done (not a clean review pass) | merge 1a343d4; reviews 01a1212a FAIL (SDK removal race → transport guard 720b3f9) and 01a1214d FAIL (established sockets, cancellation → a85acf8, Codex 01a12155/01a12160); cap reached; coordinator-verified: 319 social tests, clippy, fmt, mutation checks on race and socket tests; S8.1 re-checks |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
-| H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | todo | ADR 0009 proposed (research 01a120ed): custom transport via ClientBuilder::websocket_transport, 128 KiB signaling / 2 MiB social, 4 locked crates promoted to direct; implement after the signal-crate lane frees service.rs |
+| H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | in-progress | ADR 0009 (policy wrapper accepted 1465f28); size limits running |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
