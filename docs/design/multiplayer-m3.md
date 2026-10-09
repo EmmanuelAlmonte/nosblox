@@ -108,6 +108,21 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   to an SDK channel lag is found on the next sync. The report says per relay whether the
   scan was complete; a same-timestamp bucket larger than a page, the byte budget or the
   event cap makes it incomplete (`truncated: true`), never silently complete.
+- S2.2b Honest accounting (after review wave 2): a relay has *answered* only when it sent
+  EOSE; deliveries without EOSE are partial and, if no relay answered, the sync fails with
+  state unchanged. The report never claims a scan was complete: it gives per relay `eose`,
+  pages, events, bytes and `stoppedBy` (byte budget, event cap, stalled page — a non-empty
+  page that brings no new ids, whatever its size). SDK event limits allow up to 16 tags so
+  malformed wraps reach the inbox and are counted as rejections rather than silently
+  dropped; byte limits stay as in S2.2a.
+- Residual risks accepted on 2026-10-09 (coordinator, reversible; re-checked in S8.1):
+  (R1) the SDK's default WebSocket transport assembles messages up to 64 MiB before its
+  own limits apply, per relay and transiently — the same exposure as the M2 social client;
+  hardening item H1 replaces the transport with one that bounds frames and messages (needs
+  an ADR for direct `async-wsocket`/`tokio-tungstenite` dependencies). (R2) Anyone who can
+  write to a public inbox relay can flood it so that one relay hides older messages; no
+  client can prove a relay delivered everything. Mitigations: several inbox relays, private
+  relays (S7), and full-window rescans on every sync.
 - S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
   restart B and the invite is still listed once.
 - S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
