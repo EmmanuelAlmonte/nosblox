@@ -13,8 +13,9 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S5 desktop fixes (review 01a121db FAIL: stale consent on save failure, shared fan-out timeout, hidden offline rejection, mock memory) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121e8-7eef-73c3-b196-ad8256711bd7 | 2026-10-09 | running |
+| S7.2 implementer (NIP-42 AUTH for user-added relays) | `../nosblox-social-s72` / `social/s72-auth` | 01a121e9-4cd3-7273-9eef-6473bdab2e9b | 2026-10-09 | running |
 
-S5 desktop owns apps/desktop/** and never edits crates/.
+S5 desktop owns apps/desktop/** and never edits crates/; S7.2 owns crates/nosblox-social only.
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -45,7 +46,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | done (not a review pass) | merge 6d7e77a; reviews 01a120af FAIL (fixed 43b90a5) and 01a120c9 FAIL → cap reached; mention guard de2ae41 (Codex 01a120d6 + coordinator shared-host rule, spec updated); coordinator-verified on main: 235 social, 594 desktop, 5 Tauri social tests, clippy, fmt, typecheck, lint; S8.1 re-checks |
 | S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy transport for both clients (ADR 0009) | S3b, S7.1a | done (not a clean review pass) | merge 1a343d4; reviews 01a1212a FAIL (SDK removal race → transport guard 720b3f9) and 01a1214d FAIL (established sockets, cancellation → a85acf8, Codex 01a12155/01a12160); cap reached; coordinator-verified: 319 social tests, clippy, fmt, mutation checks on race and socket tests; S8.1 re-checks |
-| S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
+| S7.2 | NIP-42 AUTH for user-added relays only (spec 0dbe6d1) | S2 | in-progress | running |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | H1 | Bounded WebSocket transport (frame/message/write limits) for social and signaling clients (residual risk R1) | S2 | done | merge cf87d4c; ADR 0009 accepted; Codex 01a121c0 + coordinator (signaling 1 MiB, R4 recorded, socket tests repaired); review 01a121d9 (unbounded write buffer → cap 8f0caed; scenario not reproducible, documented); 386 social tests, 34 transport-limit tests (limits removed → 7 fail); S8.1 re-checks |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
