@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S4b implementer (invite and session screens) | `../nosblox-desktop-s4b` / `desktop/s4b-invite-ui` | 01a1218c-17d3-78a3-9e36-037b114373d6 | 2026-10-09 | running |
+| S4b review wave 1 | `../nosblox-desktop-s4b` / `desktop/s4b-invite-ui` | 01a1219e-561c-72e2-8bb9-9694c83ce7b7 | 2026-10-09 | running (3494444: 793 desktop tests; visual check at 1280 px) |
 | S5 crate fixes (review 01a12191 FAIL: pre-verify flood, tie order, 21059 in stored scan, CLOSED, stored presence) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a12198-fff6-74d2-a474-507f1262cd6b | 2026-10-09 | running; spec bb0d143 |
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
@@ -51,6 +51,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
+| P4 | Sidebar (friends, invites) hidden at 1024–1099 px: styles.css hides `.rail` below 1100 px since 5c94c7d while the window's minWidth is 1024, so incoming invites can be missed at narrow widths | S4b | todo | found 2026-10-09 during the S4b visual check |
 
 ## Decisions
 
