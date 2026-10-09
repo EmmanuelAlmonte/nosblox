@@ -13,6 +13,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S3b review fixes (wave 1 FAIL) | `../nosblox-signal-s3b` / `signal/s3b-connect` | 01a120eb-cb06-7b40-8241-b8f3503c4d38 | 2026-10-09 | running |
+| H1 research (read-only) | main checkout | 01a120ed-a9f1-7ce3-b9e6-967ad1efe9ce | 2026-10-09 | running |
 
 On macOS the Tauri crate's 7 `bridge::` tests fail on `main` too (they drive the Windows
 CLI); its clippy fails on macOS on `main` too (`admit.rs` MAX_PATH_UNITS unused outside
@@ -33,13 +34,13 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S2 | Signaling service: send, fetch inbox, persist (replay by expiry, byte/event bounds, paging, honest accounting) | S1 | done (not a review pass) | merge 35ac3ca; reviews 01a12091 FAIL (fixed), 01a120b6 FAIL → cap reached, re-framed S2.2b c42f502 (Codex 01a120c1) and coordinator-verified (204 tests); residual risks R1/R2 accepted in spec, H1 tracked; S8.1 re-checks |
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | in-progress | 021b7f4 (Codex 01a120d1; 218 tests outside sandbox); review 01a120e2 FAIL (raw `send` bypasses consent, loaded book unvalidated, early revoke lost); spec S3.5/S3.6 (R3 accepted); fixes running (wave 2 is the last) |
-| S4 | Desktop integration of invites and sessions | S3b, P1 | todo | |
+| S4 | Desktop integration of invites and sessions | S3b, S7.1b, P1 | todo | |
 | S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0) | S2 | todo | |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | done (not a review pass) | merge 6d7e77a; reviews 01a120af FAIL (fixed 43b90a5) and 01a120c9 FAIL → cap reached; mention guard de2ae41 (Codex 01a120d6 + coordinator shared-host rule, spec updated); coordinator-verified on main: 235 social, 594 desktop, 5 Tauri social tests, clippy, fmt, typecheck, lint; S8.1 re-checks |
-| S7.1b | Signaling prefers shared private relays | S2, S7.1a | todo | |
+| S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436) | S3b, S7.1a | todo | Next on the signal crate lane after S3b (same files); must precede S4 |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | todo | |
