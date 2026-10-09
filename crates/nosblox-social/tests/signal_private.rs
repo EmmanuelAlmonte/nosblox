@@ -25,6 +25,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+// SDK 0.45.4 defaults to a 10-second retry with adaptive delay and jitter.
+// No service config exposes that setting; observe beyond three base delays.
+const RETRY_OBSERVATION: Duration = Duration::from_secs(35);
 
 struct TempDir(PathBuf);
 
@@ -143,6 +146,10 @@ struct ObservedRelay {
 
 impl ObservedRelay {
     async fn new() -> Self {
+        Self::at(None).await
+    }
+
+    async fn at(address: Option<SocketAddr>) -> Self {
         let traffic = Traffic::default();
         let relay = LocalRelay::builder()
             .query_policy(traffic.clone())
@@ -154,7 +161,9 @@ impl ObservedRelay {
             .trim_start_matches("ws://")
             .trim_end_matches('/')
             .to_owned();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind(address.unwrap_or_else(|| ([127, 0, 0, 1], 0).into()))
+            .await
+            .unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let observed = traffic.clone();
         let task = tokio::spawn(async move {
@@ -272,6 +281,86 @@ async fn invite(service: &SignalService, peer: &Keys) -> String {
         .unwrap()
         .0
         .invite_id
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn immediate_private_switch_blocks_removed_public_workers_past_retries() {
+    let public = ObservedRelay::new().await;
+    let private = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let dir = TempDir::new();
+    let service = start(
+        &dir,
+        &owner,
+        &peer,
+        vec![entry(&public, false, true, true)],
+        &[],
+    )
+    .await;
+    // Deliberately no yield between start and the mode change: the removed
+    // worker may not have reached its first transport connect yet.
+    service
+        .set_relays(vec![entry(&private, true, true, true)])
+        .await
+        .unwrap();
+    public.traffic.assert_uncontacted();
+    tokio::time::sleep(RETRY_OBSERVATION).await;
+    public.traffic.assert_uncontacted();
+    let sent = service.send(&peer.public_key(), presence()).await.unwrap();
+    assert_eq!(sent.inbox_source, "private");
+    assert_eq!(sent.accepted_by, std::slice::from_ref(&private.url));
+    public.traffic.assert_uncontacted();
+
+    service
+        .set_relays(vec![entry(&public, false, true, true)])
+        .await
+        .unwrap();
+    let sent = service.send(&peer.public_key(), presence()).await.unwrap();
+    assert_eq!(sent.inbox_source, "fallback");
+    assert_eq!(sent.accepted_by, std::slice::from_ref(&public.url));
+    assert!(public.traffic.counts().0 > 0);
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn initially_unreachable_public_relay_stays_blocked_when_it_comes_online() {
+    let private = ObservedRelay::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let public_url = format!("ws://{address}");
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let dir = TempDir::new();
+    let service = start(
+        &dir,
+        &owner,
+        &peer,
+        vec![RelayEntry::public(&public_url, true, true)],
+        &[],
+    )
+    .await;
+    // Let the unreachable attempt enter the SDK retry path before switching.
+    tokio::time::sleep(TIMEOUT + Duration::from_millis(100)).await;
+    service
+        .set_relays(vec![entry(&private, true, true, true)])
+        .await
+        .unwrap();
+    let public = ObservedRelay::at(Some(address)).await;
+    assert_eq!(public.url, public_url);
+    tokio::time::sleep(RETRY_OBSERVATION).await;
+    public.traffic.assert_uncontacted();
+    let sent = service.send(&peer.public_key(), presence()).await.unwrap();
+    assert_eq!(sent.inbox_source, "private");
+    public.traffic.assert_uncontacted();
+    service
+        .set_relays(vec![entry(&public, false, true, true)])
+        .await
+        .unwrap();
+    service.send(&peer.public_key(), presence()).await.unwrap();
+    assert!(public.traffic.counts().0 > 0);
+    service.shutdown().await;
 }
 
 #[tokio::test]

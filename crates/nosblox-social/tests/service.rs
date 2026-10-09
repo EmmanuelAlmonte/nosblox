@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
+// SDK 0.45.4's default retry is 10 seconds, with adaptive delay and jitter.
+const RETRY_OBSERVATION: Duration = Duration::from_secs(35);
 // A newly started fixture relay must not reuse another test's closed "down" port.
 static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -144,6 +146,159 @@ fn down_url() -> String {
     let url = format!("ws://{}", listener.local_addr().unwrap());
     drop(listener);
     url
+}
+
+// Like signal_private's proxies: no seeding client, so every counted TCP
+// connection belongs to the SocialService under test.
+struct ConnectionRelay {
+    relay: LocalRelay,
+    url: String,
+    connections: Arc<AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ConnectionRelay {
+    async fn new() -> Self {
+        Self::at(None).await
+    }
+
+    async fn at(address: Option<SocketAddr>) -> Self {
+        let relay = LocalRelay::new();
+        relay.run().await.unwrap();
+        let target = relay.url().await.to_string();
+        let target = target
+            .trim_start_matches("ws://")
+            .trim_end_matches('/')
+            .to_owned();
+        let listener =
+            tokio::net::TcpListener::bind(address.unwrap_or_else(|| ([127, 0, 0, 1], 0).into()))
+                .await
+                .unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let observed = connections.clone();
+        let task = tokio::spawn(async move {
+            let mut sessions = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((mut downstream, _)) = accepted else { break };
+                        observed.fetch_add(1, Ordering::SeqCst);
+                        let target = target.clone();
+                        sessions.spawn(async move {
+                            if let Ok(mut upstream) = tokio::net::TcpStream::connect(target).await {
+                                let _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await;
+                            }
+                        });
+                    }
+                    _ = sessions.join_next(), if !sessions.is_empty() => {}
+                }
+            }
+        });
+        Self {
+            relay,
+            url,
+            connections,
+            task,
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for ConnectionRelay {
+    fn drop(&mut self) {
+        self.task.abort();
+        self.relay.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn immediate_private_switch_blocks_removed_public_workers_past_retries() {
+    let _guard = TEST_LOCK.lock().await;
+    let public = ConnectionRelay::new().await;
+    let private = ConnectionRelay::new().await;
+    let dir = TempDir::new();
+    let service = SocialService::start(
+        config(&dir, vec![entry(&public.url, true, true)]),
+        LoadedIdentity::ReadOnly(Keys::generate().public_key()),
+    )
+    .await
+    .unwrap();
+    // No yield between start and switch: reproduce a removed worker starting
+    // its first connect after the pool has already requested termination.
+    service
+        .set_relays(vec![RelayEntry {
+            private: true,
+            ..entry(&private.url, true, true)
+        }])
+        .await
+        .unwrap();
+    assert_eq!(public.count(), 0);
+    tokio::time::sleep(RETRY_OBSERVATION).await;
+    assert_eq!(public.count(), 0);
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        std::slice::from_ref(&private.url)
+    );
+    assert_eq!(public.count(), 0);
+    service
+        .set_relays(vec![entry(&public.url, true, true)])
+        .await
+        .unwrap();
+    assert!(!service.snapshot().await.private_only);
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        std::slice::from_ref(&public.url)
+    );
+    assert!(public.count() > 0);
+    service.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn initially_unreachable_public_relay_stays_blocked_when_it_comes_online() {
+    let _guard = TEST_LOCK.lock().await;
+    let private = ConnectionRelay::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let public_url = format!("ws://{address}");
+    let dir = TempDir::new();
+    let service = SocialService::start(
+        config(&dir, vec![entry(&public_url, true, true)]),
+        LoadedIdentity::ReadOnly(Keys::generate().public_key()),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(TIMEOUT + Duration::from_millis(100)).await;
+    service
+        .set_relays(vec![RelayEntry {
+            private: true,
+            ..entry(&private.url, true, true)
+        }])
+        .await
+        .unwrap();
+    let public = ConnectionRelay::at(Some(address)).await;
+    assert_eq!(public.url, public_url);
+    tokio::time::sleep(RETRY_OBSERVATION).await;
+    assert_eq!(public.count(), 0);
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        std::slice::from_ref(&private.url)
+    );
+    assert_eq!(public.count(), 0);
+    service
+        .set_relays(vec![entry(&public.url, true, true)])
+        .await
+        .unwrap();
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        std::slice::from_ref(&public.url)
+    );
+    assert!(public.count() > 0);
+    service.shutdown().await;
 }
 
 fn tag(values: &[&str]) -> Tag {
@@ -1218,6 +1373,53 @@ async fn failed_entry_into_private_only_restores_previous_pool() {
     public.shutdown().await;
     discovery.shutdown().await;
     private.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn failed_sync_restores_previous_pool_and_connection_policy() {
+    let _guard = TEST_LOCK.lock().await;
+    let public = ConnectionRelay::new().await;
+    let replacement = ConnectionRelay::new().await;
+    let keys = Keys::generate();
+    let dir = TempDir::new();
+    let service = SocialService::start(
+        config(&dir, vec![entry(&public.url, true, true)]),
+        LoadedIdentity::ReadOnly(keys.public_key()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        public
+            .relay
+            .add_event(event(
+                &keys,
+                Kind::RelayList,
+                nosblox_social::util::unix_now(),
+                "",
+                vec![tag(&["r", &replacement.url])],
+            ))
+            .await
+            .unwrap()
+            .is_success()
+    );
+    let before = service.snapshot().await;
+    let previous_pool = service.pool_urls().await.unwrap();
+    fs::create_dir(dir.0.join(SNAPSHOT_FILE)).unwrap();
+    assert_eq!(service.sync().await.unwrap_err().code, ErrorCode::Io);
+    assert_eq!(service.snapshot().await, before);
+    assert_eq!(service.pool_urls().await.unwrap(), previous_pool);
+    fs::remove_dir(dir.0.join(SNAPSHOT_FILE)).unwrap();
+    // The failed save cannot deny the restored pool: the next sync must still
+    // read from the original relay before committing the replacement choice.
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        std::slice::from_ref(&public.url)
+    );
+    assert_eq!(
+        service.pool_urls().await.unwrap(),
+        [replacement.url.clone()].into_iter().collect()
+    );
+    service.shutdown().await;
 }
 
 impl ObservedTraffic {

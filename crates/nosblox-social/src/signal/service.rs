@@ -6,6 +6,7 @@ use super::{
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, seal,
 };
 use crate::relays::{validate_relay_entry, validate_relay_url};
+use crate::transport::{ConnectionPolicy, PolicyTransport};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, LoadedIdentity, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry, RelayFailure,
@@ -109,6 +110,7 @@ pub struct SignalService {
     /// Serialize settings changes and every fetch/publish/commit transaction.
     operation: tokio::sync::Mutex<()>,
     client: Client,
+    policy: ConnectionPolicy,
 }
 
 impl SignalService {
@@ -136,6 +138,7 @@ impl SignalService {
             return Err(relay_list_error());
         }
         config.discovery_relays = discovery.into_iter().collect();
+        let policy = ConnectionPolicy::new(config.timeout);
         let service = Self {
             config,
             identity,
@@ -147,12 +150,24 @@ impl SignalService {
             // forward events into SDK notification and subscription buffers.
             client: Client::builder()
                 .relay_limits(signal_relay_limits())
+                .websocket_transport(PolicyTransport::new(policy.clone()))
                 .build(),
+            policy,
         };
-        service.add_urls(&service.base_urls()).await?;
-        if needs_save {
-            service.store.save(&lock(&service.state))?;
+        let startup = service.policy.scope();
+        let result = async {
+            service.add_urls(&service.base_urls()).await?;
+            if needs_save {
+                service.store.save(&lock(&service.state))?;
+            }
+            Ok::<_, SocialError>(())
         }
+        .await;
+        if let Err(error) = result {
+            service.shutdown().await;
+            return Err(error);
+        }
+        startup.commit();
         Ok(service)
     }
 
@@ -166,19 +181,16 @@ impl SignalService {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
         let _operation = self.operation.lock().await;
         let urls = base_urls(&relays, &self.config.discovery_relays);
-        // Remove the previous mode's relays before add_urls can reconnect the
-        // pool. The operation lock prevents any fetch or send during the switch.
-        self.remove_relays_except(&urls).await;
         let previous = {
             let mut settings = lock(&self.settings);
             std::mem::replace(&mut settings.relays, relays)
         };
-        // Install the new mode before any new connection, including if this
-        // operation is cancelled while the SDK is adding the new relay pool.
+        // Install the new mode before the drain can yield. A cancelled switch
+        // cannot let a later send grow admission using the old public settings.
+        self.remove_relays_except(&urls).await;
         if let Err(error) = self.add_urls(&urls).await {
-            self.remove_relays_except(&base_urls(&previous, &self.config.discovery_relays))
-                .await;
             lock(&self.settings).relays = previous;
+            self.remove_relays_except(&self.base_urls()).await;
             let _ = self.add_urls(&self.base_urls()).await;
             return Err(error);
         }
@@ -231,8 +243,12 @@ impl SignalService {
         // Validation and encryption must finish before discovery or publication.
         let wrap = seal(keys, to, message)?;
         let (urls, source) = self.inbox_relays(to).await;
-        self.add_urls(&urls).await?;
-        let published = self.publish(&wrap, urls).await;
+        let _temporary_policy = self.policy.scope();
+        let published = async {
+            self.add_urls(&urls).await?;
+            self.publish(&wrap, urls).await
+        }
+        .await;
         self.remove_temporary_relays().await;
         let (accepted_by, rejected_by) = published?;
         Ok(SendReport {
@@ -451,6 +467,7 @@ impl SignalService {
 
     pub async fn shutdown(&self) {
         let _operation = self.operation.lock().await;
+        self.policy.shutdown().await;
         self.client.shutdown().await;
     }
 
@@ -493,6 +510,7 @@ impl SignalService {
     }
 
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
+        self.policy.extend_allowed(urls);
         for url in urls {
             self.client
                 .add_relay(url.as_str())
@@ -509,6 +527,7 @@ impl SignalService {
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
+        self.policy.set_allowed(urls).await;
         // Compare SDK URL identities, without reapplying the stricter public
         // URL rule to an already-admitted private plaintext LAN relay.
         let keep: BTreeSet<_> = urls
