@@ -1,6 +1,8 @@
 import { MockSocialApi } from './mockSocial';
-import { identityProfile } from './socialMapping';
-import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, inviteFixtures, skycraftFiles } from './fixtures';
+import { identityProfile, inviteCard } from './socialMapping';
+import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, skycraftFiles } from './fixtures';
+import { MockInvites } from './mockInvites';
+import type { InviteLists, Join } from './types';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -17,7 +19,7 @@ const exampleWrongFile = { path: `${exampleFolders.downloads}\\skse64_2_00_20_go
 export class MockApi extends MockSocialApi implements LauncherApi, ScenarioControl {
     private packages = copy(catalogFixtures);
     private settings = copy(defaultSettings);
-    private invites = copy(inviteFixtures);
+    private inviteApi: MockInvites;
     private scenario: Scenario = 'fresh';
     private review: ReviewState = 'normal';
     private tipTarget: string | null = null;
@@ -27,7 +29,10 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     /** When the player pressed Get for each component (simulated download start). */
     private opened = new Map<string, number>();
     private found = new Map<string, FoundComponentFile>();
-    constructor(private latency = 300) { super(); }
+    constructor(private latency = 300, options?: { invites?: InviteLists; now?: () => number }) {
+        super();
+        this.inviteApi = new MockInvites(this, id => this.find(id), options?.now, options?.invites);
+    }
     /** The simulated download finishes this long after Get: 3 s at the default latency, at once in tests. */
     private get downloadDelay(): number { return this.latency * 10; }
     private async wait(): Promise<void> { if (this.latency)
@@ -50,7 +55,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         this.scenario = scenario;
         this.review = review;
         this.packages = copy(catalogFixtures);
-        this.invites = copy(inviteFixtures);
+        this.inviteApi.reset();
         this.tipTarget = null;
         this.prepared = null;
         this.opened.clear();
@@ -254,11 +259,21 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         return joinability(this.find(id).games, gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim').map(g => g.id));
     }
     async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures.map(friend => ({ ...friend, ...(friend.packageId ? { joinability: this.packageJoinability(friend.packageId) } : {}) }))); }
-    async listInvites() { await this.read(); return this.review === 'empty' ? [] : copy(this.invites.map(invite => ({ ...invite, joinability: this.packageJoinability(invite.packageId) }))); }
-    async sendInvite(friend: string, id: string) { await this.read(); this.find(id); if (!friendFixtures.some(f => f.id === friend))
-        throw new Error('Friend not found. Reload the friends list.'); return 'Invite sent.'; }
-    async respondInvite(id: string, accept: boolean) { await this.read(); const invite = this.invites.find(i => i.id === id); if (!invite)
-        throw new Error('Invite no longer available. Reload the list.'); this.invites = this.invites.filter(i => i.id !== id); return accept ? invite.packageId : null; }
+    async getInvites() { await this.read(); const book = await this.inviteApi.getInvites(); return this.review === 'empty' ? { hosted: [], received: [] } : book; }
+    async syncInvites() { await this.read(); return this.inviteApi.syncInvites(); }
+    async sendInvite(friend: string, packageId: string, note?: string) { await this.read(); return this.inviteApi.sendInvite(friend, packageId, note); }
+    async respondInvite(id: string, accept: boolean) { await this.read(); return this.inviteApi.respondInvite(id, accept); }
+    async sendJoinDetails(id: string, join: Join) { await this.read(); return this.inviteApi.sendJoinDetails(id, join); }
+    async revokeInvite(id: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
+    async markJoined(id: string) { await this.read(); return this.inviteApi.markJoined(id); }
+    async joinCandidates(port: number) { await this.read(); return this.inviteApi.joinCandidates(port); }
+    async checkJoinAddress(host: string, port: number) { await this.read(); return this.inviteApi.checkJoinAddress(host, port); }
+    override async removeIdentity(confirmed: boolean) { await super.removeIdentity(confirmed); this.inviteApi.clear(); }
+    async listInvites() {
+        if (!await this.getIdentity()) return [];
+        const book = await this.getInvites(); const social = await this.getSocial();
+        return book.received.filter(entry => entry.state.state === 'pending').map(entry => inviteCard(entry, this.find(entry.packageId), this.packageJoinability(entry.packageId), social?.contacts.find(contact => contact.pubkey === entry.host)));
+    }
     async resolveTipRecipients(id: string): Promise<TipRecipient[]> { await this.read(); this.prepared = null; this.tipTarget = id; return this.review === 'empty' ? [] : copy(this.find(id).recipients); }
     async prepareTip(input: TipInput): Promise<PreparedTip> {
         await this.read();

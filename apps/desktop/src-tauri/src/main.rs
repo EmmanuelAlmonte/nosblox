@@ -2,6 +2,7 @@
 
 mod admit;
 mod bridge;
+mod signal;
 mod social;
 mod spawn;
 use tauri::Manager;
@@ -42,8 +43,24 @@ fn main() {
             social::social_follow,
             social::social_unfollow,
             social::social_profile_update,
-            social::social_relays_set
+            social::social_relays_set,
+            signal::invites_get,
+            signal::invites_sync,
+            signal::invite_send,
+            signal::invite_respond,
+            signal::invite_send_session,
+            signal::invite_revoke,
+            signal::invite_mark_joined,
+            signal::connect_candidates,
+            signal::connect_probe
         ])
-        .run(tauri::generate_context!())
-        .expect("nosblox could not open its window");
+        .build(tauri::generate_context!())
+        .expect("nosblox could not open its window")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                tauri::async_runtime::block_on(
+                    app.state::<std::sync::Arc<social::SocialHub>>().shutdown(),
+                );
+            }
+        });
 }

@@ -226,7 +226,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi, SignerApi {
+export interface LauncherApi extends SocialApi, InviteApi, SignerApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
@@ -253,8 +253,6 @@ export interface LauncherApi extends SocialApi, SignerApi {
     verify?(id: string): Promise<string>;
     listFriends(): Promise<Friend[]>;
     listInvites(): Promise<Invite[]>;
-    sendInvite(friend: string, id: string): Promise<string>;
-    respondInvite(id: string, accept: boolean): Promise<string | null>;
     resolveTipRecipients(id: string): Promise<TipRecipient[]>;
     prepareTip(input: TipInput): Promise<PreparedTip>;
     payTip(method: PaymentMethod): Promise<PaymentResult>;
@@ -294,9 +292,10 @@ export type SocialErrorCode =
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
+    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_NOT_CONTACT'
+    | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
-    | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE'
-    | 'PRIVATE_RELAY_MENTIONED';
+    | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE';
 /** The signer asks the player to approve in a browser (NIP-46 auth_url). */
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
@@ -317,6 +316,60 @@ export interface SocialApi {
     unfollow(pubkey: string): Promise<PublishReport>;
     updateProfile(edit: ProfileEdit): Promise<PublishReport>;
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
+}
+
+// Typed desktop invite contract. Public keys are hex with an npub for display.
+export type Join = { kind: 'address'; host: string; port: number } | { kind: 'game-link'; value: string };
+export interface SessionDescriptor {
+    sessionId: string; packageId: string; packageVersion: string;
+    packageSha256?: string; gameVersion?: string; join: Join;
+}
+export type Compat = { status: 'ready' } | { status: 'installRequired' }
+    | { status: 'updateRequired'; installed: string; wanted: string } | { status: 'hashMismatch' };
+export type HostedInviteState = 'invited' | 'accepted' | 'sessionSent' | 'declined' | 'revoked' | 'expired';
+export interface HostedInvite {
+    inviteId: string; invitee: string; inviteeNpub: string; packageId: string;
+    packageVersion: string; packageSha256: string | null; createdAt: number; expiresAt: number;
+    state: HostedInviteState;
+}
+export type ReceivedInviteState = { state: 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired' }
+    | { state: 'joinable'; descriptor: SessionDescriptor; sessionExpiresAt: number }
+    | { state: 'joined'; descriptor: SessionDescriptor };
+export interface ReceivedInvite {
+    inviteId: string; host: string; hostNpub: string; packageId: string; packageVersion: string;
+    packageSha256: string | null; note: string | null; expiresAt: number;
+    state: ReceivedInviteState; compat: Compat | null;
+}
+export interface InviteLists { hosted: HostedInvite[]; received: ReceivedInvite[]; }
+export interface SignalSendReport {
+    messageId: string; recipientNpub: string; acceptedBy: string[]; rejectedBy: RelayFailure[];
+    inboxSource: string;
+}
+export interface SentInvite<T> { invite: T; delivery: SignalSendReport; }
+export interface InviteSyncReport extends InviteLists {
+    summary: {
+        accepted: number; rejected: Record<string, number>; flowApplied: number;
+        flowRefused: Record<string, number>; answered: string[]; failed: RelayFailure[];
+        relays: { url: string; answered: boolean; eose: boolean; pages: number; events: number;
+            bytes: number; stoppedBy: 'byteBudget' | 'eventCap' | 'stalledPage' | 'windowBoundary' | null;
+            error: string | null }[];
+        truncated: boolean;
+    };
+}
+export type JoinAddressCheck = { status: 'reachable'; elapsedMs: number } | { status: 'refused' | 'timedOut' }
+    | { status: 'failed'; error: string };
+export interface InviteApi {
+    getInvites(): Promise<InviteLists>;
+    syncInvites(): Promise<InviteSyncReport>;
+    /** Only a contact's hex public key and package id are supplied. Rust owns package facts. */
+    sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>>;
+    respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>>;
+    sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>>;
+    revokeInvite(id: string): Promise<SentInvite<HostedInvite>>;
+    /** Local bookkeeping only. Never launches a game. */
+    markJoined(id: string): Promise<ReceivedInvite>;
+    joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]>;
+    checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck>;
 }
 /** NIP-46 remote signer (docs/design/social-m2-signer.md). */
 export interface SignerApi {

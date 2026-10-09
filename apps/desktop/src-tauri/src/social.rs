@@ -1,9 +1,11 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
+use crate::signal::{CliPackages, PackageLookup};
 use nosblox_social::{
     remote::{self, AuthUrlSink},
     ErrorCode, IdentityStore, IdentitySummary, ProfileEdit, PublishReport, RelayEntry,
     SocialConfig, SocialError, SocialService, SocialSnapshot, SyncReport,
 };
+use nosblox_social::{IdentityKind, SignalConfig, SignalService};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -14,14 +16,18 @@ use tauri::async_runtime::Mutex;
 use tauri::Emitter;
 
 struct Ready {
-    store: IdentityStore,
+    store: Option<IdentityStore>,
     config: SocialConfig,
+    #[cfg(test)]
+    loaded: Option<nosblox_social::LoadedIdentity>,
 }
 
 pub(crate) struct SocialHub {
     init: Result<Ready, String>,
     service: Mutex<Option<Arc<SocialService>>>,
-    identity_mutation: Mutex<()>,
+    pub(crate) identity_mutation: Mutex<()>,
+    pub(crate) signal: Mutex<Option<Arc<SignalService>>>,
+    pub(crate) packages: Arc<dyn PackageLookup>,
     app: StdMutex<Option<tauri::AppHandle>>,
     auth_url: StdMutex<Option<String>>,
 }
@@ -113,8 +119,10 @@ impl SocialHub {
     fn from_config(config: Result<SocialConfig, String>) -> Arc<Self> {
         #[cfg(windows)]
         let init = config.map(|config| Ready {
-            store: IdentityStore::windows(config.data_dir.clone()),
+            store: Some(IdentityStore::windows(config.data_dir.clone())),
             config,
+            #[cfg(test)]
+            loaded: None,
         });
         #[cfg(not(windows))]
         let init = config.and_then(|_| {
@@ -128,6 +136,8 @@ impl SocialHub {
             init,
             service: Mutex::new(None),
             identity_mutation: Mutex::new(()),
+            signal: Mutex::new(None),
+            packages: Arc::new(CliPackages),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
         })
@@ -158,6 +168,27 @@ impl SocialHub {
         Self::from_config(Ok(config))
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_loaded(
+        config: SocialConfig,
+        identity: nosblox_social::LoadedIdentity,
+        packages: Arc<dyn PackageLookup>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            init: Ok(Ready {
+                store: None,
+                config,
+                loaded: Some(identity),
+            }),
+            service: Mutex::new(None),
+            identity_mutation: Mutex::new(()),
+            signal: Mutex::new(None),
+            packages,
+            app: StdMutex::new(None),
+            auth_url: StdMutex::new(None),
+        })
+    }
+
     fn ready(&self) -> Result<&Ready, String> {
         self.init.as_ref().map_err(Clone::clone)
     }
@@ -169,7 +200,11 @@ impl SocialHub {
         self.ready()?;
         let hub = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            job(&hub.ready()?.store).map_err(|e| e.to_string())
+            let store =
+                hub.ready()?.store.as_ref().ok_or_else(|| {
+                    "PROTECT_FAILED: Identity storage requires Windows.".to_string()
+                })?;
+            job(store).map_err(|e| e.to_string())
         })
         .await
         .map_err(|_| {
@@ -181,26 +216,47 @@ impl SocialHub {
         })?
     }
 
+    async fn loaded_identity_locked(
+        self: &Arc<Self>,
+    ) -> Result<Option<nosblox_social::LoadedIdentity>, String> {
+        #[cfg(test)]
+        if let Some(identity) = &self.ready()?.loaded {
+            return Ok(Some(identity.clone()));
+        }
+        self.store_job(IdentityStore::load).await
+    }
+
     // The caller holds identity_mutation, including during startup and shutdown.
     async fn start_stored(self: &Arc<Self>) -> Result<Option<Arc<SocialService>>, String> {
-        let Some(identity) = self.store_job(IdentityStore::load).await? else {
+        let Some(identity) = self.loaded_identity_locked().await? else {
             return Ok(None);
         };
         let service = Arc::new(
             SocialService::start_with(
                 self.ready()?.config.clone(),
-                identity,
+                identity.clone(),
                 Some(self.auth_sink()),
             )
             .await
             .map_err(|e| e.to_string())?,
         );
+        let snapshot = service.snapshot().await;
+        // Invites are optional: a signaling failure must not take friends and
+        // identity down with it. signal_locked retries and reports the error.
+        let signal = self.start_signal(identity, &snapshot).await.ok();
+        *self.signal.lock().await = signal;
         *self.service.lock().await = Some(Arc::clone(&service));
         Ok(Some(service))
     }
 
     async fn optional_service(self: &Arc<Self>) -> Result<Option<Arc<SocialService>>, String> {
         let _mutation = self.identity_mutation.lock().await;
+        self.optional_service_locked().await
+    }
+
+    async fn optional_service_locked(
+        self: &Arc<Self>,
+    ) -> Result<Option<Arc<SocialService>>, String> {
         let current = self.service.lock().await.clone();
         match current {
             Some(service) => Ok(Some(service)),
@@ -208,6 +264,7 @@ impl SocialHub {
         }
     }
 
+    #[cfg(all(test, windows))]
     async fn service(self: &Arc<Self>) -> Result<Arc<SocialService>, String> {
         self.optional_service().await?.ok_or_else(|| {
             SocialError::new(
@@ -218,11 +275,129 @@ impl SocialHub {
         })
     }
 
+    pub(crate) async fn service_locked(self: &Arc<Self>) -> Result<Arc<SocialService>, String> {
+        self.optional_service_locked()
+            .await?
+            .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".into())
+    }
+
+    pub(crate) async fn signal_locked(self: &Arc<Self>) -> Result<Arc<SignalService>, String> {
+        let service = self.service_locked().await?;
+        if let Some(signal) = self.signal.lock().await.clone() {
+            return Ok(signal);
+        }
+        let identity = self
+            .loaded_identity_locked()
+            .await?
+            .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".to_string())?;
+        let signal = self
+            .start_signal(identity, &service.snapshot().await)
+            .await?;
+        *self.signal.lock().await = Some(Arc::clone(&signal));
+        Ok(signal)
+    }
+
+    async fn start_signal(
+        &self,
+        identity: nosblox_social::LoadedIdentity,
+        snapshot: &SocialSnapshot,
+    ) -> Result<Arc<SignalService>, String> {
+        let config = &self.ready()?.config;
+        let allowlist = snapshot
+            .contacts
+            .iter()
+            .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
+            .collect::<nosblox_social::Result<_>>()
+            .map_err(|e| e.to_string())?;
+        let signal = SignalService::start(
+            SignalConfig {
+                data_dir: config.data_dir.join("signal"),
+                timeout: config.timeout,
+                allow_loopback_ws: config.allow_loopback_ws,
+                discovery_relays: config.discovery_relays.clone(),
+            },
+            identity,
+            signal_relays(snapshot.relays.clone()),
+            allowlist,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(Arc::new(signal))
+    }
+
+    pub(crate) async fn invite_identity_locked(self: &Arc<Self>) -> Result<IdentityKind, String> {
+        // Admission precedes service startup, book loading and package lookup.
+        let current = self.service.lock().await.clone();
+        let kind = match current {
+            Some(service) => service.identity().kind,
+            None => {
+                self.loaded_identity_locked()
+                    .await?
+                    .ok_or_else(|| {
+                        "IDENTITY_MISSING: Create or import an identity first.".to_string()
+                    })?
+                    .summary()
+                    .kind
+            }
+        };
+        if kind == IdentityKind::Remote {
+            return Err("IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.".into());
+        }
+        Ok(kind)
+    }
+
+    pub(crate) async fn writable_locked(self: &Arc<Self>) -> Result<(), String> {
+        if self.invite_identity_locked().await? == IdentityKind::ReadOnly {
+            return Err("IDENTITY_READ_ONLY: This identity is watch-only. Import its secret key to send invites.".into());
+        }
+        Ok(())
+    }
+
+    /// Brings signaling in line with the social snapshot before a social command
+    /// returns. If signaling cannot follow, it is stopped (never left on an older
+    /// relay or contact policy) and the social result still stands; the next
+    /// invite command restarts it or reports why it cannot.
+    async fn refresh_signal(&self, service: &SocialService) -> Result<(), String> {
+        let Some(signal) = self.signal.lock().await.clone() else {
+            return Ok(());
+        };
+        let snapshot = service.snapshot().await;
+        let allowlist = snapshot
+            .contacts
+            .iter()
+            .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
+            .collect::<nosblox_social::Result<_>>();
+        let applied = match allowlist {
+            Ok(allowlist) => {
+                signal.set_allowlist(allowlist).await;
+                signal
+                    .set_relays(signal_relays(snapshot.relays))
+                    .await
+                    .is_ok()
+            }
+            Err(_) => false,
+        };
+        if !applied {
+            if let Some(signal) = self.signal.lock().await.take() {
+                signal.shutdown().await;
+            }
+        }
+        Ok(())
+    }
+
     async fn stop_service(&self) {
+        if let Some(signal) = self.signal.lock().await.take() {
+            signal.shutdown().await;
+        }
         let old = self.service.lock().await.take();
         if let Some(service) = old {
             service.shutdown().await;
         }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        let _mutation = self.identity_mutation.lock().await;
+        self.stop_service().await;
     }
 
     async fn change_identity(
@@ -302,65 +477,99 @@ impl SocialHub {
         let _mutation = self.identity_mutation.lock().await;
         self.ready()?;
         self.stop_service().await;
-        self.store_job(IdentityStore::remove).await
+        let state_file = self
+            .ready()?
+            .config
+            .data_dir
+            .join("signal")
+            .join(nosblox_social::signal::SIGNAL_STATE_FILE);
+        self.store_job(move |store| {
+            store.remove()?;
+            match std::fs::remove_file(state_file) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
     }
 
-    async fn social_get(self: &Arc<Self>) -> Result<Option<SocialSnapshot>, String> {
+    pub(crate) async fn social_get(self: &Arc<Self>) -> Result<Option<SocialSnapshot>, String> {
         match self.optional_service().await? {
             Some(service) => Ok(Some(service.snapshot().await)),
             None => Ok(None),
         }
     }
 
-    async fn social_sync(self: &Arc<Self>) -> Result<SyncReport, String> {
-        self.service()
-            .await?
-            .sync()
-            .await
-            .map_err(|e| e.to_string())
+    pub(crate) async fn social_sync(self: &Arc<Self>) -> Result<SyncReport, String> {
+        let _mutation = self.identity_mutation.lock().await;
+        let service = self.service_locked().await?;
+        let result = service.sync().await.map_err(|e| e.to_string());
+        self.refresh_signal(&service).await?;
+        result
     }
 
-    async fn social_follow(
+    pub(crate) async fn social_follow(
         self: &Arc<Self>,
         target: String,
         petname: Option<String>,
     ) -> Result<PublishReport, String> {
-        self.service()
-            .await?
+        let _mutation = self.identity_mutation.lock().await;
+        let service = self.service_locked().await?;
+        let result = service
             .follow(&target, petname)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        self.refresh_signal(&service).await?;
+        result
     }
 
-    async fn social_unfollow(self: &Arc<Self>, pubkey: String) -> Result<PublishReport, String> {
-        self.service()
-            .await?
-            .unfollow(&pubkey)
-            .await
-            .map_err(|e| e.to_string())
+    pub(crate) async fn social_unfollow(
+        self: &Arc<Self>,
+        pubkey: String,
+    ) -> Result<PublishReport, String> {
+        let _mutation = self.identity_mutation.lock().await;
+        let service = self.service_locked().await?;
+        let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
+        self.refresh_signal(&service).await?;
+        result
     }
 
     async fn social_profile_update(
         self: &Arc<Self>,
         edit: ProfileEdit,
     ) -> Result<PublishReport, String> {
-        self.service()
+        let _mutation = self.identity_mutation.lock().await;
+        self.service_locked()
             .await?
             .update_profile(edit)
             .await
             .map_err(|e| e.to_string())
     }
 
-    async fn social_relays_set(
+    pub(crate) async fn social_relays_set(
         self: &Arc<Self>,
         relays: Vec<RelayEntry>,
     ) -> Result<PublishReport, String> {
-        self.service()
-            .await?
-            .set_relays(relays)
-            .await
-            .map_err(|e| e.to_string())
+        let _mutation = self.identity_mutation.lock().await;
+        let service = self.service_locked().await?;
+        let result = service.set_relays(relays).await.map_err(|e| e.to_string());
+        self.refresh_signal(&service).await?;
+        result
     }
+}
+
+/// Signaling holds at most MAX_RELAYS relays: every private relay first (S7.1b),
+/// then public relays in snapshot order. A social snapshot may hold up to
+/// MAX_RELAYS public relays plus private ones.
+pub(crate) fn signal_relays(relays: Vec<RelayEntry>) -> Vec<RelayEntry> {
+    let (private, public): (Vec<_>, Vec<_>) = relays.into_iter().partition(|r| r.private);
+    let room = nosblox_social::MAX_RELAYS.saturating_sub(private.len());
+    private
+        .into_iter()
+        .take(nosblox_social::MAX_RELAYS)
+        .chain(public.into_iter().take(room))
+        .collect()
 }
 
 #[tauri::command]
