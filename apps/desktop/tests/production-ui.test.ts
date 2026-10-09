@@ -110,6 +110,14 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
             expect(html).not.toContain('class="feature"');
         }
     });
+    it('renders Library rows for game ids without bundled art or a known badge', async () => {
+        const { LibraryContent } = await modules(real);
+        const unknown = { ...catalogFixtures[0]!, state: 'installed' as const, games: ['unknown-game'] as unknown as typeof catalogFixtures[0]['games'] };
+        const html = renderToStaticMarkup(React.createElement(LibraryContent, { open: noop, retry: noop,
+            load: { status: 'ready', data: { catalog: [unknown], games: [{ id: 'rainbow-six-siege', title: 'Rainbow Six Siege', source: 'Steam', version: 'not measured', note: '', policy: 'mods-off' }] } } }));
+        expect(html).toContain('<span class="gicon" aria-hidden="true">SK</span>');
+        expect(html).toContain('<span class="gicon" aria-hidden="true">RA</span>');
+    });
     it('renders only supplied detected games and installed packages in Library', async () => {
         const { LibraryContent } = await modules(real);
         const html = renderToStaticMarkup(React.createElement(LibraryContent, { open: noop, retry: noop,

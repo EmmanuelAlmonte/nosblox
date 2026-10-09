@@ -1067,11 +1067,11 @@ progress::-moz-progress-bar {
   z-index:2;
   padding:14px;
   background:var(--panel);
-  border:1px solid var(--line);
-  border-radius:10px
+  border:0;
+  border-top:1px solid var(--line)
 }
 /* Sticky offsets stop at main's 40px bottom padding. Cover that strip and fade
-   the content above, so cards never show through below or beside the bar. */
+   the content above. Square corners leave no gap for cards to show through. */
 .settings-save::before,.settings-save::after {
   content:'';
   position:absolute;
@@ -1221,17 +1221,24 @@ textarea {
   color:var(--ok);
   margin:12px 0
 }
-.global-toast {
-  --toast-fg:var(--ok);
-  --toast-bg:var(--ok-tint);
-  --toast-line:#276541;
+.toast-stack {
   position:fixed;
   bottom:22px;
   left:50%;
   transform:translateX(-50%);
   z-index:20;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:8px;
+  max-width:min(560px,calc(100vw - 70px))
+}
+.global-toast {
+  --toast-fg:var(--ok);
+  --toast-bg:var(--ok-tint);
+  --toast-line:#276541;
   width:max-content;
-  max-width:min(560px,calc(100vw - 70px));
+  max-width:100%;
   padding:10px 10px 10px 14px;
   border:1px solid var(--toast-line);
   border-radius:10px;
@@ -1276,7 +1283,7 @@ textarea {
   color:var(--toast-fg)
 }
 @keyframes toast-in {
-  from { opacity:0; transform:translate(-50%,8px) }
+  from { opacity:0; transform:translateY(8px) }
 }
 .qr-wrap {
   display:flex;

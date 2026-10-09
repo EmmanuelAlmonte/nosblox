@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { InstallPlan, LauncherApi, LauncherPackage, PrimaryAction, ProgressStep } from '../api/types';
+import type { InstallPlan, LauncherApi, LauncherPackage, PrimaryAction, ProgressStep, DeploymentState } from '../api/types';
 import { missingGameMessage, primaryAction } from '../api/policy';
 import { features, mockMode } from '../features';
 import { Cover } from '../components/Cover';
@@ -44,21 +44,27 @@ export function RealPlanDetails({ plan, approval, setApproval, downloadApproval,
 }
 
 export type Operation = 'install' | 'launch' | 'uninstall' | 'repair';
+/** Final states that prove each operation succeeded (the APIs emit them only on success). */
+const succeededIn: Record<Exclude<Operation, 'launch'>, DeploymentState[]> = { install: ['installed'], uninstall: ['restored'], repair: ['installed', 'restored'] };
 /**
  * The toast for an operation that finished after its package screen closed, whose
- * inline progress and errors nobody saw. A launch reports only failures: when its
- * stream ends, the game's own window has already told the player what happened.
+ * inline progress and errors nobody saw. Success is claimed only from a final state
+ * that proves it; anything else says to check. A launch reports only failures: when
+ * its stream ends, the game's own window has already told the player what happened.
  */
 export function backgroundResult(title: string, operation: Operation, outcome: { error: string } | { last: ProgressStep | null }): { message: string; tone: ToastTone } | null {
     if ('error' in outcome)
         return { message: `Couldn’t ${operation} ${title}. ${outcome.error}`, tone: 'error' };
     if (outcome.last?.state === 'rolled-back')
         return { message: `Couldn’t ${operation} ${title}. Every change was rolled back.`, tone: 'error' };
+    if (operation === 'launch')
+        return null;
+    if (!outcome.last || !succeededIn[operation].includes(outcome.last.state))
+        return { message: `The ${operation} of ${title} ended without confirming success. Open ${title} to check its state.`, tone: 'info' };
     switch (operation) {
         case 'install': return { message: `${title} is installed.`, tone: 'success' };
         case 'uninstall': return { message: `${title} is uninstalled.`, tone: 'success' };
         case 'repair': return { message: `Repair of ${title} finished.`, tone: 'success' };
-        case 'launch': return null;
     }
 }
 
