@@ -203,6 +203,7 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   rewritten silently. After any failed save the client's relay pool is restored to the
   previous state. Privacy fields in snapshots written by the unreleased intermediate commit
   7d77f6a are not migrated: that build never shipped. (S7.1a.)
+  The signer's relays are an explicit, separate NIP-46 connection (the nostr-connect client's own pool) used only for signing requests; private-only mode does not block them, and social and signaling traffic never goes to signer relays because of this.
 - S7.1b Signaling and private relays. A friend's private relays are never published, so
   "shared" means a private relay both people added themselves (for example the LAN relay).
   The signaling service is in private-only mode exactly when every relay it is given is

@@ -136,6 +136,7 @@ fn config(dir: &TempDir, relays: Vec<RelayEntry>) -> SocialConfig {
         discovery_relays: vec![],
         timeout: TIMEOUT,
         allow_loopback_ws: true,
+        signer_timeout: Duration::from_secs(3),
     }
 }
 
@@ -166,6 +167,95 @@ fn follows(keys: &Keys, time: u64, contacts: &[PublicKey]) -> Event {
         "",
         contacts.iter().copied().map(Tag::public_key).collect(),
     )
+}
+
+#[tokio::test]
+async fn invalid_stored_and_discovery_relays_do_not_block_start() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let mut state = StoredSocial::empty(&keys.public_key());
+    state.local_relays = Some(vec![entry(&fixture.url, true, true)]);
+    SnapshotStore::new(&dir.0).save(&state).unwrap();
+    // Startup and cached reads do not require a successful TLS connection.
+    let defaults = vec![entry(
+        &fixture.url.replacen("ws://", "wss://", 1),
+        true,
+        true,
+    )];
+    let mut cfg = config(&dir, defaults.clone());
+    cfg.allow_loopback_ws = false;
+    cfg.discovery_relays = vec![fixture.url.clone(), "invalid".into()];
+    let service = SocialService::start(cfg, LoadedIdentity::ReadOnly(keys.public_key()))
+        .await
+        .unwrap();
+    assert_eq!(service.snapshot().await.relays, defaults);
+    service.shutdown().await;
+
+    let mut cfg = config(&dir, vec![entry("invalid", true, true)]);
+    cfg.allow_loopback_ws = false;
+    cfg.discovery_relays = vec![fixture.url.clone(), "https://invalid".into()];
+    let service = SocialService::start(cfg, LoadedIdentity::ReadOnly(keys.public_key()))
+        .await
+        .unwrap();
+    assert!(service.snapshot().await.relays.is_empty());
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn first_sync_fetches_contact_profiles_from_the_new_owner_read_relays() {
+    let _guard = TEST_LOCK.lock().await;
+    let first = Fixture::new().await;
+    let second = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let contact = Keys::generate();
+    let time = nosblox_social::util::unix_now();
+    first
+        .publish(&follows(&owner, time, &[contact.public_key()]))
+        .await;
+    first
+        .publish(&event(
+            &owner,
+            Kind::RelayList,
+            time,
+            "",
+            vec![tag(&["r", &second.url])],
+        ))
+        .await;
+    second
+        .publish(&event(
+            &contact,
+            Kind::Metadata,
+            time,
+            r#"{"name":"First sync friend"}"#,
+            vec![],
+        ))
+        .await;
+    assert!(
+        first
+            .newest(contact.public_key(), Kind::Metadata)
+            .await
+            .is_none()
+    );
+    let service = first.service(&dir, &owner).await;
+    let report = service.sync().await.unwrap();
+    assert_eq!(report.snapshot.relays, vec![entry(&second.url, true, true)]);
+    assert_eq!(report.snapshot.contacts.len(), 1);
+    assert_eq!(
+        report.snapshot.contacts[0]
+            .profile
+            .as_ref()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("First sync friend")
+    );
+    service.shutdown().await;
+    first.shutdown().await;
+    second.shutdown().await;
 }
 
 #[tokio::test]

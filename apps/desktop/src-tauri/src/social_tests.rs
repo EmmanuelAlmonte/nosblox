@@ -23,6 +23,44 @@ fn relay_defaults_and_private_plaintext_admission() {
 }
 
 #[test]
+fn auth_url_requires_the_latest_secure_signer_url_and_is_consumed_after_opening() {
+    let hub = SocialHub::from_config(Err("unused test configuration".into()));
+    let sink = hub.auth_sink();
+    let url = "https://signer.example/approve";
+    let other = "https://signer.example/other";
+    let refused = "INVALID_SIGNER_URI: That approval link did not come from your signer app.";
+    let open_count = std::cell::Cell::new(0);
+    let open = |url: &str| {
+        crate::admit::signer_approval_url(url)?;
+        open_count.set(open_count.get() + 1);
+        Ok(())
+    };
+
+    assert_eq!(hub.open_auth_url_with(url, open).unwrap_err(), refused);
+    sink.auth_url("http://signer.example/approve".into());
+    assert_eq!(
+        hub.open_auth_url_with("http://signer.example/approve", open)
+            .unwrap_err(),
+        refused
+    );
+    sink.auth_url(other.into());
+    sink.auth_url(url.into());
+    assert_eq!(hub.auth_url.lock().unwrap().as_deref(), Some(url));
+    assert_eq!(hub.open_auth_url_with(other, open).unwrap_err(), refused);
+    assert_eq!(open_count.get(), 0);
+    assert!(hub
+        .open_auth_url_with(url, |_| Err("OPEN_FAILED: test failure".into()))
+        .is_err());
+    assert_eq!(hub.auth_url.lock().unwrap().as_deref(), Some(url));
+    hub.open_auth_url_with(url, open).unwrap();
+    assert_eq!(open_count.get(), 1);
+    assert!(hub.auth_url.lock().unwrap().is_none());
+    assert_eq!(hub.open_auth_url_with(url, open).unwrap_err(), refused);
+    assert_eq!(open_count.get(), 1);
+    assert!(decide_auth_url(Some("https://"), "https://").is_err());
+}
+
+#[test]
 fn release_ignores_environment_hooks() {
     let root = std::env::temp_dir();
     let config = config_from(
@@ -92,7 +130,14 @@ fn missing_or_relative_local_app_data_is_rejected() {
 mod windows {
     use super::*;
     use nosblox_social::{npub, IdentityKind};
-    use nostr_sdk::{local_relay::LocalRelay, prelude::Keys};
+    use nostr_connect::signer::{
+        NostrConnectKeys, NostrConnectRemoteSigner, NostrConnectSignerActions,
+    };
+    use nostr_sdk::{
+        client::Client,
+        local_relay::LocalRelay,
+        prelude::{Filter, Keys, Kind, NostrConnectRequest, PublicKey},
+    };
     use std::{
         fs,
         sync::atomic::{AtomicU64, Ordering},
@@ -123,6 +168,7 @@ mod windows {
             config.discovery_relays.clear();
             config.allow_loopback_ws = true;
             config.timeout = Duration::from_secs(3);
+            config.signer_timeout = Duration::from_secs(3);
             config
         }
     }
@@ -143,6 +189,134 @@ mod windows {
         relay.run().await.unwrap();
         let hub = SocialHub::new_for_tests(dir.config(relay.url().await.to_string()));
         (dir, relay, hub)
+    }
+
+    struct SignerActions(Arc<AtomicU64>);
+
+    impl NostrConnectSignerActions for SignerActions {
+        fn approve(&self, _client: &PublicKey, _request: &NostrConnectRequest) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+
+    struct TestSigner {
+        signer: NostrConnectRemoteSigner,
+        user: PublicKey,
+        requests: Arc<AtomicU64>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl TestSigner {
+        fn new(url: &str) -> Self {
+            let user = Keys::generate();
+            let signer = NostrConnectRemoteSigner::new(
+                NostrConnectKeys::new(Keys::generate(), user.clone()),
+                [url],
+                None,
+                None,
+            )
+            .unwrap();
+            let requests = Arc::new(AtomicU64::new(0));
+            let server = signer.clone();
+            let actions = SignerActions(requests.clone());
+            let task = tokio::spawn(async move { server.serve(actions).await.unwrap() });
+            Self {
+                signer,
+                user: user.public_key(),
+                requests,
+                task,
+            }
+        }
+
+        async fn shutdown(self) {
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_connect_get_follow_restart_and_remove() {
+        let (dir, relay, hub) = setup().await;
+        let url = relay.url().await.to_string();
+        let signer = TestSigner::new(&url);
+        let identity = hub
+            .identity_connect_remote(signer.signer.bunker_uri().to_string())
+            .await
+            .unwrap();
+        assert_eq!(identity.kind, IdentityKind::Remote);
+        assert_eq!(identity.pubkey, signer.user.to_hex());
+        assert_eq!(hub.identity_get().await.unwrap(), Some(identity.clone()));
+        assert!(dir.0.join("identity.json").is_file());
+        let target = npub(&Keys::generate().public_key());
+        let follow = hub.social_follow(target.clone(), None).await.unwrap();
+        assert_eq!(follow.accepted_by.len(), 1);
+        assert_eq!(follow.snapshot.contacts[0].npub, target);
+
+        let client = Client::default();
+        client.add_relay(url.as_str()).and_connect().await.unwrap();
+        let events = client
+            .fetch_events(Filter::new().author(signer.user).kind(Kind::ContactList))
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        let event = events.iter().next().unwrap();
+        assert_eq!(event.pubkey, signer.user);
+        event.verify().unwrap();
+        client.shutdown().await;
+
+        hub.stop_service().await;
+        drop(hub);
+        let hub = SocialHub::new_for_tests(dir.config(url));
+        assert!(hub.service.lock().await.is_none());
+        assert_eq!(hub.identity_get().await.unwrap(), Some(identity));
+        assert_eq!(hub.social_get().await.unwrap().unwrap().contacts.len(), 1);
+        assert!(hub
+            .social_unfollow(target)
+            .await
+            .unwrap()
+            .snapshot
+            .contacts
+            .is_empty());
+        hub.identity_remove(true).await.unwrap();
+        assert!(hub.identity_get().await.unwrap().is_none());
+        assert!(!dir.0.join("identity.json").exists());
+        assert!(!dir.0.join("social-snapshot.json").exists());
+        signer.shutdown().await;
+        relay.shutdown();
+    }
+
+    #[tokio::test]
+    async fn remote_connect_checks_existing_identity_before_signer_contact() {
+        let (dir, relay, hub) = setup().await;
+        let url = relay.url().await.to_string();
+        let signer = TestSigner::new(&url);
+        let identity = hub.identity_create().await.unwrap();
+        let before = fs::read(dir.0.join("identity.json")).unwrap();
+        for uri in [signer.signer.bunker_uri().to_string(), "invalid".into()] {
+            assert!(hub
+                .identity_connect_remote(uri)
+                .await
+                .unwrap_err()
+                .starts_with("IDENTITY_EXISTS:"));
+        }
+        assert_eq!(signer.requests.load(Ordering::Relaxed), 0);
+        assert_eq!(hub.identity_get().await.unwrap(), Some(identity.clone()));
+        assert_eq!(hub.service().await.unwrap().identity(), identity);
+        assert_eq!(fs::read(dir.0.join("identity.json")).unwrap(), before);
+        let client = Client::default();
+        client.add_relay(url.as_str()).and_connect().await.unwrap();
+        assert!(client
+            .fetch_events(Filter::new().kind(Kind::NostrConnect))
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap()
+            .is_empty());
+        client.shutdown().await;
+        hub.identity_remove(true).await.unwrap();
+        signer.shutdown().await;
+        relay.shutdown();
     }
 
     #[tokio::test]

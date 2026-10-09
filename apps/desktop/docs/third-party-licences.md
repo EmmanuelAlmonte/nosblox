@@ -1548,7 +1548,7 @@ argparse@2.0.1
 
 ```text
 A. HISTORY OF THE SOFTWARE
-==========================
+ ==========================
 
 Python was created in the early 1990s by Guido van Rossum at Stichting
 Mathematisch Centrum (CWI, see http://www.cwi.nl) in the Netherlands
@@ -1606,7 +1606,7 @@ direction to make these releases possible.
 
 
 B. TERMS AND CONDITIONS FOR ACCESSING OR OTHERWISE USING PYTHON
-===============================================================
+ ===============================================================
 
 PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
 --------------------------------------------
@@ -9491,7 +9491,7 @@ DEALINGS IN THE SOFTWARE.
 crossbeam-channel@0.5.17
 
 ```text
-===============================================================================
+ ===============================================================================
 
 matching.go
 https://creativecommons.org/licenses/by/3.0/legalcode
@@ -9816,7 +9816,7 @@ Creative Commons Notice
 
     Creative Commons may be contacted at https://creativecommons.org/.
 
-===============================================================================
+ ===============================================================================
 
 The Go Programming Language
 https://golang.org/LICENSE
@@ -9849,7 +9849,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-===============================================================================
+ ===============================================================================
 
 The Rust Programming Language
 https://github.com/rust-lang/rust/blob/master/LICENSE-MIT
@@ -9878,7 +9878,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-===============================================================================
+ ===============================================================================
 
 The Rust Programming Language
 https://github.com/rust-lang/rust/blob/master/LICENSE-APACHE
@@ -10124,7 +10124,7 @@ cssparser@0.37.0, cssparser-macros@0.7.1, dtoa-short@0.3.5
 
 ```text
 Mozilla Public License Version 2.0
-==================================
+ ==================================
 
 1. Definitions
 --------------
@@ -13009,7 +13009,7 @@ option-ext@0.2.0
 
 ```text
 Mozilla Public License Version 2.0
-==================================
+ ==================================
 
 1. Definitions
 --------------

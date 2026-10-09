@@ -226,7 +226,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi {
+export interface LauncherApi extends SocialApi, SignerApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
@@ -267,7 +267,7 @@ export interface ScenarioControl {
 
 // ---- Nostr identity and friends (docs/design/social-m2.md) ----------------
 // Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
-export type IdentityKind = 'local' | 'read-only';
+export type IdentityKind = 'local' | 'read-only' | 'remote';
 export interface Identity { kind: IdentityKind; pubkey: string; npub: string; }
 export interface RelayEntry { url: string; read: boolean; write: boolean; private?: boolean; plaintextConfirmed?: boolean; }
 /** Claimed kind-0 fields only; nip05 is never verified in phase 1. No pictures. */
@@ -294,7 +294,11 @@ export type SocialErrorCode =
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
+    | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
+    | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE'
     | 'PRIVATE_RELAY_MENTIONED';
+/** The signer asks the player to approve in a browser (NIP-46 auth_url). */
+export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;
@@ -313,4 +317,13 @@ export interface SocialApi {
     unfollow(pubkey: string): Promise<PublishReport>;
     updateProfile(edit: ProfileEdit): Promise<PublishReport>;
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
+}
+/** NIP-46 remote signer (docs/design/social-m2-signer.md). */
+export interface SignerApi {
+    /** Connect a signer app with its bunker:// string; resolves after the player approves (up to 60 s). */
+    connectRemoteSigner(uri: string): Promise<Identity>;
+    /** Approval URLs sent by the connected signer. Resolves to a function that stops listening. */
+    onSignerAuthUrl(handler: (request: SignerAuthRequest) => void): Promise<() => void>;
+    /** Opens the most recent approval URL in the default browser; the backend refuses any other URL. */
+    openSignerAuthUrl(url: string): Promise<void>;
 }
