@@ -8,7 +8,7 @@ import type { LoadState } from '../src/components/shared';
 
 const profile: LoadState<Profile> = { status: 'ready', data: { displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' } };
 const settings: LoadState<Settings> = { status: 'ready', data: defaultSettings };
-const social: LoadState<SocialSnapshot> = { status: 'ready', data: { owner: 'example', ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false } };
+const social: LoadState<SocialSnapshot> = { status: 'ready', data: { owner: 'example', ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false } };
 const markup = (page: 'discover' | 'settings' = 'discover', profileState: LoadState<Profile> = profile, settingsState: LoadState<Settings> = settings) => renderToStaticMarkup(React.createElement(Header, { page, profile: profileState, settings: settingsState, social: settingsState.status === 'ready' ? social : settingsState, navigate: () => {}, mockLabel: 'Mock data' }));
 
 describe('header', () => {

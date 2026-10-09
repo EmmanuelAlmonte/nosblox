@@ -43,6 +43,9 @@ pub struct StoredSocial {
     /// Local-only relays. Received kind-10002 events never replace this choice.
     #[serde(default)]
     pub private_relays: Vec<RelayEntry>,
+    /// Local-only choice: never contact public or discovery relays while enabled.
+    #[serde(default)]
+    pub private_only: bool,
     /// Newest kind-0 per contact, keyed by hex pubkey. Only for pubkeys in the follow list.
     pub profiles: BTreeMap<String, CachedProfile>,
     pub synced_at: Option<u64>,
@@ -58,6 +61,7 @@ impl StoredSocial {
             relay_list_event: None,
             local_relays: None,
             private_relays: Vec::new(),
+            private_only: false,
             profiles: BTreeMap::new(),
             synced_at: None,
         }
@@ -130,7 +134,16 @@ impl StoredSocial {
     /// The relays in effect: relay list event, else `local_relays`, else
     /// `config.default_relays`, followed by private relays. A private URL wins
     /// over a duplicate public URL and stays in the private portion's order.
+    /// Private-only mode uses only entries explicitly marked private.
     pub fn effective_relays(&self, config: &SocialConfig) -> Vec<RelayEntry> {
+        if self.private_only {
+            return self
+                .private_relays
+                .iter()
+                .filter(|relay| relay.private)
+                .cloned()
+                .collect();
+        }
         let published = self
             .relay_list_event
             .as_ref()
@@ -171,6 +184,7 @@ impl StoredSocial {
             relays: self.effective_relays(config),
             synced_at: self.synced_at,
             relay_list_published: self.relay_list_event.is_some(),
+            private_only: self.private_only,
         }
     }
 
@@ -486,6 +500,75 @@ mod tests {
     }
 
     #[test]
+    fn private_only_ignores_public_sources_and_offers_until_the_mode_is_left() {
+        let keys = Keys::generate();
+        let mut state = StoredSocial::empty(&keys.public_key());
+        let mut config = SocialConfig::production(std::env::temp_dir());
+        let default = RelayEntry::public("wss://default.test", true, true);
+        let local = RelayEntry::public("wss://local.test", true, true);
+        let private = vec![
+            RelayEntry {
+                private: true,
+                ..RelayEntry::public("wss://private-read.test", true, false)
+            },
+            RelayEntry {
+                private: true,
+                plaintext_confirmed: true,
+                ..RelayEntry::public("ws://192.168.1.1", false, true)
+            },
+        ];
+        config.default_relays = vec![default.clone()];
+        state.local_relays = Some(vec![local.clone()]);
+        state.private_relays = private.clone();
+        state.private_only = true;
+        assert!(state.offer(&event(
+            &keys,
+            Kind::RelayList,
+            1,
+            "",
+            vec![tag(&["r", "wss://published.test"])],
+        )));
+        assert_eq!(state.effective_relays(&config), private);
+        let offered = event(
+            &keys,
+            Kind::RelayList,
+            2,
+            "",
+            vec![tag(&["r", "wss://later.test"])],
+        );
+        assert!(state.offer(&offered));
+        assert_eq!(state.relay_list_event.as_ref(), Some(&offered));
+        assert_eq!(state.effective_relays(&config), private);
+        assert!(state.to_snapshot(&config).private_only);
+
+        state.private_only = false;
+        let mut expected = vec![RelayEntry::public("wss://later.test", true, true)];
+        expected.extend(private.clone());
+        assert_eq!(state.effective_relays(&config), expected);
+        assert!(!state.to_snapshot(&config).private_only);
+        state.relay_list_event = None;
+        let mut expected = vec![local];
+        expected.extend(private.clone());
+        assert_eq!(state.effective_relays(&config), expected);
+        state.local_relays = None;
+        let mut expected = vec![default];
+        expected.extend(private);
+        assert_eq!(state.effective_relays(&config), expected);
+    }
+
+    #[test]
+    fn private_only_has_no_public_fallback_even_without_private_entries() {
+        let keys = Keys::generate();
+        let mut state = StoredSocial::empty(&keys.public_key());
+        state.private_only = true;
+        let config = SocialConfig::production(std::env::temp_dir());
+        assert!(state.effective_relays(&config).is_empty());
+        // A misplaced public entry in stored local data must not widen the mode.
+        state.private_relays = config.default_relays.clone();
+        assert!(state.effective_relays(&config).is_empty());
+    }
+
+    #[test]
     fn offer_owner_order_signature_size_and_foreign_events() {
         let keys = Keys::generate();
         for kind in [Kind::Metadata, Kind::ContactList, Kind::RelayList] {
@@ -629,6 +712,28 @@ mod tests {
             assert_eq!(names.len(), 1);
             assert!(names[0].starts_with("social-snapshot.json.corrupt-"));
         }
+    }
+
+    #[test]
+    fn private_only_is_persisted_and_missing_flag_defaults_to_false() {
+        let keys = Keys::generate();
+        let dir = TempDir::new();
+        let store = SnapshotStore::new(&dir.0);
+        let mut state = StoredSocial::empty(&keys.public_key());
+        state.private_only = true;
+        state.private_relays = vec![RelayEntry {
+            private: true,
+            ..RelayEntry::public("wss://private.test", true, true)
+        }];
+        store.save(&state).unwrap();
+        assert_eq!(store.load(&keys.public_key()).unwrap(), state);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
+        assert_eq!(json["privateOnly"], true);
+        json.as_object_mut().unwrap().remove("privateOnly");
+        fs::write(&store.path, serde_json::to_vec(&json).unwrap()).unwrap();
+        state.private_only = false;
+        assert_eq!(store.load(&keys.public_key()).unwrap(), state);
     }
 
     #[test]

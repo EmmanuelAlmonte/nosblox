@@ -6,7 +6,7 @@ import type { Contact, SocialApi, SocialSnapshot } from '../src/api/types';
 
 const identity = { kind: 'local', pubkey: 'owner', npub: 'npub1abcdexamplewxyz' } as const;
 const emptyProfile = { name: null, displayName: null, about: null, nip05: null };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, contacts: [], relays: [], syncedAt: null, relayListPublished: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, contacts: [], relays: [], syncedAt: null, relayListPublished: false, privateOnly: false };
 function setup(data: Record<string, unknown> = {}) {
     const invoke = vi.fn(async (command: string) => data[command]);
     vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
@@ -108,15 +108,17 @@ describe('in-memory social preview', () => {
         const report = await api.setRelays([relay]);
         expect(report.acceptedBy).toEqual([]); expect(report.rejectedBy).toEqual([]);
         expect(report.snapshot.relayListPublished).toBe(false);
-        expect(report.snapshot.relays).toEqual([...defaults, relay]);
+        expect(report.snapshot.privateOnly).toBe(true);
+        expect(report.snapshot.relays).toEqual([relay]);
         expect(report.snapshot.relays.at(-1)).toEqual(relay);
-        expect((await api.syncSocial()).answered).toContain(relay.url);
+        expect((await api.syncSocial()).answered).toEqual([relay.url]);
         const publicRelay = { url: 'wss://public.test', read: true, write: true };
         const mixed = await api.setRelays([relay, publicRelay]);
         expect(mixed.snapshot.relays).toEqual([publicRelay, relay]);
         expect(mixed.snapshot.relayListPublished).toBe(true);
+        expect(mixed.snapshot.privateOnly).toBe(false);
         expect((await api.setRelays([relay])).acceptedBy).toEqual([]);
-        expect((await api.getSocial())?.relays).toEqual([publicRelay, relay]);
+        expect((await api.getSocial())?.relays).toEqual([relay]);
         await expect(api.setRelays([{ ...publicRelay, write: false }, relay])).rejects.toThrow('INVALID_RELAY_LIST:');
         await expect(api.setRelays([{ ...publicRelay, read: false }, relay])).rejects.toThrow('INVALID_RELAY_LIST:');
     });

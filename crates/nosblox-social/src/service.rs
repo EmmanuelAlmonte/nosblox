@@ -179,46 +179,56 @@ impl SocialService {
         }
         let mut state = self.state.lock().await;
         let mut next = state.clone();
+        next.private_only = public_relays.is_empty();
         let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys()
             && !public_relays.is_empty()
         {
-            let new_urls = relays.iter().map(|r| r.url.clone()).collect();
-            self.add_urls(&new_urls).await?;
-            let mut read_urls = self.urls(&state, true, false);
-            read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
-            let (events, _, _) = self
-                .fetch(
-                    read_urls,
-                    Filter::new()
-                        .author(self.identity.public_key())
-                        .kind(Kind::RelayList),
-                )
-                .await;
-            for event in events {
+            // An explicit public save may contact its submitted relays to leave
+            // the mode. Old URLs remain gated until the save succeeds.
+            let result = async {
+                let new_urls = relays.iter().map(|r| r.url.clone()).collect();
+                self.add_urls(&new_urls).await?;
+                let mut read_urls = self.urls(&state, true, false);
+                read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
+                let (events, _, _) = self
+                    .fetch(
+                        read_urls,
+                        Filter::new()
+                            .author(self.identity.public_key())
+                            .kind(Kind::RelayList),
+                    )
+                    .await;
+                for event in events {
+                    next.offer(&event);
+                }
+                let tags = relay_list_tags(&public_relays)?;
+                let event = build_event(
+                    keys,
+                    Kind::RelayList,
+                    next.relay_list_event
+                        .as_ref()
+                        .map(|e| e.content.clone())
+                        .unwrap_or_default(),
+                    tags,
+                    next.relay_list_event.as_ref(),
+                )?;
+                let mut urls = self.urls(&state, false, true);
+                urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
+                // New relays must be in the pool before explicit publication.
+                self.add_urls(&urls).await?;
+                let result = self.publish(&event, urls).await;
+                if result.is_err() && !state.private_only {
+                    self.reconcile(&state).await?;
+                }
+                let result = result?;
                 next.offer(&event);
+                Ok::<_, SocialError>(result)
             }
-            let tags = relay_list_tags(&public_relays)?;
-            let event = build_event(
-                keys,
-                Kind::RelayList,
-                next.relay_list_event
-                    .as_ref()
-                    .map(|e| e.content.clone())
-                    .unwrap_or_default(),
-                tags,
-                next.relay_list_event.as_ref(),
-            )?;
-            let mut urls = self.urls(&state, false, true);
-            urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
-            // New relays must be in the pool before explicit publication.
-            self.add_urls(&urls).await?;
-            let result = self.publish(&event, urls).await;
-            if result.is_err() {
+            .await;
+            if result.is_err() && state.private_only {
                 self.reconcile(&state).await?;
             }
-            let result = result?;
-            next.offer(&event);
-            result
+            result?
         } else {
             (vec![], vec![])
         };
@@ -251,10 +261,16 @@ impl SocialService {
             .into_iter()
             .filter(|r| (read && r.read) || (write && r.write))
             .map(|r| validate_relay_entry(&r, self.config.allow_loopback_ws).unwrap_or(r.url))
-            .chain(self.config.discovery_relays.iter().map(|url| {
-                validate_relay_url(url, self.config.allow_loopback_ws)
-                    .unwrap_or_else(|_| url.clone())
-            }))
+            .chain(
+                self.config
+                    .discovery_relays
+                    .iter()
+                    .filter(|_| !state.private_only)
+                    .map(|url| {
+                        validate_relay_url(url, self.config.allow_loopback_ws)
+                            .unwrap_or_else(|_| url.clone())
+                    }),
+            )
             .collect()
     }
 
@@ -276,11 +292,25 @@ impl SocialService {
         for relay in state.effective_relays(&self.config) {
             validate_relay_entry(&relay, self.config.allow_loopback_ws)?;
         }
-        for url in &self.config.discovery_relays {
-            validate_relay_url(url, self.config.allow_loopback_ws)?;
+        if !state.private_only {
+            for url in &self.config.discovery_relays {
+                validate_relay_url(url, self.config.allow_loopback_ws)?;
+            }
         }
         let urls = self.urls(state, true, true);
+        if state.private_only {
+            // add_urls connects the pool: remove public relays before that can
+            // reconnect an old default, discovery or published-list relay.
+            self.remove_other_relays(&urls).await?;
+        }
         self.add_urls(&urls).await?;
+        if !state.private_only {
+            self.remove_other_relays(&urls).await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_other_relays(&self, urls: &BTreeSet<String>) -> Result<()> {
         for url in self.client.relays().await.keys() {
             // Pool URLs are already admitted; normalization here is only for removal.
             let parsed = nostr::types::url::Url::parse(url.as_str()).map_err(|_| internal())?;
@@ -544,8 +574,17 @@ impl SocialService {
     }
 
     async fn commit(&self, state: &mut StoredSocial, next: StoredSocial) -> Result<()> {
-        self.reconcile(&next).await?;
-        self.store.save(&next)?;
+        let result = async {
+            self.reconcile(&next).await?;
+            self.store.save(&next)
+        }
+        .await;
+        if result.is_err() && state.private_only {
+            // A failed exit must not leave a public pool behind while the
+            // account's saved and in-memory mode is still private-only.
+            self.reconcile(state).await?;
+        }
+        result?;
         *state = next;
         Ok(())
     }
@@ -799,6 +838,19 @@ mod tests {
             .map(String::from)
             .into_iter()
             .collect()
+        );
+        state.private_only = true;
+        assert_eq!(
+            service.urls(&state, true, false),
+            BTreeSet::from(["ws://192.168.1.1".into()])
+        );
+        assert_eq!(
+            service.urls(&state, false, true),
+            BTreeSet::from(["wss://private-write.test".into()])
+        );
+        assert_eq!(
+            service.urls(&state, true, true),
+            BTreeSet::from(["ws://192.168.1.1".into(), "wss://private-write.test".into()])
         );
     }
 }

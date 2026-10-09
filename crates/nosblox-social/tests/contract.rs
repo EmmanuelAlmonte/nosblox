@@ -33,6 +33,7 @@ fn snapshot() -> SocialSnapshot {
         relays: vec![RelayEntry::public("wss://r", true, false)],
         synced_at: None,
         relay_list_published: false,
+        private_only: false,
     }
 }
 
@@ -60,7 +61,8 @@ fn ui_contract_field_names() {
             "contacts",
             "relays",
             "syncedAt",
-            "relayListPublished"
+            "relayListPublished",
+            "privateOnly"
         ])
     );
     assert_eq!(snap["syncedAt"], Value::Null);

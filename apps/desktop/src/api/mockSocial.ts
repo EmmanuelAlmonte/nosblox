@@ -10,7 +10,7 @@ const fail = (code: string, message: string): never => { throw new Error(`${code
 const publicKeyValid = (key: string): boolean => /^(npub1|nprofile1).+/.test(key) || /^[a-fA-F0-9]{64}$/.test(key);
 const passwordValid = (password: string) => { if ([...password].length < 8) fail('INVALID_PASSWORD', 'Use at least 8 characters.'); };
 function freshSnapshot(owner: string): SocialSnapshot {
-    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false };
+    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false };
 }
 export class MockSocialApi implements SocialApi {
     private identity: Identity | null = clone(exampleIdentity);
@@ -109,9 +109,8 @@ export class MockSocialApi implements SocialApi {
         if (!merged.length || merged.length > 16 || !merged.some(r => r.read) || !merged.some(r => r.write) || publicRelays.length > 0 && (!publicRelays.some(r => r.read) || !publicRelays.some(r => r.write))) return fail('INVALID_RELAY_LIST', 'Check the relay list.');
         const publishes = this.identity?.kind === 'local' && publicRelays.length > 0;
         if (publishes) this.publishedRelays = clone(publicRelays);
-        // Like the crate: a previously published list stays effective when saving
-        // only private entries. Otherwise an empty local list falls back to defaults.
-        const base = this.publishedRelays ?? (publicRelays.length ? publicRelays : freshSnapshot(this.snapshot.owner).relays);
+        this.snapshot.privateOnly = publicRelays.length === 0;
+        const base = this.snapshot.privateOnly ? [] : this.publishedRelays ?? publicRelays;
         const privateRelays = merged.filter(r => r.private);
         this.snapshot.relays = clone([...base.filter(r => !privateRelays.some(p => p.url === r.url)), ...privateRelays]);
         this.snapshot.relayListPublished ||= publishes;

@@ -73,7 +73,7 @@ let mounted: ReturnType<typeof mount> | undefined;
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false, privateOnly: false };
 describe('identity forms', () => {
     it('creates an identity and prompts for backup', async () => {
         const api = new MockApi(0); await api.removeIdentity(true);
@@ -208,6 +208,30 @@ describe('friends panel', () => {
     });
 });
 describe('profile and relay forms', () => {
+    it('shows private-only mode from the saved snapshot and clears it after a public save', async () => {
+        const api = new MockApi(0);
+        const privateRelay = { url: 'wss://private.test', read: true, write: true, private: true, plaintextConfirmed: false };
+        const saved = await api.setRelays([privateRelay]);
+        mounted = mount(() => React.createElement(SocialSettings, { api, saved: () => {} }));
+        await settle(); mounted.render();
+        const notice = 'Private only: nosblox contacts only your private relays.';
+        expect(mounted.html()).toContain(notice);
+        mounted.unmount(); hooks.states = []; hooks.effects = [];
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: saved.snapshot.relays, privateOnly: saved.snapshot.privateOnly, changed: () => {} }));
+        mounted.check("Private — don't publish", false); mounted.render();
+        expect(mounted.html()).toContain(notice);
+        vi.spyOn(api, 'setRelays').mockRejectedValueOnce(new Error('PUBLISH_FAILED:'));
+        mounted.submit(); mounted.render(); expect(mounted.html()).toContain(notice);
+        await settle(); mounted.render(); expect(mounted.html()).toContain(notice);
+        mounted.submit(); await settle(); mounted.render();
+        expect(mounted.html()).not.toContain(notice);
+        expect((await api.getSocial())?.privateOnly).toBe(false);
+        mounted.check("Private — don't publish", true); mounted.render();
+        expect(mounted.html()).not.toContain(notice);
+        mounted.submit(); await settle(); mounted.render();
+        expect(mounted.html()).toContain(notice);
+        expect((await api.getSocial())?.relays).toEqual([privateRelay]);
+    });
     it('requires LAN warning consent, marks private, and resets consent on URL changes', async () => {
         const api = new MockApi(0); const set = vi.spyOn(api, 'setRelays');
         mounted = mount(() => React.createElement(RelaysPanel, { api, initial: [{ url: 'ws://192.168.1.10', read: true, write: true }], changed: () => {} }));

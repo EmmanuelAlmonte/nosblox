@@ -283,6 +283,7 @@ export interface SocialSnapshot {
     /** Unix seconds of the last sync where at least one relay answered. */
     syncedAt: number | null;
     relayListPublished: boolean;
+    privateOnly: boolean;
 }
 export interface RelayFailure { url: string; error: string; }
 export interface SyncReport { snapshot: SocialSnapshot; answered: string[]; failed: RelayFailure[]; }

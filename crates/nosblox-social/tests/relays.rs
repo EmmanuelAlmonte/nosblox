@@ -163,6 +163,7 @@ fn old_snapshot_files_load_with_public_defaults() {
     let loaded = store.load(&owner);
     fs::remove_dir_all(&dir).unwrap();
     let loaded = loaded.unwrap();
+    assert!(!loaded.private_only);
     assert!(loaded.private_relays.is_empty());
     assert_eq!(
         loaded.local_relays.unwrap(),

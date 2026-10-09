@@ -114,8 +114,9 @@ export function ProfilePanel({ api, profile, changed }: { api: SocialApi; profil
         <label className="field">About<textarea maxLength={500} value={fields.about} onChange={e => setFields({ ...fields, about: e.target.value })}/></label>
         <button className="btn" type="submit">Save profile</button></fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
-export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial: RelayEntry[]; changed: () => void }) {
+export function RelaysPanel({ api, initial, privateOnly = false, changed }: { api: SocialApi; initial: RelayEntry[]; privateOnly?: boolean; changed: () => void }) {
     const [relays, setRelays] = useState(initial);
+    const [privateOnlyMode, setPrivateOnlyMode] = useState(privateOnly);
     const [report, setReport] = useState<PublishReport | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -127,11 +128,13 @@ export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial
     const save = async () => {
         if (invalid) return;
         setBusy(true); setError(''); setReport(null);
-        try { setReport(await api.setRelays(relays)); changed(); }
+        try { const result = await api.setRelays(relays); setReport(result); setPrivateOnlyMode(result.snapshot.privateOnly); changed(); }
         catch (e) { setError(socialErrorMessage(e)); }
         finally { setBusy(false); }
     };
-    return <section className="panel" aria-label="Relays"><h2>Relays</h2><form onSubmit={e => { e.preventDefault(); if (!busy && !invalid) void save(); }}><fieldset disabled={busy}>
+    return <section className="panel" aria-label="Relays"><h2>Relays</h2>
+        {privateOnlyMode && <p role="status">Private only: nosblox contacts only your private relays.</p>}
+        <form onSubmit={e => { e.preventDefault(); if (!busy && !invalid) void save(); }}><fieldset disabled={busy}>
         {relays.map((relay, i) => <div className="social-relay" key={i}>
             <label className="field">Relay {i + 1} URL<input value={relay.url} spellCheck={false} onChange={e => change(i, { url: e.target.value, ...(relay.plaintextConfirmed ? { plaintextConfirmed: false } : {}) })}/></label>
             <label className="check"><input type="checkbox" checked={relay.read} onChange={e => change(i, { read: e.target.checked })}/>Read</label>
@@ -172,6 +175,6 @@ export function SocialSettings({ api, saved }: { api: SocialApi; saved: () => vo
         {load.data.corrupt && <p role="alert" className="error-text">{socialErrorMessage('IDENTITY_CORRUPT:')}</p>}
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
         {load.data.identity?.kind === 'local' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved}/>}
-        {load.data.identity && <RelaysPanel api={api} initial={load.data.snapshot?.relays ?? []} changed={saved}/>}</>}
+        {load.data.identity && <RelaysPanel api={api} initial={load.data.snapshot?.relays ?? []} privateOnly={load.data.snapshot?.privateOnly ?? false} changed={saved}/>}</>}
     </div>;
 }

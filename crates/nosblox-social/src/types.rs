@@ -185,12 +185,14 @@ pub struct SocialSnapshot {
     pub own_profile: Option<ProfileView>,
     /// In follow-list order.
     pub contacts: Vec<Contact>,
-    /// Published NIP-65 list, else local choice, else defaults, plus private relays.
+    /// Private entries only in private-only mode; otherwise the M2 list plus private relays.
     pub relays: Vec<RelayEntry>,
     /// Unix seconds of the last sync where at least one relay answered.
     pub synced_at: Option<u64>,
     /// True once a kind-10002 for the owner has been seen or published.
     pub relay_list_published: bool,
+    /// Local choice to contact only explicitly private relays.
+    pub private_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
