@@ -141,11 +141,19 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S6.5 Manual WAN matrix using the game's own link (Emma); D4 (no tunnel helper) revisited only if it shows need.
 
 ### S7 — Private relays
-- S7.1 Relay entries may be marked private; signaling prefers private relays when both
-  sides share one.
+- S7.1 Relay entries may be marked `private: true`. Private entries are stored locally
+  (`StoredSocial.private_relays`, separate from the published list), are always part of
+  the relays in use, and are never published in kind 10002. Saving a list publishes kind
+  10002 from the non-private entries only (which must then include a read and a write
+  relay); a list with no non-private entries publishes nothing. (S7.1a.) Signaling
+  prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
-- S7.3 D5 as decided: `validate_relay_url` accepts `ws://` exactly for RFC1918/link-local IP literals when the entry carries `plaintextConfirmed: true`; every boundary address (first/last in and just outside each range, DNS names, CGNAT, ULA, public) has a test; the UI shows the warning before saving such a relay.
+- S7.3 D5 as decided: `validate_relay_url` keeps its rules; a new entry-level check accepts
+  `ws://` exactly for RFC1918/link-local IP literals (no zone ids) when the entry is
+  `private: true` and carries `plaintextConfirmed: true`; every boundary address (first/last
+  in and just outside each range, DNS names, CGNAT, ULA, public) has a test; the UI shows the
+  warning and requires the confirmation before saving such a relay.
 
 ### S8 — Production acceptance
 - S8.1 Independent review of S1–S7 (auth/key handling is high risk: one Codex and one

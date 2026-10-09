@@ -8,9 +8,16 @@ mod envelope;
 mod inbox;
 mod message;
 
+mod flow;
+
 pub use envelope::{MAX_SEAL_JSON_BYTES, MAX_WRAP_CONTENT_CHARS, Opened, open, seal};
 pub use inbox::{Accepted, Inbox, Rejection, ReplayEntry};
 pub use message::{Join, PresenceState, SessionDescriptor, SignalMessage};
+
+pub use flow::{
+    Compat, FlowError, HostedInvite, HostedInviteState, INVITE_CAPACITY, InstalledPackage,
+    InviteBook, ReceivedInvite, ReceivedInviteState, Transition, compat, new_id,
+};
 
 pub const NOSBLOX_SIGNAL_KIND: u16 = 7470;
 pub const MAX_SIGNAL_CONTENT_BYTES: usize = 8192;
