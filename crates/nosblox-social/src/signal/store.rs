@@ -99,6 +99,37 @@ impl StoredSignal {
             .collect();
     }
 
+    /// Earlier snapshots stored presence alongside the durable inbox. Replay
+    /// entries have no type, so identify them by the authenticated record's
+    /// sender/message id or wrap id. Preserve unrelated replay protection.
+    fn drop_presence(&mut self) -> bool {
+        let mut message_ids = HashSet::new();
+        let mut wrap_ids = HashSet::new();
+        let before = (self.received.len(), self.sent.len(), self.replay.len());
+        self.received.retain(|entry| {
+            if matches!(entry.message, SignalMessage::Presence { .. }) {
+                message_ids.insert((entry.sender.clone(), entry.message.id().to_owned()));
+                wrap_ids.insert(entry.wrap_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.sent.retain(|entry| {
+            if matches!(entry.message, SignalMessage::Presence { .. }) {
+                message_ids.insert((self.owner.clone(), entry.message.id().to_owned()));
+                false
+            } else {
+                true
+            }
+        });
+        self.replay.retain(|entry| {
+            !wrap_ids.contains(&entry.wrap_id)
+                && !message_ids.contains(&(entry.sender.clone(), entry.message_id.clone()))
+        });
+        before != (self.received.len(), self.sent.len(), self.replay.len())
+    }
+
     /// Expiry is the only reason to forget replay keys, even when the display
     /// history is capped or a sender is removed from the follow allowlist.
     pub fn prune(&mut self, now: u64) {
@@ -206,8 +237,10 @@ impl SignalStore {
         }
         let mut state: StoredSignal = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
         state.validate(owner)?;
+        let removed_presence = state.drop_presence();
         let expired_invites = state.invites.expire(now.max(state.high_water_now));
-        let changed = now > state.high_water_now
+        let changed = removed_presence
+            || now > state.high_water_now
             || expired_invites > 0
             || state
                 .replay
@@ -226,7 +259,9 @@ impl SignalStore {
     }
 
     pub fn save(&self, state: &StoredSignal) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(state).map_err(|_| {
+        let mut snapshot = state.clone();
+        snapshot.drop_presence();
+        let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|_| {
             SocialError::new(ErrorCode::Internal, "Signaling state could not be encoded.")
         })?;
         if bytes.len() as u64 > MAX_STATE_BYTES {
@@ -478,6 +513,100 @@ mod tests {
             package_sha256: None,
             note: None,
         }
+    }
+
+    #[test]
+    fn load_and_next_save_remove_unexpired_legacy_presence_only() {
+        let dir = TempState::new();
+        let store = SignalStore::new(&dir.0);
+        let owner = Keys::generate().public_key();
+        let peer = Keys::generate().public_key();
+        let now = 200_000;
+        let live = |id| SignalMessage::Presence {
+            v: 1,
+            id: format!("{id:032x}"),
+            sent_at: now,
+            expires_at: now + 300,
+            state: super::super::PresenceState::Playing,
+            package_id: Some("skycraft".into()),
+            package_title: Some("SkyCraft".into()),
+        };
+        let mut state = StoredSignal::empty(&owner, now);
+        state.invites = valid_book(peer, now);
+        for (sender, id, message) in [
+            (peer, 1, live(1)),
+            (peer, 2, invite(2, now)),
+            (owner, 3, live(3)),
+        ] {
+            state.replay.push(SavedReplay {
+                sender: sender.to_hex(),
+                message_id: message.id().into(),
+                wrap_id: format!("{id:064x}"),
+                expires_at: message.expires_at(),
+            });
+            if sender == peer {
+                state.received.push(StoredMessage {
+                    sender: sender.to_hex(),
+                    wrap_id: format!("{id:064x}"),
+                    message,
+                });
+            } else {
+                state.sent.push(SentRecord {
+                    report: SendReport {
+                        message_id: message.id().into(),
+                        recipient_npub: crate::npub(&peer),
+                        accepted_by: vec!["wss://relay.example".into()],
+                        rejected_by: vec![],
+                        inbox_source: "private".into(),
+                    },
+                    message,
+                });
+            }
+        }
+        // An opaque orphan replay id must keep protecting its message; its type
+        // cannot be reconstructed from schema-v1's replay-only fields.
+        let orphan = SavedReplay {
+            sender: peer.to_hex(),
+            message_id: format!("{:032x}", 4),
+            wrap_id: format!("{:064x}", 4),
+            expires_at: now + 300,
+        };
+        state.replay.push(orphan);
+        state.validate(&owner).unwrap();
+        let original = serde_json::to_vec(&state).unwrap();
+        fs::write(&store.path, &original).unwrap();
+        let (loaded, changed) = store.load(&owner, now).unwrap();
+        assert!(changed);
+        assert_eq!(fs::read(&store.path).unwrap(), original);
+        assert_eq!(loaded.received.len(), 1);
+        assert_eq!(loaded.received[0].message, invite(2, now));
+        assert!(loaded.sent.is_empty());
+        assert_eq!(
+            loaded
+                .replay
+                .iter()
+                .map(|e| e.message_id.clone())
+                .collect::<Vec<_>>(),
+            [format!("{:032x}", 2), format!("{:032x}", 4)]
+        );
+        assert_eq!(loaded.invites, state.invites);
+        loaded.validate(&owner).unwrap();
+        store.save(&loaded).unwrap();
+        let saved = fs::read(&store.path).unwrap();
+        assert!(
+            !String::from_utf8(saved.clone())
+                .unwrap()
+                .contains("presence")
+        );
+        let (reloaded, changed) = store.load(&owner, now).unwrap();
+        assert!(!changed);
+        assert_eq!(
+            reloaded.replay_entries().unwrap(),
+            loaded.replay_entries().unwrap()
+        );
+        // Save also enforces the privacy boundary for an older in-memory state.
+        store.save(&state).unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), saved);
     }
 
     #[test]

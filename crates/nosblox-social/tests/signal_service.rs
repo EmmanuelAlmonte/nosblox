@@ -1,3 +1,4 @@
+use futures::{SinkExt, StreamExt};
 use nosblox_social::signal::{Inbox, SIGNAL_STATE_FILE, SignalMessage, seal};
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService};
 use nostr::event::{Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag};
@@ -280,6 +281,105 @@ impl Drop for WithoutEose {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+// A bounded hostile server is needed: LocalRelay correctly filters out 21059
+// when answering a stored inbox request. One connection, at most eight pages.
+struct PresenceBeforeInvite {
+    url: String,
+    task: JoinHandle<()>,
+}
+
+impl PresenceBeforeInvite {
+    async fn new(presence: Event, invite: Event) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = async_wsocket::native::accept_async(socket).await.unwrap();
+                let mut first = true;
+                for _ in 0..8 {
+                    let Some(Ok(request)) = socket.next().await else {
+                        return;
+                    };
+                    let Ok(text) = request.to_text() else {
+                        continue;
+                    };
+                    let Ok(value) = serde_json::from_str::<Value>(text) else {
+                        continue;
+                    };
+                    if value[0] != "REQ" {
+                        continue;
+                    }
+                    let id = value[1].as_str().unwrap();
+                    // Return the first page once, then honest empty pages.
+                    if std::mem::take(&mut first) {
+                        for event in [&presence, &invite] {
+                            socket
+                                .send(async_wsocket::native::Message::Text(
+                                    json!(["EVENT", id, event]).to_string().into(),
+                                ))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    socket
+                        .send(async_wsocket::native::Message::Text(
+                            json!(["EOSE", id]).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await
+            .ok();
+        });
+        Self { url, task }
+    }
+}
+
+impl Drop for PresenceBeforeInvite {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn stored_inbox_skips_fresh_presence_before_invite_and_eose() {
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let ephemeral = seal(&peer, &owner.public_key(), &presence(now, 1)).unwrap();
+    let message = invite(now, 2);
+    let stored = seal(&peer, &owner.public_key(), &message).unwrap();
+    let bytes = ephemeral.as_json().len() + stored.as_json().len();
+    let relay = PresenceBeforeInvite::new(ephemeral, stored).await;
+    let dir = TempDir::new();
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![entry(&relay.url, true, true)],
+        contacts(&peer),
+    )
+    .await
+    .unwrap();
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(report.rejected.is_empty());
+    assert!(!report.truncated);
+    assert_eq!(report.relays.len(), 1);
+    let scan = &report.relays[0];
+    assert!(scan.answered && scan.eose);
+    assert_eq!(scan.ignored, 1);
+    assert_eq!(scan.events, 2);
+    assert_eq!(scan.bytes, bytes);
+    assert_eq!(scan.pages, 2);
+    assert_eq!(scan.stopped_by, None);
+    assert_eq!(scan.error, None);
+    assert_eq!(service.messages()[0].message, message);
+    assert_eq!(service.invites().received.len(), 1);
+    service.shutdown().await;
 }
 
 fn relay_event(keys: &Keys, kind: u16, now: u64, tags: &[Vec<String>]) -> Event {

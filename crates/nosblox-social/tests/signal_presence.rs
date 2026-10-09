@@ -9,6 +9,7 @@ use nosblox_social::{
 use nostr::event::{Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, PublicKey};
+use nostr::message::MachineReadablePrefix;
 use nostr::nips::{nip44, nip59::GiftWrapSealBuilder};
 use nostr::types::Timestamp;
 use nostr_sdk::client::{Client, ReqTarget};
@@ -21,6 +22,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -550,5 +552,75 @@ async fn subscription_is_live_only_idempotent_and_moves_with_read_relays() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(service.presence(now)[0].state, ContactPresenceState::Online);
     assert!(!dir.state().exists());
+    service.shutdown().await;
+}
+
+#[derive(Debug, Clone)]
+struct CloseFirstPresence(Arc<AtomicUsize>);
+
+impl QueryPolicy for CloseFirstPresence {
+    fn admit_query<'a>(
+        &'a self,
+        _: &'a mut Filter,
+        _: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                QueryPolicyResult::reject(MachineReadablePrefix::Blocked, "presence closed")
+            } else {
+                QueryPolicyResult::Accept
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn closed_sole_presence_relay_resubscribes_and_receives_later_presence() {
+    let queries = Arc::new(AtomicUsize::new(0));
+    let relay = LocalRelay::builder()
+        .query_policy(CloseFirstPresence(queries.clone()))
+        .build();
+    relay
+        .run()
+        .await
+        .expect("CLOSED fixture requires loopback sockets.");
+    let url = relay.url().await.to_string();
+    let fixture = Fixture {
+        relay,
+        url,
+        traffic: Traffic::default(),
+    };
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let service = fixture.service(&dir, &owner, &[peer.public_key()]).await;
+    assert!(!service.presence_live());
+    service.start_presence().await.unwrap();
+    wait_until(|| queries.load(Ordering::SeqCst) == 1 && !service.presence_live()).await;
+    service.start_presence().await.unwrap();
+    wait_until(|| queries.load(Ordering::SeqCst) == 2 && service.presence_live()).await;
+    let now = nosblox_social::util::unix_now();
+    assert!(
+        fixture.relay.notify_event(
+            seal(
+                &peer,
+                &owner.public_key(),
+                &presence(now, 1, PresenceState::Playing)
+            )
+            .unwrap()
+        )
+    );
+    wait_until(|| {
+        !service
+            .presence(nosblox_social::util::unix_now())
+            .is_empty()
+    })
+    .await;
+    assert_eq!(
+        service.presence(now)[0].state,
+        ContactPresenceState::Playing
+    );
+    service.stop_presence().await;
+    assert!(!service.presence_live());
     service.shutdown().await;
 }

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
+use tokio::time::{Instant, Sleep};
 
 type ConnectFuture<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
 
@@ -200,18 +201,94 @@ impl Sink<Message> for PolicySink {
 struct PolicyStream {
     half: Arc<SocketHalf<WebSocketStream>>,
     _registration: SocketRegistration,
+    incoming: Option<IncomingBucket>,
+}
+
+impl PolicyStream {
+    fn poll_next_at(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: Instant,
+    ) -> Poll<Option<Result<Message, Error>>> {
+        let mut state = lock(&self.half.state);
+        state.waker = Some(cx.waker().clone());
+        let Some(inner) = state.inner.as_mut() else {
+            return Poll::Ready(None);
+        };
+        if let Some(bucket) = self.incoming.as_mut()
+            && bucket.poll_ready(cx, now).is_pending()
+        {
+            // No socket read, parsing or SDK signature work until a token is
+            // available. Backpressure preserves every message and its order.
+            return Poll::Pending;
+        }
+        let result = inner.as_mut().poll_next(cx);
+        if matches!(result, Poll::Ready(Some(_)))
+            && let Some(bucket) = self.incoming.as_mut()
+        {
+            bucket.credit -= IncomingBucket::TOKEN;
+        }
+        result
+    }
 }
 
 impl Stream for PolicyStream {
     type Item = Result<Message, Error>;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut state = lock(&self.half.state);
-        state.waker = Some(cx.waker().clone());
-        match state.inner.as_mut() {
-            Some(inner) => inner.as_mut().poll_next(cx),
-            None => Poll::Ready(None),
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.poll_next_at(cx, Instant::now())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IncomingLimit {
+    rate: u32,
+    burst: u32,
+}
+
+/// Fixed-size token bucket; one timer, no message queue. Integer nanosecond
+/// credits avoid rounding up the number of messages admitted over an interval.
+struct IncomingBucket {
+    limit: IncomingLimit,
+    credit: u128,
+    updated: Instant,
+    wake: Option<Pin<Box<Sleep>>>,
+}
+
+impl IncomingBucket {
+    const TOKEN: u128 = 1_000_000_000;
+
+    fn new(limit: IncomingLimit) -> Self {
+        Self {
+            limit,
+            credit: u128::from(limit.burst) * Self::TOKEN,
+            updated: Instant::now(),
+            wake: None,
         }
+    }
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<()> {
+        let elapsed = now.saturating_duration_since(self.updated).as_nanos();
+        self.credit = self
+            .credit
+            .saturating_add(elapsed.saturating_mul(u128::from(self.limit.rate)))
+            .min(u128::from(self.limit.burst) * Self::TOKEN);
+        self.updated = self.updated.max(now);
+        if self.credit >= Self::TOKEN {
+            self.wake = None;
+            return Poll::Ready(());
+        }
+        // Builder normalizes zero to one; this delay is at most one second.
+        let nanos = (Self::TOKEN - self.credit).div_ceil(u128::from(self.limit.rate));
+        let deadline = now + Duration::from_nanos(nanos as u64);
+        let wake = self
+            .wake
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline)));
+        wake.as_mut().reset(deadline);
+        if wake.as_mut().poll(cx).is_ready() {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
     }
 }
 
@@ -373,6 +450,7 @@ impl ConnectionPolicy {
         url: &Url,
         state: &mut PolicyState,
         (sink, stream): (WebSocketSink, WebSocketStream),
+        incoming: Option<IncomingLimit>,
     ) -> (WebSocketSink, WebSocketStream) {
         let sink = Arc::new(SocketHalf::new(sink));
         let stream = Arc::new(SocketHalf::new(stream));
@@ -390,6 +468,7 @@ impl ConnectionPolicy {
             }),
             Box::pin(PolicyStream {
                 half: stream.clone(),
+                incoming: incoming.map(IncomingBucket::new),
                 _registration: SocketRegistration {
                     policy: self.clone(),
                     url: url.clone(),
@@ -416,6 +495,7 @@ fn refused() -> Error {
 
 pub(crate) struct PolicyTransport {
     policy: ConnectionPolicy,
+    incoming: Option<IncomingLimit>,
 }
 
 impl fmt::Debug for PolicyTransport {
@@ -427,7 +507,18 @@ impl fmt::Debug for PolicyTransport {
 
 impl PolicyTransport {
     pub(crate) fn new(policy: ConnectionPolicy) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            incoming: None,
+        }
+    }
+
+    pub(crate) fn with_incoming_rate_limit(mut self, rate: u32, burst: u32) -> Self {
+        self.incoming = Some(IncomingLimit {
+            rate: rate.max(1),
+            burst: burst.max(1),
+        });
+        self
     }
 }
 
@@ -448,7 +539,7 @@ impl WebSocketTransport for PolicyTransport {
                 let url = url.clone();
                 Box::pin(async move { DefaultWebsocketTransport.connect(&url, proxy).await })
             },
-            |socket, state| self.policy.wrap_socket(url, state, socket),
+            |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
         ))
     }
 }
@@ -540,6 +631,113 @@ mod tests {
         }
     }
 
+    struct CountingStream {
+        polls: Arc<AtomicUsize>,
+        next: usize,
+    }
+
+    impl Stream for CountingStream {
+        type Item = Result<Message, Error>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            let message = Message::Text(self.next.to_string());
+            self.next += 1;
+            Poll::Ready(Some(Ok(message)))
+        }
+    }
+
+    fn counting_stream(rate: u32, burst: u32, polls: &Arc<AtomicUsize>) -> PolicyStream {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let inner: WebSocketStream = Box::pin(CountingStream {
+            polls: polls.clone(),
+            next: 0,
+        });
+        let half = Arc::new(SocketHalf::new(inner));
+        lock(&policy.shared.state)
+            .sockets
+            .insert(url(), vec![half.clone()]);
+        PolicyStream {
+            half: half.clone(),
+            _registration: SocketRegistration {
+                policy,
+                url: url(),
+                half,
+            },
+            incoming: Some(IncomingBucket::new(IncomingLimit { rate, burst })),
+        }
+    }
+
+    #[tokio::test]
+    async fn incoming_bucket_bounds_simulated_interval_without_polling_empty_tokens() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut stream = counting_stream(500, 1000, &polls);
+        let base = stream.incoming.as_ref().unwrap().updated;
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut yielded = 0;
+        // Expected counts are B + floor(R*t), from the review rule. This
+        // injected monotonic clock needs no Tokio test-util/Cargo changes.
+        for (millis, expected) in [
+            (0, 1000),
+            (1, 1000),
+            (2, 1001),
+            (10, 1005),
+            (100, 1050),
+            (1000, 1500),
+            (2000, 2000),
+        ] {
+            let now = base + Duration::from_millis(millis);
+            while let Poll::Ready(Some(Ok(message))) = stream.poll_next_at(&mut cx, now) {
+                assert_eq!(message, Message::Text(yielded.to_string()));
+                yielded += 1;
+                assert!(yielded <= expected);
+            }
+            assert_eq!(yielded, expected);
+            assert_eq!(polls.load(Ordering::SeqCst), expected);
+            for _ in 0..100 {
+                assert!(stream.poll_next_at(&mut cx, now).is_pending());
+            }
+            assert_eq!(polls.load(Ordering::SeqCst), expected);
+        }
+        // Idle time refills only the burst, and does not build an unbounded queue.
+        let now = base + Duration::from_secs(60);
+        for index in 2000..3000 {
+            assert!(
+                matches!(stream.poll_next_at(&mut cx, now), Poll::Ready(Some(Ok(Message::Text(message)))) if message == index.to_string())
+            );
+        }
+        assert!(stream.poll_next_at(&mut cx, now).is_pending());
+        assert_eq!(polls.load(Ordering::SeqCst), 3000);
+        // Revocation still terminates immediately while the bucket is empty.
+        stream.half.revoke();
+        assert!(matches!(
+            stream.poll_next_at(&mut cx, now),
+            Poll::Ready(None)
+        ));
+        assert_eq!(polls.load(Ordering::SeqCst), 3000);
+    }
+
+    #[tokio::test]
+    async fn incoming_bucket_timer_wakes_without_an_inner_stream_poll() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let mut stream = counting_stream(500, 1, &polls);
+        let first = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, Message::Text("0".into()));
+        let second = tokio::time::timeout(
+            Duration::from_secs(1),
+            poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(second, Message::Text("1".into()));
+        assert_eq!(polls.load(Ordering::SeqCst), 2);
+    }
+
     async fn memory_socket(
         policy: &ConnectionPolicy,
         url: &Url,
@@ -560,7 +758,7 @@ mod tests {
             .connect_with(
                 url,
                 || Box::pin(async { Ok((sink, stream)) }),
-                |socket, state| policy.wrap_socket(url, state, socket),
+                |socket, state| policy.wrap_socket(url, state, socket, None),
             )
             .await
             .unwrap()
