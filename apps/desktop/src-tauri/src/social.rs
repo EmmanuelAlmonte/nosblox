@@ -240,40 +240,11 @@ impl SocialHub {
             .await
             .map_err(|e| e.to_string())?,
         );
-        let config = &self.ready()?.config;
         let snapshot = service.snapshot().await;
-        let allowlist = match snapshot
-            .contacts
-            .iter()
-            .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
-            .collect::<nosblox_social::Result<_>>()
-        {
-            Ok(allowlist) => allowlist,
-            Err(error) => {
-                service.shutdown().await;
-                return Err(error.to_string());
-            }
-        };
-        let signal = SignalService::start(
-            SignalConfig {
-                data_dir: config.data_dir.join("signal"),
-                timeout: config.timeout,
-                allow_loopback_ws: config.allow_loopback_ws,
-                discovery_relays: config.discovery_relays.clone(),
-            },
-            identity,
-            snapshot.relays,
-            allowlist,
-        )
-        .await;
-        let signal = match signal {
-            Ok(signal) => Arc::new(signal),
-            Err(error) => {
-                service.shutdown().await;
-                return Err(error.to_string());
-            }
-        };
-        *self.signal.lock().await = Some(signal);
+        // Invites are optional: a signaling failure must not take friends and
+        // identity down with it. signal_locked retries and reports the error.
+        let signal = self.start_signal(identity, &snapshot).await.ok();
+        *self.signal.lock().await = signal;
         *self.service.lock().await = Some(Arc::clone(&service));
         Ok(Some(service))
     }
@@ -311,12 +282,47 @@ impl SocialHub {
     }
 
     pub(crate) async fn signal_locked(self: &Arc<Self>) -> Result<Arc<SignalService>, String> {
-        self.service_locked().await?;
-        self.signal
-            .lock()
-            .await
-            .clone()
-            .ok_or_else(|| "INTERNAL: The signaling service is unavailable.".into())
+        let service = self.service_locked().await?;
+        if let Some(signal) = self.signal.lock().await.clone() {
+            return Ok(signal);
+        }
+        let identity = self
+            .loaded_identity_locked()
+            .await?
+            .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".to_string())?;
+        let signal = self
+            .start_signal(identity, &service.snapshot().await)
+            .await?;
+        *self.signal.lock().await = Some(Arc::clone(&signal));
+        Ok(signal)
+    }
+
+    async fn start_signal(
+        &self,
+        identity: nosblox_social::LoadedIdentity,
+        snapshot: &SocialSnapshot,
+    ) -> Result<Arc<SignalService>, String> {
+        let config = &self.ready()?.config;
+        let allowlist = snapshot
+            .contacts
+            .iter()
+            .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
+            .collect::<nosblox_social::Result<_>>()
+            .map_err(|e| e.to_string())?;
+        let signal = SignalService::start(
+            SignalConfig {
+                data_dir: config.data_dir.join("signal"),
+                timeout: config.timeout,
+                allow_loopback_ws: config.allow_loopback_ws,
+                discovery_relays: config.discovery_relays.clone(),
+            },
+            identity,
+            signal_relays(snapshot.relays.clone()),
+            allowlist,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(Arc::new(signal))
     }
 
     pub(crate) async fn invite_identity_locked(self: &Arc<Self>) -> Result<IdentityKind, String> {
@@ -347,28 +353,34 @@ impl SocialHub {
         Ok(())
     }
 
+    /// Brings signaling in line with the social snapshot before a social command
+    /// returns. If signaling cannot follow, it is stopped (never left on an older
+    /// relay or contact policy) and the social result still stands; the next
+    /// invite command restarts it or reports why it cannot.
     async fn refresh_signal(&self, service: &SocialService) -> Result<(), String> {
         let Some(signal) = self.signal.lock().await.clone() else {
-            return Err("INTERNAL: The signaling service is unavailable.".into());
+            return Ok(());
         };
         let snapshot = service.snapshot().await;
-        let allowlist = match snapshot
+        let allowlist = snapshot
             .contacts
             .iter()
             .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
-            .collect::<nosblox_social::Result<_>>()
-        {
-            Ok(allowlist) => allowlist,
-            Err(error) => {
-                self.stop_service().await;
-                return Err(error.to_string());
+            .collect::<nosblox_social::Result<_>>();
+        let applied = match allowlist {
+            Ok(allowlist) => {
+                signal.set_allowlist(allowlist).await;
+                signal
+                    .set_relays(signal_relays(snapshot.relays))
+                    .await
+                    .is_ok()
             }
+            Err(_) => false,
         };
-        signal.set_allowlist(allowlist).await;
-        if let Err(error) = signal.set_relays(snapshot.relays).await {
-            // A changed social policy must never leave an older signal policy usable.
-            self.stop_service().await;
-            return Err(error.to_string());
+        if !applied {
+            if let Some(signal) = self.signal.lock().await.take() {
+                signal.shutdown().await;
+            }
         }
         Ok(())
     }
@@ -545,6 +557,19 @@ impl SocialHub {
         self.refresh_signal(&service).await?;
         result
     }
+}
+
+/// Signaling holds at most MAX_RELAYS relays: every private relay first (S7.1b),
+/// then public relays in snapshot order. A social snapshot may hold up to
+/// MAX_RELAYS public relays plus private ones.
+pub(crate) fn signal_relays(relays: Vec<RelayEntry>) -> Vec<RelayEntry> {
+    let (private, public): (Vec<_>, Vec<_>) = relays.into_iter().partition(|r| r.private);
+    let room = nosblox_social::MAX_RELAYS.saturating_sub(private.len());
+    private
+        .into_iter()
+        .take(nosblox_social::MAX_RELAYS)
+        .chain(public.into_iter().take(room))
+        .collect()
 }
 
 #[tauri::command]

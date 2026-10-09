@@ -1,6 +1,7 @@
 use super::*;
 use nosblox_social::signal::{HostedInviteState, ReceivedInviteState};
 use nosblox_social::{LoadedIdentity, RelayEntry, SocialConfig};
+use nostr_sdk::prelude::FinalizeEvent;
 use nostr_sdk::{local_relay::LocalRelay, prelude::Keys};
 use std::{
     collections::BTreeMap,
@@ -868,4 +869,95 @@ async fn signal_remote_cached_listing_still_works() {
     assert_eq!(book.hosted[0].0, host);
     assert_eq!(book.received[0].invite, guest);
     hub.shutdown().await;
+}
+
+#[test]
+fn signal_relays_keep_every_private_relay_then_public_in_order() {
+    let private: Vec<_> = (0..3)
+        .map(|i| RelayEntry {
+            private: true,
+            ..RelayEntry::public(&format!("wss://private{i}.test"), true, true)
+        })
+        .collect();
+    let public: Vec<_> = (0..16)
+        .map(|i| RelayEntry::public(&format!("wss://public{i}.test"), true, true))
+        .collect();
+    let mixed: Vec<_> = public.iter().chain(private.iter()).cloned().collect();
+    let chosen = crate::social::signal_relays(mixed);
+    assert_eq!(chosen.len(), nosblox_social::MAX_RELAYS);
+    assert_eq!(chosen[..3], private[..]);
+    assert_eq!(chosen[3..], public[..13]);
+    assert_eq!(crate::social::signal_relays(private.clone()), private);
+}
+
+#[tokio::test]
+async fn signal_survives_a_seventeen_relay_snapshot_through_sync_and_restart() {
+    let public = local_relay();
+    public.run().await.unwrap();
+    let private = local_relay();
+    private.run().await.unwrap();
+    let public_url = public
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    let private_url = private
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    let dir = TestDir::new();
+    let keys = Keys::generate();
+    let hub = SocialHub::from_loaded(
+        dir.config(&public_url),
+        LoadedIdentity::Local(keys.clone()),
+        Arc::new(Packages::default()),
+    );
+    hub.social_relays_set(vec![
+        RelayEntry::public(&public_url, true, true),
+        RelayEntry {
+            private: true,
+            ..RelayEntry::public(&private_url, true, true)
+        },
+    ])
+    .await
+    .unwrap();
+    // Another client publishes a newer relay list with sixteen public relays.
+    let mut urls = vec![public_url.clone()];
+    urls.extend((1..16).map(|port| format!("ws://127.0.0.1:{port}")));
+    let tags = urls
+        .iter()
+        .map(|url| nostr_sdk::prelude::Tag::parse(["r", url.as_str()]).unwrap());
+    let list = nostr_sdk::prelude::EventBuilder::new(nostr_sdk::prelude::Kind::RelayList, "")
+        .tags(tags)
+        .custom_created_at(nostr_sdk::prelude::Timestamp::from(
+            nosblox_social::util::unix_now() + 5,
+        ))
+        .finalize(&keys)
+        .unwrap();
+    let client = nostr_sdk::client::Client::default();
+    client.add_relay(&public_url).await.unwrap();
+    client.connect().await;
+    client.send_event(&list).await.unwrap();
+    client.shutdown().await;
+
+    let report = hub.social_sync().await.unwrap();
+    assert_eq!(report.snapshot.relays.len(), nosblox_social::MAX_RELAYS + 1);
+    assert!(hub.invites_get().await.is_ok());
+    assert!(hub.social_get().await.unwrap().is_some());
+    hub.shutdown().await;
+
+    let restarted = SocialHub::from_loaded(
+        dir.config(&public_url),
+        LoadedIdentity::Local(keys),
+        Arc::new(Packages::default()),
+    );
+    assert_eq!(
+        restarted.social_get().await.unwrap().unwrap().relays.len(),
+        nosblox_social::MAX_RELAYS + 1
+    );
+    assert!(restarted.invites_get().await.is_ok());
+    restarted.shutdown().await;
 }
