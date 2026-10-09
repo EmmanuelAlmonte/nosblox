@@ -1,8 +1,10 @@
 use nosblox_social::signal::{Inbox, SIGNAL_STATE_FILE, SignalMessage, seal};
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService};
-use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
+use nostr::event::{Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag};
 use nostr::filter::Filter;
 use nostr::key::{Keys, PublicKey};
+use nostr::message::MachineReadablePrefix;
+use nostr::nips::{nip44, nip59::GiftWrapSealBuilder};
 use nostr::types::Timestamp;
 use nostr_sdk::client::{Client, ReqTarget};
 use nostr_sdk::local_relay::{LocalRelay, QueryPolicy, QueryPolicyResult};
@@ -13,7 +15,8 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
@@ -177,6 +180,39 @@ fn relay_event(keys: &Keys, kind: u16, now: u64, tags: &[Vec<String>]) -> Event 
                 .map(|values| Tag::parse(values.clone()).unwrap()),
         )
         .finalize(keys)
+        .unwrap()
+}
+
+// Fix only the relay-visible test timestamp. The encrypted rumor and seal use
+// the standard NIP-59 builders and fresh ephemeral wrap keys.
+fn timed_wrap(sender: &Keys, recipient: &PublicKey, message: &SignalMessage, time: u64) -> Event {
+    let rumor = EventBuilder::new(Kind::Custom(7470), serde_json::to_string(message).unwrap())
+        .custom_created_at(Timestamp::from_secs(message.sent_at()))
+        .tag(Tag::public_key(*recipient))
+        .finalize_unsigned(sender.public_key());
+    let seal = GiftWrapSealBuilder::new(rumor, *recipient)
+        .finalize(sender)
+        .unwrap();
+    let ephemeral = Keys::generate();
+    let content = nip44::encrypt(
+        ephemeral.secret_key(),
+        recipient,
+        seal.as_json(),
+        nip44::Version::V2,
+    )
+    .unwrap();
+    EventBuilder::new(Kind::GiftWrap, content)
+        .tag(Tag::public_key(*recipient))
+        .custom_created_at(Timestamp::from_secs(time))
+        .finalize(&ephemeral)
+        .unwrap()
+}
+
+fn junk_wrap(sender: &Keys, recipient: &PublicKey, time: u64, content: String) -> Event {
+    EventBuilder::new(Kind::GiftWrap, content)
+        .tag(Tag::public_key(*recipient))
+        .custom_created_at(Timestamp::from_secs(time))
+        .finalize(sender)
         .unwrap()
 }
 
@@ -817,13 +853,244 @@ async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_repo
 }
 
 #[tokio::test]
-async fn truncated_inbox_takes_newest_2000_and_continues_older_wraps_next_sync() {
+async fn default_relay_cap_pages_past_600_stranger_wraps_to_contact_invite() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let stranger = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let genuine = timed_wrap(&sender, &owner.public_key(), &invite(now, 1), now - 1000);
+    let genuine_bytes = genuine.as_json().len();
+    let mut expected_bytes = genuine_bytes;
+    relay.add(genuine).await;
+    for index in 0..600 {
+        let event = timed_wrap(
+            &stranger,
+            &owner.public_key(),
+            &invite(now, 1000 + u128::from(index)),
+            now - 600 + index,
+        );
+        expected_bytes += event.as_json().len();
+        // The inclusive second page repeats the first page's oldest wrap.
+        if index == 100 {
+            expected_bytes += event.as_json().len();
+        }
+        relay.add(event).await;
+    }
+    // The last inclusive page repeats the genuine invite, then adds no new id.
+    expected_bytes += genuine_bytes;
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.rejected.get("SIGNAL_SENDER_NOT_ALLOWED"), Some(&600));
+    assert!(!report.truncated);
+    assert_eq!(report.answered, vec![relay.url.clone()]);
+    assert!(report.failed.is_empty());
+    assert_eq!(report.relays.len(), 1);
+    let scan = &report.relays[0];
+    assert_eq!(scan.url, relay.url);
+    assert!(scan.answered);
+    assert!(scan.complete);
+    assert_eq!(scan.events, 603);
+    assert_eq!(scan.bytes, expected_bytes);
+    assert!(scan.error.is_none());
+    assert_eq!(service.messages()[0].message, invite(now, 1));
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn same_timestamp_bucket_larger_than_default_relay_cap_is_incomplete() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let stranger = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now - 1,
+        ))
+        .await;
+    for index in 0..600 {
+        relay
+            .add(junk_wrap(
+                &stranger,
+                &owner.public_key(),
+                now,
+                format!("junk {index}"),
+            ))
+            .await;
+    }
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 0);
+    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&500));
+    assert!(report.truncated);
+    assert_eq!(report.answered, vec![relay.url.clone()]);
+    assert!(report.failed.is_empty());
+    assert!(report.relays[0].answered);
+    assert!(!report.relays[0].complete);
+    assert_eq!(report.relays[0].events, 1000);
+    assert!(report.relays[0].bytes > 0);
+    assert!(report.relays[0].error.is_some());
+    assert!(service.messages().is_empty());
+    assert_eq!(dir.read()["replay"], json!([]));
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn sdk_limits_refuse_one_mib_wrap_100001_bytes_and_five_tags_before_inbox() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let relay = Fixture::with_relay(
         LocalRelay::builder()
-            .max_query_results(3000)
-            .max_filter_limit(3000)
-            .default_filter_limit(3000)
+            .max_event_size(2 * 1024 * 1024)
+            .build(),
+    )
+    .await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let stranger = Keys::generate();
+    // Establish the expiry clock floor before choosing the exact window start.
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let now = nosblox_social::util::unix_now();
+    let large = junk_wrap(&stranger, &owner.public_key(), now, "x".repeat(1024 * 1024));
+    assert!(large.as_json().len() > 1024 * 1024);
+    relay.add(large).await;
+    let template = junk_wrap(&stranger, &owner.public_key(), now - 1, String::new());
+    let event_oversize = junk_wrap(
+        &stranger,
+        &owner.public_key(),
+        now - 1,
+        "x".repeat(100_001 - template.as_json().len()),
+    );
+    assert_eq!(event_oversize.as_json().len(), 100_001);
+    assert!(event_oversize.as_json().len() < 128 * 1024);
+    relay.add(event_oversize).await;
+    let tags_oversize = EventBuilder::new(Kind::GiftWrap, "junk")
+        .tag(Tag::public_key(owner.public_key()))
+        .tags((0..4).map(|index| Tag::parse(["x", &index.to_string()]).unwrap()))
+        .custom_created_at(Timestamp::from_secs(now - 2))
+        .finalize(&stranger)
+        .unwrap();
+    assert_eq!(tags_oversize.tags.len(), 5);
+    relay.add(tags_oversize).await;
+    // Use the inclusive window start so the legal wrap needs only one page.
+    let genuine = timed_wrap(
+        &sender,
+        &owner.public_key(),
+        &invite(now, 1),
+        now - 172800 - 86400,
+    );
+    let legal_bytes = genuine.as_json().len();
+    relay.add(genuine).await;
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(report.rejected.is_empty());
+    assert!(!report.truncated);
+    assert_eq!(report.relays[0].events, 1);
+    assert_eq!(report.relays[0].bytes, legal_bytes);
+    assert!(report.relays[0].complete);
+    assert_eq!(service.messages()[0].message, invite(now, 1));
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn byte_budget_is_shared_across_relays_and_keeps_committed_state_valid() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let first = Fixture::new().await;
+    let second = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let stranger = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let genuine = timed_wrap(&sender, &owner.public_key(), &invite(now, 1), now);
+    for (relay_index, relay) in [&first, &second].into_iter().enumerate() {
+        relay.add(genuine.clone()).await;
+        for index in 0..150 {
+            let content = format!("{:04}{}", relay_index * 150 + index, "x".repeat(59996));
+            let event = junk_wrap(
+                &stranger,
+                &owner.public_key(),
+                now - 1 - index as u64,
+                content,
+            );
+            assert!(event.as_json().len() < 64 * 1024);
+            assert!(event.as_json().len() <= 100_000);
+            relay.add(event).await;
+        }
+    }
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner.clone()),
+        vec![
+            entry(&first.url, true, true),
+            entry(&second.url, true, true),
+        ],
+        contacts(&sender),
+    )
+    .await
+    .unwrap();
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(report.truncated);
+    assert_eq!(report.answered.len(), 2);
+    assert!(report.failed.is_empty());
+    assert_eq!(report.relays.len(), 2);
+    assert!(report.relays[0].complete);
+    assert!(!report.relays[1].complete);
+    assert!(report.relays[1].answered);
+    assert!(report.relays[1].error.is_some());
+    let received_bytes: usize = report.relays.iter().map(|scan| scan.bytes).sum();
+    assert!(received_bytes >= 16 * 1024 * 1024);
+    assert!(received_bytes < 16 * 1024 * 1024 + 100_000);
+    assert!(report.relays.iter().map(|scan| scan.events).sum::<usize>() < 2000);
+    assert_eq!(dir.read()["replay"].as_array().unwrap().len(), 1);
+    let messages = service.messages();
+    assert_eq!(messages[0].message, invite(now, 1));
+    service.shutdown().await;
+    let restarted = first.service(&dir, &owner, contacts(&sender)).await;
+    assert_eq!(restarted.messages(), messages);
+    restarted.shutdown().await;
+    first.stop().await;
+    second.stop().await;
+}
+
+#[derive(Debug, Clone)]
+struct AnswerWhenReady(Arc<AtomicBool>);
+impl QueryPolicy for AnswerWhenReady {
+    fn admit_query<'a>(
+        &'a self,
+        _query: &'a mut Filter,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if self.0.load(Ordering::Relaxed) {
+                QueryPolicyResult::Accept
+            } else {
+                QueryPolicyResult::reject(MachineReadablePrefix::Error, "temporarily unavailable")
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn later_sync_rescans_old_invite_after_relay_starts_answering() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let ready = Arc::new(AtomicBool::new(false));
+    let relay = Fixture::with_relay(
+        LocalRelay::builder()
+            .query_policy(AnswerWhenReady(ready.clone()))
             .build(),
     )
     .await;
@@ -831,34 +1098,137 @@ async fn truncated_inbox_takes_newest_2000_and_continues_older_wraps_next_sync()
     let owner = Keys::generate();
     let sender = Keys::generate();
     let now = nosblox_social::util::unix_now();
-    let oldest = seal(&sender, &owner.public_key(), &invite(now, 1)).unwrap();
-    // Every malformed event is newer than the genuine invite, independent of
-    // the NIP-59 wrap's randomized timestamp. The older invite must wait.
-    let newer_time = oldest.created_at.as_secs() + 1;
-    relay.add(oldest).await;
+    dir.write(empty_state(&owner, now));
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now - 250_000,
+        ))
+        .await;
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let before = fs::read(dir.path()).unwrap();
+    assert_eq!(
+        service.sync_inbox_at(now).await.unwrap_err().code,
+        ErrorCode::RelayUnreachable
+    );
+    assert_eq!(fs::read(dir.path()).unwrap(), before);
+    assert!(service.messages().is_empty());
+    ready.store(true, Ordering::Relaxed);
+    let report = service.sync_inbox_at(now + 1).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.answered, vec![relay.url.clone()]);
+    assert!(report.relays[0].complete);
+    assert!(!report.truncated);
+    assert_eq!(service.messages()[0].message, invite(now, 1));
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn inbox_report_distinguishes_unanswered_relay_from_complete_relay() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let unanswered = Fixture::with_relay(
+        LocalRelay::builder()
+            .query_policy(AnswerWhenReady(Arc::new(AtomicBool::new(false))))
+            .build(),
+    )
+    .await;
+    let healthy = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![
+            entry(&unanswered.url, true, true),
+            entry(&healthy.url, true, true),
+        ],
+        HashSet::new(),
+    )
+    .await
+    .unwrap();
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.accepted, 0);
+    assert!(report.rejected.is_empty());
+    assert_eq!(report.answered, vec![healthy.url.clone()]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].url, unanswered.url);
+    assert!(!report.truncated);
+    assert_eq!(report.relays.len(), 2);
+    for scan in &report.relays {
+        assert_eq!(scan.events, 0);
+        assert_eq!(scan.bytes, 0);
+        if scan.url == healthy.url {
+            assert!(scan.answered);
+            assert!(scan.complete);
+            assert!(scan.error.is_none());
+        } else {
+            assert_eq!(scan.url, unanswered.url);
+            assert!(!scan.answered);
+            assert!(!scan.complete);
+            assert!(scan.error.is_some());
+        }
+    }
+    service.shutdown().await;
+    unanswered.stop().await;
+    healthy.stop().await;
+}
+
+#[tokio::test]
+async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now - 4000,
+        ))
+        .await;
     for index in 0..2001u64 {
         relay
-            .add(
-                EventBuilder::new(Kind::GiftWrap, format!("invalid ciphertext {index}"))
-                    .tag(Tag::public_key(owner.public_key()))
-                    .custom_created_at(Timestamp::from_secs(newer_time))
-                    .finalize(&sender)
-                    .unwrap(),
-            )
+            .add(junk_wrap(
+                &sender,
+                &owner.public_key(),
+                now - 2001 + index,
+                format!("invalid ciphertext {index}"),
+            ))
             .await;
     }
     let service = relay.service(&dir, &owner, contacts(&sender)).await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 0);
-    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&2000));
+    // Four pages of 500 deliveries include three inclusive-boundary repeats.
+    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1997));
     assert!(report.truncated);
+    assert_eq!(report.relays[0].events, 2000);
+    assert!(report.relays[0].answered);
+    assert!(!report.relays[0].complete);
     assert_eq!(dir.read()["received"], json!([]));
     assert_eq!(dir.read()["replay"], json!([]));
+    // A cursor would miss this new arrival while continuing the older range.
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 2),
+            now,
+        ))
+        .await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
-    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1));
-    assert!(!report.truncated);
+    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1996));
+    assert!(report.truncated);
+    assert_eq!(report.relays[0].events, 2000);
     assert_eq!(service.messages().len(), 1);
+    assert_eq!(service.messages()[0].message, invite(now, 2));
     assert_eq!(dir.read()["replay"].as_array().unwrap().len(), 1);
     service.shutdown().await;
     relay.stop().await;

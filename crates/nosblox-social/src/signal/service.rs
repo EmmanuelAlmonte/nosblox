@@ -9,12 +9,12 @@ use crate::{
     Result, SocialError, npub,
 };
 use nostr::event::{Event, EventId, Kind};
-use nostr::filter::Filter;
+use nostr::filter::{Filter, MatchEventOptions};
 use nostr::key::{Keys, PublicKey};
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
-use nostr_sdk::relay::{RelayNotification, RelayStatus};
+use nostr_sdk::relay::{RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -25,6 +25,8 @@ use std::time::Duration;
 use tokio::task::JoinSet;
 
 pub const MAX_INBOX_EVENTS_PER_SYNC: usize = 2000;
+pub const MAX_INBOX_BYTES_PER_SYNC: usize = 16 * 1024 * 1024;
+const INBOX_PAGE_SIZE: usize = 500;
 const MAX_INBOX_RELAYS: usize = 8;
 type EventPosition = (Reverse<u64>, EventId);
 type EventBatch = BTreeMap<EventPosition, Event>;
@@ -54,17 +56,26 @@ pub struct InboxReport {
     pub rejected: BTreeMap<String, usize>,
     pub answered: Vec<String>,
     pub failed: Vec<RelayFailure>,
+    pub relays: Vec<RelayScan>,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayScan {
+    pub url: String,
+    pub answered: bool,
+    pub complete: bool,
+    /// Events delivered by the SDK, including page overlap and relay duplicates.
+    pub events: usize,
+    /// Normalized event JSON bytes delivered by the SDK, before deduplication.
+    pub bytes: usize,
+    pub error: Option<String>,
 }
 
 struct Settings {
     relays: Vec<RelayEntry>,
     allowlist: HashSet<PublicKey>,
-    /// Continue a truncated scan on the next sync. The timestamp plus event id
-    /// handles ties without repeatedly fetching the same newest 2000 wraps.
-    /// New arrivals are picked up when this bounded scan finishes; restart
-    /// begins a fresh scan protected by the persisted replay history.
-    before: Option<EventPosition>,
 }
 
 pub struct SignalService {
@@ -108,13 +119,13 @@ impl SignalService {
             identity,
             store,
             state: Mutex::new(state),
-            settings: Mutex::new(Settings {
-                relays,
-                allowlist,
-                before: None,
-            }),
+            settings: Mutex::new(Settings { relays, allowlist }),
             operation: tokio::sync::Mutex::new(()),
-            client: Client::default(),
+            // ClientBuilder applies these limits to every relay before it can
+            // forward events into SDK notification and subscription buffers.
+            client: Client::builder()
+                .relay_limits(signal_relay_limits())
+                .build(),
         };
         service.add_urls(&service.base_urls()).await?;
         if needs_save {
@@ -141,7 +152,6 @@ impl SignalService {
         {
             let mut settings = lock(&self.settings);
             settings.relays = relays;
-            settings.before = None;
         }
         self.remove_temporary_relays().await;
         Ok(())
@@ -191,20 +201,20 @@ impl SignalService {
         let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
         let now = now.max(next.high_water_now);
-        let (allowlist, before) = {
-            let settings = lock(&self.settings);
-            (settings.allowlist.clone(), settings.before)
-        };
-        let mut filter = Filter::new()
+        let allowlist = lock(&self.settings).allowlist.clone();
+        // No scanned-time cursor is stored, even after an apparently complete
+        // fetch: SDK completion can hide subscription-channel lag. Rescan the
+        // entire three-day window on every call; persisted replay keys handle
+        // already accepted messages. high_water_now is only an expiry clock floor.
+        let window_start = now.saturating_sub(WRAP_EXPIRATION_SECS);
+        let filter = Filter::new()
             .kind(Kind::GiftWrap)
             .pubkey(self.identity.public_key())
-            .since(Timestamp::from_secs(
-                now.saturating_sub(WRAP_EXPIRATION_SECS),
-            ));
-        if let Some((Reverse(time), _)) = before {
-            filter = filter.until(Timestamp::from_secs(time));
-        }
-        let fetched = self.fetch(self.owner_urls(true), filter, before).await;
+            .since(Timestamp::from_secs(window_start))
+            .until(Timestamp::from_secs(now));
+        let fetched = self
+            .fetch(self.owner_urls(true), filter, Some(window_start))
+            .await;
         if fetched.answered.is_empty() {
             return Err(SocialError::new(
                 ErrorCode::RelayUnreachable,
@@ -219,17 +229,15 @@ impl SignalService {
                     "Saved inbox replay history is invalid.",
                 )
             })?;
-        let truncated = fetched.truncated || fetched.events.len() > MAX_INBOX_EVENTS_PER_SYNC;
         let mut report = InboxReport {
             accepted: 0,
             rejected: BTreeMap::new(),
             answered: fetched.answered,
             failed: fetched.failed,
-            truncated,
+            relays: fetched.relays,
+            truncated: fetched.truncated,
         };
-        let mut last = None;
-        for (position, event) in fetched.events.into_iter().take(MAX_INBOX_EVENTS_PER_SYNC) {
-            last = Some(position);
+        for event in fetched.events.into_values() {
             match inbox.accept(&event, now) {
                 Ok(accepted) => {
                     report.accepted += 1;
@@ -250,7 +258,6 @@ impl SignalService {
         next.set_replay(inbox.replay_entries());
         next.prune(now);
         self.commit(next)?;
-        lock(&self.settings).before = if truncated { last } else { None };
         Ok(report)
     }
 
@@ -391,55 +398,58 @@ impl SignalService {
         &self,
         urls: BTreeSet<String>,
         filter: Filter,
-        before: Option<EventPosition>,
+        window_start: Option<u64>,
     ) -> Fetched {
-        let mut tasks = JoinSet::new();
-        let mut pending = HashMap::new();
-        for url in urls {
-            let client = self.client.clone();
-            let filter = filter.clone();
-            let timeout = self.config.timeout;
-            let reported_url = url.clone();
-            let handle = tasks.spawn(async move {
-                let result = tokio::time::timeout(
-                    timeout,
-                    fetch_relay(client, &url, filter, timeout, before),
-                )
-                .await;
-                (url, result)
-            });
-            pending.insert(handle.id(), reported_url);
-        }
         let mut fetched = Fetched::default();
-        while let Some(result) = tasks.join_next_with_id().await {
-            match result {
-                Ok((id, (url, result))) => {
-                    pending.remove(&id);
-                    match result {
-                        Ok(Ok((events, truncated))) => {
-                            fetched.answered.push(url);
-                            fetched.truncated |= truncated;
-                            for event in events.into_values() {
-                                fetched.truncated |= keep_newest(&mut fetched.events, event, None);
-                            }
-                        }
-                        _ => fetched.failed.push(failure(
-                            url,
-                            "The relay did not complete its answer in time.",
-                        )),
-                    }
-                }
-                Err(error) => {
-                    if let Some(url) = pending.remove(&error.id()) {
-                        fetched
-                            .failed
-                            .push(failure(url, "The relay request stopped unexpectedly."));
+        let mut budget = FetchBudget::default();
+        // Scan one relay at a time so the shared budget stops every fetch at
+        // once, without other relays retaining independent multi-megabyte batches.
+        for url in urls {
+            let mut scan = RelayScan {
+                url: url.clone(),
+                answered: false,
+                complete: false,
+                events: 0,
+                bytes: 0,
+                error: None,
+            };
+            let mut events = EventBatch::new();
+            if budget.exhausted {
+                scan.error = Some("The shared inbox fetch budget was exhausted.".into());
+            } else {
+                match tokio::time::timeout(
+                    self.config.timeout,
+                    fetch_relay(
+                        &self.client,
+                        filter.clone(),
+                        window_start,
+                        &mut scan,
+                        &mut events,
+                        &mut budget,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => scan.error = Some(error.into()),
+                    Err(_) => {
+                        scan.error = Some("The relay did not complete its answer in time.".into())
                     }
                 }
             }
+            if scan.answered {
+                fetched.answered.push(url);
+                fetched.events.extend(events);
+            } else {
+                fetched.failed.push(failure(
+                    url,
+                    scan.error.as_deref().unwrap_or("The relay did not answer."),
+                ));
+            }
+            fetched.truncated |= scan.answered && !scan.complete;
+            fetched.relays.push(scan);
         }
-        fetched.answered.sort();
-        fetched.failed.sort_by(|a, b| a.url.cmp(&b.url));
+        fetched.truncated |= budget.exhausted;
         fetched
     }
 
@@ -516,68 +526,179 @@ struct Fetched {
     events: EventBatch,
     answered: Vec<String>,
     failed: Vec<RelayFailure>,
+    relays: Vec<RelayScan>,
     truncated: bool,
 }
 
-/// Keep only the newest bounded batch plus one lookahead to report truncation.
-fn keep_newest(events: &mut EventBatch, event: Event, before: Option<EventPosition>) -> bool {
-    let position = (Reverse(event.created_at.as_secs()), event.id);
-    if before.is_some_and(|before| position <= before) {
-        return false;
+fn signal_relay_limits() -> RelayLimits {
+    RelayLimits {
+        messages: RelayMessageLimits {
+            max_size: Some(128 * 1024),
+        },
+        events: nostr_sdk::relay::RelayEventLimits::default()
+            .set_max_size_per_kind(Kind::GiftWrap, Some(100_000))
+            .set_max_num_tags_per_kind(Kind::GiftWrap, Some(4)),
     }
-    events.insert(position, event);
-    if events.len() > MAX_INBOX_EVENTS_PER_SYNC + 1 {
-        events.pop_last();
-        return true;
+}
+
+#[derive(Default)]
+struct FetchBudget {
+    events: usize,
+    bytes: usize,
+    exhausted: bool,
+}
+
+impl FetchBudget {
+    /// Count every delivery, including duplicate ids across pages and relays.
+    /// The crossing event is counted as received, but not retained if its JSON
+    /// would exceed the byte budget. Thus retained JSON stays within 16 MiB;
+    /// received bytes may exceed that by at most one SDK-limited event.
+    fn record(&mut self, bytes: usize) -> bool {
+        self.events = self.events.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.exhausted =
+            self.events >= MAX_INBOX_EVENTS_PER_SYNC || self.bytes >= MAX_INBOX_BYTES_PER_SYNC;
+        self.bytes <= MAX_INBOX_BYTES_PER_SYNC && self.events <= MAX_INBOX_EVENTS_PER_SYNC
     }
-    false
+}
+
+#[derive(Default)]
+struct Page {
+    events: usize,
+    observed_events: usize,
+    new_ids: usize,
+    oldest: Option<u64>,
+    newest: Option<u64>,
+}
+
+impl Page {
+    fn record(&mut self, event: &Event, new_id: bool) {
+        let time = event.created_at.as_secs();
+        self.events += 1;
+        self.new_ids += usize::from(new_id);
+        self.oldest = Some(self.oldest.map_or(time, |oldest| oldest.min(time)));
+        self.newest = Some(self.newest.map_or(time, |newest| newest.max(time)));
+    }
+
+    fn blocked_bucket(&self, until: Option<Timestamp>) -> bool {
+        // An inclusive boundary repeats even a one-event inbox. A full page
+        // consisting solely of that boundary cannot prove the bucket exhausted.
+        self.events >= INBOX_PAGE_SIZE
+            && self.new_ids == 0
+            && self.oldest == until.map(|time| time.as_secs())
+            && self.oldest == self.newest
+    }
 }
 
 async fn fetch_relay(
-    client: Client,
-    url: &str,
-    filter: Filter,
-    timeout: Duration,
-    before: Option<EventPosition>,
-) -> std::result::Result<(EventBatch, bool), ()> {
-    let relay = client.relay(url).await.ok().flatten().ok_or(())?;
-    relay.try_connect().timeout(timeout).await.map_err(|_| ())?;
-    let id = SubscriptionId::generate();
-    let mut notifications = relay.notifications();
-    let mut stream = relay
-        .stream_events(filter)
-        .with_id(id.clone())
+    client: &Client,
+    mut filter: Filter,
+    window_start: Option<u64>,
+    scan: &mut RelayScan,
+    events: &mut EventBatch,
+    budget: &mut FetchBudget,
+) -> std::result::Result<(), &'static str> {
+    let relay = client
+        .relay(scan.url.as_str())
         .await
-        .map_err(|_| ())?;
-    let mut events = EventBatch::new();
-    let mut truncated = false;
-    let mut done = false;
-    let mut eose = false;
-    // Drain notifications alongside the event stream: waiting until after a
-    // large stream finishes can overflow the SDK notification receiver.
+        .ok()
+        .flatten()
+        .ok_or("The relay is not configured.")?;
+    relay
+        .try_connect()
+        .await
+        .map_err(|_| "The relay could not connect.")?;
+    filter = filter.limit(INBOX_PAGE_SIZE);
     loop {
-        if done && eose {
-            return Ok((events, truncated));
-        }
-        tokio::select! {
-            event = poll_fn(|cx| stream.as_mut().poll_next(cx)), if !done => {
-                match event {
-                    Some(Ok(event)) => truncated |= keep_newest(&mut events, event, before),
-                    Some(Err(_)) => return Err(()),
-                    None => done = true,
+        let id = SubscriptionId::generate();
+        let mut notifications = relay.notifications();
+        let mut stream = relay
+            .stream_events(filter.clone())
+            .with_id(id.clone())
+            .await
+            .map_err(|_| "The relay request could not start.")?;
+        let mut page = Page::default();
+        let mut done = false;
+        let mut eose = false;
+        // nostr-sdk 0.45.4's subscription loop maps broadcast receiver errors
+        // (including Lagged) to Completed. Its public notification streams also
+        // discard lag errors (stream.rs); no raw receiver is publicly exposed.
+        // Drain both streams and detect observable count disagreement, but even
+        // agreement + EOSE cannot prove there was no hidden SDK loss. A subsequent
+        // sync always rescans the whole window; never persist scan progress.
+        while !done || !eose {
+            tokio::select! {
+                event = poll_fn(|cx| stream.as_mut().poll_next(cx)), if !done => {
+                    match event {
+                        Some(Ok(event)) => {
+                            let bytes = event.as_json().len();
+                            scan.events = scan.events.saturating_add(1);
+                            scan.bytes = scan.bytes.saturating_add(bytes);
+                            let retain = budget.record(bytes);
+                            if !filter.match_event(&event, MatchEventOptions::new()) {
+                                return Err("The relay returned an event outside the requested page.");
+                            }
+                            let position = (Reverse(event.created_at.as_secs()), event.id);
+                            page.record(&event, !events.contains_key(&position));
+                            if retain {
+                                events.entry(position).or_insert(event);
+                            }
+                            if budget.exhausted {
+                                // A local budget stop after event delivery is an
+                                // answered but incomplete request, even before EOSE.
+                                // This is distinct from an unanswered timeout.
+                                scan.answered = true;
+                                return Err("The shared inbox event or byte budget was exhausted.");
+                            }
+                        },
+                        Some(Err(_)) => return Err("The relay event stream failed."),
+                        None => done = true,
+                    }
                 }
-            }
-            notification = poll_fn(|cx| notifications.as_mut().poll_next(cx)), if !eose => {
-                match notification {
-                    Some(RelayNotification::Message { message }) => match message.as_ref() {
-                        RelayMessage::EndOfStoredEvents(subscription_id) if subscription_id.as_ref() == &id => eose = true,
-                        RelayMessage::Closed { subscription_id, .. } if subscription_id.as_ref() == &id && !eose => return Err(()),
+                notification = poll_fn(|cx| notifications.as_mut().poll_next(cx)), if !eose => {
+                    match notification {
+                        Some(RelayNotification::Message { message }) => match message.as_ref() {
+                            RelayMessage::Event { subscription_id, .. } if subscription_id.as_ref() == &id => page.observed_events += 1,
+                            RelayMessage::EndOfStoredEvents(subscription_id) if subscription_id.as_ref() == &id => {
+                                eose = true;
+                                scan.answered = true;
+                            },
+                            RelayMessage::Closed { subscription_id, .. } if subscription_id.as_ref() == &id => return Err("The relay closed the inbox request."),
+                            _ => {},
+                        },
+                        Some(RelayNotification::RelayStatus { status: RelayStatus::Disconnected | RelayStatus::Terminated | RelayStatus::Banned | RelayStatus::Sleeping | RelayStatus::Shutdown }) | None => return Err("The relay disconnected during the inbox request."),
                         _ => {},
-                    },
-                    Some(RelayNotification::RelayStatus { status: RelayStatus::Disconnected | RelayStatus::Terminated | RelayStatus::Banned | RelayStatus::Sleeping | RelayStatus::Shutdown }) | None => return Err(()),
-                    _ => {},
+                    }
                 }
             }
+        }
+        if page.events != page.observed_events {
+            return Err(
+                "The SDK event and notification streams disagreed; events may have been lost.",
+            );
+        }
+        if page.blocked_bucket(filter.until) {
+            return Err("A full same-timestamp bucket prevented inbox paging.");
+        }
+        if window_start.is_none()
+            || page.new_ids == 0
+            || page
+                .oldest
+                .is_none_or(|oldest| oldest <= window_start.unwrap_or(0))
+        {
+            // A full page reaching the inclusive window boundary may contain
+            // only part of that timestamp bucket. We cannot prove it exhausted,
+            // even if the page also contains newer timestamps.
+            if window_start.is_some() && page.events >= INBOX_PAGE_SIZE {
+                return Err(
+                    "A full page reached the inbox window boundary; its bucket may be incomplete.",
+                );
+            }
+            scan.complete = true;
+            return Ok(());
+        }
+        if let Some(oldest) = page.oldest {
+            filter = filter.until(Timestamp::from_secs(oldest));
         }
     }
 }
@@ -703,28 +824,60 @@ mod tests {
     }
 
     #[test]
-    fn transport_buffer_keeps_newest_events_and_one_lookahead() {
-        let keys = Keys::generate();
-        let mut events = EventBatch::new();
-        let mut truncated = false;
-        for created_at in 0..2002 {
-            let event = EventBuilder::new(Kind::GiftWrap, "synthetic ciphertext")
-                .custom_created_at(Timestamp::from_secs(created_at))
-                .finalize(&keys)
-                .unwrap();
-            truncated |= keep_newest(&mut events, event, None);
+    fn signaling_sdk_limits_match_s2_without_restricting_relay_list_tags() {
+        let limits = signal_relay_limits();
+        assert_eq!(limits.messages.max_size, Some(131_072));
+        assert_eq!(limits.events.get_max_size(&Kind::GiftWrap), Some(100_000));
+        assert_eq!(limits.events.get_max_num_tags(&Kind::GiftWrap), Some(4));
+        assert_eq!(limits.events.get_max_num_tags(&Kind::RelayList), Some(2000));
+    }
+
+    #[test]
+    fn aggregate_budget_counts_overlap_and_stops_at_exact_event_and_byte_limits() {
+        let mut events = FetchBudget::default();
+        for _ in 0..1999 {
+            assert!(events.record(400));
+            assert!(!events.exhausted);
         }
-        assert!(truncated);
-        assert_eq!(events.len(), 2001);
-        assert_eq!(
-            events.first_key_value().unwrap().1.created_at.as_secs(),
-            2001
-        );
-        assert_eq!(events.last_key_value().unwrap().1.created_at.as_secs(), 1);
-        let before = *events.first_key_value().unwrap().0;
-        let event = events.first_key_value().unwrap().1.clone();
-        let mut next = EventBatch::new();
-        keep_newest(&mut next, event, Some(before));
-        assert!(next.is_empty());
+        assert!(events.record(400));
+        assert!(events.exhausted);
+        assert_eq!(events.events, 2000);
+
+        let mut exact = FetchBudget::default();
+        for _ in 0..167 {
+            assert!(exact.record(100_000));
+            assert!(!exact.exhausted);
+        }
+        assert!(exact.record(77_215));
+        assert!(!exact.exhausted);
+        assert!(exact.record(1));
+        assert!(exact.exhausted);
+
+        let mut crossing = FetchBudget::default();
+        for _ in 0..167 {
+            assert!(crossing.record(100_000));
+            assert!(!crossing.exhausted);
+        }
+        assert!(!crossing.record(100_000));
+        assert!(crossing.exhausted);
+        assert_eq!(crossing.bytes, 16_800_000);
+    }
+
+    #[test]
+    fn full_inclusive_timestamp_bucket_is_incomplete_but_single_repeat_is_exhausted() {
+        let until = Some(Timestamp::from_secs(123));
+        let mut page = Page {
+            events: 500,
+            observed_events: 500,
+            new_ids: 0,
+            oldest: Some(123),
+            newest: Some(123),
+        };
+        assert!(page.blocked_bucket(until));
+        page.events = 1;
+        assert!(!page.blocked_bucket(until));
+        page.events = 500;
+        page.new_ids = 1;
+        assert!(!page.blocked_bucket(until));
     }
 }

@@ -60,6 +60,8 @@ impl SavedReplay {
 pub(super) struct StoredSignal {
     version: u8,
     owner: String,
+    /// Monotonic expiry clock only. This is never a scanned-time cursor: every
+    /// inbox sync must rescan its full window, including after SDK completion.
     pub high_water_now: u64,
     pub received: Vec<StoredMessage>,
     pub sent: Vec<SentRecord>,
