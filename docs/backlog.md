@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S5 desktop review wave 2 (final) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a12209-0d2e-7751-9247-45f2ba47cff1 | 2026-10-09 | running (4e0c357: 830 desktop, 60 Tauri tests) |
+| S5 desktop fix 2 (wave 2 FAIL, cap reached: UI vs in-memory state on save error, synced unfollow offline, unfollow offline failures) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a12210-4fcf-7942-93b0-e54558d270b1 | 2026-10-09 | running; then coordinator-verified merge |
 | S7.2 fix (AUTH retry double-counts the page; failure relabelled as sign-in refusal) | `../nosblox-social-s72` / `social/s72-auth` | 01a12209-8466-71e2-8673-5f649ba6d641 | 2026-10-09 | running (first pass Codex 01a121e9: 409 tests pass, 1 socket test fails) |
 
 S5 desktop owns apps/desktop/** and never edits crates/; S7.2 owns crates/nosblox-social only.
