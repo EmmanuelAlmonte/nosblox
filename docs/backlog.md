@@ -12,8 +12,8 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S7.1b review wave 2 (final) | `../nosblox-signal-s71b` / `signal/s71b-private` | 01a1214d-f07c-7523-aa3a-9d614958a0a8 | 2026-10-09 | running |
-| S4a (committed f9b1c22; merge main, then review after S7.1b) | `../nosblox-desktop-s4a` / `desktop/s4a-invite-api` | — | 2026-10-09 | waiting |
+| S7.1b fix 2 (wave 2 FAIL, cap reached: established sockets, cancellation) | `../nosblox-signal-s71b` / `signal/s71b-private` | 01a12155-44f2-7372-a182-3c3ccf0957a0 | 2026-10-09 | running; then coordinator-verified merge (not a review pass) |
+| S4a (f9b1c22 + merge cfe6123 with Emma's signer API; review after S7.1b merges) | `../nosblox-desktop-s4a` / `desktop/s4a-invite-api` | — | 2026-10-09 | waiting |
 
 S7.1b owns `crates/nosblox-social/src/signal/service.rs` and new `tests/signal_private.rs`; S4a owns
 `apps/desktop/**` and never edits `crates/`. S4a depends on S7.1b only behaviourally (no API change),
@@ -45,7 +45,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | done (not a review pass) | merge 6d7e77a; reviews 01a120af FAIL (fixed 43b90a5) and 01a120c9 FAIL → cap reached; mention guard de2ae41 (Codex 01a120d6 + coordinator shared-host rule, spec updated); coordinator-verified on main: 235 social, 594 desktop, 5 Tauri social tests, clippy, fmt, typecheck, lint; S8.1 re-checks |
-| S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy guard in the transport for both clients | S3b, S7.1a | in-progress | 35becc0 (Codex 01a1210b + coordinator store fix); review 01a1212a FAIL (SDK removal race) → transport guard 720b3f9 (Codex 01a1212f; race test fails with guard disabled); merge ec7b784 (sync rollback scope); 310 social tests; wave 2 running |
+| S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy guard in the transport for both clients | S3b, S7.1a | in-progress | 35becc0 (Codex 01a1210b + coordinator store fix); review 01a1212a FAIL (SDK removal race) → transport guard 720b3f9 (Codex 01a1212f; race test fails with guard disabled); merge ec7b784 (sync rollback scope); 310 social tests; review wave 2 01a1214d FAIL (established sockets survive revocation; cancellation during drain; cancelled sync leaves pool/policy torn) → cap reached; fix 2 running |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | todo | ADR 0009 proposed (research 01a120ed): custom transport via ClientBuilder::websocket_transport, 128 KiB signaling / 2 MiB social, 4 locked crates promoted to direct; implement after the signal-crate lane frees service.rs |

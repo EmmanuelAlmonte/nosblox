@@ -2,7 +2,7 @@
 
 use super::{InviteBook, REPLAY_CAPACITY, ReplayEntry, SendReport, SignalMessage};
 use crate::util::write_atomic;
-use crate::{ErrorCode, Result, SocialError, parse_public_key};
+use crate::{ErrorCode, MAX_RELAYS, Result, SocialError, parse_public_key};
 use nostr::event::EventId;
 use nostr::key::PublicKey;
 use serde::{Deserialize, Serialize};
@@ -165,10 +165,10 @@ impl StoredSignal {
             if entry.report.message_id != entry.message.id()
                 || parse_public_key(&entry.report.recipient_npub).is_err()
                 || entry.report.accepted_by.is_empty()
-                || entry.report.accepted_by.len() + entry.report.rejected_by.len() > 8
+                || entry.report.accepted_by.len() + entry.report.rejected_by.len() > MAX_RELAYS
                 || !matches!(
                     entry.report.inbox_source.as_str(),
-                    "nip17" | "nip65" | "fallback"
+                    "nip17" | "nip65" | "fallback" | "private"
                 )
             {
                 return Err(corrupt());
