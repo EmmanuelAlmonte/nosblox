@@ -40,6 +40,8 @@ pub enum ErrorCode {
     Io,
     /// Unexpected internal failure (a bug).
     Internal,
+    /// An outgoing signaling message failed validation.
+    SignalInvalid,
 }
 
 impl ErrorCode {
@@ -62,6 +64,7 @@ impl ErrorCode {
             Self::ProfileInvalid => "PROFILE_INVALID",
             Self::Io => "IO",
             Self::Internal => "INTERNAL",
+            Self::SignalInvalid => "SIGNAL_INVALID",
         }
     }
 }

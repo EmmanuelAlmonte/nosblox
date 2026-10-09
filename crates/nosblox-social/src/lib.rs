@@ -1,4 +1,4 @@
-//! Nostr identity and friends for nosblox (milestone 2, phase 1).
+//! Nostr identity, friends and private signaling for nosblox.
 //!
 //! Design: `docs/design/social-m2.md`. The secret key never leaves this crate
 //! except as a NIP-49 `ncryptsec` backup the user asked for. Callers get typed
@@ -8,6 +8,7 @@ pub mod error;
 pub mod identity;
 pub mod relays;
 pub mod service;
+pub mod signal;
 pub mod snapshot;
 pub mod types;
 pub mod util;
