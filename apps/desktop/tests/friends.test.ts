@@ -10,22 +10,15 @@ async function rail(scenario: 'fresh' | 'game-missing' = 'fresh') {
     const api = new MockApi();
     api.setScenario(scenario, 'normal');
     return renderToStaticMarkup(React.createElement(FriendsContent, {
-        friends: await api.listFriends(), invites: await api.listInvites(),
-        busy: false, respond: noop, open: noop,
+        friends: await api.listFriends(), open: noop,
     }));
 }
 
 describe('Friends rail', () => {
-    it('shows the invite ownership label and icon beside Accept', async () => {
+    it('leaves invite cards to the separate Invites panel', async () => {
         const markup = await rail();
-        expect(markup).toContain('Accept SkyCraft invite: You own both');
-        expect(markup).toContain('aria-hidden="true">✓</span> You own both');
-    });
-    it('keeps Accept enabled when Skyrim is missing and names the requirement', async () => {
-        const markup = await rail('game-missing');
-        expect(markup).toContain('Accept SkyCraft invite: Needs Skyrim Special Edition');
-        expect(markup).toMatch(/<button[^>]*aria-label="Accept SkyCraft invite: Needs Skyrim Special Edition"[^>]*>Accept/);
-        expect(markup).not.toContain('disabled');
+        expect(markup).not.toContain('invite-card');
+        expect(markup).not.toContain('>Accept</button>');
     });
     it('offers Casey View with the missing game, rather than a bare Join', async () => {
         const markup = await rail();

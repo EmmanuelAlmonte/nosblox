@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { Friend, Invite, Joinability, LauncherApi, Settings } from '../api/types';
-import { Dialog, messageOf, Status, useLoad, type Notify } from './shared';
+import type { Friend, Joinability, LauncherApi, Settings } from '../api/types';
+import { Dialog, Status, useLoad, type Notify } from './shared';
+import { mockMode } from '../features';
+import { contactFriend, shortNpub } from '../api/socialMapping';
+import { inviteErrorMessage } from '../api/socialErrors';
+import { avatarTint, sortContacts } from './SocialFriends';
+import { inviteIdentityNote, privateInviteNote } from './Invites';
 import './friends.css';
 
 function FriendTooltip({ label, text, children, info = false }: {
@@ -56,12 +61,10 @@ function JoinabilityLabel({ value }: { value: Joinability }) {
     return <span className="friend-joinability"><span aria-hidden="true">{value.canJoin ? '✓' : '!'}</span> {value.label}</span>;
 }
 
-export function FriendsContent({ friends, invites, busy, respond, open }: {
-    friends: Friend[]; invites: Invite[]; busy: boolean;
-    respond: (id: string, accept: boolean) => void; open: (id: string) => void;
+export function FriendsContent({ friends, open }: {
+    friends: Friend[]; open: (id: string) => void;
 }) {
-    return <>{invites.map(invite => <div className="invite-card" key={invite.id}><p><b>{invite.friend.name}</b> invited you to {invite.packageTitle}</p><div className="row"><button className="small-btn accept" disabled={busy} aria-label={`Accept ${invite.packageTitle} invite: ${invite.joinability.label}`} onClick={() => respond(invite.id, true)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => respond(invite.id, false)}>Not now</button></div><JoinabilityLabel value={invite.joinability}/></div>)}
-        {friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div>{friend.presence !== 'unknown' && <div className="what">{friend.activity} · {friend.presence}</div>}</div>{friend.packageId && <>
+    return <>{friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div>{friend.presence !== 'unknown' && <div className="what">{friend.activity} · {friend.presence}</div>}</div>{friend.packageId && <>
             <button className="small-btn" aria-label={`${friend.joinability?.canJoin ? 'Join' : 'View'} ${friend.name}’s package: ${friend.joinability?.label ?? 'Availability unknown'}`} onClick={() => open(friend.packageId!)}>{friend.joinability?.canJoin ? 'Join' : 'View'}</button>
             <div className="friend-join-support"><JoinabilityLabel value={friend.joinability ?? { canJoin: false, label: 'Availability unknown' }}/></div>
         </>}</div>)}
@@ -71,60 +74,69 @@ export function FriendsContent({ friends, invites, busy, respond, open }: {
 export function InviteFriendRow({ friend, checked, busy, select }: {
     friend: Friend; checked: boolean; busy: boolean; select: (checked: boolean) => void;
 }) {
-    return <label className="friend check friend-invite-row"><input type="checkbox" checked={checked} disabled={busy} onChange={e => select(e.target.checked)}/><FriendAvatar friend={friend}/><span>{friend.name}<span className="friend-invite-presence">{friend.presence !== 'unknown' && `${friend.presence} · `}{friend.npub.slice(0, 12)}…</span></span></label>;
+    return <label className="friend check friend-invite-row"><input type="checkbox" checked={checked} disabled={busy} onChange={e => select(e.target.checked)}/>{mockMode ? <FriendAvatar friend={friend}/> : <span className={`social-avatar tint-${avatarTint(friend.id)}`} aria-hidden="true">{friend.name === shortNpub(friend.npub) ? '?' : (Array.from(friend.name)[0] ?? '?').toUpperCase()}</span>}<span>{friend.name}<span className="friend-invite-presence">{friend.presence !== 'unknown' && `${friend.presence} · `}{friend.npub.slice(0, 12)}…</span></span></label>;
 }
 
-export function Friends({ api, revision, open, notify }: {
+export function Friends({ api, revision, open }: {
     api: LauncherApi;
     revision: number;
     open: (id: string) => void;
-    notify: Notify;
 }) {
-    const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), invites: await api.listInvites(), settings: await api.getSettings() }), revision);
-    const [error, setError] = useState('');
-    const [busy, setBusy] = useState(false);
-    const respond = async (id: string, accept: boolean) => { setBusy(true); setError(''); try {
-        const result = await api.respondInvite(id, accept);
-        if (accept)
-            open(result.invite.packageId);
-        else
-            notify('Invite dismissed.', 'info');
-        retry();
-    }
-    catch (e) {
-        setError(messageOf(e));
-    }
-    finally {
-        setBusy(false);
-    } };
-    return <section aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0 && load.data.invites.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} invites={load.data.invites} busy={busy} respond={(id, accept) => void respond(id, accept)} open={open}/>}{error && <p className="error-text" role="alert">{error}</p>}</div></section>;
+    const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), settings: await api.getSettings() }), revision);
+    return <section aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} open={open}/>}</div></section>;
 }
-export function InviteDialog({ api, id, revision, onClose, notify }: {
+export function InviteDialog({ api, id, revision, onClose, notify, changed = () => {} }: {
     api: LauncherApi;
     id: string;
     revision: number;
     onClose: () => void;
     notify: Notify;
+    changed?: () => void;
 }) {
-    const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), pkg: await api.getPackage(id) }), revision);
+    const [load, retry] = useLoad(async () => {
+        try {
+            const [identity, social, pkg] = await Promise.all([api.getIdentity(), api.getSocial(), api.getPackage(id)]);
+            const friends = mockMode ? await api.listFriends() : sortContacts(social?.contacts ?? []).map(contactFriend);
+            return { identity, social, pkg, friends };
+        } catch (e) { throw new Error(inviteErrorMessage(e)); }
+    }, `${id}-${revision}`);
     const [selected, setSelected] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
+    const [results, setResults] = useState<Record<string, { message: string; ok: boolean }>>({});
+    const working = useRef(false);
+    const canSign = load.status === 'ready' && load.data.identity?.kind === 'local';
+    const notifyRef = useRef(notify); notifyRef.current = notify;
+    useEffect(() => { if (load.status === 'error') notifyRef.current(load.message, 'error'); }, [load]);
     const send = async () => {
+        if (working.current || !canSign || load.status !== 'ready') return;
+        working.current = true;
         setBusy(true);
-        setError('');
-        try {
-            for (const friend of selected)
-                await api.sendInvite(friend, id);
-            notify(`Invite sent to ${selected.length} friend${selected.length === 1 ? '' : 's'}.`);
-            onClose();
+        let sent = false;
+        for (const pubkey of selected) {
+            const friend = load.data.friends.find(friend => friend.id === pubkey);
+            if (!friend) continue;
+            try {
+                await api.sendInvite(pubkey, id);
+                const message = `Invite sent to ${friend.name}.`;
+                setResults(old => ({ ...old, [pubkey]: { message, ok: true } }));
+                setSelected(old => old.filter(key => key !== pubkey));
+                notify(message, 'success'); sent = true;
+            } catch (e) {
+                const message = `${friend.name}: ${inviteErrorMessage(e)}`;
+                setResults(old => ({ ...old, [pubkey]: { message, ok: false } })); notify(message, 'error');
+            }
         }
-        catch (e) {
-            setError(messageOf(e));
-        }
-        finally {
-            setBusy(false);
-        }
+        working.current = false; setBusy(false);
+        if (sent) changed();
     };
-    return <Dialog title={`Invite friends${load.status === 'ready' ? ` to ${load.data.pkg.title}` : ''}`} onClose={onClose}><p>Choose who to invite.</p><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0}/>{load.status === 'ready' && <>{load.data.friends.map(friend => <InviteFriendRow key={friend.id} friend={friend} checked={selected.includes(friend.id)} busy={busy} select={checked => setSelected(checked ? [...selected, friend.id] : selected.filter(id => id !== friend.id))}/>)}<div className="confirm-box"><span>Invite link: nosblox://example/invite/{id}</span></div><div className="actions"><button className="btn btn-play" disabled={busy || selected.length === 0} onClick={() => void send()}>{busy ? 'Sending…' : 'Send invite'}</button><button className="btn" onClick={onClose}>Cancel</button></div></>}{error && <p className="error-text" role="alert">{error}</p>}</Dialog>;
+    return <Dialog title={`Invite friends${load.status === 'ready' ? ` to ${load.data.pkg.title}` : ''}`} onClose={onClose}>
+        <Status state={load} retry={retry}/>{load.status === 'ready' && <>
+            {canSign ? <><p>Choose who to invite.</p>{load.data.friends.length === 0 && <p className="hint">No friends yet. Add friends first.</p>}
+                {load.data.friends.map(friend => <InviteFriendRow key={friend.id} friend={friend} checked={selected.includes(friend.id)} busy={busy || results[friend.id]?.ok === true} select={checked => setSelected(checked ? [...selected, friend.id] : selected.filter(id => id !== friend.id))}/>)}
+                <div className="actions"><button className="btn btn-play" disabled={busy || selected.length === 0} onClick={() => void send()}>{busy ? 'Sending…' : 'Send invite'}</button><button className="btn" disabled={busy} onClick={onClose}>{Object.keys(results).length ? 'Done' : 'Cancel'}</button></div>
+            </> : <p className="hint">{inviteIdentityNote(load.data.identity)}</p>}
+            {load.data.social?.privateOnly && <p className="hint">{privateInviteNote}</p>}
+        </>}
+        {Object.keys(results).length > 0 && <ul className="invite-results" aria-label="Invite results">{Object.entries(results).map(([key, result]) => <li key={key} className={result.ok ? 'invite-ready' : 'error-text'} role={result.ok ? 'status' : 'alert'}>{result.message}</li>)}</ul>}
+    </Dialog>;
 }

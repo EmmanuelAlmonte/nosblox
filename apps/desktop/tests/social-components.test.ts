@@ -338,7 +338,7 @@ describe('friends panel', () => {
     });
     it('renders unknown friends without a presence label or ring class', () => {
         const friend = { id: 'f', name: 'Friend', npub: 'npub1example', presence: 'unknown', activity: '' } as const;
-        const html = renderToStaticMarkup(React.createElement(FriendsContent, { friends: [friend], invites: [], busy: false, respond: () => {}, open: () => {} }));
+        const html = renderToStaticMarkup(React.createElement(FriendsContent, { friends: [friend], open: () => {} }));
         expect(html).not.toContain('unknown'); expect(html).not.toContain('class="what"');
         expect(renderToStaticMarkup(React.createElement(FriendAvatar, { friend }))).not.toContain('presence-');
     });

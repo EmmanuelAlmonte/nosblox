@@ -60,7 +60,7 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         const html = renderToStaticMarkup(React.createElement(App, {
             api, scenarios: { setScenario: noop }, initial: { page: 'discover', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal },
         }));
-        expect(html.includes('<dialog')).toBe(!real);
+        expect(html.includes('<dialog')).toBe(modal === 'invite' || !real);
         expect(html.includes('Mock data')).toBe(!real);
         expect(html.includes('Game sidebar')).toBe(true);
         expect(html.includes('layout-full')).toBe(false);
