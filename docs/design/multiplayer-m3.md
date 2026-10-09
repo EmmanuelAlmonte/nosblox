@@ -227,7 +227,12 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   owner's private write relays, and the inbox is read from all read relays including
   private ones. Switching between the modes takes effect before the next operation.
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
-  against an AUTH-requiring `LocalRelay`.
+  against an AUTH-requiring `LocalRelay`. Answering AUTH tells that relay who the player
+  is, so it is never answered for default or discovery relays, or for a recipient's inbox
+  relays contacted for one send; those see only the ephemeral gift-wrap keys. Remote-signer
+  identities do not answer AUTH for now (every connection would need a signer approval);
+  watch-only identities cannot. A relay that requires AUTH and is not answered reports a
+  plain "this relay requires sign-in" failure for that relay only.
 - S7.3 D5 as decided: `validate_relay_url` keeps its rules; a new entry-level check accepts
   `ws://` exactly for RFC1918/link-local IP literals (no zone ids) when the entry is
   `private: true` and carries `plaintextConfirmed: true`; every boundary address (first/last
