@@ -16,14 +16,19 @@ pub fn validate_relay_url(url: &str, allow_loopback_ws: bool) -> Result<String> 
         )
     };
     let input = url.trim();
+    let (scheme, rest) = input.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    // Validate spelling before WHATWG normalization can discard controls or
+    // decode host escapes. Paths may still contain URL-encoded characters.
+    if !(scheme.eq_ignore_ascii_case("ws") || scheme.eq_ignore_ascii_case("wss"))
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\u{feff}')
+        || authority.contains(['%', '\\'])
+    {
+        return Err(invalid());
+    }
     let parsed = Url::parse(input).map_err(|_| invalid())?;
-    let authority = input
-        .split_once("://")
-        .ok_or_else(invalid)?
-        .1
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
     let raw_host = if authority.starts_with('[') {
         authority
             .split_once(']')
@@ -59,6 +64,32 @@ pub fn validate_relay_url(url: &str, allow_loopback_ws: bool) -> Result<String> 
         normalized.pop();
     }
     Ok(normalized)
+}
+
+/// Preserved kind-10002 content is never rewritten to hide a private address.
+pub(crate) fn validate_relay_list_content(
+    content: &str,
+    private_relays: &[RelayEntry],
+) -> Result<()> {
+    let text = content.to_ascii_lowercase();
+    for relay in private_relays {
+        let url = Url::parse(&relay.url).map_err(|_| {
+            SocialError::new(
+                ErrorCode::InvalidRelayList,
+                "The private relay URL is invalid.",
+            )
+        })?;
+        let mentions_host = url
+            .host_str()
+            .is_some_and(|host| text.contains(&host.trim_matches(['[', ']']).to_ascii_lowercase()));
+        if mentions_host || text.contains(&relay.url.to_ascii_lowercase()) {
+            return Err(SocialError::new(
+                ErrorCode::InvalidRelayList,
+                "Your published relay list contains text that mentions a private relay, so it was not published. Remove that text with another Nostr app, or mark the relay public.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Entry-level D5 exception. URL-only validation intentionally remains strict.
@@ -157,6 +188,33 @@ pub fn validate_relay_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserved_content_refuses_private_host_substrings_case_insensitively() {
+        let private = [RelayEntry {
+            private: true,
+            ..RelayEntry::public("wss://private.example.test/a", true, true)
+        }];
+        for text in [
+            "visit PRIVATE.EXAMPLE.TEST",
+            "prefixprivate.example.testsuffix",
+            "WSS://PRIVATE.EXAMPLE.TEST/A",
+        ] {
+            assert_eq!(
+                validate_relay_list_content(text, &private)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidRelayList
+            );
+        }
+        assert!(validate_relay_list_content("unrelated preserved content", &private).is_ok());
+        assert!(validate_relay_list_content("visit PRIVATE.EXAMPLE.TEST", &[]).is_ok());
+        let private = [RelayEntry {
+            private: true,
+            ..RelayEntry::public("wss://[fe80::1]", true, true)
+        }];
+        assert!(validate_relay_list_content("host FE80::1", &private).is_err());
+    }
 
     #[test]
     fn url_table() {

@@ -2,7 +2,7 @@
 //!
 //! File: `<data_dir>/social-snapshot.json`, written with `util::write_atomic`.
 
-use crate::relays::validate_relay_url;
+use crate::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
 use crate::{
     Contact, ErrorCode, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_CONTACTS_EVENT_BYTES,
     MAX_METADATA_EVENT_BYTES, MAX_NAME_CHARS, MAX_NIP05_CHARS, MAX_PETNAME_CHARS,
@@ -17,6 +17,80 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const SNAPSHOT_FILE: &str = "social-snapshot.json";
+pub const RELAY_PRIVACY_FILE: &str = "relay-privacy.json";
+
+/// Routing consent is separate from the disposable, quarantinable event cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayPrivacy {
+    pub version: u32,
+    pub private_only: bool,
+    pub private_relays: Vec<RelayEntry>,
+}
+
+impl Default for RelayPrivacy {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            private_only: false,
+            private_relays: Vec::new(),
+        }
+    }
+}
+
+pub struct RelayPrivacyStore {
+    path: PathBuf,
+}
+
+impl RelayPrivacyStore {
+    pub fn new(data_dir: &std::path::Path) -> Self {
+        Self {
+            path: data_dir.join(RELAY_PRIVACY_FILE),
+        }
+    }
+
+    /// Only an absent file permits defaults. Never quarantine or reset consent.
+    pub fn load(&self, allow_loopback_ws: bool) -> Result<RelayPrivacy> {
+        let unreadable = || {
+            SocialError::new(
+                ErrorCode::Io,
+                "Your relay privacy settings could not be read, so nothing was contacted.",
+            )
+        };
+        let Some(bytes) = stored_bytes(&self.path).map_err(|_| unreadable())? else {
+            return Ok(RelayPrivacy::default());
+        };
+        let mut privacy: RelayPrivacy = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        if privacy.version != 1 || privacy.private_relays.len() > MAX_RELAYS {
+            return Err(unreadable());
+        }
+        let mut urls = BTreeSet::new();
+        for relay in &mut privacy.private_relays {
+            if !relay.private || (!relay.read && !relay.write) {
+                return Err(unreadable());
+            }
+            relay.url = validate_relay_entry(relay, allow_loopback_ws).map_err(|_| unreadable())?;
+            if !urls.insert(relay.url.clone()) {
+                return Err(unreadable());
+            }
+        }
+        if privacy.private_only {
+            validate_relay_list(&privacy.private_relays, allow_loopback_ws)
+                .map_err(|_| unreadable())?;
+        }
+        Ok(privacy)
+    }
+
+    pub fn save(&self, privacy: &RelayPrivacy) -> Result<()> {
+        let bytes = serde_json::to_vec(privacy).map_err(|_| {
+            SocialError::new(
+                ErrorCode::Internal,
+                "Could not save relay privacy settings.",
+            )
+        })?;
+        crate::util::write_atomic(&self.path, &bytes)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,12 +114,6 @@ pub struct StoredSocial {
     pub relay_list_event: Option<Event>,
     /// Relay choice saved locally (read-only identity, or before any relay list exists).
     pub local_relays: Option<Vec<RelayEntry>>,
-    /// Local-only relays. Received kind-10002 events never replace this choice.
-    #[serde(default)]
-    pub private_relays: Vec<RelayEntry>,
-    /// Local-only choice: never contact public or discovery relays while enabled.
-    #[serde(default)]
-    pub private_only: bool,
     /// Newest kind-0 per contact, keyed by hex pubkey. Only for pubkeys in the follow list.
     pub profiles: BTreeMap<String, CachedProfile>,
     pub synced_at: Option<u64>,
@@ -60,8 +128,6 @@ impl StoredSocial {
             metadata_event: None,
             relay_list_event: None,
             local_relays: None,
-            private_relays: Vec::new(),
-            private_only: false,
             profiles: BTreeMap::new(),
             synced_at: None,
         }
@@ -135,9 +201,13 @@ impl StoredSocial {
     /// `config.default_relays`, followed by private relays. A private URL wins
     /// over a duplicate public URL and stays in the private portion's order.
     /// Private-only mode uses only entries explicitly marked private.
-    pub fn effective_relays(&self, config: &SocialConfig) -> Vec<RelayEntry> {
-        if self.private_only {
-            return self
+    pub fn effective_relays(
+        &self,
+        config: &SocialConfig,
+        privacy: &RelayPrivacy,
+    ) -> Vec<RelayEntry> {
+        if privacy.private_only {
+            return privacy
                 .private_relays
                 .iter()
                 .filter(|relay| relay.private)
@@ -154,7 +224,7 @@ impl StoredSocial {
             .or(self.local_relays.as_ref().filter(|r| !r.is_empty()))
             .unwrap_or(&config.default_relays);
         let mut result = Vec::new();
-        for relay in base.iter().chain(&self.private_relays) {
+        for relay in base.iter().chain(&privacy.private_relays) {
             // Append the later entry so the private portion follows the public one.
             result.retain(|existing: &RelayEntry| existing.url != relay.url);
             result.push(relay.clone());
@@ -163,7 +233,7 @@ impl StoredSocial {
     }
 
     /// Public view for the UI. Contacts in follow-list order, each with its cached profile.
-    pub fn to_snapshot(&self, config: &SocialConfig) -> SocialSnapshot {
+    pub fn to_snapshot(&self, config: &SocialConfig, privacy: &RelayPrivacy) -> SocialSnapshot {
         SocialSnapshot {
             owner: self.owner.clone(),
             own_profile: self.metadata_event.as_ref().and_then(profile_from_metadata),
@@ -181,10 +251,10 @@ impl StoredSocial {
                     profile: self.profiles.get(&pk.to_hex()).map(|p| p.profile.clone()),
                 })
                 .collect(),
-            relays: self.effective_relays(config),
+            relays: self.effective_relays(config, privacy),
             synced_at: self.synced_at,
             relay_list_published: self.relay_list_event.is_some(),
-            private_only: self.private_only,
+            private_only: privacy.private_only,
         }
     }
 
@@ -353,6 +423,53 @@ impl SnapshotStore {
         })?;
         crate::util::write_atomic(&self.path, &bytes)
     }
+
+    /// Enter/stay private-only: privacy first, so a crash cannot restore public
+    /// routing. Exit: snapshot first, privacy last, so public routing is enabled
+    /// only after the corresponding snapshot is committed. Other saves also
+    /// write privacy first, retaining newly private URLs independently of cache.
+    /// If the second write fails, restore the exact previous first file.
+    pub(crate) fn save_relays(
+        &self,
+        state: &StoredSocial,
+        privacy_store: &RelayPrivacyStore,
+        previous: &RelayPrivacy,
+        privacy: &RelayPrivacy,
+    ) -> Result<()> {
+        let exiting = previous.private_only && !privacy.private_only;
+        let first_path = if exiting {
+            &self.path
+        } else {
+            &privacy_store.path
+        };
+        let previous_bytes = stored_bytes(first_path)?;
+        if exiting {
+            self.save(state)?;
+        } else {
+            privacy_store.save(privacy)?;
+        }
+        let result = if exiting {
+            privacy_store.save(privacy)
+        } else {
+            self.save(state)
+        };
+        if result.is_err() {
+            match previous_bytes {
+                Some(bytes) => crate::util::write_atomic(first_path, &bytes)?,
+                None => crate::util::remove_if_exists(first_path)?,
+            }
+        }
+        result
+    }
+}
+
+fn stored_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    // A dangling symlink is present but unreadable, never a missing settings file.
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(Some(fs::read(path)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[cfg(test)]
@@ -487,16 +604,20 @@ mod tests {
             "",
             vec![tag(&["r", "ws://127.0.0.1:1234"])],
         ));
-        assert_eq!(state.effective_relays(&config), config.default_relays);
+        let privacy = RelayPrivacy::default();
+        assert_eq!(
+            state.effective_relays(&config, &privacy),
+            config.default_relays
+        );
         let local = vec![RelayEntry::public("wss://local.example", true, true)];
         state.local_relays = Some(local.clone());
-        assert_eq!(state.to_snapshot(&config).relays, local);
+        assert_eq!(state.to_snapshot(&config, &privacy).relays, local);
         config.allow_loopback_ws = true;
         assert_eq!(
-            state.to_snapshot(&config).relays[0].url,
+            state.to_snapshot(&config, &privacy).relays[0].url,
             "ws://127.0.0.1:1234"
         );
-        assert!(state.to_snapshot(&config).relay_list_published);
+        assert!(state.to_snapshot(&config, &privacy).relay_list_published);
     }
 
     #[test]
@@ -519,8 +640,11 @@ mod tests {
         ];
         config.default_relays = vec![default.clone()];
         state.local_relays = Some(vec![local.clone()]);
-        state.private_relays = private.clone();
-        state.private_only = true;
+        let mut privacy = RelayPrivacy {
+            private_relays: private.clone(),
+            private_only: true,
+            version: 1,
+        };
         assert!(state.offer(&event(
             &keys,
             Kind::RelayList,
@@ -528,7 +652,7 @@ mod tests {
             "",
             vec![tag(&["r", "wss://published.test"])],
         )));
-        assert_eq!(state.effective_relays(&config), private);
+        assert_eq!(state.effective_relays(&config, &privacy), private);
         let offered = event(
             &keys,
             Kind::RelayList,
@@ -538,34 +662,37 @@ mod tests {
         );
         assert!(state.offer(&offered));
         assert_eq!(state.relay_list_event.as_ref(), Some(&offered));
-        assert_eq!(state.effective_relays(&config), private);
-        assert!(state.to_snapshot(&config).private_only);
+        assert_eq!(state.effective_relays(&config, &privacy), private);
+        assert!(state.to_snapshot(&config, &privacy).private_only);
 
-        state.private_only = false;
+        privacy.private_only = false;
         let mut expected = vec![RelayEntry::public("wss://later.test", true, true)];
         expected.extend(private.clone());
-        assert_eq!(state.effective_relays(&config), expected);
-        assert!(!state.to_snapshot(&config).private_only);
+        assert_eq!(state.effective_relays(&config, &privacy), expected);
+        assert!(!state.to_snapshot(&config, &privacy).private_only);
         state.relay_list_event = None;
         let mut expected = vec![local];
         expected.extend(private.clone());
-        assert_eq!(state.effective_relays(&config), expected);
+        assert_eq!(state.effective_relays(&config, &privacy), expected);
         state.local_relays = None;
         let mut expected = vec![default];
         expected.extend(private);
-        assert_eq!(state.effective_relays(&config), expected);
+        assert_eq!(state.effective_relays(&config, &privacy), expected);
     }
 
     #[test]
     fn private_only_has_no_public_fallback_even_without_private_entries() {
         let keys = Keys::generate();
-        let mut state = StoredSocial::empty(&keys.public_key());
-        state.private_only = true;
+        let state = StoredSocial::empty(&keys.public_key());
+        let mut privacy = RelayPrivacy {
+            private_only: true,
+            ..Default::default()
+        };
         let config = SocialConfig::production(std::env::temp_dir());
-        assert!(state.effective_relays(&config).is_empty());
+        assert!(state.effective_relays(&config, &privacy).is_empty());
         // A misplaced public entry in stored local data must not widen the mode.
-        state.private_relays = config.default_relays.clone();
-        assert!(state.effective_relays(&config).is_empty());
+        privacy.private_relays = config.default_relays.clone();
+        assert!(state.effective_relays(&config, &privacy).is_empty());
     }
 
     #[test]
@@ -637,7 +764,10 @@ mod tests {
             r#"{"name":"new"}"#,
             vec![]
         )));
-        let snapshot = state.to_snapshot(&SocialConfig::production(std::env::temp_dir()));
+        let snapshot = state.to_snapshot(
+            &SocialConfig::production(std::env::temp_dir()),
+            &RelayPrivacy::default(),
+        );
         assert_eq!(snapshot.contacts[0].npub, npub(&contact.public_key()));
         assert_eq!(
             snapshot.contacts[0]
@@ -715,25 +845,91 @@ mod tests {
     }
 
     #[test]
-    fn private_only_is_persisted_and_missing_flag_defaults_to_false() {
+    fn privacy_is_separate_and_old_snapshot_flags_are_ignored() {
         let keys = Keys::generate();
         let dir = TempDir::new();
         let store = SnapshotStore::new(&dir.0);
-        let mut state = StoredSocial::empty(&keys.public_key());
-        state.private_only = true;
-        state.private_relays = vec![RelayEntry {
-            private: true,
-            ..RelayEntry::public("wss://private.test", true, true)
-        }];
+        let state = StoredSocial::empty(&keys.public_key());
+        let privacy_store = RelayPrivacyStore::new(&dir.0);
+        let privacy = RelayPrivacy {
+            version: 1,
+            private_only: true,
+            private_relays: vec![RelayEntry {
+                private: true,
+                ..RelayEntry::public("wss://private.test", true, true)
+            }],
+        };
+        privacy_store.save(&privacy).unwrap();
         store.save(&state).unwrap();
         assert_eq!(store.load(&keys.public_key()).unwrap(), state);
         let mut json: serde_json::Value =
             serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
-        assert_eq!(json["privateOnly"], true);
-        json.as_object_mut().unwrap().remove("privateOnly");
+        assert!(json.get("privateOnly").is_none());
+        assert!(json.get("privateRelays").is_none());
+        json["privateOnly"] = false.into();
+        json["privateRelays"] = serde_json::json!([]);
         fs::write(&store.path, serde_json::to_vec(&json).unwrap()).unwrap();
-        state.private_only = false;
         assert_eq!(store.load(&keys.public_key()).unwrap(), state);
+        assert_eq!(privacy_store.load(false).unwrap(), privacy);
+        fs::write(&store.path, "invalid").unwrap();
+        assert_eq!(
+            store.load(&keys.public_key()).unwrap(),
+            StoredSocial::empty(&keys.public_key())
+        );
+        assert_eq!(privacy_store.load(false).unwrap(), privacy);
+    }
+
+    #[test]
+    fn relay_save_failures_restore_the_first_file_when_entering_or_leaving() {
+        let keys = Keys::generate();
+        let private = RelayPrivacy {
+            version: 1,
+            private_only: true,
+            private_relays: vec![RelayEntry {
+                private: true,
+                ..RelayEntry::public("wss://private.test", true, true)
+            }],
+        };
+        for entering in [true, false] {
+            for blocked_file in [SNAPSHOT_FILE, RELAY_PRIVACY_FILE] {
+                let dir = TempDir::new();
+                let store = SnapshotStore::new(&dir.0);
+                let privacy_store = RelayPrivacyStore::new(&dir.0);
+                let (previous, next_privacy) = if entering {
+                    (RelayPrivacy::default(), private.clone())
+                } else {
+                    (private.clone(), RelayPrivacy::default())
+                };
+                let state = StoredSocial::empty(&keys.public_key());
+                let mut next = state.clone();
+                next.local_relays = Some(vec![RelayEntry::public("wss://public.test", true, true)]);
+                store.save(&state).unwrap();
+                privacy_store.save(&previous).unwrap();
+                let snapshot_bytes = fs::read(&store.path).unwrap();
+                let privacy_bytes = fs::read(&privacy_store.path).unwrap();
+                let blocked = dir.0.join(blocked_file);
+                fs::remove_file(&blocked).unwrap();
+                fs::create_dir(&blocked).unwrap();
+                let error = store
+                    .save_relays(&next, &privacy_store, &previous, &next_privacy)
+                    .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Io);
+                if blocked_file == SNAPSHOT_FILE {
+                    assert_eq!(fs::read(&privacy_store.path).unwrap(), privacy_bytes);
+                } else {
+                    assert_eq!(fs::read(&store.path).unwrap(), snapshot_bytes);
+                }
+                fs::remove_dir(&blocked).unwrap();
+                let restored_bytes = if blocked_file == SNAPSHOT_FILE {
+                    snapshot_bytes
+                } else {
+                    privacy_bytes
+                };
+                fs::write(&blocked, restored_bytes).unwrap();
+                assert_eq!(privacy_store.load(false).unwrap(), previous);
+                assert_eq!(store.load(&keys.public_key()).unwrap(), state);
+            }
+        }
     }
 
     #[test]

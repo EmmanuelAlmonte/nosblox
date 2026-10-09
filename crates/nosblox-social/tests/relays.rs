@@ -1,6 +1,6 @@
 //! D5/S7.1a/S7.3 expectations from the specification, without sockets.
 use nosblox_social::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
-use nosblox_social::snapshot::{SnapshotStore, StoredSocial};
+use nosblox_social::snapshot::{RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial};
 use nosblox_social::{ErrorCode, RelayEntry, SocialConfig};
 use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
 use nostr::key::Keys;
@@ -17,62 +17,30 @@ fn private(url: &str) -> RelayEntry {
 }
 
 #[test]
-fn d5_address_boundaries() {
-    for (host, allowed) in [
-        ("9.255.255.255", false),
-        ("10.0.0.0", true),
-        ("10.255.255.255", true),
-        ("11.0.0.0", false),
-        ("172.15.255.255", false),
-        ("172.16.0.0", true),
-        ("172.31.255.255", true),
-        ("172.32.0.0", false),
-        ("192.167.255.255", false),
-        ("192.168.0.0", true),
-        ("192.168.255.255", true),
-        ("192.169.0.0", false),
-        ("169.253.255.255", false),
-        ("169.254.0.0", true),
-        ("169.254.255.255", true),
-        ("169.255.0.0", false),
-        ("[fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", false),
-        ("[fe80::]", true),
-        ("[febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", true),
-        ("[fec0::]", false),
-        ("relay.lan", false),
-        ("localhost", false),
-        ("[fe80::1%25en0]", false),
-        ("[fe80::1%en0]", false),
-        ("100.64.0.0", false),
-        ("100.127.255.255", false),
-        ("[fc00::]", false),
-        ("[fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", false),
-        ("8.8.8.8", false),
-        ("[2001:4860::8888]", false),
-        ("192.0.2.1", false),
-        ("198.51.100.1", false),
-        ("203.0.113.1", false),
-        ("[2001:db8::1]", false),
-        ("127.0.0.1", false),
-        ("[::1]", false),
-        ("10.1", false),
-        ("0x0a000001", false),
-        ("167772161", false),
-        ("010.0.0.1", false),
-        ("[::ffff:10.0.0.1]", false),
-    ] {
-        let url = format!("ws://{host}:8080");
-        let result = validate_relay_list(&[private(&url)], false);
-        assert_eq!(result.is_ok(), allowed, "{host}");
-        if !allowed {
-            assert_eq!(
-                result.unwrap_err().code,
-                ErrorCode::InvalidRelayUrl,
-                "{host}"
-            );
+fn shared_url_cases_match_d5_and_raw_host_policy() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        url: String,
+        private: bool,
+        plaintext_confirmed: bool,
+        accepted: bool,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!("data/relay_url_cases.json")).unwrap();
+    for case in cases {
+        let relay = RelayEntry {
+            private: case.private,
+            plaintext_confirmed: case.plaintext_confirmed,
+            ..RelayEntry::public(&case.url, true, true)
+        };
+        let result = validate_relay_entry(&relay, false);
+        assert_eq!(result.is_ok(), case.accepted, "{}", case.url);
+        if !case.accepted {
+            assert_eq!(result.unwrap_err().code, ErrorCode::InvalidRelayUrl);
         }
-        // This API must keep its original policy even for D5 LAN addresses.
-        assert!(validate_relay_url(&url, false).is_err(), "{host}");
+        if case.url.trim().to_ascii_lowercase().starts_with("ws://") {
+            assert!(validate_relay_url(&case.url, false).is_err());
+        }
     }
 }
 
@@ -163,8 +131,6 @@ fn old_snapshot_files_load_with_public_defaults() {
     let loaded = store.load(&owner);
     fs::remove_dir_all(&dir).unwrap();
     let loaded = loaded.unwrap();
-    assert!(!loaded.private_only);
-    assert!(loaded.private_relays.is_empty());
     assert_eq!(
         loaded.local_relays.unwrap(),
         vec![RelayEntry::public("wss://old.test", true, true)]
@@ -187,6 +153,87 @@ fn relay_ipc_flags_default_and_serialize_in_camel_case() {
 }
 
 #[test]
+fn privacy_loading_defaults_only_when_missing_and_rejects_invalid_entries() {
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    let dir = TempDir(std::env::temp_dir().join(format!(
+        "nosblox-relay-privacy-{}-{}",
+        std::process::id(),
+        Keys::generate().public_key().to_hex()
+    )));
+    fs::create_dir(&dir.0).unwrap();
+    let store = RelayPrivacyStore::new(&dir.0);
+    assert_eq!(store.load(false).unwrap(), RelayPrivacy::default());
+    let path = dir.0.join(nosblox_social::snapshot::RELAY_PRIVACY_FILE);
+    let valid =
+        json!({ "version": 1, "privateOnly": true, "privateRelays": [private("ws://10.0.0.1")] });
+    let mut wrong_version = valid.clone();
+    wrong_version["version"] = 2.into();
+    let mut not_private = valid.clone();
+    not_private["privateRelays"][0]["private"] = false.into();
+    let mut unconfirmed = valid.clone();
+    unconfirmed["privateRelays"][0]["plaintextConfirmed"] = false.into();
+    let mut invalid_url = valid.clone();
+    invalid_url["privateRelays"][0]["url"] = "ws://[fe80::\t1]".into();
+    let mut inactive = valid.clone();
+    inactive["privateRelays"][0]["read"] = false.into();
+    inactive["privateRelays"][0]["write"] = false.into();
+    for value in [
+        wrong_version,
+        not_private,
+        unconfirmed,
+        invalid_url,
+        inactive,
+        json!({}),
+        json!({"version": 1, "privateOnly": false}),
+        json!({"version": 1, "privateOnly": true, "privateRelays": []}),
+    ] {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let error = store.load(false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Io);
+        assert!(
+            error
+                .message
+                .contains("relay privacy settings could not be read")
+        );
+        assert!(error.message.contains("nothing was contacted"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::write(&path, "invalid").unwrap();
+    assert_eq!(store.load(false).unwrap_err().code, ErrorCode::Io);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(store.load(false).unwrap_err().code, ErrorCode::Io);
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, serde_json::to_vec(&valid).unwrap()).unwrap();
+    assert!(store.load(false).unwrap().private_only);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_privacy_symlink_is_present_and_unreadable() {
+    let dir = std::env::temp_dir().join(format!(
+        "nosblox-privacy-symlink-{}-{}",
+        std::process::id(),
+        Keys::generate().public_key().to_hex()
+    ));
+    fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("missing.json"),
+        dir.join(nosblox_social::snapshot::RELAY_PRIVACY_FILE),
+    )
+    .unwrap();
+    let result = RelayPrivacyStore::new(&dir).load(false);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::Io);
+}
+
+#[test]
 fn effective_order_private_wins_and_new_public_list_keeps_private() {
     let keys = Keys::generate();
     let mut state = StoredSocial::empty(&keys.public_key());
@@ -195,9 +242,12 @@ fn effective_order_private_wins_and_new_public_list_keeps_private() {
     let mut shared = private("wss://shared.test");
     shared.read = false;
     let lan = private("ws://192.168.1.1");
-    state.private_relays = vec![shared.clone(), lan.clone()];
+    let privacy = RelayPrivacy {
+        private_relays: vec![shared.clone(), lan.clone()],
+        ..Default::default()
+    };
     assert_eq!(
-        state.effective_relays(&config),
+        state.effective_relays(&config, &privacy),
         vec![
             config.default_relays[0].clone(),
             shared.clone(),
@@ -210,7 +260,7 @@ fn effective_order_private_wins_and_new_public_list_keeps_private() {
         local.clone(),
     ]);
     assert_eq!(
-        state.effective_relays(&config),
+        state.effective_relays(&config, &privacy),
         vec![local, shared.clone(), lan.clone()]
     );
     for (time, public_url) in [(1, "wss://first.test"), (2, "wss://later.test")] {
@@ -224,9 +274,9 @@ fn effective_order_private_wins_and_new_public_list_keeps_private() {
             .finalize(&keys)
             .unwrap();
         assert!(state.offer(&event));
-        assert_eq!(state.private_relays, vec![shared.clone(), lan.clone()]);
+        assert_eq!(privacy.private_relays, vec![shared.clone(), lan.clone()]);
         assert_eq!(
-            state.effective_relays(&config),
+            state.effective_relays(&config, &privacy),
             vec![
                 RelayEntry::public(public_url, true, true),
                 shared.clone(),
@@ -236,9 +286,11 @@ fn effective_order_private_wins_and_new_public_list_keeps_private() {
     }
     let reloaded: StoredSocial =
         serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    assert_eq!(reloaded.private_relays, vec![shared, lan]);
+    let reloaded_privacy: RelayPrivacy =
+        serde_json::from_slice(&serde_json::to_vec(&privacy).unwrap()).unwrap();
+    assert_eq!(reloaded_privacy.private_relays, vec![shared, lan]);
     assert_eq!(
-        reloaded.effective_relays(&config),
-        state.effective_relays(&config)
+        reloaded.effective_relays(&config, &reloaded_privacy),
+        state.effective_relays(&config, &privacy)
     );
 }

@@ -1,8 +1,12 @@
 //! Relay I/O for identity and friends (task T2). Signing happens here with the
 //! identity's `Keys`; the nostr-sdk `Client` never holds a signer.
 
-use crate::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
-use crate::snapshot::{SnapshotStore, StoredSocial, contacts_from_event};
+use crate::relays::{
+    validate_relay_entry, validate_relay_list, validate_relay_list_content, validate_relay_url,
+};
+use crate::snapshot::{
+    RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial, contacts_from_event,
+};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
@@ -25,9 +29,22 @@ pub struct SocialService {
     config: SocialConfig,
     identity: LoadedIdentity,
     store: SnapshotStore,
+    privacy_store: RelayPrivacyStore,
     /// Also serializes every read-modify-publish operation.
-    state: Mutex<StoredSocial>,
+    state: Mutex<ServiceState>,
     client: nostr_sdk::client::Client,
+}
+
+#[derive(Clone)]
+struct ServiceState {
+    social: StoredSocial,
+    privacy: RelayPrivacy,
+}
+
+impl ServiceState {
+    fn to_snapshot(&self, config: &SocialConfig) -> SocialSnapshot {
+        self.social.to_snapshot(config, &self.privacy)
+    }
 }
 
 impl SocialService {
@@ -40,13 +57,20 @@ impl SocialService {
                 "The social data folder must be an absolute path.",
             ));
         }
+        let privacy_store = RelayPrivacyStore::new(&config.data_dir);
+        // Load consent before even constructing a client or quarantining a cache.
+        let privacy = privacy_store.load(config.allow_loopback_ws)?;
         let store = SnapshotStore::new(&config.data_dir);
-        let state = store.load(&identity.public_key())?;
+        let state = ServiceState {
+            social: store.load(&identity.public_key())?,
+            privacy,
+        };
         let client = Client::default();
         let service = Self {
             config,
             identity,
             store,
+            privacy_store,
             state: Mutex::new(state),
             client,
         };
@@ -86,13 +110,13 @@ impl SocialService {
         let mut next = state.clone();
         // Contacts must be offered before their profiles.
         for event in &events {
-            next.offer(event);
+            next.social.offer(event);
         }
         self.reconcile(&next).await?;
         self.fetch_profiles(&mut next, read_set).await;
-        next.prune_profiles();
-        next.synced_at = Some(unix_now());
-        self.store.save(&next)?;
+        next.social.prune_profiles();
+        next.social.synced_at = Some(unix_now());
+        self.store.save(&next.social)?;
         *state = next;
         Ok(SyncReport {
             snapshot: state.to_snapshot(&self.config),
@@ -128,7 +152,7 @@ impl SocialService {
         }
         let mut state = self.state.lock().await;
         let mut next = self.base(&state, Kind::Metadata, false).await?;
-        let base = next.metadata_event.as_ref();
+        let base = next.social.metadata_event.as_ref();
         let mut object = base
             .and_then(|e| serde_json::from_str::<serde_json::Value>(&e.content).ok())
             .and_then(|v| v.as_object().cloned())
@@ -160,7 +184,7 @@ impl SocialService {
         )?;
         let (accepted_by, rejected_by) =
             self.publish(&event, self.urls(&state, false, true)).await?;
-        next.offer(&event);
+        next.social.offer(&event);
         self.commit(&mut state, next).await?;
         Ok(PublishReport {
             snapshot: state.to_snapshot(&self.config),
@@ -178,14 +202,23 @@ impl SocialService {
             validate_relay_list(&public_relays, self.config.allow_loopback_ws)?;
         }
         let mut state = self.state.lock().await;
+        let previous_pool = self.pool_urls().await?;
         let mut next = state.clone();
-        next.private_only = public_relays.is_empty();
-        let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys()
-            && !public_relays.is_empty()
-        {
-            // An explicit public save may contact its submitted relays to leave
-            // the mode. Old URLs remain gated until the save succeeds.
-            let result = async {
+        next.privacy = RelayPrivacy {
+            version: 1,
+            private_only: public_relays.is_empty(),
+            private_relays,
+        };
+        let result = async {
+            let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys()
+                && !public_relays.is_empty()
+            {
+                // Refuse a known leak before adding or contacting submitted URLs.
+                if let Some(base) = &next.social.relay_list_event {
+                    validate_relay_list_content(&base.content, &next.privacy.private_relays)?;
+                }
+                // An explicit public save may contact its submitted relays to leave
+                // the mode. Old URLs remain gated until the save succeeds.
                 let new_urls = relays.iter().map(|r| r.url.clone()).collect();
                 self.add_urls(&new_urls).await?;
                 let mut read_urls = self.urls(&state, true, false);
@@ -199,42 +232,51 @@ impl SocialService {
                     )
                     .await;
                 for event in events {
-                    next.offer(&event);
+                    next.social.offer(&event);
                 }
+                let content = next
+                    .social
+                    .relay_list_event
+                    .as_ref()
+                    .map(|e| e.content.clone())
+                    .unwrap_or_default();
+                validate_relay_list_content(&content, &next.privacy.private_relays)?;
                 let tags = relay_list_tags(&public_relays)?;
                 let event = build_event(
                     keys,
                     Kind::RelayList,
-                    next.relay_list_event
-                        .as_ref()
-                        .map(|e| e.content.clone())
-                        .unwrap_or_default(),
+                    content,
                     tags,
-                    next.relay_list_event.as_ref(),
+                    next.social.relay_list_event.as_ref(),
                 )?;
                 let mut urls = self.urls(&state, false, true);
                 urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
                 // New relays must be in the pool before explicit publication.
                 self.add_urls(&urls).await?;
-                let result = self.publish(&event, urls).await;
-                if result.is_err() && !state.private_only {
-                    self.reconcile(&state).await?;
-                }
-                let result = result?;
-                next.offer(&event);
-                Ok::<_, SocialError>(result)
-            }
-            .await;
-            if result.is_err() && state.private_only {
-                self.reconcile(&state).await?;
-            }
-            result?
-        } else {
-            (vec![], vec![])
-        };
-        next.local_relays = Some(public_relays);
-        next.private_relays = private_relays;
-        self.commit(&mut state, next).await?;
+                let result = self.publish(&event, urls).await?;
+                next.social.offer(&event);
+                result
+            } else {
+                (vec![], vec![])
+            };
+            next.social.local_relays = Some(public_relays);
+            self.reconcile(&next).await?;
+            self.store.save_relays(
+                &next.social,
+                &self.privacy_store,
+                &state.privacy,
+                &next.privacy,
+            )?;
+            Ok::<_, SocialError>((accepted_by, rejected_by))
+        }
+        .await;
+        // Restore the actual previous pool on *every* error, including failed
+        // entry into private-only mode and partial add/reconcile failures.
+        if result.is_err() {
+            self.restore_pool(&previous_pool).await?;
+        }
+        let (accepted_by, rejected_by) = result?;
+        *state = next;
         Ok(PublishReport {
             snapshot: state.to_snapshot(&self.config),
             accepted_by,
@@ -255,9 +297,10 @@ impl SocialService {
         })
     }
 
-    fn urls(&self, state: &StoredSocial, read: bool, write: bool) -> BTreeSet<String> {
+    fn urls(&self, state: &ServiceState, read: bool, write: bool) -> BTreeSet<String> {
         state
-            .effective_relays(&self.config)
+            .social
+            .effective_relays(&self.config, &state.privacy)
             .into_iter()
             .filter(|r| (read && r.read) || (write && r.write))
             .map(|r| validate_relay_entry(&r, self.config.allow_loopback_ws).unwrap_or(r.url))
@@ -265,7 +308,7 @@ impl SocialService {
                 self.config
                     .discovery_relays
                     .iter()
-                    .filter(|_| !state.private_only)
+                    .filter(|_| !state.privacy.private_only)
                     .map(|url| {
                         validate_relay_url(url, self.config.allow_loopback_ws)
                             .unwrap_or_else(|_| url.clone())
@@ -288,26 +331,50 @@ impl SocialService {
         Ok(())
     }
 
-    async fn reconcile(&self, state: &StoredSocial) -> Result<()> {
-        for relay in state.effective_relays(&self.config) {
+    async fn reconcile(&self, state: &ServiceState) -> Result<()> {
+        for relay in state.social.effective_relays(&self.config, &state.privacy) {
             validate_relay_entry(&relay, self.config.allow_loopback_ws)?;
         }
-        if !state.private_only {
+        if !state.privacy.private_only {
             for url in &self.config.discovery_relays {
                 validate_relay_url(url, self.config.allow_loopback_ws)?;
             }
         }
         let urls = self.urls(state, true, true);
-        if state.private_only {
+        if state.privacy.private_only {
             // add_urls connects the pool: remove public relays before that can
             // reconnect an old default, discovery or published-list relay.
             self.remove_other_relays(&urls).await?;
         }
         self.add_urls(&urls).await?;
-        if !state.private_only {
+        if !state.privacy.private_only {
             self.remove_other_relays(&urls).await?;
         }
         Ok(())
+    }
+
+    /// Normalized pool membership, including connection attempts without REQ/EVENT.
+    #[doc(hidden)]
+    pub async fn pool_urls(&self) -> Result<BTreeSet<String>> {
+        self.client
+            .relays()
+            .await
+            .keys()
+            .map(|url| {
+                let parsed = nostr::types::url::Url::parse(url.as_str()).map_err(|_| internal())?;
+                let mut normalized = parsed.to_string();
+                if parsed.path() == "/" {
+                    normalized.pop();
+                }
+                Ok(normalized)
+            })
+            .collect()
+    }
+
+    async fn restore_pool(&self, urls: &BTreeSet<String>) -> Result<()> {
+        // Remove uncommitted entries before connect() can reconnect the pool.
+        self.remove_other_relays(urls).await?;
+        self.add_urls(urls).await
     }
 
     async fn remove_other_relays(&self, urls: &BTreeSet<String>) -> Result<()> {
@@ -444,7 +511,7 @@ impl SocialService {
         (events, answered, failed)
     }
 
-    async fn base(&self, state: &StoredSocial, kind: Kind, follows: bool) -> Result<StoredSocial> {
+    async fn base(&self, state: &ServiceState, kind: Kind, follows: bool) -> Result<ServiceState> {
         let (events, answered, failed) = self
             .fetch(
                 self.urls(state, true, follows),
@@ -461,7 +528,7 @@ impl SocialService {
         let mut next = state.clone();
         let mut rejected = Vec::new();
         for event in &events {
-            if !next.offer(event)
+            if !next.social.offer(event)
                 && event.kind == kind
                 && event.pubkey == self.identity.public_key()
                 && event.verify().is_ok()
@@ -470,9 +537,9 @@ impl SocialService {
             }
         }
         let base = if follows {
-            next.contacts_event.as_ref()
+            next.social.contacts_event.as_ref()
         } else {
-            next.metadata_event.as_ref()
+            next.social.metadata_event.as_ref()
         };
         if (base.is_none() && !failed.is_empty())
             || rejected
@@ -573,24 +640,24 @@ impl SocialService {
         Ok((accepted, rejected))
     }
 
-    async fn commit(&self, state: &mut StoredSocial, next: StoredSocial) -> Result<()> {
+    async fn commit(&self, state: &mut ServiceState, next: ServiceState) -> Result<()> {
+        let previous_pool = self.pool_urls().await?;
         let result = async {
             self.reconcile(&next).await?;
-            self.store.save(&next)
+            self.store.save(&next.social)
         }
         .await;
-        if result.is_err() && state.private_only {
-            // A failed exit must not leave a public pool behind while the
-            // account's saved and in-memory mode is still private-only.
-            self.reconcile(state).await?;
+        if result.is_err() {
+            self.restore_pool(&previous_pool).await?;
         }
         result?;
         *state = next;
         Ok(())
     }
 
-    async fn fetch_profiles(&self, state: &mut StoredSocial, urls: BTreeSet<String>) {
+    async fn fetch_profiles(&self, state: &mut ServiceState, urls: BTreeSet<String>) {
         let contacts = state
+            .social
             .contacts_event
             .as_ref()
             .map(contacts_from_event)
@@ -606,7 +673,7 @@ impl SocialService {
                 )
                 .await;
             for event in events {
-                state.offer(&event);
+                state.social.offer(&event);
             }
         }
     }
@@ -627,7 +694,7 @@ impl SocialService {
         }
         let mut state = self.state.lock().await;
         let mut next = self.base(&state, Kind::ContactList, true).await?;
-        let base = next.contacts_event.as_ref();
+        let base = next.social.contacts_event.as_ref();
         let contacts = base.map(contacts_from_event).unwrap_or_default();
         let following = base.is_some_and(|e| e.tags.iter().any(|tag| is_contact_tag(tag, target)));
         if following == follow {
@@ -668,7 +735,7 @@ impl SocialService {
         )?;
         let (accepted_by, rejected_by) =
             self.publish(&event, self.urls(&state, false, true)).await?;
-        next.offer(&event);
+        next.social.offer(&event);
         if follow {
             let (events, _, _) = self
                 .fetch(
@@ -677,7 +744,7 @@ impl SocialService {
                 )
                 .await;
             for event in events {
-                next.offer(&event);
+                next.social.offer(&event);
             }
         }
         self.commit(&mut state, next).await?;
@@ -795,8 +862,11 @@ mod tests {
     #[test]
     fn operation_urls_include_private_read_and_write_relays() {
         let keys = Keys::generate();
-        let mut state = StoredSocial::empty(&keys.public_key());
-        state.private_relays = vec![
+        let mut state = ServiceState {
+            social: StoredSocial::empty(&keys.public_key()),
+            privacy: RelayPrivacy::default(),
+        };
+        state.privacy.private_relays = vec![
             RelayEntry {
                 private: true,
                 plaintext_confirmed: true,
@@ -812,6 +882,7 @@ mod tests {
         config.discovery_relays = vec!["wss://discovery.test".into()];
         let service = SocialService {
             store: SnapshotStore::new(&config.data_dir),
+            privacy_store: RelayPrivacyStore::new(&config.data_dir),
             config,
             identity: LoadedIdentity::Local(keys),
             state: Mutex::new(state.clone()),
@@ -839,7 +910,7 @@ mod tests {
             .into_iter()
             .collect()
         );
-        state.private_only = true;
+        state.privacy.private_only = true;
         assert_eq!(
             service.urls(&state, true, false),
             BTreeSet::from(["ws://192.168.1.1".into()])

@@ -222,7 +222,7 @@ pub struct PublishReport {
 
 #[derive(Debug, Clone)]
 pub struct SocialConfig {
-    /// Holds identity.json and social-snapshot.json. Must be absolute.
+    /// Holds identity.json, social-snapshot.json and relay-privacy.json. Must be absolute.
     pub data_dir: PathBuf,
     /// Used until the owner has a relay list (published or chosen locally).
     pub default_relays: Vec<RelayEntry>,

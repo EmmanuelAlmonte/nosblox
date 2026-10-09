@@ -1,9 +1,14 @@
 /** D5 address/syntax policy for UI and preview. Rust remains authoritative. */
 export function relayUrlPolicy(value: string): 'secure' | 'lan-plaintext' | 'invalid' {
-    const input = value.trim();
+    // Rust str::trim uses Unicode White_Space (JS trim also removes the BOM).
+    const input = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+    const [scheme, rest] = input.split('://');
+    const authority = rest?.split(/[/?#]/)[0] ?? '';
+    // Match Rust's raw spelling checks before URL can discard controls or
+    // percent-decode a hostname. Escapes in the path remain allowed.
+    if (!scheme || !/^(ws|wss)$/i.test(scheme) || !authority || /[\s\p{Cc}%\\]/u.test(authority)) return 'invalid';
     try {
         const url = new URL(input);
-        const authority = input.split('://')[1]?.split(/[/?#]/)[0] ?? '';
         if (!authority || !url.hostname || authority.includes('@') || url.username || url.password || input.includes('?') || input.includes('#')) return 'invalid';
         if (url.protocol === 'wss:') return 'secure';
         if (url.protocol !== 'ws:') return 'invalid';

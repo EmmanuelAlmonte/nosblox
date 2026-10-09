@@ -1,4 +1,6 @@
-use nosblox_social::snapshot::{SNAPSHOT_FILE, SnapshotStore, StoredSocial};
+use nosblox_social::snapshot::{
+    RELAY_PRIVACY_FILE, RelayPrivacy, RelayPrivacyStore, SNAPSHOT_FILE, SnapshotStore, StoredSocial,
+};
 use nosblox_social::{
     ErrorCode, LoadedIdentity, ProfileEdit, RelayEntry, SocialConfig, SocialService,
 };
@@ -118,6 +120,13 @@ impl Fixture {
 
 fn entry(url: &str, read: bool, write: bool) -> RelayEntry {
     RelayEntry::public(url, read, write)
+}
+
+async fn assert_private_pool(service: &SocialService, url: &str) {
+    assert_eq!(
+        service.pool_urls().await.unwrap(),
+        [url.to_string()].into_iter().collect()
+    );
 }
 
 fn config(dir: &TempDir, relays: Vec<RelayEntry>) -> SocialConfig {
@@ -681,7 +690,13 @@ async fn private_relays_are_never_in_published_tags_and_survive_sync_and_restart
         vec![entry(&replacement.url, true, true), private_entry.clone()]
     );
     let saved = SnapshotStore::new(&dir.0).load(&keys.public_key()).unwrap();
-    assert_eq!(saved.private_relays, vec![private_entry.clone()]);
+    assert_eq!(
+        RelayPrivacyStore::new(&dir.0)
+            .load(true)
+            .unwrap()
+            .private_relays,
+        vec![private_entry.clone()]
+    );
     assert_eq!(
         saved.local_relays,
         Some(vec![entry(&public.url, true, true)])
@@ -752,6 +767,7 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
     assert!(report.snapshot.private_only);
     assert_eq!(report.snapshot.relays, vec![private_entry.clone()]);
     assert!(report.accepted_by.is_empty() && report.rejected_by.is_empty());
+    assert_private_pool(&service, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
@@ -771,6 +787,7 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
     assert_eq!(report.snapshot.relays, vec![private_entry.clone()]);
     assert!(report.snapshot.contacts.is_empty());
     assert!(report.snapshot.own_profile.is_none());
+    assert_private_pool(&service, &private.url).await;
     assert_eq!(
         SnapshotStore::new(&dir.0)
             .load(&keys.public_key())
@@ -786,6 +803,7 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
     assert_eq!(report.accepted_by, vec![private.url.clone()]);
     assert_eq!(report.snapshot.contacts.len(), 1);
     assert_eq!(report.snapshot.contacts[0].pubkey, target.to_hex());
+    assert_private_pool(&service, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
@@ -801,12 +819,14 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
         report.snapshot.own_profile.unwrap().name.as_deref(),
         Some("Private")
     );
+    assert_private_pool(&service, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
     let report = service.unfollow(&target.to_hex()).await.unwrap();
     assert_eq!(report.accepted_by, vec![private.url.clone()]);
     assert!(report.snapshot.contacts.is_empty());
+    assert_private_pool(&service, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
@@ -816,6 +836,7 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
         .unwrap();
     assert!(report.accepted_by.is_empty());
     assert!(report.snapshot.private_only);
+    assert_private_pool(&service, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
@@ -825,10 +846,12 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
         .await
         .unwrap();
     assert!(restarted.snapshot().await.private_only);
+    assert_private_pool(&restarted, &private.url).await;
     assert_eq!(
         restarted.sync().await.unwrap().answered,
         vec![private.url.clone()]
     );
+    assert_private_pool(&restarted, &private.url).await;
     traffic
         .assert_unchanged(&public, &public_events, &mut expected_queries)
         .await;
@@ -843,8 +866,8 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
     );
     assert!(report.accepted_by.contains(&public.url));
     assert!(
-        !SnapshotStore::new(&dir.0)
-            .load(&keys.public_key())
+        !RelayPrivacyStore::new(&dir.0)
+            .load(true)
             .unwrap()
             .private_only
     );
@@ -857,6 +880,224 @@ async fn private_only_operations_ignore_public_default_discovery_and_offered_lis
 struct ObservedTraffic {
     queries: Arc<AtomicUsize>,
     publishes: Arc<AtomicUsize>,
+}
+
+#[tokio::test]
+async fn unreadable_privacy_refuses_start_before_any_public_traffic() {
+    let _guard = TEST_LOCK.lock().await;
+    let traffic = ObservedTraffic::default();
+    let public = Fixture::with_relay(
+        LocalRelay::builder()
+            .query_policy(traffic.clone())
+            .write_policy(traffic.clone())
+            .build(),
+    )
+    .await;
+    let keys = Keys::generate();
+    for mode in 0..4 {
+        let dir = TempDir::new();
+        let path = dir.0.join(RELAY_PRIVACY_FILE);
+        match mode {
+            0 => fs::write(&path, "invalid").unwrap(),
+            1 => fs::write(&path, r#"{"version":2,"privateOnly":true,"privateRelays":[]}"#).unwrap(),
+            2 => fs::write(&path, r#"{"version":1,"privateOnly":false,"privateRelays":[{"url":"ws://public.test","private":true,"plaintextConfirmed":true,"read":true,"write":true}]}"#).unwrap(),
+            _ => fs::create_dir(&path).unwrap(),
+        }
+        let mut cfg = public.config(&dir);
+        cfg.discovery_relays = vec![public.url.clone()];
+        let error = SocialService::start(cfg, LoadedIdentity::Local(keys.clone()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, ErrorCode::Io);
+        assert!(
+            error
+                .message
+                .contains("relay privacy settings could not be read")
+        );
+        assert!(error.message.contains("nothing was contacted"));
+        assert!(path.exists());
+        assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+        assert_eq!(traffic.queries.load(Ordering::SeqCst), 0);
+        assert_eq!(traffic.publishes.load(Ordering::SeqCst), 0);
+    }
+    public.shutdown().await;
+}
+
+#[tokio::test]
+async fn quarantined_snapshot_keeps_private_only_and_no_public_pool_or_traffic() {
+    let _guard = TEST_LOCK.lock().await;
+    let traffic = ObservedTraffic::default();
+    let public = Fixture::with_relay(
+        LocalRelay::builder()
+            .query_policy(traffic.clone())
+            .write_policy(traffic.clone())
+            .build(),
+    )
+    .await;
+    let private = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let private_entry = RelayEntry {
+        private: true,
+        ..entry(&private.url, true, true)
+    };
+    let privacy = RelayPrivacy {
+        version: 1,
+        private_only: true,
+        private_relays: vec![private_entry.clone()],
+    };
+    RelayPrivacyStore::new(&dir.0).save(&privacy).unwrap();
+    let saved_privacy = fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap();
+    fs::write(dir.0.join(SNAPSHOT_FILE), "invalid").unwrap();
+    let mut cfg = public.config(&dir);
+    cfg.discovery_relays = vec![public.url.clone()];
+    let service = SocialService::start(cfg, LoadedIdentity::Local(keys.clone()))
+        .await
+        .unwrap();
+    assert!(service.snapshot().await.private_only);
+    assert_eq!(service.snapshot().await.relays, vec![private_entry]);
+    assert_private_pool(&service, &private.url).await;
+    assert_eq!(
+        service.sync().await.unwrap().answered,
+        vec![private.url.clone()]
+    );
+    assert_private_pool(&service, &private.url).await;
+    service
+        .follow(&Keys::generate().public_key().to_hex(), None)
+        .await
+        .unwrap();
+    assert_private_pool(&service, &private.url).await;
+    assert_eq!(
+        fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap(),
+        saved_privacy
+    );
+    assert_eq!(traffic.queries.load(Ordering::SeqCst), 0);
+    assert_eq!(traffic.publishes.load(Ordering::SeqCst), 0);
+    assert!(fs::read_dir(&dir.0).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("social-snapshot.json.corrupt-")
+    }));
+    service.shutdown().await;
+    public.shutdown().await;
+    private.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_host_in_cached_or_fetched_relay_content_refuses_publication_unchanged() {
+    let _guard = TEST_LOCK.lock().await;
+    let public = Fixture::new().await;
+    let private = Fixture::new().await;
+    for cached in [false, true] {
+        for content in [
+            "text mentions 127.0.0.1 in passing".to_string(),
+            private.url.to_ascii_uppercase(),
+        ] {
+            let dir = TempDir::new();
+            let keys = Keys::generate();
+            let base = event(
+                &keys,
+                Kind::RelayList,
+                1,
+                &content,
+                vec![tag(&["r", &public.url])],
+            );
+            public.publish(&base).await;
+            let mut state = StoredSocial::empty(&keys.public_key());
+            if cached {
+                assert!(state.offer(&base));
+            }
+            SnapshotStore::new(&dir.0).save(&state).unwrap();
+            RelayPrivacyStore::new(&dir.0)
+                .save(&RelayPrivacy::default())
+                .unwrap();
+            let service = public.service(&dir, &keys).await;
+            let before = service.snapshot().await;
+            let pool = service.pool_urls().await.unwrap();
+            let snapshot = fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap();
+            let privacy = fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap();
+            let error = service
+                .set_relays(vec![
+                    entry(&public.url, true, true),
+                    RelayEntry {
+                        private: true,
+                        ..entry(&private.url, true, true)
+                    },
+                ])
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRelayList);
+            assert_eq!(
+                error.message,
+                "Your published relay list contains text that mentions a private relay, so it was not published. Remove that text with another Nostr app, or mark the relay public."
+            );
+            assert_eq!(service.snapshot().await, before);
+            assert_eq!(service.pool_urls().await.unwrap(), pool);
+            assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), snapshot);
+            assert_eq!(fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap(), privacy);
+            assert_eq!(
+                public.newest(keys.public_key(), Kind::RelayList).await,
+                Some(base)
+            );
+            assert!(
+                private
+                    .newest(keys.public_key(), Kind::RelayList)
+                    .await
+                    .is_none()
+            );
+            service.shutdown().await;
+        }
+    }
+    public.shutdown().await;
+    private.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_entry_into_private_only_restores_previous_pool() {
+    let _guard = TEST_LOCK.lock().await;
+    let public = Fixture::new().await;
+    let discovery = Fixture::new().await;
+    let private = Fixture::new().await;
+    for blocked_file in [SNAPSHOT_FILE, RELAY_PRIVACY_FILE] {
+        let dir = TempDir::new();
+        let keys = Keys::generate();
+        let mut cfg = public.config(&dir);
+        cfg.discovery_relays = vec![discovery.url.clone()];
+        let service = SocialService::start(cfg.clone(), LoadedIdentity::Local(keys.clone()))
+            .await
+            .unwrap();
+        let before = service.snapshot().await;
+        let pool = service.pool_urls().await.unwrap();
+        assert_eq!(pool.len(), 2);
+        // A directory deterministically blocks atomic rename on every platform.
+        fs::create_dir(dir.0.join(blocked_file)).unwrap();
+        let error = service
+            .set_relays(vec![RelayEntry {
+                private: true,
+                ..entry(&private.url, true, true)
+            }])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Io);
+        assert_eq!(service.snapshot().await, before);
+        assert_eq!(service.pool_urls().await.unwrap(), pool);
+        fs::remove_dir(dir.0.join(blocked_file)).unwrap();
+        assert!(!dir.0.join(RELAY_PRIVACY_FILE).exists());
+        assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+        service.shutdown().await;
+        let restarted = SocialService::start(cfg, LoadedIdentity::Local(keys))
+            .await
+            .unwrap();
+        assert_eq!(restarted.snapshot().await, before);
+        assert_eq!(restarted.pool_urls().await.unwrap(), pool);
+        restarted.shutdown().await;
+    }
+    public.shutdown().await;
+    discovery.shutdown().await;
+    private.shutdown().await;
 }
 
 impl ObservedTraffic {
@@ -953,6 +1194,7 @@ async fn failed_public_save_restores_private_only_connections() {
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::Io);
     assert_eq!(service.snapshot().await, before);
+    assert_private_pool(&service, &private.url).await;
     fs::remove_dir(&snapshot_path).unwrap();
     fs::write(&snapshot_path, saved).unwrap();
     let queries = traffic.queries.load(Ordering::SeqCst);
@@ -961,10 +1203,12 @@ async fn failed_public_save_restores_private_only_connections() {
         service.sync().await.unwrap().answered,
         vec![private.url.clone()]
     );
+    assert_private_pool(&service, &private.url).await;
     service
         .follow(&Keys::generate().public_key().to_hex(), None)
         .await
         .unwrap();
+    assert_private_pool(&service, &private.url).await;
     service
         .update_profile(ProfileEdit {
             name: Some("Private".into()),
@@ -972,7 +1216,9 @@ async fn failed_public_save_restores_private_only_connections() {
         })
         .await
         .unwrap();
+    assert_private_pool(&service, &private.url).await;
     service.set_relays(vec![private_entry]).await.unwrap();
+    assert_private_pool(&service, &private.url).await;
     assert!(service.snapshot().await.private_only);
     assert_eq!(traffic.queries.load(Ordering::SeqCst), queries);
     assert_eq!(traffic.publishes.load(Ordering::SeqCst), publishes);
@@ -1005,10 +1251,12 @@ async fn watch_identity_can_enter_and_leave_private_only_without_publication() {
     assert!(report.snapshot.private_only);
     assert_eq!(report.snapshot.relays, vec![private_entry.clone()]);
     assert!(report.accepted_by.is_empty());
+    assert_private_pool(&service, &private.url).await;
     assert_eq!(
         service.sync().await.unwrap().answered,
         vec![private.url.clone()]
     );
+    assert_private_pool(&service, &private.url).await;
     let report = service
         .set_relays(vec![entry(&public.url, true, true), private_entry.clone()])
         .await
@@ -1065,6 +1313,7 @@ async fn all_private_saves_publish_nothing_and_public_part_needs_both_directions
     assert!(!report.snapshot.relay_list_published);
     assert_eq!(report.snapshot.relays, vec![private_entry.clone()]);
     assert!(report.snapshot.private_only);
+    assert_private_pool(&service, &private.url).await;
     assert!(
         fixture
             .newest(keys.public_key(), Kind::RelayList)
@@ -1078,9 +1327,10 @@ async fn all_private_saves_publish_nothing_and_public_part_needs_both_directions
             .is_none()
     );
     let saved = SnapshotStore::new(&dir.0).load(&keys.public_key()).unwrap();
-    assert_eq!(saved.private_relays, vec![private_entry]);
+    let privacy = RelayPrivacyStore::new(&dir.0).load(true).unwrap();
+    assert_eq!(privacy.private_relays, vec![private_entry]);
     assert_eq!(saved.local_relays, Some(vec![]));
-    assert!(saved.private_only);
+    assert!(privacy.private_only);
     service.shutdown().await;
     fixture.shutdown().await;
     private.shutdown().await;
@@ -1107,6 +1357,7 @@ async fn publish_failure_keeps_cached_and_persisted_state_unchanged() {
     service.sync().await.unwrap();
     let before = service.snapshot().await;
     let saved = fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap();
+    let previous_pool = service.pool_urls().await.unwrap();
     let base = follows(
         &keys,
         nosblox_social::util::unix_now(),
@@ -1134,6 +1385,7 @@ async fn publish_failure_keeps_cached_and_persisted_state_unchanged() {
             .code,
         ErrorCode::PublishFailed
     );
+    assert_eq!(service.pool_urls().await.unwrap(), previous_pool);
     assert_eq!(service.snapshot().await, before);
     assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), saved);
     assert_eq!(
