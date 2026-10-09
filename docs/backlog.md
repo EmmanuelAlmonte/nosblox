@@ -12,6 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
+| S3b implementer | `../nosblox-signal-s3b` / `signal/s3b-connect` | 01a120d1-f9c2-7850-a4d5-2f1cb3d681a8 | 2026-10-09 | running |
 | S7.1a + S7.3 review wave 2 of 2 (read-only) | `../nosblox-relays-s7a` / `social/s7a-private-relays` 43b90a5 | 01a120c9-a671-7e93-a6f4-8ae36560b0f0 | 2026-10-09 | running |
 
 S2 and S7.1a run in parallel with disjoint files: S2 owns signal/service.rs, store.rs, inbox.rs,
@@ -35,7 +36,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S1 | Signaling envelope and inbox policy | M2 | done | merge aeb6b93; reviews 01a12060 (FAIL, fixed) and 01a12074 (PASS); 122 social tests pass |
 | S2 | Signaling service: send, fetch inbox, persist (replay by expiry, byte/event bounds, paging, honest accounting) | S1 | done (not a review pass) | merge 35ac3ca; reviews 01a12091 FAIL (fixed), 01a120b6 FAIL → cap reached, re-framed S2.2b c42f502 (Codex 01a120c1) and coordinator-verified (204 tests); residual risks R1/R2 accepted in spec, H1 tracked; S8.1 re-checks |
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
-| S3b | Persist the flow and connect it to the signaling service | S2, S3a | todo | |
+| S3b | Persist the flow and connect it to the signaling service | S2, S3a | in-progress | `signal/s3b-connect` |
 | S4 | Desktop integration of invites and sessions | S3b, P1 | todo | |
 | S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0) | S2 | todo | |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
