@@ -286,6 +286,7 @@ export interface SocialSnapshot {
 export interface RelayFailure { url: string; error: string; }
 export interface SyncReport { snapshot: SocialSnapshot; answered: string[]; failed: RelayFailure[]; }
 export interface PublishReport { snapshot: SocialSnapshot; acceptedBy: string[]; rejectedBy: RelayFailure[]; }
+export interface UnfollowReport extends PublishReport { offlineUndelivered: { pubkey: string; npub: string }[]; }
 /** Stable error codes; errors arrive as "CODE: message". */
 export type SocialErrorCode =
     | 'IDENTITY_EXISTS' | 'IDENTITY_MISSING' | 'IDENTITY_READ_ONLY' | 'IDENTITY_CORRUPT'
@@ -316,7 +317,7 @@ export interface SocialApi {
     getSocial(): Promise<SocialSnapshot | null>;
     syncSocial(): Promise<SyncReport>;
     follow(target: string, petname?: string): Promise<PublishReport>;
-    unfollow(pubkey: string): Promise<PublishReport>;
+    unfollow(pubkey: string): Promise<UnfollowReport>;
     updateProfile(edit: ProfileEdit): Promise<PublishReport>;
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
 }
@@ -337,6 +338,7 @@ export interface PresenceView {
     shared: { pubkey: string; npub: string }[];
     contacts: ContactPresence[];
     live: boolean;
+    settingsError: string | null;
 }
 export interface PresenceSetResult {
     presence: PresenceView;

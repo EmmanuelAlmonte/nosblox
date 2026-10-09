@@ -46,6 +46,10 @@ export function presenceErrorMessage(e: unknown): string {
     if (code === 'PUBLISH_FAILED') return 'Your choices are saved, but your status could not reach a relay.';
     return socialErrorMessage(e);
 }
+export function presenceSettingsErrorMessage(error: string): string {
+    return socialErrorCode(error) === 'PRESENCE_SETTINGS' ? presenceErrorMessage(error)
+        : 'Your sharing choice could not be saved. It applies until nosblox restarts.';
+}
 export function socialErrorMessage(e: unknown): string {
     const code = socialErrorCode(e);
     return code ? messages[code] : errorText(e).replace(/^[A-Z_]+:\s*/, '') || 'The action could not finish. Try again.';

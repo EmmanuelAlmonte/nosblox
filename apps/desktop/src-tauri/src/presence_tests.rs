@@ -198,10 +198,11 @@ async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
         LoadedIdentity::Local(keys.clone()),
         Arc::new(Packages::default()),
     );
-    assert!(hub
-        .presence_get()
-        .await
-        .unwrap_err()
+    let view = hub.presence_get().await.unwrap();
+    assert!(!view.enabled && !view.live && view.shared.is_empty() && view.contacts.is_empty());
+    assert!(view
+        .settings_error
+        .unwrap()
         .starts_with("PRESENCE_SETTINGS:"));
     assert!(!hub.presence.lock().unwrap().settings.enabled);
     assert!(hub.presence.lock().unwrap().task.is_none());
@@ -214,12 +215,14 @@ async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
         ])],
         contacts: vec![],
         live: true,
+        settings_error: None,
     };
     let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
     else {
         panic!("JSON");
     };
-    assert_eq!(value.as_object().unwrap().len(), 4);
+    assert_eq!(value.as_object().unwrap().len(), 5);
+    assert!(value["settingsError"].is_null());
     assert_eq!(value["shared"][0].as_object().unwrap().len(), 2);
     for name in ["secret", "keys", "nsec", "password", "token"] {
         assert!(value.get(name).is_none());
@@ -333,13 +336,21 @@ async fn presence_injected_save_failure_revokes_all_stale_picks_and_retries() {
     assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
     assert!(hub.presence.lock().unwrap().dirty);
     assert_eq!(PresenceSettings::load(&path).unwrap(), previous);
-    assert!(hub.presence_get().await.unwrap_err().starts_with("IO:"));
+    let view = hub.presence_get().await.unwrap();
+    assert!(view.enabled && view.shared.is_empty());
+    assert!(view.settings_error.unwrap().starts_with("IO:"));
     let signal = hub.signal.lock().await.clone().unwrap();
     // A refresh sees the safe in-memory set, even with old disk consent and a
     // still-failing save. Transport availability does not alter that authority.
     let _ = hub.refresh_presence_with(signal).await;
     assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
-    assert!(hub.presence_get().await.unwrap_err().starts_with("IO:"));
+    assert!(hub
+        .presence_get()
+        .await
+        .unwrap()
+        .settings_error
+        .unwrap()
+        .starts_with("IO:"));
     hub.presence.lock().unwrap().fail_save = false;
     hub.presence_set(false, vec![]).await.unwrap();
     assert_eq!(
@@ -357,6 +368,116 @@ struct PresencePolicy {
     stall: Arc<AtomicBool>,
     reject: Arc<AtomicBool>,
     attempted: Arc<Mutex<Vec<String>>>,
+}
+
+#[tokio::test]
+async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_task() {
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let bob = Keys::generate().public_key();
+    let charlie = Keys::generate().public_key();
+    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+    stored.contacts_event = Some(
+        EventBuilder::new(Kind::ContactList, "")
+            .tags([Tag::public_key(bob), Tag::public_key(charlie)])
+            .finalize(&owner)
+            .unwrap(),
+    );
+    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+        .save(&stored)
+        .unwrap();
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = Duration::from_millis(100);
+    let hub = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(owner),
+        Arc::new(Packages::default()),
+    );
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = attempts.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        let recorded = recorded.clone();
+        Box::pin(async move {
+            recorded.lock().unwrap().push((key.clone(), state));
+            Ok(nosblox_social::PresenceReport {
+                recipients: vec![nosblox_social::SendReport {
+                    message_id: new_id(),
+                    recipient_npub: nosblox_social::npub(
+                        &nosblox_social::parse_public_key(&key).unwrap(),
+                    ),
+                    accepted_by: vec!["wss://accepted.test".into()],
+                    rejected_by: vec![],
+                    inbox_source: "fallback".into(),
+                }],
+            })
+        })
+    }));
+    hub.presence_set(true, vec![bob.to_hex(), charlie.to_hex()])
+        .await
+        .unwrap();
+    let path = dir.0.join(SETTINGS_FILE);
+    let saved = PresenceSettings::load(&path).unwrap();
+    assert_eq!(saved.shared.len(), 2);
+    // Give liveness an explicit fixture state, independent of how the SDK
+    // handles subscription requests on an unreachable relay.
+    hub.signal
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .stop_presence()
+        .await;
+    hub.presence.lock().unwrap().fail_save = true;
+    assert!(hub
+        .presence_set(true, vec![charlie.to_hex()])
+        .await
+        .unwrap_err()
+        .starts_with("IO:"));
+    for _ in 0..2 {
+        let view = hub.presence_get().await.unwrap();
+        assert!(view.enabled);
+        assert_eq!(
+            view.shared,
+            vec![BTreeMap::from([
+                ("pubkey".into(), charlie.to_hex()),
+                ("npub".into(), nosblox_social::npub(&charlie)),
+            ])]
+        );
+        assert!(view.contacts.is_empty());
+        assert!(!view.live); // This subscription was explicitly stopped.
+        assert!(view.settings_error.as_ref().unwrap().starts_with("IO:"));
+        assert!(hub.presence.lock().unwrap().task.is_some());
+        let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
+        else {
+            panic!("JSON")
+        };
+        assert_eq!(value["enabled"], true);
+        assert_eq!(value["shared"][0]["pubkey"], charlie.to_hex());
+        assert!(value["settingsError"].as_str().unwrap().starts_with("IO:"));
+    }
+    assert_eq!(PresenceSettings::load(&path).unwrap(), saved);
+    assert_eq!(
+        attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, state)| key == &bob.to_hex() && *state == PresenceState::Offline)
+            .count(),
+        1
+    );
+    attempts.lock().unwrap().clear();
+    let signal = hub.signal.lock().await.clone().unwrap();
+    hub.refresh_presence_with(signal).await.unwrap();
+    assert_eq!(
+        attempts.lock().unwrap().as_slice(),
+        &[(charlie.to_hex(), PresenceState::Online)]
+    );
+    hub.presence.lock().unwrap().fail_save = false;
+    hub.presence_set(false, vec![charlie.to_hex()])
+        .await
+        .unwrap();
+    assert!(hub.presence_get().await.unwrap().settings_error.is_none());
+    hub.shutdown().await;
 }
 impl WritePolicy for PresencePolicy {
     fn admit_event<'a>(
@@ -451,6 +572,60 @@ async fn presence_rejected_offline_returns_public_failures_for_disable_and_unpic
         assert!(!dir.0.join("presence-outbound").exists());
         hub.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn presence_rejected_offline_unfollow_returns_failures_and_revokes_once() {
+    let policy = PresencePolicy::default();
+    let relay = policy_relay(policy.clone()).await;
+    let dir = TestDir::new();
+    let friend = Keys::generate().public_key();
+    let hub = SocialHub::from_loaded(
+        dir.config(relay.url().await.as_str()),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    hub.social_follow(friend.to_hex(), None).await.unwrap();
+    hub.presence_set(true, vec![friend.to_hex()]).await.unwrap();
+    policy.reject.store(true, Ordering::SeqCst);
+    let result = hub.social_unfollow(friend.to_hex()).await.unwrap();
+    assert!(result.snapshot.contacts.is_empty());
+    assert_eq!(result.accepted_by.len(), 1);
+    assert!(result.rejected_by.is_empty());
+    assert_eq!(
+        result.offline_undelivered,
+        vec![BTreeMap::from([
+            ("pubkey".into(), friend.to_hex()),
+            ("npub".into(), nosblox_social::npub(&friend)),
+        ])]
+    );
+    let InvokeBody::Json(value) = InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+    else {
+        panic!("JSON")
+    };
+    assert_eq!(value.as_object().unwrap().len(), 4);
+    assert!(value["snapshot"]["contacts"].as_array().unwrap().is_empty());
+    assert_eq!(value["acceptedBy"].as_array().unwrap().len(), 1);
+    assert!(value["rejectedBy"].as_array().unwrap().is_empty());
+    assert_eq!(value["offlineUndelivered"][0]["pubkey"], friend.to_hex());
+    assert_eq!(
+        value["offlineUndelivered"][0]["npub"],
+        nosblox_social::npub(&friend)
+    );
+    assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
+    assert!(hub.presence_get().await.unwrap().shared.is_empty());
+    assert!(PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+        .unwrap()
+        .shared
+        .is_empty());
+    assert!(hub
+        .social_unfollow(friend.to_hex())
+        .await
+        .unwrap()
+        .offline_undelivered
+        .is_empty());
+    assert_eq!(policy.attempted.lock().unwrap().len(), 2);
+    hub.shutdown().await;
 }
 
 #[tokio::test]
@@ -642,21 +817,36 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
 }
 
 #[tokio::test]
-async fn presence_sync_unfollow_save_failure_never_sends_removed_friend_playing() {
+async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save_fails() {
     let policy = PresencePolicy::default();
     let relay = policy_relay(policy.clone()).await;
     let url = relay.url().await.to_string();
     let dir = TestDir::new();
+    let friend_dir = TestDir::new();
     let owner = Keys::generate();
-    let bob = Keys::generate().public_key();
+    let bob_keys = Keys::generate();
+    let bob = bob_keys.public_key();
     let packages = Arc::new(Packages::default());
+    packages.0.store(true, Ordering::SeqCst);
     let hub = SocialHub::from_loaded(
         dir.config(&url),
         LoadedIdentity::Local(owner.clone()),
         packages.clone(),
     );
+    let friend = SocialHub::from_loaded(
+        friend_dir.config(&url),
+        LoadedIdentity::Local(bob_keys),
+        Arc::new(Packages::default()),
+    );
     hub.social_follow(bob.to_hex(), None).await.unwrap();
+    friend
+        .social_follow(owner.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    friend.presence_set(true, vec![]).await.unwrap();
     hub.presence_set(true, vec![bob.to_hex()]).await.unwrap();
+    let owner_npub = nosblox_social::npub(&owner.public_key());
+    sees(&friend, &owner_npub, ContactPresenceState::Playing).await;
     let publisher = nostr_sdk::client::Client::default();
     publisher.add_relay(&url).await.unwrap();
     publisher.connect().await;
@@ -667,9 +857,20 @@ async fn presence_sync_unfollow_save_failure_never_sends_removed_friend_playing(
     publisher.send_event(&remove).await.unwrap();
     hub.presence.lock().unwrap().fail_save = true;
     assert!(hub.social_sync().await.unwrap_err().starts_with("IO:"));
+    sees(&friend, &owner_npub, ContactPresenceState::Offline).await;
+    assert_eq!(
+        policy.attempted.lock().unwrap().as_slice(),
+        &[bob.to_hex(), bob.to_hex()]
+    );
     assert!(hub.presence_snapshot().await.unwrap().contacts.is_empty());
     assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
-    assert!(hub.presence_get().await.unwrap_err().starts_with("IO:"));
+    assert!(hub
+        .presence_get()
+        .await
+        .unwrap()
+        .settings_error
+        .unwrap()
+        .starts_with("IO:"));
     policy.attempted.lock().unwrap().clear();
     packages.0.store(true, Ordering::SeqCst);
     let signal = hub.signal.lock().await.clone().unwrap();
@@ -686,6 +887,7 @@ async fn presence_sync_unfollow_save_failure_never_sends_removed_friend_playing(
     assert!(hub.presence_get().await.unwrap().shared.is_empty());
     assert!(policy.attempted.lock().unwrap().is_empty());
     hub.shutdown().await;
+    friend.shutdown().await;
     publisher.shutdown().await;
 }
 

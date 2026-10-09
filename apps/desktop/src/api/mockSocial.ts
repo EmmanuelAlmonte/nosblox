@@ -1,7 +1,7 @@
 import { defaultSettings, friendFixtures } from './fixtures';
 import { relayUrlPolicy } from './relayUrls';
 import { MAX_PRESENCE_RECIPIENTS, type ContactPresence, type PresenceSetResult, type PresenceState, type PresenceView } from './types';
-import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport } from './types';
+import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport, UnfollowReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
 const exampleIdentity: Identity = { kind: 'local', pubkey: 'example-owner', npub: 'npub1exampleidentityonlynotarealkey' };
@@ -54,7 +54,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
         this.prunePresence();
         const enabled = this.presenceEnabled && this.identity?.kind === 'local';
         const now = this.presenceNow();
-        return { enabled, live: enabled, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
+        return { enabled, live: enabled, settingsError: null, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
             contacts: enabled ? this.snapshot.contacts.map(contact => {
                 const status = this.receivedPresence.get(contact.npub);
                 return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
@@ -156,7 +156,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
         this.snapshot.contacts.push({ pubkey: target, npub: target.startsWith('npub1') ? target : 'npub1examplecontactonly', petname: petname || null, relayHint: null, profile: null });
         return this.report();
     }
-    async unfollow(pubkey: string): Promise<PublishReport> {
+    async unfollow(pubkey: string): Promise<UnfollowReport> {
         this.requireIdentity(true);
         if (this.presenceShared.includes(pubkey)) {
             if (this.presenceEnabled) this.sendPresenceTo([pubkey], true);
@@ -166,7 +166,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
         if (npub) this.receivedPresence.delete(npub);
         const before = this.snapshot.contacts.length;
         this.snapshot.contacts = this.snapshot.contacts.filter(c => c.pubkey !== pubkey);
-        return { ...this.report(), ...(before === this.snapshot.contacts.length ? { acceptedBy: [] } : {}) };
+        return { ...this.report(), offlineUndelivered: [], ...(before === this.snapshot.contacts.length ? { acceptedBy: [] } : {}) };
     }
     async updateProfile(edit: ProfileEdit): Promise<PublishReport> {
         this.requireIdentity(true);

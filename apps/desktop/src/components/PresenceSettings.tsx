@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { MAX_PRESENCE_RECIPIENTS, type Identity, type PresenceView, type SocialApi, type SocialSnapshot } from '../api/types';
 import { contactName } from '../api/socialMapping';
-import { presenceErrorMessage } from '../api/socialErrors';
+import { presenceErrorMessage, presenceSettingsErrorMessage, socialErrorCode } from '../api/socialErrors';
 import './presence.css';
 
-const off: PresenceView = { enabled: false, shared: [], contacts: [], live: false };
+const off: PresenceView = { enabled: false, shared: [], contacts: [], live: false, settingsError: null };
 export function PresenceSettings({ api, identity, snapshot, revision }: { api: SocialApi; identity: Identity | null; snapshot: SocialSnapshot | null; revision: number }) {
     const [presence, setPresence] = useState<PresenceView>(off);
     const [query, setQuery] = useState('');
@@ -31,7 +31,11 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
             setError(presenceErrorMessage(e));
             // A send may fail after consent was persisted. Read the actual
             // settings back; never claim that the previous setting survived.
-            try { setPresence(await api.getPresence()); } catch { setPresence(off); }
+            try {
+                const actual = await api.getPresence();
+                setPresence(actual);
+                if (actual.settingsError && socialErrorCode(e) === 'IO') setError('');
+            } catch { /* Keep the last known state if the backend is unavailable. */ }
         }
         finally { setBusy(false); }
     };
@@ -62,6 +66,7 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
             })}</div>
         </fieldset>
         {busy && <p role="status">Saving online status…</p>}
+        {presence.settingsError && <p className="error-text" role="alert">{presenceSettingsErrorMessage(presence.settingsError)}</p>}
         {offlineUndelivered.map(friend => {
             const contact = contacts.find(contact => contact.pubkey === friend.pubkey);
             const name = contact ? contactName(contact) : friend.npub;

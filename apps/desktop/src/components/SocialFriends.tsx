@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Contact, Identity, SocialApi, SocialSnapshot } from '../api/types';
+import type { Contact, Identity, PublishReport, SocialApi, SocialSnapshot, SyncReport } from '../api/types';
 import { contactName, shortNpub } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
@@ -52,6 +52,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
     const [query, setQuery] = useState('');
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
+    const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
     const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
@@ -94,7 +95,15 @@ export function SocialFriends({ api, revision, settings, changed }: {
     const act = async (action: 'sync' | 'follow' | 'unfollow') => {
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
-            const report = action === 'sync' ? await api.syncSocial() : action === 'follow' ? await api.follow(target, petname || undefined) : await api.unfollow(removing!.pubkey);
+            let report: PublishReport | SyncReport;
+            if (action === 'unfollow') {
+                const result = await api.unfollow(removing!.pubkey);
+                setOfflineWarnings(result.offlineUndelivered.map(friend => {
+                    const contact = snapshot?.contacts.find(contact => contact.pubkey === friend.pubkey);
+                    return { pubkey: friend.pubkey, name: contact ? contactName(contact) : friend.npub };
+                }));
+                report = result;
+            } else report = action === 'sync' ? await api.syncSocial() : await api.follow(target, petname || undefined);
             setSnapshot(report.snapshot); changed();
             if (action === 'follow') { setTarget(''); setPetname(''); setAdding(false); }
             if (action === 'unfollow') setRemoving(null);
@@ -141,6 +150,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
         </> : !error && <><p>Add a Nostr identity to see your friends.</p><button className="btn" onClick={settings}>Open Settings</button></>}
         {error && !removing && <p className="error-text" role="alert">{error}</p>}
         {presenceError && <p className="error-text" role="alert">{presenceError}</p>}
+        {offlineWarnings.map(friend => <p className="error-text" role="alert" key={friend.pubkey}>Couldn't tell {friend.name} you went offline. Their app will show you as away until it expires.</p>)}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>
             <button className="btn btn-danger" disabled={busy} onClick={() => void act('unfollow')}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Confirm unfollow'}</button>
             <button className="btn" disabled={busy} onClick={() => { setRemoving(null); setError(''); }}>Cancel</button>

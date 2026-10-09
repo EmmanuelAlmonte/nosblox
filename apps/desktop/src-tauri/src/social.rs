@@ -1,5 +1,5 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
-use crate::presence::PresenceRuntime;
+use crate::presence::{public_friends, PresenceRuntime};
 use crate::signal::{CliPackages, PackageLookup};
 use nosblox_social::{
     remote::{self, AuthUrlSink},
@@ -14,7 +14,30 @@ use std::{
     sync::{Arc, Mutex as StdMutex, Weak},
 };
 use tauri::async_runtime::Mutex;
+use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 use tauri::Emitter;
+
+#[derive(Debug)]
+pub(crate) struct UnfollowReport {
+    pub report: PublishReport,
+    pub offline_undelivered: Vec<BTreeMap<String, String>>,
+}
+impl std::ops::Deref for UnfollowReport {
+    type Target = PublishReport;
+    fn deref(&self) -> &Self::Target {
+        &self.report
+    }
+}
+impl IpcResponse for UnfollowReport {
+    fn body(self) -> tauri::Result<InvokeResponseBody> {
+        let InvokeBody::Json(mut value) = InvokeBody::Json(self.report.body()?.deserialize()?)
+        else {
+            return Err(std::io::Error::other("JSON required").into());
+        };
+        value["offlineUndelivered"] = self.offline_undelivered.body()?.deserialize()?;
+        value.body()
+    }
+}
 
 struct Ready {
     store: Option<IdentityStore>,
@@ -418,14 +441,21 @@ impl SocialHub {
     /// returns. If signaling cannot follow, it is stopped (never left on an older
     /// relay or contact policy) and the social result still stands; the next
     /// invite command restarts it or reports why it cannot.
-    async fn refresh_signal(self: &Arc<Self>, service: &SocialService) -> Result<(), String> {
+    async fn refresh_signal(
+        self: &Arc<Self>,
+        service: &SocialService,
+        previous: &SocialSnapshot,
+    ) -> Result<Vec<String>, String> {
         let snapshot = service.snapshot().await;
+        let offline_undelivered = self
+            .offline_removed_presence_locked(previous, &snapshot)
+            .await;
         let pruned = self.prune_presence_locked(&snapshot).await;
         let current = self.signal.lock().await.clone();
         let Some(signal) = current else {
             self.resume_presence_if_idle_locked(service.identity().kind)
                 .await;
-            return pruned;
+            return pruned.map(|()| offline_undelivered);
         };
         let allowlist = snapshot
             .contacts
@@ -449,7 +479,7 @@ impl SocialHub {
         }
         self.resume_presence_if_idle_locked(service.identity().kind)
             .await;
-        pruned
+        pruned.map(|()| offline_undelivered)
     }
 
     pub(crate) async fn stop_service(self: &Arc<Self>) {
@@ -580,8 +610,9 @@ impl SocialHub {
     pub(crate) async fn social_sync(self: &Arc<Self>) -> Result<SyncReport, String> {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
+        let previous = service.snapshot().await;
         let result = service.sync().await.map_err(|e| e.to_string());
-        self.refresh_signal(&service).await?;
+        self.refresh_signal(&service, &previous).await?;
         result
     }
 
@@ -592,24 +623,31 @@ impl SocialHub {
     ) -> Result<PublishReport, String> {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
+        let previous = service.snapshot().await;
         let result = service
             .follow(&target, petname)
             .await
             .map_err(|e| e.to_string());
-        self.refresh_signal(&service).await?;
+        self.refresh_signal(&service, &previous).await?;
         result
     }
 
     pub(crate) async fn social_unfollow(
         self: &Arc<Self>,
         pubkey: String,
-    ) -> Result<PublishReport, String> {
+    ) -> Result<UnfollowReport, String> {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_for_presence_settings_locked().await?;
-        self.unpick_presence_locked(&pubkey).await?;
+        let previous = service.snapshot().await;
+        let mut offline_undelivered = self.unpick_presence_locked(&pubkey).await?;
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
-        self.refresh_signal(&service).await?;
-        result
+        offline_undelivered.extend(public_friends(
+            self.refresh_signal(&service, &previous).await?,
+        )?);
+        result.map(|report| UnfollowReport {
+            report,
+            offline_undelivered,
+        })
     }
 
     async fn social_profile_update(
@@ -630,8 +668,9 @@ impl SocialHub {
     ) -> Result<PublishReport, String> {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
+        let previous = service.snapshot().await;
         let result = service.set_relays(relays).await.map_err(|e| e.to_string());
-        self.refresh_signal(&service).await?;
+        self.refresh_signal(&service, &previous).await?;
         result
     }
 }
@@ -752,7 +791,7 @@ pub(crate) async fn social_follow(
 pub(crate) async fn social_unfollow(
     hub: tauri::State<'_, Arc<SocialHub>>,
     pubkey: String,
-) -> Result<PublishReport, String> {
+) -> Result<UnfollowReport, String> {
     hub.social_unfollow(pubkey).await
 }
 

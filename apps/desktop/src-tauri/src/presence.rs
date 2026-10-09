@@ -295,7 +295,7 @@ where
     failed
 }
 
-fn public_friends(shared: Vec<String>) -> Result<Vec<BTreeMap<String, String>>, String> {
+pub(crate) fn public_friends(shared: Vec<String>) -> Result<Vec<BTreeMap<String, String>>, String> {
     shared
         .into_iter()
         .map(|key| {
@@ -323,12 +323,14 @@ pub(crate) struct PresenceView {
     pub shared: Vec<BTreeMap<String, String>>,
     pub contacts: Vec<ContactPresence>,
     pub live: bool,
+    pub settings_error: Option<String>,
 }
 impl IpcResponse for PresenceView {
     fn body(self) -> tauri::Result<InvokeResponseBody> {
         let InvokeBody::Json(mut value) = InvokeBody::Json(
             InvokeResponseBody::Json(
-                r#"{"enabled":false,"shared":[],"contacts":[],"live":false}"#.into(),
+                r#"{"enabled":false,"shared":[],"contacts":[],"live":false,"settingsError":null}"#
+                    .into(),
             )
             .deserialize()?,
         ) else {
@@ -340,6 +342,7 @@ impl IpcResponse for PresenceView {
         value["shared"] = self.shared.body()?.deserialize()?;
         value["contacts"] = self.contacts.body()?.deserialize()?;
         value["live"] = self.live.body()?.deserialize()?;
+        value["settingsError"] = self.settings_error.body()?.deserialize()?;
         value.body()
     }
 }
@@ -617,55 +620,71 @@ impl SocialHub {
     pub(crate) async fn unpick_presence_locked(
         self: &Arc<Self>,
         pubkey: &str,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<BTreeMap<String, String>>, String> {
         let mut settings = self.presence.lock().unwrap().settings.clone();
         let key = nosblox_social::parse_public_key(pubkey)
             .map_err(|error| error.to_string())?
             .to_hex();
         if !settings.shared.contains(&key) {
-            return Ok(());
+            return Ok(vec![]);
         }
         settings.shared.retain(|entry| entry != &key);
         let saved = self.persist_presence(settings.clone()).await;
-        if settings.enabled {
-            let _ = self.offline_presence(vec![key.clone()]).await;
+        let failed = if settings.enabled {
+            self.offline_presence(vec![key]).await
+        } else {
+            vec![]
+        };
+        saved?;
+        public_friends(failed)
+    }
+
+    pub(crate) async fn offline_removed_presence_locked(
+        self: &Arc<Self>,
+        previous: &SocialSnapshot,
+        snapshot: &SocialSnapshot,
+    ) -> Vec<String> {
+        let settings = self.presence.lock().unwrap().settings.clone();
+        if !settings.enabled {
+            return vec![];
         }
-        saved
+        let removed = settings
+            .shared
+            .into_iter()
+            .filter(|key| {
+                !snapshot
+                    .contacts
+                    .iter()
+                    .any(|contact| &contact.pubkey == key)
+            })
+            .collect();
+        // Only the prior follow list admits this final offline attempt. The
+        // caller holds identity_mutation and has not refreshed the allowlist.
+        self.send_presence_independently(removed, previous, PresenceState::Offline, None, None)
+            .await
     }
 
     pub(crate) async fn prune_presence_locked(
         self: &Arc<Self>,
         snapshot: &SocialSnapshot,
     ) -> Result<(), String> {
-        let (settings, removed, dirty) = {
+        let (settings, dirty) = {
             let mut runtime = self.presence.lock().unwrap();
-            let mut removed = Vec::new();
+            let before = runtime.settings.shared.len();
             runtime.settings.shared.retain(|key| {
-                let followed = snapshot
+                snapshot
                     .contacts
                     .iter()
-                    .any(|contact| &contact.pubkey == key);
-                if !followed {
-                    removed.push(key.clone());
-                }
-                followed
+                    .any(|contact| &contact.pubkey == key)
             });
-            runtime.dirty |= !removed.is_empty();
-            (runtime.settings.clone(), removed, runtime.dirty)
+            runtime.dirty |= runtime.settings.shared.len() != before;
+            (runtime.settings.clone(), runtime.dirty)
         };
-        let saved = if dirty {
-            self.persist_presence(settings.clone()).await
+        if dirty {
+            self.persist_presence(settings).await
         } else {
             Ok(())
-        };
-        if settings.enabled {
-            // Already-unfollowed contacts fail admission. Do not temporarily
-            // widen the follow list, even for the one offline attempt.
-            let _ = self
-                .send_presence_independently(removed, snapshot, PresenceState::Offline, None, None)
-                .await;
         }
-        saved
     }
 
     pub(crate) async fn presence_get(self: &Arc<Self>) -> Result<PresenceView, String> {
@@ -675,9 +694,6 @@ impl SocialHub {
         };
         let summary = identity.summary();
         self.ensure_presence_settings(&summary).await?;
-        if let Some(error) = self.presence.lock().unwrap().error.clone() {
-            return Err(error);
-        }
         if summary.kind == IdentityKind::Local {
             self.service_locked().await?;
         }
@@ -685,15 +701,13 @@ impl SocialHub {
     }
 
     async fn presence_view(&self, kind: IdentityKind) -> Result<PresenceView, String> {
-        let settings = {
+        let (settings, settings_error) = {
             let runtime = self.presence.lock().unwrap();
-            if let Some(error) = &runtime.error {
-                return Err(error.clone());
-            }
-            runtime.settings.clone()
+            (runtime.settings.clone(), runtime.error.clone())
         };
         let mut view = PresenceView {
             enabled: settings.enabled && kind == IdentityKind::Local,
+            settings_error,
             ..PresenceView::default()
         };
         view.shared = public_friends(settings.shared)?;

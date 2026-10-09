@@ -14,6 +14,13 @@ function setup(data: Record<string, unknown> = {}) {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe('social command contract', () => {
+    it('maps rejected offline unfollow deliveries and preserves every publish field', async () => {
+        const report = { snapshot, acceptedBy: ['wss://accepted.test'], rejectedBy: [{ url: 'wss://rejected.test', error: 'fixture rejection' }],
+            offlineUndelivered: [{ pubkey: 'b'.repeat(64), npub: 'npub1bob' }] };
+        const { api, invoke } = setup({ social_unfollow: report });
+        expect(await api.unfollow('b'.repeat(64))).toEqual(report);
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('social_unfollow', { pubkey: 'b'.repeat(64) });
+    });
     it('preserves private and plaintext flags in both directions over IPC', async () => {
         const relays = [{ url: 'ws://192.168.1.1', read: true, write: true, private: true, plaintextConfirmed: true }];
         const report = { snapshot: { ...snapshot, relays }, acceptedBy: [], rejectedBy: [] };

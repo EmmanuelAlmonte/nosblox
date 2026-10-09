@@ -140,7 +140,7 @@ export class TauriApi implements LauncherApi {
     setPresence(enabled: boolean, shared: string[]): Promise<import('./types').PresenceSetResult> { return this.invoke('presence_set', { enabled, shared: [...shared] }); }
     syncSocial(): Promise<SyncReport> { return this.invoke('social_sync'); }
     follow(target: string, petname?: string): Promise<PublishReport> { return this.invoke('social_follow', { target, petname }); }
-    unfollow(pubkey: string): Promise<PublishReport> { return this.invoke('social_unfollow', { pubkey }); }
+    unfollow(pubkey: string): Promise<import('./types').UnfollowReport> { return this.invoke('social_unfollow', { pubkey }); }
     updateProfile(edit: ProfileEdit): Promise<PublishReport> { return this.invoke('social_profile_update', { edit }); }
     setRelays(relays: RelayEntry[]): Promise<PublishReport> { return this.invoke('social_relays_set', { relays }); }
     async getProfile(): Promise<Profile> {
