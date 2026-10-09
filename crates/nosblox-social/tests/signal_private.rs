@@ -521,6 +521,11 @@ async fn private_only_start_never_connects_discovery_or_recipient_inbox() {
         private.traffic.events.lock().unwrap()[0].kind,
         Kind::GiftWrap
     );
+    assert_eq!(
+        private.traffic.events.lock().unwrap()[1].kind,
+        Kind::Custom(21059)
+    );
+    assert_eq!(host.sent().len(), 1); // Only the invite is persisted.
     host.shutdown().await;
     guest.shutdown().await;
     private.traffic.wait_disconnected().await;
@@ -577,7 +582,12 @@ async fn set_relays_removes_public_pool_and_restores_s2_when_leaving_private_onl
     let public_before = public.traffic.counts();
     let discovery_before = discovery.traffic.counts();
     let recipient_before = recipient.traffic.counts();
-    let report = service.send(&peer.public_key(), presence()).await.unwrap();
+    let report = service
+        .send_presence(&[peer.public_key()], PresenceState::Online, None, None)
+        .await
+        .unwrap()
+        .recipients
+        .remove(0);
     assert_eq!(report.inbox_source, "private");
     assert_eq!(report.accepted_by, std::slice::from_ref(&private.url));
     assert_eq!(
@@ -803,8 +813,9 @@ async fn mixed_nip17_union_caps_at_sixteen_without_dropping_private_writes() {
     }
     assert!(public.traffic.events.lock().unwrap().is_empty());
     service.shutdown().await;
-    // A sixteen-relay report survives a restart.
+    // Ephemeral presence reports and messages do not survive a restart.
     let sent = service.sent();
+    assert!(sent.is_empty());
     let relays = [entry(&public, false, true, false)]
         .into_iter()
         .chain(private.iter().map(|relay| entry(relay, true, false, true)))
@@ -876,5 +887,199 @@ async fn start_and_set_relays_use_the_social_entry_admission_table() {
         }
         service.set_relays(vec![]).await.unwrap();
     }
+    service.shutdown().await;
+}
+
+// S5 uses the same connection-counting LocalRelay fixture as S7.1b, so a
+// private-only regression checks connections as well as REQs and EVENTs.
+#[tokio::test]
+async fn presence_private_only_has_zero_public_discovery_or_recipient_connections() {
+    let private = ObservedRelay::new().await;
+    let discovery = ObservedRelay::new().await;
+    let recipient = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    discovery
+        .seed(inbox_event(&peer, Kind::InboxRelays, &[&recipient.url]))
+        .await;
+    let owner_dir = TempDir::new();
+    let peer_dir = TempDir::new();
+    let receiver = start(
+        &peer_dir,
+        &peer,
+        &owner,
+        vec![entry(&private, true, true, true)],
+        &[&discovery],
+    )
+    .await;
+    let sender = start(
+        &owner_dir,
+        &owner,
+        &peer,
+        vec![entry(&private, true, true, true)],
+        &[&discovery],
+    )
+    .await;
+    receiver.start_presence().await.unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while !private.traffic.queries.lock().unwrap().iter().any(|query| {
+            query
+                .kinds
+                .as_ref()
+                .is_some_and(|kinds| kinds.contains(&Kind::Custom(21059)))
+        }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let report = sender
+        .send_presence(
+            &[peer.public_key()],
+            PresenceState::Playing,
+            Some("skycraft".into()),
+            Some("SkyCraft".into()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.recipients.len(), 1);
+    assert_eq!(
+        report.recipients[0].accepted_by,
+        std::slice::from_ref(&private.url)
+    );
+    assert_eq!(report.recipients[0].inbox_source, "private");
+    tokio::time::timeout(TIMEOUT, async {
+        while receiver
+            .presence(nosblox_social::util::unix_now())
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        receiver.presence(nosblox_social::util::unix_now())[0].state,
+        nosblox_social::ContactPresenceState::Playing
+    );
+    assert_eq!(
+        private.traffic.events.lock().unwrap()[0].kind,
+        Kind::Custom(21059)
+    );
+    assert_eq!(private.traffic.lookup_queries(), 0);
+    let before = private.traffic.counts();
+    assert_eq!(
+        sender
+            .send_presence(&[peer.public_key(); 65], PresenceState::Online, None, None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::SignalInvalid
+    );
+    assert_eq!(
+        sender
+            .send_presence(
+                &[Keys::generate().public_key()],
+                PresenceState::Online,
+                None,
+                None
+            )
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::SignalNotContact
+    );
+    assert_eq!(private.traffic.counts(), before);
+    discovery.traffic.assert_uncontacted();
+    recipient.traffic.assert_uncontacted();
+    assert!(
+        !owner_dir
+            .0
+            .join(nosblox_social::signal::SIGNAL_STATE_FILE)
+            .exists()
+    );
+    assert!(
+        !peer_dir
+            .0
+            .join(nosblox_social::signal::SIGNAL_STATE_FILE)
+            .exists()
+    );
+    receiver.stop_presence().await;
+    receiver.shutdown().await;
+    sender.shutdown().await;
+    discovery.traffic.assert_uncontacted();
+    recipient.traffic.assert_uncontacted();
+}
+
+#[tokio::test]
+async fn presence_private_switch_closes_public_subscription_and_resumes_private_read_only() {
+    let public = ObservedRelay::new().await;
+    let private = ObservedRelay::new().await;
+    let discovery = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let dir = TempDir::new();
+    let service = start(
+        &dir,
+        &owner,
+        &peer,
+        vec![entry(&public, false, true, true)],
+        &[&discovery],
+    )
+    .await;
+    service.start_presence().await.unwrap();
+    tokio::time::timeout(TIMEOUT, async {
+        while public.traffic.counts().1 == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // This private relay allows reads only; no public write fallback is allowed.
+    service
+        .set_relays(vec![entry(&private, true, true, false)])
+        .await
+        .unwrap();
+    public.traffic.wait_disconnected().await;
+    discovery.traffic.wait_disconnected().await;
+    let public_before = public.traffic.counts();
+    let discovery_before = discovery.traffic.counts();
+    tokio::time::timeout(TIMEOUT, async {
+        while private.traffic.counts().1 == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let query = private.traffic.queries.lock().unwrap()[0].clone();
+    assert_eq!(
+        query.kinds,
+        Some(std::collections::BTreeSet::from([Kind::Custom(21059)]))
+    );
+    assert!(query.since.is_some());
+    assert_eq!(private.traffic.lookup_queries(), 0);
+    let now = nosblox_social::util::unix_now();
+    assert!(
+        private
+            .relay
+            .notify_event(seal(&peer, &owner.public_key(), &presence()).unwrap())
+    );
+    tokio::time::timeout(TIMEOUT, async {
+        while service
+            .presence(nosblox_social::util::unix_now())
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        service.presence(now)[0].state,
+        nosblox_social::ContactPresenceState::Online
+    );
+    service.stop_presence().await;
+    assert_eq!(public.traffic.counts(), public_before);
+    assert_eq!(discovery.traffic.counts(), discovery_before);
     service.shutdown().await;
 }

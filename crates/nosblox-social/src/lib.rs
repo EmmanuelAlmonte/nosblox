@@ -23,4 +23,7 @@ pub use types::*;
 
 pub type Result<T> = std::result::Result<T, SocialError>;
 
-pub use signal::{InboxReport, SendReport, SentRecord, SignalConfig, SignalService, StoredMessage};
+pub use signal::{
+    ContactPresence, ContactPresenceState, InboxReport, PresenceReport, SendReport, SentRecord,
+    SignalConfig, SignalService, StoredMessage,
+};

@@ -1,4 +1,4 @@
-use super::{MAX_FUTURE_SKEW_SECS, REPLAY_CAPACITY, SignalMessage, open};
+use super::{MAX_FUTURE_SKEW_SECS, Opened, REPLAY_CAPACITY, SignalMessage, open};
 use nostr::event::{Event, EventId};
 use nostr::key::{Keys, PublicKey};
 use std::collections::HashSet;
@@ -177,7 +177,7 @@ impl Inbox {
         self.replay.clone()
     }
 
-    fn prune_expired(&mut self, now: u64) {
+    pub(super) fn prune_expired(&mut self, now: u64) {
         self.replay.retain(|entry| {
             if now >= entry.expires_at {
                 self.message_ids
@@ -197,6 +197,18 @@ impl Inbox {
         // Authenticate even previously accepted event IDs: Event is mutable, so
         // an attacker could present altered content under a remembered ID.
         let opened = open(&self.owner, wrap)?;
+        self.accept_opened(wrap.id, opened, now)
+    }
+
+    /// Share acceptance policy with the live receiver after its authenticated
+    /// sender rate check. Never call this with an unauthenticated rumor.
+    pub(super) fn accept_opened(
+        &mut self,
+        wrap_id: EventId,
+        opened: Opened,
+        now: u64,
+    ) -> std::result::Result<Accepted, Rejection> {
+        self.prune_expired(now);
         if !self.allowlist.contains(&opened.sender) {
             return Err(Rejection::SenderNotAllowed);
         }
@@ -206,8 +218,13 @@ impl Inbox {
         if opened.message.sent_at().saturating_sub(now) > MAX_FUTURE_SKEW_SECS {
             return Err(Rejection::FutureMessage);
         }
+        if matches!(opened.message, SignalMessage::Presence { .. })
+            && now.saturating_sub(opened.message.sent_at()) > MAX_FUTURE_SKEW_SECS
+        {
+            return Err(Rejection::Expired);
+        }
         let message_key = (opened.sender, opened.message.id().to_owned());
-        if self.message_ids.contains(&message_key) || self.wrap_ids.contains(&wrap.id) {
+        if self.message_ids.contains(&message_key) || self.wrap_ids.contains(&wrap_id) {
             return Err(Rejection::Duplicate);
         }
         if self.replay.len() >= REPLAY_CAPACITY {
@@ -216,11 +233,11 @@ impl Inbox {
         self.replay.push(ReplayEntry {
             sender: opened.sender,
             message_id: message_key.1.clone(),
-            wrap_id: wrap.id,
+            wrap_id,
             expires_at: opened.message.expires_at(),
         });
         self.message_ids.insert(message_key);
-        self.wrap_ids.insert(wrap.id);
+        self.wrap_ids.insert(wrap_id);
         Ok(Accepted {
             sender: opened.sender,
             message: opened.message,

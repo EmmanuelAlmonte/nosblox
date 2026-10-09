@@ -16,7 +16,7 @@ use nostr::filter::Filter;
 use nostr::key::Keys;
 use nostr::nips::{
     nip44,
-    nip59::{GiftWrapBuilder, UnwrappedGift},
+    nip59::{GiftWrapBuilder, GiftWrapSealBuilder, UnwrappedGift},
 };
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
@@ -81,6 +81,28 @@ fn raw_content(
         .custom_created_at(Timestamp::from_secs(time))
         .tags(tags)
         .finalize_unsigned(sender.public_key());
+    if serde_json::from_str::<Value>(content).is_ok_and(|v| v["type"] == "presence") {
+        let inner = GiftWrapSealBuilder::new(rumor, recipient.public_key())
+            .finalize(sender)
+            .unwrap();
+        let ephemeral = Keys::generate();
+        let content_encrypted = nip44::encrypt(
+            ephemeral.secret_key(),
+            &recipient.public_key(),
+            inner.as_json(),
+            nip44::Version::V2,
+        )
+        .unwrap();
+        let expires = serde_json::from_str::<Value>(content).unwrap()["expiresAt"]
+            .as_u64()
+            .unwrap_or(NOW + 600);
+        return EventBuilder::new(Kind::Custom(21059), content_encrypted)
+            .custom_created_at(Timestamp::from_secs(time))
+            .tag(Tag::public_key(recipient.public_key()))
+            .tag(Tag::expiration(Timestamp::from_secs(expires)))
+            .finalize(&ephemeral)
+            .unwrap();
+    }
     GiftWrapBuilder::new(recipient.public_key(), rumor)
         .expiration(Duration::from_secs(86400 + 172800))
         .finalize(sender)
@@ -159,11 +181,24 @@ fn round_trip(value: Value) {
     let message = model(&value);
     assert_eq!(serde_json::to_value(&message).unwrap(), value);
     let wrap = seal(&sender, &recipient.public_key(), &message).unwrap();
-    let gift = UnwrappedGift::from_gift_wrap(&recipient, &wrap).unwrap();
-    assert_eq!(gift.rumor.kind, Kind::Custom(7470));
-    assert_eq!(gift.rumor.created_at.as_secs(), NOW);
-    let tags: Vec<_> = gift
-        .rumor
+    let inner_rumor = if value["type"] == "presence" {
+        assert_eq!(wrap.kind, Kind::Custom(21059));
+        let inner: Event = serde_json::from_str(
+            &nip44::decrypt(recipient.secret_key(), &wrap.pubkey, &wrap.content).unwrap(),
+        )
+        .unwrap();
+        serde_json::from_str::<UnsignedEvent>(
+            &nip44::decrypt(recipient.secret_key(), &inner.pubkey, &inner.content).unwrap(),
+        )
+        .unwrap()
+    } else {
+        UnwrappedGift::from_gift_wrap(&recipient, &wrap)
+            .unwrap()
+            .rumor
+    };
+    assert_eq!(inner_rumor.kind, Kind::Custom(7470));
+    assert_eq!(inner_rumor.created_at.as_secs(), NOW);
+    let tags: Vec<_> = inner_rumor
         .tags
         .iter()
         .map(|tag| tag.as_slice().to_vec())
@@ -173,7 +208,7 @@ fn round_trip(value: Value) {
         vec![vec!["p".to_owned(), recipient.public_key().to_hex()]]
     );
     assert_eq!(
-        serde_json::from_str::<Value>(&gift.rumor.content).unwrap(),
+        serde_json::from_str::<Value>(&inner_rumor.content).unwrap(),
         value
     );
     let opened = open(&recipient, &wrap).unwrap();
@@ -693,10 +728,12 @@ fn expired_rumor_is_rejected_even_when_the_wrap_expiration_is_fresh() {
 fn expiration_is_exclusive_at_the_exact_expiry_second() {
     let sender = Keys::generate();
     let recipient = Keys::generate();
-    let wrap = seal(&sender, &recipient.public_key(), &model(&presence())).unwrap();
-    assert!(inbox(&recipient, &sender).accept(&wrap, NOW + 599).is_ok());
+    let mut value = presence();
+    value["expiresAt"] = json!(NOW + 300);
+    let wrap = seal(&sender, &recipient.public_key(), &model(&value)).unwrap();
+    assert!(inbox(&recipient, &sender).accept(&wrap, NOW + 299).is_ok());
     assert_eq!(
-        inbox(&recipient, &sender).accept(&wrap, NOW + 600),
+        inbox(&recipient, &sender).accept(&wrap, NOW + 300),
         Err(Rejection::Expired)
     );
 }
@@ -896,7 +933,11 @@ fn replay_entry_is_forgotten_only_at_its_message_expiry() {
             expires_at: NOW + 600,
         }]
     );
-    assert_eq!(inbox.accept(&wrap, NOW + 599), Err(Rejection::Duplicate));
+    assert_eq!(inbox.accept(&wrap, NOW + 300), Err(Rejection::Duplicate));
+    assert_eq!(inbox.replay_len(), 1);
+    // Live presence is refused after the 300-second skew limit, but its replay
+    // entry is retained until the schema's 600-second expiry.
+    assert_eq!(inbox.accept(&wrap, NOW + 599), Err(Rejection::Expired));
     assert_eq!(inbox.replay_len(), 1);
     assert_eq!(inbox.accept(&wrap, NOW + 600), Err(Rejection::Expired));
     assert_eq!(inbox.replay_len(), 0);
@@ -1056,15 +1097,20 @@ fn rejected_messages_do_not_consume_replay_history() {
 }
 
 #[test]
-fn wrap_expiration_equals_backdated_created_at_plus_three_days_for_every_type() {
+fn wrap_expiration_matches_stored_and_live_presence_lifetimes() {
     let sender = Keys::generate();
     let recipient = Keys::generate();
     for value in [presence(), invite(), response(), session(), revoke()] {
         let wrap = seal(&sender, &recipient.public_key(), &model(&value)).unwrap();
-        assert_eq!(
-            wrap.tags.expiration().unwrap().as_secs(),
-            wrap.created_at.as_secs() + 259_200
-        );
+        if value["type"] == "presence" {
+            assert_eq!(wrap.created_at.as_secs(), NOW);
+            assert_eq!(wrap.tags.expiration().unwrap().as_secs(), NOW + 600);
+        } else {
+            assert_eq!(
+                wrap.tags.expiration().unwrap().as_secs(),
+                wrap.created_at.as_secs() + 259_200
+            );
+        }
     }
 }
 
