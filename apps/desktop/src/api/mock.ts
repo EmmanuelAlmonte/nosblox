@@ -31,10 +31,15 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private found = new Map<string, FoundComponentFile>();
     constructor(private latency = 300, options?: { invites?: InviteLists; now?: () => number }) {
         super();
+        if (options?.now) this.presenceNow = options.now;
         this.inviteApi = new MockInvites(this, id => this.find(id), options?.now, options?.invites);
     }
     /** The simulated download finishes this long after Get: 3 s at the default latency, at once in tests. */
     private get downloadDelay(): number { return this.latency * 10; }
+    protected override presencePlaying(): { id: string; title: string } | null {
+        const pkg = this.packages.find(pkg => pkg.state === 'playing');
+        return pkg ? { id: pkg.id, title: pkg.displayTitle } : null;
+    }
     private async wait(): Promise<void> { if (this.latency)
         await new Promise(resolve => setTimeout(resolve, this.latency)); }
     private async read(): Promise<void> {

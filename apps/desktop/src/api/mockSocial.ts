@@ -1,5 +1,6 @@
 import { defaultSettings, friendFixtures } from './fixtures';
 import { relayUrlPolicy } from './relayUrls';
+import { MAX_PRESENCE_RECIPIENTS, type ContactPresence, type PresenceState, type PresenceView } from './types';
 import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
@@ -14,6 +15,59 @@ function freshSnapshot(owner: string): SocialSnapshot {
     return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false };
 }
 export class MockSocialApi implements SocialApi, SignerApi {
+    private presenceEnabled = false;
+    private presenceShared: string[] = [];
+    private receivedPresence = new Map<string, ContactPresence>();
+    /** Public-only fixture delivery records, for checking consent transitions. */
+    readonly presenceMessages: { recipient: string; state: PresenceState; packageId: string | null; packageTitle: string | null }[] = [];
+    protected presenceNow = () => Math.floor(Date.now() / 1000);
+    protected presencePlaying(): { id: string; title: string } | null { return null; }
+    private sendPresenceTo(recipients: string[], offline = false) {
+        const playing = offline ? null : this.presencePlaying();
+        for (const recipient of recipients) this.presenceMessages.push({ recipient, state: offline ? 'offline' : playing ? 'playing' : 'online', packageId: playing?.id ?? null, packageTitle: playing?.title ?? null });
+    }
+    /** Synthetic incoming status, never saved or sourced from real accounts. */
+    simulatePresence(contact: ContactPresence): void {
+        if (!this.presenceEnabled || this.identity?.kind !== 'local' || !this.snapshot.contacts.some(friend => friend.npub === contact.npub)) return;
+        const old = this.receivedPresence.get(contact.npub);
+        if (old && (old.sentAt > contact.sentAt || old.sentAt === contact.sentAt && old.state === 'offline')) return;
+        this.receivedPresence.set(contact.npub, { npub: contact.npub, state: contact.state, packageId: contact.packageId, packageTitle: contact.packageTitle, sentAt: contact.sentAt, expiresAt: contact.expiresAt });
+    }
+    /** Simulates the hub's four-minute refresh without a background browser timer. */
+    refreshPresence(): void {
+        if (!this.presenceEnabled) return;
+        this.sendPresenceTo(this.presenceShared);
+        const now = this.presenceNow();
+        for (const friend of friendFixtures) this.simulatePresence({ npub: friend.npub, state: friend.presence,
+            packageId: friend.packageId ?? null, packageTitle: friend.presence === 'playing' ? friend.activity.replace(/^Playing /, '') : null, sentAt: now, expiresAt: now + 300 });
+    }
+    async getPresence(): Promise<PresenceView> {
+        const enabled = this.presenceEnabled && this.identity?.kind === 'local';
+        const now = this.presenceNow();
+        return { enabled, live: enabled, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
+            contacts: enabled ? this.snapshot.contacts.map(contact => {
+                const status = this.receivedPresence.get(contact.npub);
+                return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
+            }) : [] };
+    }
+    async setPresence(enabled: boolean, shared: string[]): Promise<PresenceView> {
+        const identity = this.requireIdentity();
+        if (enabled && identity.kind === 'remote') return fail('IDENTITY_REMOTE', 'Online status needs a local key.');
+        if (enabled && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
+        if (shared.length > MAX_PRESENCE_RECIPIENTS) return fail('SIGNAL_INVALID', 'Choose at most 64 friends.');
+        if (shared.some(key => !/^[a-f0-9]{64}$/.test(key))) return fail('INVALID_KEY', 'Choose a hex public key.');
+        if (shared.some(key => !this.snapshot.contacts.some(contact => contact.pubkey === key))) return fail('SIGNAL_NOT_CONTACT', 'Choose current friends.');
+        const unique = [...new Set(shared)].sort();
+        if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared.filter(key => !enabled || !unique.includes(key)), true);
+        this.presenceShared = unique; this.presenceEnabled = enabled;
+        if (enabled) this.refreshPresence();
+        else this.receivedPresence.clear();
+        return this.getPresence();
+    }
+    private clearPresence() {
+        if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared, true);
+        this.presenceEnabled = false; this.presenceShared = []; this.receivedPresence.clear();
+    }
     private signerHandlers = new Set<(request: SignerAuthRequest) => void>();
     private signerAuthUrl: string | null = null;
     private identity: Identity | null = clone(exampleIdentity);
@@ -74,6 +128,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
     }
     async removeIdentity(confirmed: boolean): Promise<void> {
         if (!confirmed) return fail('INTERNAL', 'Confirm removal first.');
+        this.clearPresence();
         this.identity = null; this.snapshot = freshSnapshot(''); this.signerAuthUrl = null;
         this.publishedRelays = null;
     }
@@ -93,6 +148,12 @@ export class MockSocialApi implements SocialApi, SignerApi {
     }
     async unfollow(pubkey: string): Promise<PublishReport> {
         this.requireIdentity(true);
+        if (this.presenceShared.includes(pubkey)) {
+            if (this.presenceEnabled) this.sendPresenceTo([pubkey], true);
+            this.presenceShared = this.presenceShared.filter(key => key !== pubkey);
+        }
+        const npub = this.snapshot.contacts.find(contact => contact.pubkey === pubkey)?.npub;
+        if (npub) this.receivedPresence.delete(npub);
         const before = this.snapshot.contacts.length;
         this.snapshot.contacts = this.snapshot.contacts.filter(c => c.pubkey !== pubkey);
         return { ...this.report(), ...(before === this.snapshot.contacts.length ? { acceptedBy: [] } : {}) };

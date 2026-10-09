@@ -136,6 +136,8 @@ export class TauriApi implements LauncherApi {
     exportIdentityBackup(password: string): Promise<string> { return this.invoke('identity_export_backup', { password }); }
     removeIdentity(confirmed: boolean): Promise<void> { return this.invoke('identity_remove', { confirmed }); }
     getSocial(): Promise<SocialSnapshot | null> { return this.invoke('social_get'); }
+    getPresence(): Promise<import('./types').PresenceView> { return this.invoke('presence_get'); }
+    setPresence(enabled: boolean, shared: string[]): Promise<import('./types').PresenceView> { return this.invoke('presence_set', { enabled, shared: [...shared] }); }
     syncSocial(): Promise<SyncReport> { return this.invoke('social_sync'); }
     follow(target: string, petname?: string): Promise<PublishReport> { return this.invoke('social_follow', { target, petname }); }
     unfollow(pubkey: string): Promise<PublishReport> { return this.invoke('social_unfollow', { pubkey }); }

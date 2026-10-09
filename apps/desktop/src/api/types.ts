@@ -294,11 +294,14 @@ export type SocialErrorCode =
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
     | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_NOT_CONTACT'
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
+    | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
     | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE';
 /** The signer asks the player to approve in a browser (NIP-46 auth_url). */
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
+    getPresence(): Promise<PresenceView>;
+    setPresence(enabled: boolean, shared: string[]): Promise<PresenceView>;
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;
     /** nsec1… or 64-hex secret. */
@@ -316,6 +319,24 @@ export interface SocialApi {
     unfollow(pubkey: string): Promise<PublishReport>;
     updateProfile(edit: ProfileEdit): Promise<PublishReport>;
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
+}
+
+export const MAX_PRESENCE_RECIPIENTS = 64;
+export type PresenceState = 'playing' | 'online' | 'away' | 'offline' | 'unknown';
+/** Received presence is memory-only. Timestamps are Unix seconds. */
+export interface ContactPresence {
+    npub: string;
+    state: PresenceState;
+    packageId: string | null;
+    packageTitle: string | null;
+    sentAt: number;
+    expiresAt: number;
+}
+export interface PresenceView {
+    enabled: boolean;
+    shared: { pubkey: string; npub: string }[];
+    contacts: ContactPresence[];
+    live: boolean;
 }
 
 // Typed desktop invite contract. Public keys are hex with an npub for display.

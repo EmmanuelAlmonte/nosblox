@@ -1,4 +1,5 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
+use crate::presence::PresenceRuntime;
 use crate::signal::{CliPackages, PackageLookup};
 use nosblox_social::{
     remote::{self, AuthUrlSink},
@@ -28,6 +29,7 @@ pub(crate) struct SocialHub {
     pub(crate) identity_mutation: Mutex<()>,
     pub(crate) signal: Mutex<Option<Arc<SignalService>>>,
     pub(crate) packages: Arc<dyn PackageLookup>,
+    pub(crate) presence: StdMutex<PresenceRuntime>,
     app: StdMutex<Option<tauri::AppHandle>>,
     auth_url: StdMutex<Option<String>>,
 }
@@ -138,6 +140,7 @@ impl SocialHub {
             identity_mutation: Mutex::new(()),
             signal: Mutex::new(None),
             packages: Arc::new(CliPackages),
+            presence: StdMutex::new(PresenceRuntime::default()),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
         })
@@ -184,6 +187,7 @@ impl SocialHub {
             identity_mutation: Mutex::new(()),
             signal: Mutex::new(None),
             packages,
+            presence: StdMutex::new(PresenceRuntime::default()),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
         })
@@ -191,6 +195,10 @@ impl SocialHub {
 
     fn ready(&self) -> Result<&Ready, String> {
         self.init.as_ref().map_err(Clone::clone)
+    }
+
+    pub(crate) fn social_config(&self) -> Result<SocialConfig, String> {
+        Ok(self.ready()?.config.clone())
     }
 
     async fn store_job<T: Send + 'static>(
@@ -216,7 +224,7 @@ impl SocialHub {
         })?
     }
 
-    async fn loaded_identity_locked(
+    pub(crate) async fn loaded_identity_locked(
         self: &Arc<Self>,
     ) -> Result<Option<nosblox_social::LoadedIdentity>, String> {
         #[cfg(test)]
@@ -227,7 +235,10 @@ impl SocialHub {
     }
 
     // The caller holds identity_mutation, including during startup and shutdown.
-    async fn start_stored(self: &Arc<Self>) -> Result<Option<Arc<SocialService>>, String> {
+    async fn start_stored(
+        self: &Arc<Self>,
+        resume_presence: bool,
+    ) -> Result<Option<Arc<SocialService>>, String> {
         let Some(identity) = self.loaded_identity_locked().await? else {
             return Ok(None);
         };
@@ -246,6 +257,8 @@ impl SocialHub {
         let signal = self.start_signal(identity, &snapshot).await.ok();
         *self.signal.lock().await = signal;
         *self.service.lock().await = Some(Arc::clone(&service));
+        self.load_presence_locked(service.identity(), &snapshot, resume_presence)
+            .await;
         Ok(Some(service))
     }
 
@@ -260,7 +273,7 @@ impl SocialHub {
         let current = self.service.lock().await.clone();
         match current {
             Some(service) => Ok(Some(service)),
-            None => self.start_stored().await,
+            None => self.start_stored(true).await,
         }
     }
 
@@ -277,6 +290,17 @@ impl SocialHub {
 
     pub(crate) async fn service_locked(self: &Arc<Self>) -> Result<Arc<SocialService>, String> {
         self.optional_service_locked()
+            .await?
+            .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".into())
+    }
+
+    pub(crate) async fn service_for_presence_settings_locked(
+        self: &Arc<Self>,
+    ) -> Result<Arc<SocialService>, String> {
+        if let Some(service) = self.service.lock().await.clone() {
+            return Ok(service);
+        }
+        self.start_stored(false)
             .await?
             .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".into())
     }
@@ -357,8 +381,13 @@ impl SocialHub {
     /// returns. If signaling cannot follow, it is stopped (never left on an older
     /// relay or contact policy) and the social result still stands; the next
     /// invite command restarts it or reports why it cannot.
-    async fn refresh_signal(&self, service: &SocialService) -> Result<(), String> {
-        let Some(signal) = self.signal.lock().await.clone() else {
+    async fn refresh_signal(self: &Arc<Self>, service: &SocialService) -> Result<(), String> {
+        self.prune_presence_locked(&service.snapshot().await)
+            .await?;
+        let current = self.signal.lock().await.clone();
+        let Some(signal) = current else {
+            self.resume_presence_if_idle_locked(service.identity().kind)
+                .await;
             return Ok(());
         };
         let snapshot = service.snapshot().await;
@@ -382,10 +411,13 @@ impl SocialHub {
                 signal.shutdown().await;
             }
         }
+        self.resume_presence_if_idle_locked(service.identity().kind)
+            .await;
         Ok(())
     }
 
-    async fn stop_service(&self) {
+    pub(crate) async fn stop_service(&self) {
+        self.stop_hub_presence_locked().await;
         if let Some(signal) = self.signal.lock().await.take() {
             signal.shutdown().await;
         }
@@ -407,7 +439,7 @@ impl SocialHub {
         let _mutation = self.identity_mutation.lock().await;
         let summary = self.store_job(job).await?;
         self.stop_service().await;
-        self.start_stored().await?;
+        self.start_stored(true).await?;
         Ok(summary)
     }
 
@@ -439,7 +471,7 @@ impl SocialHub {
             .store_job(move |store| store.store_remote(&remote))
             .await?;
         self.stop_service().await;
-        self.start_stored().await?;
+        self.start_stored(true).await?;
         Ok(summary)
     }
 
@@ -483,7 +515,15 @@ impl SocialHub {
             .data_dir
             .join("signal")
             .join(nosblox_social::signal::SIGNAL_STATE_FILE);
+        let presence_file = self.ready()?.config.data_dir.join("presence-settings.json");
         self.store_job(move |store| {
+            // Clear consent before removing the identity. A different identity
+            // must never inherit the previous player's sharing choices.
+            match std::fs::remove_file(presence_file) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
             store.remove()?;
             match std::fs::remove_file(state_file) {
                 Ok(()) => Ok(()),
@@ -529,7 +569,8 @@ impl SocialHub {
         pubkey: String,
     ) -> Result<PublishReport, String> {
         let _mutation = self.identity_mutation.lock().await;
-        let service = self.service_locked().await?;
+        let service = self.service_for_presence_settings_locked().await?;
+        self.unpick_presence_locked(&pubkey).await?;
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
         self.refresh_signal(&service).await?;
         result

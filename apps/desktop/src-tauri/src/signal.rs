@@ -8,16 +8,38 @@ use nosblox_social::{IdentityKind, InboxReport, SendReport};
 use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 
-type Lookup<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+pub(crate) type Lookup<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
 /// Small seam for fixture package facts, without a CLI or real game installation.
 pub(crate) trait PackageLookup: Send + Sync {
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage>;
     fn installed<'a>(&'a self, id: &'a str) -> Lookup<'a, Option<InstalledPackage>>;
+    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 pub(crate) struct CliPackages;
 impl CliPackages {
+    pub(crate) fn active_package(body: InvokeResponseBody) -> Result<Option<String>, String> {
+        let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
+        else {
+            return Err(ipc_error("JSON required"));
+        };
+        let entries = value
+            .as_array()
+            .ok_or_else(|| ipc_error("status array required"))?;
+        // The supported catalog is bounded to SkyCraft. Unknown packages never
+        // turn into lookups, paths or activity shared with friends.
+        Ok(entries
+            .iter()
+            .find(|entry| {
+                entry["package"] == "skycraft"
+                    && entry["session_active"].as_bool() == Some(true)
+                    && entry["session_error"].as_str().is_none_or(str::is_empty)
+            })
+            .map(|_| "skycraft".to_string()))
+    }
     fn installed_status(
         id: &str,
         body: InvokeResponseBody,
@@ -47,6 +69,36 @@ impl CliPackages {
 }
 
 impl PackageLookup for CliPackages {
+    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
+        Box::pin(async {
+            if !cfg!(windows) || !bridge::CliBridge::locate()?.binary.is_file() {
+                return Ok(None);
+            }
+            let Some(id) =
+                Self::active_package(bridge::status().await?.body().map_err(ipc_error)?)?
+            else {
+                return Ok(None);
+            };
+            // Read the title from the admitted manifest on the Rust side.
+            let body = bridge::package_get(id.clone())
+                .await?
+                .body()
+                .map_err(ipc_error)?;
+            let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
+            else {
+                return Err(ipc_error("JSON required"));
+            };
+            let title = value["repo"]
+                .as_str()
+                .and_then(|repo| repo.trim_end_matches('/').rsplit('/').next())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(&id)
+                .chars()
+                .take(64)
+                .collect();
+            Ok(Some((id, title)))
+        })
+    }
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
         Box::pin(async move {
             // Exactly the existing package_get bridge path and package admission.

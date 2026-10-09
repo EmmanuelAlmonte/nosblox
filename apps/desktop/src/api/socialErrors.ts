@@ -1,6 +1,8 @@
 import type { SocialErrorCode } from './types';
 
 const messages: Record<SocialErrorCode, string> = {
+    PRESENCE_SETTINGS: 'Online status is off because its saved settings cannot be read safely. Choose your friends and save again.',
+    PRESENCE_DELIVERY: 'Your online status could not reach every chosen friend.',
     FOLLOWS_UNKNOWN: "Couldn't confirm your current friends list with any relay, so nothing was changed. Try again.",
     PUBLISH_FAILED: 'No relay accepted the change, so nothing was changed.',
     RELAY_UNREACHABLE: "Couldn't reach any relay.",
@@ -35,6 +37,14 @@ function errorText(e: unknown): string { return typeof e === 'string' ? e : e in
 export function socialErrorCode(e: unknown): SocialErrorCode | null {
     const code = errorText(e).match(/^([A-Z_]+):/)?.[1];
     return code && Object.hasOwn(messages, code) ? code as SocialErrorCode : null;
+}
+export function presenceErrorMessage(e: unknown): string {
+    const code = socialErrorCode(e);
+    if (code === 'IDENTITY_REMOTE') return 'Online status needs a key on this PC for now. Your signer app cannot encrypt it yet.';
+    if (code === 'SIGNAL_NOT_CONTACT') return 'Choose people on your current friends list.';
+    if (code === 'SIGNAL_INVALID') return 'Choose at most 64 friends.';
+    if (code === 'PUBLISH_FAILED') return 'Your choices are saved, but your status could not reach a relay.';
+    return socialErrorMessage(e);
 }
 export function socialErrorMessage(e: unknown): string {
     const code = socialErrorCode(e);
