@@ -12,8 +12,8 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S5 desktop fixes (review 01a121db FAIL: stale consent on save failure, shared fan-out timeout, hidden offline rejection, mock memory) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121e8-7eef-73c3-b196-ad8256711bd7 | 2026-10-09 | running |
-| S7.2 implementer (NIP-42 AUTH for user-added relays) | `../nosblox-social-s72` / `social/s72-auth` | 01a121e9-4cd3-7273-9eef-6473bdab2e9b | 2026-10-09 | running |
+| S5 desktop review wave 2 (final) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a12209-0d2e-7751-9247-45f2ba47cff1 | 2026-10-09 | running (4e0c357: 830 desktop, 60 Tauri tests) |
+| S7.2 fix (AUTH retry double-counts the page; failure relabelled as sign-in refusal) | `../nosblox-social-s72` / `social/s72-auth` | 01a12209-8466-71e2-8673-5f649ba6d641 | 2026-10-09 | running (first pass Codex 01a121e9: 409 tests pass, 1 socket test fails) |
 
 S5 desktop owns apps/desktop/** and never edits crates/; S7.2 owns crates/nosblox-social only.
 
