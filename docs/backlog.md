@@ -13,6 +13,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S4a review wave 1 | `../nosblox-desktop-s4a` / `desktop/s4a-invite-api` | 01a12171-1b3b-7730-9af5-2f57712c74a9 | 2026-10-09 | running |
+| S5 crate (ephemeral presence, picked friends ≤ 64, memory only) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a12172-3fed-7cf2-91b9-561d5cee5119 | 2026-10-09 | running |
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -37,7 +38,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | done (not a clean review pass) | merge 8ead497; reviews 01a120e2 FAIL (raw send bypass, unvalidated book, lost early revoke → fixed 619e6fb, Codex 01a120eb) and 01a12100 (those resolved; 2 new findings fixed by coordinator 7817f08; cap reached); spec S3.5, R3 accepted; 267 social tests, clippy, fmt on main; S8.1 re-checks |
 | S4 | Desktop integration of invites and sessions (S4a commands + API, S4b UI) | S3b, S7.1b, P1 | in-progress | S4a f9b1c22 (+cfe6123, c6e7c03): 705 desktop tests, 8 Tauri signal tests; review running; S4b brief ready |
-| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0) | S2 | todo | |
+| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | in-progress | crate part running; desktop part after S4b |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
