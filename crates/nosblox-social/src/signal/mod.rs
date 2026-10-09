@@ -27,3 +27,12 @@ pub const MAX_REVOKE_TTL_SECS: u64 = 86400;
 
 /// Unexpired entries are never evicted; a full inbox refuses new messages.
 pub const REPLAY_CAPACITY: usize = 1024;
+
+mod service;
+mod store;
+pub use service::{
+    InboxReport, MAX_INBOX_EVENTS_PER_SYNC, SendReport, SignalConfig, SignalService,
+};
+pub use store::{
+    MAX_RECEIVED_MESSAGES, MAX_SENT_RECORDS, SIGNAL_STATE_FILE, SentRecord, StoredMessage,
+};
