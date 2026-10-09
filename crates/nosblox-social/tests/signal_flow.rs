@@ -63,6 +63,7 @@ fn received(state: ReceivedInviteState) -> ReceivedInvite {
 
 fn host_book(state: HostedInviteState) -> InviteBook {
     InviteBook {
+        pending_revocations: vec![],
         hosted: vec![hosted(state)],
         received: vec![],
     }
@@ -70,6 +71,7 @@ fn host_book(state: HostedInviteState) -> InviteBook {
 
 fn guest_book(state: ReceivedInviteState) -> InviteBook {
     InviteBook {
+        pending_revocations: vec![],
         hosted: vec![],
         received: vec![received(state)],
     }
@@ -79,6 +81,12 @@ fn joinable() -> ReceivedInviteState {
     ReceivedInviteState::Joinable {
         descriptor: descriptor(),
         session_expires_at: NOW + 200,
+    }
+}
+
+fn joined() -> ReceivedInviteState {
+    ReceivedInviteState::Joined {
+        descriptor: descriptor(),
     }
 }
 
@@ -223,7 +231,9 @@ fn s3_1_happy_path_exchanges_typed_messages_between_two_books() {
     assert_eq!(guest.expire(NOW + 3), 0);
     assert_eq!(
         guest.mark_joined(&h.invite_id, NOW + 3).unwrap().state,
-        ReceivedInviteState::Joined
+        ReceivedInviteState::Joined {
+            descriptor: sent_descriptor.clone()
+        }
     );
     for message in [invite, accept, session] {
         message.validate().unwrap();
@@ -363,7 +373,7 @@ fn session_is_refused_in_every_other_guest_state_including_a_second_session() {
     for state in [
         ReceivedInviteState::Pending,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -384,7 +394,7 @@ fn accept_is_allowed_only_from_pending() {
     for state in [
         ReceivedInviteState::Accepted,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -408,7 +418,7 @@ fn decline_is_allowed_only_from_pending() {
     for state in [
         ReceivedInviteState::Accepted,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -498,27 +508,134 @@ fn guest_receives_host_revocation_from_every_nonterminal_state() {
 }
 
 #[test]
-fn guest_refuses_revocation_by_nonhost_or_for_an_unknown_invite() {
+fn guest_records_unknown_revocations_without_changing_another_hosts_invite() {
     for state in [
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         joinable(),
     ] {
-        refused(
-            &mut guest_book(state.clone()),
-            FlowError::NotAllowed,
-            |book| book.apply_incoming(person(3), &revoke_message(INVITE_ID), NOW),
-        );
-        refused(&mut guest_book(state), FlowError::NotAllowed, |book| {
-            book.apply_incoming(person(1), &revoke_message(UNKNOWN_ID), NOW)
-        });
+        let mut guest = guest_book(state);
+        let received = guest.received.clone();
+        for (host, id) in [(person(3), INVITE_ID), (person(1), UNKNOWN_ID)] {
+            assert!(matches!(
+                guest
+                    .apply_incoming(host, &revoke_message(id), NOW)
+                    .unwrap(),
+                Transition::PendingRevocation(_)
+            ));
+        }
+        assert_eq!(guest.received, received);
+        assert_eq!(guest.pending_revocations.len(), 2);
     }
+}
+
+#[test]
+fn revocation_before_invite_survives_serde_and_is_bound_to_its_host() {
+    let mut guest = InviteBook::default();
+    guest
+        .apply_incoming(person(3), &revoke_message(INVITE_ID), NOW)
+        .unwrap();
+    let pending = &guest.pending_revocations[0];
+    assert_eq!(pending.host, person(3));
+    assert_eq!(pending.invite_id, INVITE_ID);
+    assert_eq!(pending.keep_until, NOW + 86400);
+    let encoded = serde_json::to_value(&guest).unwrap();
+    assert_eq!(encoded["pendingRevocations"][0]["keepUntil"], NOW + 86400);
+    guest = serde_json::from_value(encoded).unwrap();
+    guest
+        .apply_incoming(person(1), &invite_message(INVITE_ID), NOW + 1)
+        .unwrap();
+    assert_eq!(guest.received[0].state, ReceivedInviteState::Pending);
+    assert_eq!(guest.pending_revocations.len(), 1);
+    let transition = guest
+        .apply_incoming(person(3), &invite_message(INVITE_ID), NOW + 1)
+        .unwrap();
+    assert!(matches!(
+        transition,
+        Transition::Received(ReceivedInvite {
+            state: ReceivedInviteState::Revoked,
+            ..
+        })
+    ));
+    assert_eq!(guest.received[1].state, ReceivedInviteState::Revoked);
+    assert!(guest.pending_revocations.is_empty());
+}
+
+#[test]
+fn pending_revocation_expires_at_the_maximum_invite_ttl_not_the_revoke_ttl() {
+    let mut guest = InviteBook::default();
+    guest
+        .apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
+        .unwrap();
+    // The fixture revoke itself expires at NOW + 1000.
+    assert_eq!(guest.expire(NOW + 1000), 0);
+    assert_eq!(guest.expire(NOW + 86399), 0);
+    assert_eq!(guest.expire(NOW + 86400), 1);
+    assert!(guest.pending_revocations.is_empty());
+    let mut invite = invite_message(INVITE_ID);
+    if let SignalMessage::Invite {
+        sent_at,
+        expires_at,
+        ..
+    } = &mut invite
+    {
+        *sent_at = NOW + 86400;
+        *expires_at = NOW + 86401;
+    }
+    guest
+        .apply_incoming(person(1), &invite, NOW + 86400)
+        .unwrap();
+    assert_eq!(guest.received[0].state, ReceivedInviteState::Pending);
+}
+
+#[test]
+fn pending_revocation_capacity_never_evicts_and_duplicate_is_idempotent() {
+    let mut guest = InviteBook::default();
+    for id in 0..200 {
+        guest
+            .apply_incoming(person(1), &revoke_message(&format!("{id:032x}")), NOW)
+            .unwrap();
+    }
+    assert_eq!(guest.pending_revocations.len(), 200);
+    let before = guest.clone();
+    assert!(matches!(
+        guest
+            .apply_incoming(person(1), &revoke_message(&format!("{:032x}", 0)), NOW)
+            .unwrap(),
+        Transition::PendingRevocation(_)
+    ));
+    assert_eq!(guest, before);
+    refused(&mut guest, FlowError::TooMany, |book| {
+        book.apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
+    });
+    assert_eq!(guest.expire(NOW + 86400), 200);
+    guest
+        .apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
+        .unwrap();
+    assert_eq!(guest.pending_revocations.len(), 1);
+}
+
+#[test]
+fn pending_revocation_deadline_overflow_is_refused_without_mutation() {
+    let mut revoke = revoke_message(INVITE_ID);
+    if let SignalMessage::Revoke {
+        sent_at,
+        expires_at,
+        ..
+    } = &mut revoke
+    {
+        *sent_at = u64::MAX - 1;
+        *expires_at = u64::MAX;
+    }
+    refused(&mut InviteBook::default(), FlowError::Invalid, |book| {
+        book.apply_incoming(person(1), &revoke, u64::MAX - 1)
+    });
 }
 
 #[test]
 fn guest_refuses_revocation_of_terminal_states() {
     for state in [
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -557,14 +674,11 @@ fn s3_3_revocation_discards_join_details_and_prevents_joining_or_another_session
 #[test]
 fn mark_joined_is_local_and_allowed_only_from_joinable() {
     let mut guest = guest_book(joinable());
-    assert_eq!(
-        guest.mark_joined(INVITE_ID, NOW).unwrap().state,
-        ReceivedInviteState::Joined
-    );
+    assert_eq!(guest.mark_joined(INVITE_ID, NOW).unwrap().state, joined());
     for state in [
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -646,7 +760,7 @@ fn expire_counts_only_nonterminal_entries_at_the_exact_deadline() {
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -675,7 +789,7 @@ fn expire_counts_only_nonterminal_entries_at_the_exact_deadline() {
             .all(|e| e.state == ReceivedInviteState::Expired)
     );
     assert_eq!(book.received[2].state, joinable());
-    assert_eq!(book.received[3].state, ReceivedInviteState::Joined);
+    assert_eq!(book.received[3].state, joined());
     assert_eq!(book.hosted[3].state, HostedInviteState::Declined);
     assert_eq!(book.hosted[4].state, HostedInviteState::Revoked);
     assert_eq!(book.received[4].state, ReceivedInviteState::Declined);
@@ -742,7 +856,7 @@ fn mark_joined_refuses_session_expiry_without_an_expire_call_and_preserves_state
     assert_eq!(guest.received[0].state, joinable());
     assert_eq!(
         guest.mark_joined(INVITE_ID, NOW + 199).unwrap().state,
-        ReceivedInviteState::Joined
+        joined()
     );
 }
 
@@ -751,7 +865,7 @@ fn mark_joined_uses_session_expiry_instead_of_the_earlier_invite_deadline() {
     let mut guest = guest_book(joinable());
     assert_eq!(
         guest.mark_joined(INVITE_ID, NOW + 150).unwrap().state,
-        ReceivedInviteState::Joined
+        joined()
     );
 }
 
@@ -761,7 +875,7 @@ fn duplicate_invite_from_same_host_is_a_noop_and_cannot_reset_consent_or_extend_
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
     ] {
@@ -876,6 +990,7 @@ fn malformed_incoming_messages_are_revalidated_before_any_transition() {
         *expires_at = NOW + 86401;
     }
     let mut book = InviteBook {
+        pending_revocations: vec![],
         hosted: vec![hosted(HostedInviteState::Invited)],
         received: vec![received(ReceivedInviteState::Accepted)],
     };
@@ -894,6 +1009,7 @@ fn malformed_incoming_messages_are_revalidated_before_any_transition() {
 #[test]
 fn expired_incoming_messages_never_change_fresh_invites() {
     let mut book = InviteBook {
+        pending_revocations: vec![],
         hosted: vec![hosted(HostedInviteState::Invited)],
         received: vec![received(ReceivedInviteState::Accepted)],
     };
@@ -937,6 +1053,7 @@ fn expired_incoming_messages_never_change_fresh_invites() {
 
 fn full_host_book() -> InviteBook {
     InviteBook {
+        pending_revocations: vec![],
         hosted: (0..200)
             .map(|n| HostedInvite {
                 invite_id: format!("{n:032x}"),
@@ -949,6 +1066,7 @@ fn full_host_book() -> InviteBook {
 
 fn full_guest_book() -> InviteBook {
     InviteBook {
+        pending_revocations: vec![],
         hosted: vec![],
         received: (0..200)
             .map(|n| ReceivedInvite {
@@ -1021,7 +1139,7 @@ fn full_received_list_reclaims_terminal_entries() {
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
-        ReceivedInviteState::Joined,
+        joined(),
     ] {
         let mut guest = full_guest_book();
         guest.received[100].state = state;
@@ -1329,7 +1447,7 @@ fn invite_book_serde_round_trip_preserves_every_state_and_camel_case_fields() {
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         joinable(),
-        ReceivedInviteState::Joined,
+        joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -1386,6 +1504,7 @@ fn deserialization_refuses_over_capacity_or_duplicate_state_but_allows_same_id_a
     guest.received.push(received(ReceivedInviteState::Pending));
     assert!(serde_json::from_str::<InviteBook>(&serde_json::to_string(&guest).unwrap()).is_err());
     let host = InviteBook {
+        pending_revocations: vec![],
         hosted: vec![
             hosted(HostedInviteState::Invited),
             hosted(HostedInviteState::Accepted),
@@ -1394,6 +1513,7 @@ fn deserialization_refuses_over_capacity_or_duplicate_state_but_allows_same_id_a
     };
     assert!(serde_json::from_str::<InviteBook>(&serde_json::to_string(&host).unwrap()).is_err());
     let guest = InviteBook {
+        pending_revocations: vec![],
         hosted: vec![],
         received: vec![received(ReceivedInviteState::Pending), received(joinable())],
     };

@@ -2,8 +2,8 @@
 //! Times come from callers. The sole randomness is for opaque correlation IDs.
 
 use super::{
-    MAX_INVITE_RESPONSE_TTL_SECS, MAX_REVOKE_TTL_SECS, MAX_SESSION_TTL_SECS, SessionDescriptor,
-    SignalMessage,
+    MAX_INVITE_RESPONSE_TTL_SECS, MAX_INVITE_TTL_SECS, MAX_REVOKE_TTL_SECS, MAX_SESSION_TTL_SECS,
+    SessionDescriptor, SignalMessage,
 };
 use nostr::key::{PublicKey, SecretKey};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -52,6 +52,7 @@ impl HostedInviteState {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostedInvite {
     pub invite_id: String,
+    #[serde(deserialize_with = "public_key_hex")]
     pub invitee: PublicKey,
     pub package_id: String,
     pub package_version: String,
@@ -81,7 +82,9 @@ pub enum ReceivedInviteState {
         descriptor: SessionDescriptor,
         session_expires_at: u64,
     },
-    Joined,
+    Joined {
+        descriptor: SessionDescriptor,
+    },
     Declined,
     Revoked,
     Expired,
@@ -91,7 +94,7 @@ impl ReceivedInviteState {
     fn terminal(&self) -> bool {
         matches!(
             self,
-            Self::Joined | Self::Declined | Self::Revoked | Self::Expired
+            Self::Joined { .. } | Self::Declined | Self::Revoked | Self::Expired
         )
     }
 }
@@ -100,13 +103,33 @@ impl ReceivedInviteState {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReceivedInvite {
     pub invite_id: String,
+    #[serde(deserialize_with = "public_key_hex")]
     pub host: PublicKey,
     pub package_id: String,
     pub package_version: String,
     pub package_sha256: Option<String>,
     pub note: Option<String>,
     pub expires_at: u64,
+    #[serde(deserialize_with = "received_state")]
     pub state: ReceivedInviteState,
+}
+
+fn received_state<'de, D: Deserializer<'de>>(d: D) -> Result<ReceivedInviteState, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    // Serde's internally tagged unit variants otherwise discard extra fields,
+    // even with deny_unknown_fields. Refuse them before that information is lost.
+    if let Some(fields) = value.as_object()
+        && matches!(
+            fields.get("state").and_then(serde_json::Value::as_str),
+            Some("pending" | "accepted" | "declined" | "revoked" | "expired")
+        )
+        && fields.len() != 1
+    {
+        return Err(serde::de::Error::custom(
+            "This invite state cannot contain session fields.",
+        ));
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 impl ReceivedInvite {
@@ -121,8 +144,17 @@ impl ReceivedInvite {
     }
 }
 
-/// Separate 200-entry limits; successful insertions may reclaim one terminal
-/// or expired slot. Refused operations never prune or otherwise change state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingRevocation {
+    #[serde(deserialize_with = "public_key_hex")]
+    pub host: PublicKey,
+    pub invite_id: String,
+    pub keep_until: u64,
+}
+
+/// Separate 200-entry limits; invite insertions may reclaim one terminal or
+/// expired slot. Pending revocations never evict. Refusals never change state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InviteBook {
@@ -130,6 +162,33 @@ pub struct InviteBook {
     pub hosted: Vec<HostedInvite>,
     #[serde(deserialize_with = "received_entries")]
     pub received: Vec<ReceivedInvite>,
+    #[serde(default, deserialize_with = "pending_revocation_entries")]
+    pub pending_revocations: Vec<PendingRevocation>,
+}
+
+fn public_key_hex<'de, D: Deserializer<'de>>(d: D) -> Result<PublicKey, D::Error> {
+    let value = String::deserialize(d)?;
+    // Unlike the SDK's generic key parser, saved books accept hex only.
+    PublicKey::from_hex(&value).map_err(serde::de::Error::custom)
+}
+
+fn pending_revocation_entries<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PendingRevocation>, D::Error> {
+    let entries = Vec::<PendingRevocation>::deserialize(d)?;
+    if entries.len() > INVITE_CAPACITY
+        || entries.iter().enumerate().any(|(i, entry)| {
+            entries
+                .iter()
+                .take(i)
+                .any(|other| other.host == entry.host && other.invite_id == entry.invite_id)
+        })
+    {
+        return Err(serde::de::Error::custom(
+            "Pending revocations exceed capacity or repeat a host/invite pair.",
+        ));
+    }
+    Ok(entries)
 }
 
 fn hosted_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HostedInvite>, D::Error> {
@@ -170,6 +229,7 @@ fn received_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ReceivedInvit
 pub enum Transition {
     Hosted(HostedInvite),
     Received(ReceivedInvite),
+    PendingRevocation(PendingRevocation),
     Noop,
 }
 
@@ -253,6 +313,102 @@ fn slot<T>(entries: &[T], reclaimable: impl Fn(&T) -> bool) -> Result<Option<usi
 }
 
 impl InviteBook {
+    /// Reuse wire validators for saved fields, including content byte limits.
+    /// Received entries do not retain send time; a one-second lifetime checks
+    /// their schema without inventing a historical timestamp.
+    pub(super) fn validate(&self) -> Result<(), FlowError> {
+        if self.hosted.len() > INVITE_CAPACITY
+            || self.received.len() > INVITE_CAPACITY
+            || self.pending_revocations.len() > INVITE_CAPACITY
+        {
+            return Err(FlowError::Invalid);
+        }
+        for (i, entry) in self.hosted.iter().enumerate() {
+            if self.hosted[..i]
+                .iter()
+                .any(|other| other.invitee == entry.invitee && other.invite_id == entry.invite_id)
+            {
+                return Err(FlowError::Invalid);
+            }
+            validated(SignalMessage::Invite {
+                v: 1,
+                id: entry.invite_id.clone(),
+                sent_at: entry.created_at,
+                expires_at: entry.expires_at,
+                invite_id: entry.invite_id.clone(),
+                package_id: entry.package_id.clone(),
+                package_version: entry.package_version.clone(),
+                package_sha256: entry.package_sha256.clone(),
+                note: None,
+            })?;
+        }
+        for (i, entry) in self.received.iter().enumerate() {
+            if self.received[..i]
+                .iter()
+                .any(|other| other.host == entry.host && other.invite_id == entry.invite_id)
+            {
+                return Err(FlowError::Invalid);
+            }
+            validated(SignalMessage::Invite {
+                v: 1,
+                id: entry.invite_id.clone(),
+                sent_at: entry.expires_at.checked_sub(1).ok_or(FlowError::Invalid)?,
+                expires_at: entry.expires_at,
+                invite_id: entry.invite_id.clone(),
+                package_id: entry.package_id.clone(),
+                package_version: entry.package_version.clone(),
+                package_sha256: entry.package_sha256.clone(),
+                note: entry.note.clone(),
+            })?;
+            let (descriptor, expires_at) = match &entry.state {
+                ReceivedInviteState::Joinable {
+                    descriptor,
+                    session_expires_at,
+                } => (descriptor, *session_expires_at),
+                ReceivedInviteState::Joined { descriptor } => (descriptor, 1),
+                _ => continue,
+            };
+            validated(SignalMessage::Session {
+                v: 1,
+                id: entry.invite_id.clone(),
+                sent_at: expires_at.checked_sub(1).ok_or(FlowError::Invalid)?,
+                expires_at,
+                invite_id: entry.invite_id.clone(),
+                descriptor: descriptor.clone(),
+            })?;
+            matching_package(
+                &entry.package_id,
+                &entry.package_version,
+                entry.package_sha256.as_deref(),
+                descriptor,
+            )?;
+        }
+        for (i, entry) in self.pending_revocations.iter().enumerate() {
+            if self.pending_revocations[..i]
+                .iter()
+                .any(|other| other.host == entry.host && other.invite_id == entry.invite_id)
+                || self
+                    .received
+                    .iter()
+                    .any(|other| other.host == entry.host && other.invite_id == entry.invite_id)
+            {
+                return Err(FlowError::Invalid);
+            }
+            validated(SignalMessage::Revoke {
+                v: 1,
+                id: entry.invite_id.clone(),
+                sent_at: entry
+                    .keep_until
+                    .checked_sub(MAX_INVITE_TTL_SECS)
+                    .ok_or(FlowError::Invalid)?,
+                expires_at: entry.keep_until,
+                invite_id: entry.invite_id.clone(),
+                reason: None,
+            })?;
+        }
+        Ok(())
+    }
+
     /// Mutates only after the outgoing message is valid. Follow-up messages
     /// retain this invite ID; each message ID and each new session ID is fresh.
     #[allow(clippy::too_many_arguments)] // The typed invite schema is the public operation.
@@ -429,10 +585,12 @@ impl InviteBook {
         if entry.expired(now) {
             return Err(FlowError::Expired);
         }
-        if !matches!(entry.state, ReceivedInviteState::Joinable { .. }) {
+        let ReceivedInviteState::Joinable { descriptor, .. } = &entry.state else {
             return Err(FlowError::NotAllowed);
-        }
-        entry.state = ReceivedInviteState::Joined;
+        };
+        entry.state = ReceivedInviteState::Joined {
+            descriptor: descriptor.clone(),
+        };
         Ok(entry.clone())
     }
 
@@ -476,6 +634,12 @@ impl InviteBook {
                 let reclaim = slot(&self.received, |entry| {
                     entry.state.terminal() || entry.expired(now)
                 })?;
+                let revoked = self
+                    .pending_revocations
+                    .iter()
+                    .position(|entry| entry.host == sender && entry.invite_id == *invite_id);
+                let is_revoked =
+                    revoked.is_some_and(|i| self.pending_revocations[i].keep_until > now);
                 let entry = ReceivedInvite {
                     invite_id: invite_id.clone(),
                     host: sender,
@@ -484,12 +648,19 @@ impl InviteBook {
                     package_sha256: package_sha256.clone(),
                     note: note.clone(),
                     expires_at: *expires_at,
-                    state: ReceivedInviteState::Pending,
+                    state: if is_revoked {
+                        ReceivedInviteState::Revoked
+                    } else {
+                        ReceivedInviteState::Pending
+                    },
                 };
                 if let Some(index) = reclaim {
                     self.received.remove(index);
                 }
                 self.received.push(entry.clone());
+                if let Some(index) = revoked {
+                    self.pending_revocations.remove(index);
+                }
                 Ok(Transition::Received(entry))
             }
             SignalMessage::InviteResponse {
@@ -542,12 +713,34 @@ impl InviteBook {
                 };
                 Ok(Transition::Received(entry.clone()))
             }
-            SignalMessage::Revoke { invite_id, .. } => {
+            SignalMessage::Revoke {
+                invite_id, sent_at, ..
+            } => {
                 let entry = self
                     .received
                     .iter_mut()
-                    .find(|entry| entry.invite_id == *invite_id && entry.host == sender)
-                    .ok_or(FlowError::NotAllowed)?;
+                    .find(|entry| entry.invite_id == *invite_id && entry.host == sender);
+                let Some(entry) = entry else {
+                    let keep_until = expiration(*sent_at, MAX_INVITE_TTL_SECS)?;
+                    if let Some(pending) = self
+                        .pending_revocations
+                        .iter_mut()
+                        .find(|entry| entry.host == sender && entry.invite_id == *invite_id)
+                    {
+                        pending.keep_until = pending.keep_until.max(keep_until);
+                        return Ok(Transition::PendingRevocation(pending.clone()));
+                    }
+                    if self.pending_revocations.len() >= INVITE_CAPACITY {
+                        return Err(FlowError::TooMany);
+                    }
+                    let pending = PendingRevocation {
+                        host: sender,
+                        invite_id: invite_id.clone(),
+                        keep_until,
+                    };
+                    self.pending_revocations.push(pending.clone());
+                    return Ok(Transition::PendingRevocation(pending));
+                };
                 if entry.expired(now) {
                     return Err(FlowError::Expired);
                 }
@@ -565,6 +758,10 @@ impl InviteBook {
     /// session's expiration replaces the invitation deadline. Joined is terminal.
     pub fn expire(&mut self, now: u64) -> usize {
         let mut changed = 0;
+        let before = self.pending_revocations.len();
+        self.pending_revocations
+            .retain(|entry| entry.keep_until > now);
+        changed += before - self.pending_revocations.len();
         for entry in &mut self.hosted {
             if !entry.state.terminal() && entry.expired(now) {
                 entry.state = HostedInviteState::Expired;

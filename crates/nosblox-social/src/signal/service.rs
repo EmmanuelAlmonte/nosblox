@@ -180,6 +180,12 @@ impl SignalService {
     }
 
     pub async fn send(&self, to: &PublicKey, message: SignalMessage) -> Result<SendReport> {
+        if !matches!(message, SignalMessage::Presence { .. }) {
+            return Err(SocialError::new(
+                ErrorCode::SignalFlow,
+                "Invites, responses, sessions and revocations can only be sent through the invite operations.",
+            ));
+        }
         self.signing_keys()?;
         let _operation = self.operation.lock().await;
         let next = lock(&self.state).clone();
@@ -934,11 +940,12 @@ fn apply_flow(
     report: &mut InboxReport,
 ) {
     // The wrap clock is deliberately randomized. State transitions use the
-    // authenticated inner clock, oldest first, with the message ID as a tie-break.
+    // authenticated inner clock, then causal type order, then the message ID.
     accepted.sort_by(|a, b| {
         a.message
             .sent_at()
             .cmp(&b.message.sent_at())
+            .then_with(|| flow_rank(&a.message).cmp(&flow_rank(&b.message)))
             .then_with(|| a.message.id().cmp(b.message.id()))
     });
     for entry in accepted {
@@ -956,6 +963,16 @@ fn apply_flow(
         }
     }
     book.expire(now);
+}
+
+fn flow_rank(message: &SignalMessage) -> u8 {
+    match message {
+        SignalMessage::Invite { .. } => 0,
+        SignalMessage::InviteResponse { .. } => 1,
+        SignalMessage::Session { .. } => 2,
+        SignalMessage::Revoke { .. } => 3,
+        SignalMessage::Presence { .. } => 4,
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1013,6 +1030,7 @@ mod tests {
 
     fn flow_book(peer: PublicKey, now: u64) -> InviteBook {
         InviteBook {
+            pending_revocations: vec![],
             hosted: vec![HostedInvite {
                 invite_id: HOSTED_ID.into(),
                 invitee: peer,
@@ -1236,7 +1254,9 @@ mod tests {
         let sent = service.sent();
         assert_eq!(
             service.mark_joined(JOINABLE_ID).await.unwrap().state,
-            ReceivedInviteState::Joined
+            ReceivedInviteState::Joined {
+                descriptor: flow_descriptor()
+            }
         );
         assert_eq!(service.sent(), sent);
         let book = serde_json::to_vec(&service.invites()).unwrap();
@@ -1271,20 +1291,151 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn public_send_refuses_all_flow_types_before_identity_network_or_state_changes() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let before = flow_snapshot(&service, &dir);
+        let now = unix_now();
+        for message in [
+            SignalMessage::Invite {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: None,
+                note: None,
+            },
+            SignalMessage::InviteResponse {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                accept: true,
+            },
+            SignalMessage::Session {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 43200,
+                invite_id: HOSTED_ID.into(),
+                descriptor: flow_descriptor(),
+            },
+            SignalMessage::Revoke {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                reason: None,
+            },
+        ] {
+            // A non-contact must still get the flow refusal before transport.
+            let error = service
+                .send(&Keys::generate().public_key(), message.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::SignalFlow);
+            assert_eq!(
+                error.message,
+                "Invites, responses, sessions and revocations can only be sent through the invite operations."
+            );
+            assert_eq!(flow_snapshot(&service, &dir), before);
+            let watch_dir = FlowTemp::new();
+            let watch = SignalService::start(
+                SignalConfig {
+                    data_dir: watch_dir.0.clone(),
+                    timeout: Duration::from_millis(100),
+                    allow_loopback_ws: true,
+                    discovery_relays: vec![],
+                },
+                LoadedIdentity::ReadOnly(owner.public_key()),
+                vec![],
+                HashSet::from([peer]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                watch.send(&peer, message).await.unwrap_err().code,
+                ErrorCode::SignalFlow
+            );
+            assert!(!watch_dir.state_path().exists());
+            watch.shutdown().await;
+        }
+        service.shutdown().await;
+    }
+
     #[test]
-    fn incoming_flow_uses_inner_time_then_id_counts_refusals_and_skips_presence() {
+    fn incoming_pending_revocations_count_as_applied_and_capacity_refusal_is_counted() {
+        let host = Keys::generate().public_key();
+        let now = 200_000;
+        let messages = (0..201)
+            .map(|id| Accepted {
+                sender: host,
+                message: SignalMessage::Revoke {
+                    v: 1,
+                    id: format!("{id:032x}"),
+                    sent_at: now,
+                    expires_at: now + 1000,
+                    invite_id: format!("{id:032x}"),
+                    reason: None,
+                },
+            })
+            .collect();
+        let mut book = InviteBook::default();
+        let mut report = flow_report();
+        apply_flow(&mut book, messages, now, &mut report);
+        assert_eq!(report.flow_applied, 200);
+        assert_eq!(
+            report.flow_refused,
+            BTreeMap::from([("FLOW_TOO_MANY".into(), 1)])
+        );
+        assert_eq!(book.pending_revocations.len(), 200);
+        assert_eq!(book.pending_revocations[0].invite_id, format!("{:032x}", 0));
+        assert_eq!(
+            book.pending_revocations[199].invite_id,
+            format!("{:032x}", 199)
+        );
+        let before = book.clone();
+        let mut repeated_report = flow_report();
+        apply_flow(
+            &mut book,
+            vec![Accepted {
+                sender: host,
+                message: SignalMessage::Revoke {
+                    v: 1,
+                    id: "ffffffffffffffffffffffffffffffff".into(),
+                    sent_at: now,
+                    expires_at: now + 1000,
+                    invite_id: format!("{:032x}", 0),
+                    reason: None,
+                },
+            }],
+            now,
+            &mut repeated_report,
+        );
+        assert_eq!(book, before);
+        assert_eq!(repeated_report.flow_applied, 1);
+        assert!(repeated_report.flow_refused.is_empty());
+        apply_flow(&mut book, vec![], now + 86400, &mut report);
+        assert!(book.pending_revocations.is_empty());
+    }
+
+    #[test]
+    fn incoming_flow_uses_inner_time_then_type_then_id_and_counts_refusals() {
         let host = Keys::generate().public_key();
         for same_time in [true, false] {
             let now = 200_000;
             // IDs deliberately reverse time order when times differ.
             let invite = SignalMessage::Invite {
                 v: 1,
-                id: if same_time {
-                    "11111111111111111111111111111111"
-                } else {
-                    "ffffffffffffffffffffffffffffffff"
-                }
-                .into(),
+                id: "ffffffffffffffffffffffffffffffff".into(),
                 sent_at: now,
                 expires_at: now + 86400,
                 invite_id: HOSTED_ID.into(),
@@ -1295,7 +1446,7 @@ mod tests {
             };
             let revoke = SignalMessage::Revoke {
                 v: 1,
-                id: "22222222222222222222222222222222".into(),
+                id: "00000000000000000000000000000000".into(),
                 sent_at: now + u64::from(!same_time),
                 expires_at: now + 86400,
                 invite_id: HOSTED_ID.into(),

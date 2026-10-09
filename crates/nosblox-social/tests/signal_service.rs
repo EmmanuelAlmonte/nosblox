@@ -397,7 +397,7 @@ async fn offline_read_only_send_and_sync_fail_without_state_changes() {
         service
             .send(
                 &recipient.public_key(),
-                invite(nosblox_social::util::unix_now(), 1)
+                presence(nosblox_social::util::unix_now(), 1)
             )
             .await
             .unwrap_err()
@@ -432,15 +432,15 @@ async fn offline_validation_noncontact_and_no_relays_leave_bytes_unchanged() {
     let now = nosblox_social::util::unix_now();
     assert_eq!(
         service
-            .send(&Keys::generate().public_key(), invite(now, 1))
+            .send(&Keys::generate().public_key(), presence(now, 1))
             .await
             .unwrap_err()
             .code,
         ErrorCode::SignalNotContact
     );
-    let mut invalid = invite(now, 1);
-    if let SignalMessage::Invite { note, .. } = &mut invalid {
-        *note = Some("x".repeat(141));
+    let mut invalid = presence(now, 1);
+    if let SignalMessage::Presence { package_title, .. } = &mut invalid {
+        *package_title = Some("x".repeat(65));
     }
     assert_eq!(
         service
@@ -452,7 +452,7 @@ async fn offline_validation_noncontact_and_no_relays_leave_bytes_unchanged() {
     );
     assert_eq!(
         service
-            .send(&recipient.public_key(), invite(now, 2))
+            .send(&recipient.public_key(), presence(now, 2))
             .await
             .unwrap_err()
             .code,
@@ -468,7 +468,7 @@ async fn offline_validation_noncontact_and_no_relays_leave_bytes_unchanged() {
     service.set_allowlist(HashSet::new()).await;
     assert_eq!(
         service
-            .send(&recipient.public_key(), invite(now, 3))
+            .send(&recipient.public_key(), presence(now, 3))
             .await
             .unwrap_err()
             .code,
@@ -603,7 +603,7 @@ async fn send_uses_only_recipient_nip17_relay_and_keeps_planes_separate() {
     fs::write(dir.0.join("social-snapshot.json"), b"social plane sentinel").unwrap();
     let service = first.service(&dir, &owner, contacts(&recipient)).await;
     let report = service
-        .send(&recipient.public_key(), invite(now, 1))
+        .send(&recipient.public_key(), presence(now, 1))
         .await
         .unwrap();
     assert_eq!(report.inbox_source, "nip17");
@@ -679,7 +679,7 @@ async fn send_falls_back_to_nip65_read_then_owner_write_not_discovery() {
     .await
     .unwrap();
     let report = service
-        .send(&recipient.public_key(), invite(now, 1))
+        .send(&recipient.public_key(), presence(now, 1))
         .await
         .unwrap();
     assert_eq!(report.inbox_source, "nip65");
@@ -696,7 +696,7 @@ async fn send_falls_back_to_nip65_read_then_owner_write_not_discovery() {
         ))
         .await;
     let report = service
-        .send(&recipient.public_key(), invite(now, 3))
+        .send(&recipient.public_key(), presence(now, 3))
         .await
         .unwrap();
     assert_eq!(report.inbox_source, "nip65");
@@ -704,7 +704,7 @@ async fn send_falls_back_to_nip65_read_then_owner_write_not_discovery() {
     let unknown = Keys::generate();
     service.set_allowlist(contacts(&unknown)).await;
     let report = service
-        .send(&unknown.public_key(), invite(now, 2))
+        .send(&unknown.public_key(), presence(now, 2))
         .await
         .unwrap();
     assert_eq!(report.inbox_source, "fallback");
@@ -730,15 +730,15 @@ async fn invalid_noncontact_and_watch_only_never_publish() {
     let service = relay.service(&dir, &owner, HashSet::new()).await;
     assert_eq!(
         service
-            .send(&recipient.public_key(), invite(now, 1))
+            .send(&recipient.public_key(), presence(now, 1))
             .await
             .unwrap_err()
             .code,
         ErrorCode::SignalNotContact
     );
     service.set_allowlist(contacts(&recipient)).await;
-    let mut invalid = invite(now, 1);
-    if let SignalMessage::Invite { id, .. } = &mut invalid {
+    let mut invalid = presence(now, 1);
+    if let SignalMessage::Presence { id, .. } = &mut invalid {
         *id = "bad id".into();
     }
     assert_eq!(
@@ -762,7 +762,7 @@ async fn invalid_noncontact_and_watch_only_never_publish() {
     .unwrap();
     assert_eq!(
         watch
-            .send(&recipient.public_key(), invite(now, 2))
+            .send(&recipient.public_key(), presence(now, 2))
             .await
             .unwrap_err()
             .code,
@@ -790,7 +790,9 @@ async fn two_identity_invite_persists_and_both_replay_keys_survive_restart() {
     let message = invite(now, 1);
     let sender = relay.service(&dir_a, &a, contacts(&b)).await;
     let receiver = relay.service(&dir_b, &b, contacts(&a)).await;
-    sender.send(&b.public_key(), message.clone()).await.unwrap();
+    relay
+        .add(seal(&a, &b.public_key(), &message).unwrap())
+        .await;
     let report = tokio::time::timeout(TIMEOUT + Duration::from_secs(1), receiver.sync_inbox())
         .await
         .unwrap()
@@ -1036,7 +1038,7 @@ async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_repo
     let before = fs::read(dir.path()).unwrap();
     assert_eq!(
         service
-            .send(&recipient.public_key(), invite(now, 1))
+            .send(&recipient.public_key(), presence(now, 1))
             .await
             .unwrap_err()
             .code,
@@ -1052,7 +1054,7 @@ async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_repo
         .await
         .unwrap();
     let report = service
-        .send(&recipient.public_key(), invite(now, 2))
+        .send(&recipient.public_key(), presence(now, 2))
         .await
         .unwrap();
     assert_eq!(report.accepted_by, vec![healthy.url.clone()]);

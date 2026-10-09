@@ -64,6 +64,31 @@ fn descriptor() -> SessionDescriptor {
     }
 }
 
+fn raw_invite(invite_id: &str, id: &str, now: u64) -> SignalMessage {
+    SignalMessage::Invite {
+        v: 1,
+        id: id.into(),
+        sent_at: now,
+        expires_at: now + 86400,
+        invite_id: invite_id.into(),
+        package_id: "skycraft".into(),
+        package_version: "0.1.2".into(),
+        package_sha256: Some(HASH.into()),
+        note: None,
+    }
+}
+
+fn raw_revoke(invite_id: &str, id: &str, now: u64) -> SignalMessage {
+    SignalMessage::Revoke {
+        v: 1,
+        id: id.into(),
+        sent_at: now,
+        expires_at: now + 86400,
+        invite_id: invite_id.into(),
+        reason: None,
+    }
+}
+
 struct Fixture {
     relay: LocalRelay,
     client: Client,
@@ -186,6 +211,234 @@ fn unchanged(service: &SignalService, dir: &TempDir) -> (InviteBook, Vec<u8>, Ve
 }
 
 #[tokio::test]
+async fn public_send_refuses_every_flow_type_without_publication_or_state_changes() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let a = Keys::generate();
+    let b = Keys::generate();
+    let c = Keys::generate();
+    let host = relay.service(&dir, &a, contacts(&[&b, &c])).await;
+    let invite_id = invite(&host, &b).await;
+    assert_eq!(host.invites().hosted[0].state, HostedInviteState::Invited);
+    let before = unchanged(&host, &dir);
+    let b_wraps = relay.wraps(b.public_key()).await;
+    let c_wraps = relay.wraps(c.public_key()).await;
+    let now = nosblox_social::util::unix_now();
+    for message in [
+        raw_invite(&invite_id, "11111111111111111111111111111111", now),
+        SignalMessage::InviteResponse {
+            v: 1,
+            id: "22222222222222222222222222222222".into(),
+            sent_at: now,
+            expires_at: now + 86400,
+            invite_id: invite_id.clone(),
+            accept: true,
+        },
+        SignalMessage::Session {
+            v: 1,
+            id: "33333333333333333333333333333333".into(),
+            sent_at: now,
+            expires_at: now + 43200,
+            invite_id: invite_id.clone(),
+            descriptor: descriptor(),
+        },
+        raw_revoke(&invite_id, "44444444444444444444444444444444", now),
+    ] {
+        let error = host.send(&c.public_key(), message).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalFlow);
+        assert_eq!(
+            error.message,
+            "Invites, responses, sessions and revocations can only be sent through the invite operations."
+        );
+        assert_eq!(unchanged(&host, &dir), before);
+        assert_eq!(relay.wraps(b.public_key()).await, b_wraps);
+        assert_eq!(relay.wraps(c.public_key()).await, c_wraps);
+    }
+    host.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn same_second_revoke_with_lower_id_is_applied_after_invite() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let host = Keys::generate();
+    let guest = Keys::generate();
+    let service = relay.service(&dir, &guest, contacts(&[&host])).await;
+    let now = nosblox_social::util::unix_now();
+    let id = "11111111111111111111111111111111";
+    relay
+        .add(
+            &host,
+            &guest.public_key(),
+            &raw_revoke(id, "00000000000000000000000000000000", now),
+        )
+        .await;
+    relay
+        .add(
+            &host,
+            &guest.public_key(),
+            &raw_invite(id, "ffffffffffffffffffffffffffffffff", now),
+        )
+        .await;
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.accepted, 2);
+    assert_eq!(report.flow_applied, 2);
+    assert!(report.flow_refused.is_empty());
+    assert_eq!(
+        service.invites().received[0].state,
+        ReceivedInviteState::Revoked
+    );
+    assert!(service.invites().pending_revocations.is_empty());
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn earlier_sync_revocation_survives_restart_and_does_not_affect_another_host() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let host = Keys::generate();
+    let other = Keys::generate();
+    let guest = Keys::generate();
+    let service = relay
+        .service(&dir, &guest, contacts(&[&host, &other]))
+        .await;
+    let now = nosblox_social::util::unix_now();
+    let id = "11111111111111111111111111111111";
+    relay
+        .add(
+            &other,
+            &guest.public_key(),
+            &raw_revoke(id, "22222222222222222222222222222222", now),
+        )
+        .await;
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.flow_applied, 1);
+    assert!(report.flow_refused.is_empty());
+    assert!(service.invites().received.is_empty());
+    assert_eq!(
+        service.invites().pending_revocations[0].host,
+        other.public_key()
+    );
+    assert_eq!(
+        service.invites().pending_revocations[0].keep_until,
+        now + 86400
+    );
+    let before = service.invites();
+    service.shutdown().await;
+    let service = relay
+        .service(&dir, &guest, contacts(&[&host, &other]))
+        .await;
+    assert_eq!(service.invites(), before);
+    relay
+        .add(
+            &host,
+            &guest.public_key(),
+            &raw_invite(id, "33333333333333333333333333333333", now),
+        )
+        .await;
+    assert_eq!(service.sync_inbox().await.unwrap().flow_applied, 1);
+    assert_eq!(service.invites().received[0].host, host.public_key());
+    assert_eq!(
+        service.invites().received[0].state,
+        ReceivedInviteState::Pending
+    );
+    assert_eq!(service.invites().pending_revocations.len(), 1);
+    relay
+        .add(
+            &other,
+            &guest.public_key(),
+            &raw_invite(id, "44444444444444444444444444444444", now),
+        )
+        .await;
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.flow_applied, 1);
+    assert!(report.flow_refused.is_empty());
+    assert_eq!(
+        service.invites().received[0].state,
+        ReceivedInviteState::Pending
+    );
+    assert_eq!(service.invites().received[1].host, other.public_key());
+    assert_eq!(
+        service.invites().received[1].state,
+        ReceivedInviteState::Revoked
+    );
+    assert!(service.invites().pending_revocations.is_empty());
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_invite_and_sync_keep_both_updates_and_reload_the_same_book() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    for sync_first in [false, true] {
+        let dir = TempDir::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let service = relay.service(&dir, &owner, contacts(&[&peer])).await;
+        let now = nosblox_social::util::unix_now();
+        let incoming_id = "11111111111111111111111111111111";
+        relay
+            .add(
+                &peer,
+                &owner.public_key(),
+                &raw_invite(incoming_id, "22222222222222222222222222222222", now),
+            )
+            .await;
+        let peer_key = peer.public_key();
+        let send = service.invite(
+            &peer_key,
+            "skycraft".into(),
+            "0.1.2".into(),
+            Some(HASH.into()),
+            None,
+            86400,
+        );
+        let sync = service.sync_inbox();
+        let (sent, synced) = tokio::time::timeout(Duration::from_secs(10), async {
+            if sync_first {
+                let (synced, sent) = tokio::join!(sync, send);
+                (sent, synced)
+            } else {
+                tokio::join!(send, sync)
+            }
+        })
+        .await
+        .unwrap();
+        let (outgoing, _) = sent.unwrap();
+        let report = synced.unwrap();
+        assert_eq!(report.flow_applied, 1);
+        assert!(report.flow_refused.is_empty());
+        let book = service.invites();
+        assert_eq!(book.hosted.len(), 1);
+        assert_eq!(book.hosted[0], outgoing);
+        assert_eq!(book.received.len(), 1);
+        assert_eq!(book.received[0].invite_id, incoming_id);
+        assert_eq!(book.received[0].host, peer.public_key());
+        assert_eq!(book.received[0].state, ReceivedInviteState::Pending);
+        assert_eq!(service.messages().len(), 1);
+        assert_eq!(service.sent().len(), 1);
+        let state: serde_json::Value = serde_json::from_slice(&dir.bytes()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<InviteBook>(state["invites"].clone()).unwrap(),
+            book
+        );
+        service.shutdown().await;
+        let restarted = relay.service(&dir, &owner, contacts(&[&peer])).await;
+        assert_eq!(restarted.invites(), book);
+        assert_eq!(restarted.messages().len(), 1);
+        assert_eq!(restarted.sent().len(), 1);
+        restarted.shutdown().await;
+    }
+    relay.stop().await;
+}
+
+#[tokio::test]
 async fn two_identity_flow_and_joined_books_survive_restart() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let relay = Fixture::new().await;
@@ -234,7 +487,9 @@ async fn two_identity_flow_and_joined_books_survive_restart() {
     assert_eq!(session_expires_at, session.message.sent_at() + 43200);
     assert_eq!(
         guest.mark_joined(&id).await.unwrap().state,
-        ReceivedInviteState::Joined
+        ReceivedInviteState::Joined {
+            descriptor: descriptor.clone()
+        }
     );
     let a_book = serde_json::to_vec(&host.invites()).unwrap();
     let b_book = serde_json::to_vec(&guest.invites()).unwrap();

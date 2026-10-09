@@ -133,6 +133,7 @@ impl StoredSignal {
         {
             return Err(corrupt());
         }
+        self.invites.validate().map_err(|_| corrupt())?;
         let entries = self.replay_entries()?;
         let mut message_ids = HashSet::new();
         let mut wrap_ids = HashSet::new();
@@ -205,7 +206,9 @@ impl SignalStore {
         }
         let mut state: StoredSignal = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
         state.validate(owner)?;
+        let expired_invites = state.invites.expire(now.max(state.high_water_now));
         let changed = now > state.high_water_now
+            || expired_invites > 0
             || state
                 .replay
                 .iter()
@@ -253,7 +256,215 @@ fn corrupt() -> SocialError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signal::{
+        HostedInvite, HostedInviteState, INVITE_CAPACITY, Join, MAX_INVITE_TTL_SECS,
+        PendingRevocation, ReceivedInvite, ReceivedInviteState, SessionDescriptor, new_id,
+    };
     use nostr::key::Keys;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    struct TempState(PathBuf);
+    impl TempState {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("nosblox-s3b-store-{}", new_id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn valid_book(peer: PublicKey, now: u64) -> InviteBook {
+        let descriptor = SessionDescriptor {
+            session_id: "33333333333333333333333333333333".into(),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: Some("a".repeat(64)),
+            game_version: Some("1.7.104".into()),
+            join: Join::Address {
+                host: "192.168.1.20".into(),
+                port: 25565,
+            },
+        };
+        InviteBook {
+            hosted: vec![HostedInvite {
+                invite_id: "11111111111111111111111111111111".into(),
+                invitee: peer,
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: Some("a".repeat(64)),
+                created_at: now,
+                expires_at: now + 86400,
+                state: HostedInviteState::Invited,
+            }],
+            received: vec![ReceivedInvite {
+                invite_id: "22222222222222222222222222222222".into(),
+                host: peer,
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: Some("a".repeat(64)),
+                note: Some("Join my game".into()),
+                expires_at: now + 86400,
+                state: ReceivedInviteState::Joinable {
+                    descriptor,
+                    session_expires_at: now + 43200,
+                },
+            }],
+            pending_revocations: vec![PendingRevocation {
+                host: peer,
+                invite_id: "44444444444444444444444444444444".into(),
+                keep_until: now + 86400,
+            }],
+        }
+    }
+
+    fn assert_corrupt_book(edit: impl FnOnce(&mut Value)) {
+        let dir = TempState::new();
+        let owner = Keys::generate().public_key();
+        let now = 200_000;
+        let mut state = StoredSignal::empty(&owner, now);
+        state.invites = valid_book(Keys::generate().public_key(), now);
+        let mut value = serde_json::to_value(state).unwrap();
+        edit(&mut value["invites"]);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let store = SignalStore::new(&dir.0);
+        fs::write(&store.path, &bytes).unwrap();
+        // A later clock would prune valid state; corrupt state must fail first.
+        let error = store.load(&owner, now + 100_000).err().unwrap();
+        assert_eq!(error.code, ErrorCode::SignalStateCorrupt);
+        assert_eq!(fs::read(&store.path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn load_refuses_zero_port_without_changing_bytes() {
+        assert_corrupt_book(|book| {
+            book["received"][0]["state"]["descriptor"]["join"]["port"] = json!(0);
+        });
+    }
+
+    #[test]
+    fn load_refuses_foreign_descriptor_package_version_and_hash() {
+        for (field, value) in [
+            ("packageId", "foreign"),
+            ("packageVersion", "0.1.3"),
+            (
+                "packageSha256",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            ),
+        ] {
+            assert_corrupt_book(|book| {
+                book["received"][0]["state"]["descriptor"][field] = json!(value);
+            });
+        }
+    }
+
+    #[test]
+    fn load_refuses_uppercase_invite_and_session_ids() {
+        for side in ["hosted", "received", "pendingRevocations"] {
+            assert_corrupt_book(|book| book[side][0]["inviteId"] = json!("A".repeat(32)));
+        }
+        assert_corrupt_book(|book| {
+            book["received"][0]["state"]["descriptor"]["sessionId"] = json!("A".repeat(32));
+        });
+    }
+
+    #[test]
+    fn load_refuses_duplicate_entries_and_pending_received_overlap() {
+        for side in ["hosted", "received", "pendingRevocations"] {
+            assert_corrupt_book(|book| {
+                let duplicate = book[side][0].clone();
+                book[side].as_array_mut().unwrap().push(duplicate);
+            });
+        }
+        assert_corrupt_book(|book| {
+            book["pendingRevocations"][0]["inviteId"] = book["received"][0]["inviteId"].clone();
+        });
+    }
+
+    #[test]
+    fn load_refuses_state_field_inconsistency() {
+        for state in ["joinable", "joined"] {
+            assert_corrupt_book(|book| book["received"][0]["state"] = json!({"state": state}));
+        }
+        for state in ["pending", "accepted", "declined", "revoked", "expired"] {
+            assert_corrupt_book(|book| {
+                book["received"][0]["state"]["state"] = json!(state);
+            });
+        }
+        assert_corrupt_book(|book| {
+            book["hosted"][0]["state"] = json!({"state": "invited", "descriptor": {}});
+        });
+    }
+
+    #[test]
+    fn load_refuses_invalid_keys_limits_packages_and_pending_deadlines() {
+        for (side, field) in [
+            ("hosted", "invitee"),
+            ("received", "host"),
+            ("pendingRevocations", "host"),
+        ] {
+            assert_corrupt_book(|book| book[side][0][field] = json!("invalid key"));
+        }
+        for side in ["hosted", "received"] {
+            assert_corrupt_book(|book| book[side][0]["packageId"] = json!("bad\n"));
+            assert_corrupt_book(|book| book[side][0]["packageVersion"] = json!("x".repeat(8192)));
+            assert_corrupt_book(|book| book[side][0]["packageSha256"] = json!("A".repeat(64)));
+        }
+        assert_corrupt_book(|book| book["received"][0]["note"] = json!("x".repeat(141)));
+        assert_corrupt_book(|book| book["received"][0]["state"]["sessionExpiresAt"] = json!(0));
+        assert_corrupt_book(|book| {
+            book["pendingRevocations"][0]["keepUntil"] = json!(MAX_INVITE_TTL_SECS - 1)
+        });
+        for side in ["hosted", "received", "pendingRevocations"] {
+            assert_corrupt_book(|book| {
+                let original = book[side][0].clone();
+                book[side] = json!(
+                    (0..=INVITE_CAPACITY)
+                        .map(|i| {
+                            let mut entry = original.clone();
+                            entry["inviteId"] = json!(format!("{i:032x}"));
+                            entry
+                        })
+                        .collect::<Vec<_>>()
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn valid_invite_book_round_trips_and_pending_revocations_expire_on_load() {
+        let dir = TempState::new();
+        let store = SignalStore::new(&dir.0);
+        let owner = Keys::generate().public_key();
+        let now = 200_000;
+        let mut state = StoredSignal::empty(&owner, now);
+        state.invites = valid_book(Keys::generate().public_key(), now);
+        for joined in [false, true] {
+            if joined {
+                state
+                    .invites
+                    .mark_joined("22222222222222222222222222222222", now)
+                    .unwrap();
+            }
+            store.save(&state).unwrap();
+            let before = fs::read(&store.path).unwrap();
+            let (loaded, changed) = store.load(&owner, now).unwrap();
+            assert!(!changed);
+            assert_eq!(loaded.invites, state.invites);
+            assert_eq!(fs::read(&store.path).unwrap(), before);
+        }
+        let (expired, changed) = store.load(&owner, now + 86400).unwrap();
+        assert!(changed);
+        assert!(expired.invites.pending_revocations.is_empty());
+        store.save(&expired).unwrap();
+        let (reloaded, _) = store.load(&owner, now + 86400).unwrap();
+        assert_eq!(reloaded.invites, expired.invites);
+    }
 
     fn invite(id: u128, sent_at: u64) -> SignalMessage {
         SignalMessage::Invite {
@@ -287,7 +498,7 @@ mod tests {
         assert_eq!(saved["version"], 1);
         assert_eq!(
             saved["invites"],
-            serde_json::json!({"hosted": [], "received": []})
+            serde_json::json!({"hosted": [], "received": [], "pendingRevocations": []})
         );
     }
 

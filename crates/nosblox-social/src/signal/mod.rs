@@ -18,7 +18,7 @@ pub use message::{Join, PresenceState, SessionDescriptor, SignalMessage};
 
 pub use flow::{
     Compat, FlowError, HostedInvite, HostedInviteState, INVITE_CAPACITY, InstalledPackage,
-    InviteBook, ReceivedInvite, ReceivedInviteState, Transition, compat, new_id,
+    InviteBook, PendingRevocation, ReceivedInvite, ReceivedInviteState, Transition, compat, new_id,
 };
 
 pub const NOSBLOX_SIGNAL_KIND: u16 = 7470;
