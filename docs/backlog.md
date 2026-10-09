@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S7.2 fix 2 (review 01a1221d FAIL: consent derived from effective/default relays, queued AUTH not rechecked, outcome labels, stale rejection) | `../nosblox-social-s72` / `social/s72-auth` | 01a12225-2b2e-7dd3-a38e-b9a65c8c3409 | 2026-10-09 | running |
+| S7.2 review wave 2 (final) | `../nosblox-social-s72` / `social/s72-auth` | 01a1223e-e7c0-7e50-a691-8462c41a29b8 | 2026-10-09 | running (72958b1: 434 social, 11 AUTH socket, 23 desktop signal tests) |
 
 S7.2 owns crates/nosblox-social only. S8.1 note: a small inbox whose last page only overlaps reports stoppedBy StalledPage on that relay's scan (S2 design); check whether the desktop should show it.
 
