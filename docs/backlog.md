@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S7.2 fix 3 (wave 2 01a1223e FAIL, cap reached: temporary connections, buffered AUTH, per-challenge outcomes, report bound) | `../nosblox-social-s72` / `social/s72-auth` | 01a12246-2757-75d3-a808-fb3914041737 | 2026-10-09 | running; then coordinator-verified merge |
+| S7.2 fix 3 (wave 2 01a1223e FAIL, cap reached: temporary connections, buffered AUTH, per-challenge outcomes, report bound) | `../nosblox-social-s72` / `social/s72-auth` | 01a12246-2757-75d3-a808-fb3914041737 | 2026-10-09 | stopped by Emma mid-run; partial uncommitted edits in auth.rs and transport.rs; branch at 72958b1 (not merged) |
 
 S7.2 owns crates/nosblox-social only. S8.1 note: a small inbox whose last page only overlaps reports stoppedBy StalledPage on that relay's scan (S2 design); check whether the desktop should show it.
 
