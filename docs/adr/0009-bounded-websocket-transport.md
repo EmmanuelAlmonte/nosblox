@@ -1,8 +1,23 @@
 # ADR 0009: Bounded WebSocket transport for the Nostr clients
 
-Status: proposed (H1, residual risk R1 in docs/design/multiplayer-m3.md). Date:
-2026-10-09. Research: read-only Codex session 01a120ed (source inspection of the
-locked crates; nothing built or run). Becomes accepted when H1 lands with its tests.
+Status: proposed for the size limits (H1, residual risk R1 in
+docs/design/multiplayer-m3.md); the connection policy wrapper below is accepted.
+Date: 2026-10-09. Research: read-only Codex session 01a120ed (source inspection of
+the locked crates; nothing built or run). The size limits become accepted when H1
+lands with its tests.
+
+## Already in place: connection policy wrapper (S7.1b)
+
+Both Nostr clients use `PolicyTransport` (crates/nosblox-social/src/transport.rs),
+installed with `ClientBuilder::websocket_transport`. It wraps
+`DefaultWebsocketTransport`, refuses any relay URL outside the service's current
+allowed set before and after connecting, cancels in-flight attempts when the set
+narrows, and closes established connections to relays that leave the set. This
+keeps private-only mode true at the connection level, whatever the SDK pool's
+workers do. To wrap the sink and stream it needs two direct dependencies, both
+already in Cargo.lock as transitive dependencies of nostr-sdk (no new package):
+`futures =0.3.34` (the `Sink`/`Stream` traits) and `async-wsocket =0.17.0` (the
+SDK's message type). The H1 size limits below build on the same wrapper.
 
 ## Problem
 
