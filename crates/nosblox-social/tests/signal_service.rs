@@ -62,11 +62,7 @@ fn config(dir: &TempDir) -> SignalConfig {
     }
 }
 fn entry(url: &str, read: bool, write: bool) -> RelayEntry {
-    RelayEntry {
-        url: url.into(),
-        read,
-        write,
-    }
+    RelayEntry::public(url, read, write)
 }
 fn contacts(keys: &Keys) -> HashSet<PublicKey> {
     HashSet::from([keys.public_key()])
