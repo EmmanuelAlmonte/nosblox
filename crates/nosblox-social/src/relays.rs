@@ -66,30 +66,145 @@ pub fn validate_relay_url(url: &str, allow_loopback_ws: bool) -> Result<String> 
     Ok(normalized)
 }
 
-/// Preserved kind-10002 content is never rewritten to hide a private address.
-pub(crate) fn validate_relay_list_content(
-    content: &str,
-    private_relays: &[RelayEntry],
-) -> Result<()> {
-    let text = content.to_ascii_lowercase();
-    for relay in private_relays {
-        let url = Url::parse(&relay.url).map_err(|_| {
-            SocialError::new(
-                ErrorCode::InvalidRelayList,
-                "The private relay URL is invalid.",
-            )
-        })?;
-        let mentions_host = url
-            .host_str()
-            .is_some_and(|host| text.contains(&host.trim_matches(['[', ']']).to_ascii_lowercase()));
-        if mentions_host || text.contains(&relay.url.to_ascii_lowercase()) {
-            return Err(SocialError::new(
-                ErrorCode::InvalidRelayList,
-                "Your published relay list contains text that mentions a private relay, so it was not published. Remove that text with another Nostr app, or mark the relay public.",
-            ));
+/// [`mentions_private_relay`] for a publication sent to `public_urls`. A private
+/// relay whose host is also a public URL's host is matched by its full URL only:
+/// that host is already public, so naming it (for example in the public relay's
+/// own tag) reveals nothing private. Other private relays keep the host check.
+pub fn mentions_private_relay_beside(
+    text: &str,
+    private: &[RelayEntry],
+    public_urls: &[&str],
+) -> bool {
+    // A private relay passed among the public URLs never makes its own host public.
+    let is_private = |url: &str| {
+        let parsed = Url::parse(url).ok();
+        private.iter().any(|relay| {
+            relay.url == url || (parsed.is_some() && Url::parse(&relay.url).ok() == parsed)
+        })
+    };
+    let public_hosts: Vec<HostId> = public_urls
+        .iter()
+        .filter(|url| !is_private(url))
+        .filter_map(|url| host_id(url))
+        .collect();
+    let (shared, exclusive): (Vec<RelayEntry>, Vec<RelayEntry>) = private
+        .iter()
+        .cloned()
+        .partition(|relay| host_id(&relay.url).is_some_and(|host| public_hosts.contains(&host)));
+    mentions_private_relay(text, &exclusive) || shared.iter().any(|relay| mentions_url(text, relay))
+}
+
+#[derive(PartialEq)]
+enum HostId {
+    Ip(IpAddr),
+    Name(String),
+}
+
+fn host_id(url: &str) -> Option<HostId> {
+    let url = Url::parse(url).ok()?;
+    let host = url.host_str()?.trim_matches(['[', ']']);
+    Some(match host.parse::<IpAddr>() {
+        Ok(ip) => HostId::Ip(unmap(ip)),
+        Err(_) => HostId::Name(host.trim_end_matches('.').to_ascii_lowercase()),
+    })
+}
+
+/// The relay's normalized URL appears in `text`, not merely as a prefix of a
+/// longer port or host (`ws://h:5555` is not mentioned by `ws://h:55556`).
+fn mentions_url(text: &str, relay: &RelayEntry) -> bool {
+    let Ok(url) = Url::parse(&relay.url) else {
+        return true;
+    };
+    let mut normalized = url.to_string();
+    if url.path() == "/" {
+        normalized.pop();
+    }
+    let lower = text.to_ascii_lowercase();
+    let needle = normalized.to_ascii_lowercase();
+    lower.match_indices(&needle).any(|(start, _)| {
+        lower[start + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')))
+    })
+}
+
+/// Conservative text and parsed-IP comparison for outgoing owner content/tags.
+/// The caller supplies the admitted private entries. Mapped IPv6 and IPv4 are
+/// the same address here, without widening the D5 plaintext URL rules.
+pub fn mentions_private_relay(text: &str, private: &[RelayEntry]) -> bool {
+    if private.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    let mut addresses = Vec::new();
+    for relay in private {
+        let Ok(url) = Url::parse(&relay.url) else {
+            continue;
+        };
+        let Some(host) = url.host_str() else {
+            continue;
+        };
+        let host = host.trim_matches(['[', ']']);
+        let mut normalized = url.to_string();
+        if url.path() == "/" {
+            normalized.pop();
+        }
+        if lower.contains(&normalized.to_ascii_lowercase())
+            || lower.contains(&host.to_ascii_lowercase())
+        {
+            return true;
+        }
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            addresses.push(unmap(ip));
         }
     }
-    Ok(())
+    if addresses.is_empty() {
+        return false;
+    }
+    // Runs cover bracketed and bare IPv6, including dotted mapped forms.
+    // Never try arbitrary substrings of a long run: at most three bounded parses
+    // per run keeps malformed/very long input linear in the text size.
+    let matches_ip = |candidate: &str| {
+        candidate.len() <= 45
+            && candidate
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| addresses.contains(&unmap(ip)))
+    };
+    for token in text.split(|c: char| !(c.is_ascii_hexdigit() || c == ':' || c == '.')) {
+        let token = token.trim_matches('.');
+        if matches_ip(token) {
+            return true;
+        }
+        // A prose label such as "ip:" can abut an expanded address. Its colon
+        // (and sometimes the label's final hex letters) belongs to this run.
+        if let Some((_, host)) = token.split_once(':')
+            && matches_ip(host)
+        {
+            return true;
+        }
+        // Also try an address followed by a port (or a prose colon). Bare
+        // IPv6+port is ambiguous, so conservatively consider both readings.
+        if let Some((host, _)) = token.rsplit_once(':')
+            && matches_ip(host)
+        {
+            return true;
+        }
+    }
+    // Numeric/dotted runs find IPv4 even when a port or hexadecimal prose
+    // adjoins it; parsing rejects malformed addresses and punctuation is ignored.
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .any(|token| matches_ip(token.trim_matches('.')))
+}
+
+fn unmap(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(ip)),
+        IpAddr::V4(_) => ip,
+    }
 }
 
 /// Entry-level D5 exception. URL-only validation intentionally remains strict.
@@ -200,20 +315,18 @@ mod tests {
             "prefixprivate.example.testsuffix",
             "WSS://PRIVATE.EXAMPLE.TEST/A",
         ] {
-            assert_eq!(
-                validate_relay_list_content(text, &private)
-                    .unwrap_err()
-                    .code,
-                ErrorCode::InvalidRelayList
-            );
+            assert!(mentions_private_relay(text, &private));
         }
-        assert!(validate_relay_list_content("unrelated preserved content", &private).is_ok());
-        assert!(validate_relay_list_content("visit PRIVATE.EXAMPLE.TEST", &[]).is_ok());
+        assert!(!mentions_private_relay(
+            "unrelated preserved content",
+            &private
+        ));
+        assert!(!mentions_private_relay("visit PRIVATE.EXAMPLE.TEST", &[]));
         let private = [RelayEntry {
             private: true,
             ..RelayEntry::public("wss://[fe80::1]", true, true)
         }];
-        assert!(validate_relay_list_content("host FE80::1", &private).is_err());
+        assert!(mentions_private_relay("host FE80::1", &private));
     }
 
     #[test]

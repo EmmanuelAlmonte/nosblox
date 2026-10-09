@@ -2,7 +2,7 @@
 //! identity's `Keys`; the nostr-sdk `Client` never holds a signer.
 
 use crate::relays::{
-    validate_relay_entry, validate_relay_list, validate_relay_list_content, validate_relay_url,
+    mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
 };
 use crate::snapshot::{
     RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial, contacts_from_event,
@@ -182,8 +182,13 @@ impl SocialService {
                 .unwrap_or_default(),
             base,
         )?;
-        let (accepted_by, rejected_by) =
-            self.publish(&event, self.urls(&state, false, true)).await?;
+        let (accepted_by, rejected_by) = self
+            .publish(
+                &event,
+                self.urls(&state, false, true),
+                &state.privacy.private_relays,
+            )
+            .await?;
         next.social.offer(&event);
         self.commit(&mut state, next).await?;
         Ok(PublishReport {
@@ -214,8 +219,15 @@ impl SocialService {
                 && !public_relays.is_empty()
             {
                 // Refuse a known leak before adding or contacting submitted URLs.
-                if let Some(base) = &next.social.relay_list_event {
-                    validate_relay_list_content(&base.content, &next.privacy.private_relays)?;
+                let public_urls: Vec<&str> = public_relays.iter().map(|r| r.url.as_str()).collect();
+                if let Some(base) = &next.social.relay_list_event
+                    && mentions_private_relay_beside(
+                        &base.content,
+                        &next.privacy.private_relays,
+                        &public_urls,
+                    )
+                {
+                    return Err(private_relay_mention());
                 }
                 // An explicit public save may contact its submitted relays to leave
                 // the mode. Old URLs remain gated until the save succeeds.
@@ -240,7 +252,6 @@ impl SocialService {
                     .as_ref()
                     .map(|e| e.content.clone())
                     .unwrap_or_default();
-                validate_relay_list_content(&content, &next.privacy.private_relays)?;
                 let tags = relay_list_tags(&public_relays)?;
                 let event = build_event(
                     keys,
@@ -253,7 +264,9 @@ impl SocialService {
                 urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
                 // New relays must be in the pool before explicit publication.
                 self.add_urls(&urls).await?;
-                let result = self.publish(&event, urls).await?;
+                let result = self
+                    .publish(&event, urls, &next.privacy.private_relays)
+                    .await?;
                 next.social.offer(&event);
                 result
             } else {
@@ -562,7 +575,10 @@ impl SocialService {
         &self,
         event: &Event,
         urls: BTreeSet<String>,
+        private: &[RelayEntry],
     ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
+        // One gate for every owner publication, before any task can send EVENT.
+        validate_owner_publication(event, &urls, private)?;
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
         for url in urls {
@@ -733,8 +749,13 @@ impl SocialService {
             tags,
             base,
         )?;
-        let (accepted_by, rejected_by) =
-            self.publish(&event, self.urls(&state, false, true)).await?;
+        let (accepted_by, rejected_by) = self
+            .publish(
+                &event,
+                self.urls(&state, false, true),
+                &state.privacy.private_relays,
+            )
+            .await?;
         next.social.offer(&event);
         if follow {
             let (events, _, _) = self
@@ -754,6 +775,45 @@ impl SocialService {
             rejected_by,
         })
     }
+}
+
+fn validate_owner_publication(
+    event: &Event,
+    urls: &BTreeSet<String>,
+    private: &[RelayEntry],
+) -> Result<()> {
+    if !matches!(
+        event.kind,
+        Kind::Metadata | Kind::ContactList | Kind::RelayList
+    ) || private.is_empty()
+        || urls
+            .iter()
+            .all(|url| private.iter().any(|relay| &relay.url == url))
+    {
+        return Ok(());
+    }
+    let public_urls: Vec<&str> = urls
+        .iter()
+        .filter(|url| !private.iter().any(|relay| &relay.url == *url))
+        .map(String::as_str)
+        .collect();
+    if mentions_private_relay_beside(&event.content, private, &public_urls)
+        || event.tags.iter().any(|tag| {
+            tag.as_slice()
+                .iter()
+                .any(|value| mentions_private_relay_beside(value, private, &public_urls))
+        })
+    {
+        return Err(private_relay_mention());
+    }
+    Ok(())
+}
+
+fn private_relay_mention() -> SocialError {
+    SocialError::new(
+        ErrorCode::PrivateRelayMentioned,
+        "This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.",
+    )
 }
 
 fn is_contact_tag(tag: &Tag, target: PublicKey) -> bool {
@@ -813,6 +873,76 @@ fn internal() -> SocialError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_owner_kind_checks_content_and_every_tag_value_before_publication() {
+        let keys = Keys::generate();
+        let private = [RelayEntry {
+            private: true,
+            ..RelayEntry::public("wss://[fe80::1]:8080", true, true)
+        }];
+        let private_urls = BTreeSet::from([private[0].url.clone()]);
+        let public_urls = BTreeSet::from(["wss://public.test".into()]);
+        let mixed_urls = public_urls.union(&private_urls).cloned().collect();
+        // A client with no relay objects cannot open sockets. Exercise the real
+        // publish entry point: the mention error must precede transport failure.
+        let config = SocialConfig::production(std::env::temp_dir().join(format!(
+            "nosblox-owner-guard-{}",
+            keys.public_key().to_hex()
+        )));
+        let service = SocialService {
+            store: SnapshotStore::new(&config.data_dir),
+            privacy_store: RelayPrivacyStore::new(&config.data_dir),
+            config,
+            identity: LoadedIdentity::Local(keys.clone()),
+            state: Mutex::new(ServiceState {
+                social: StoredSocial::empty(&keys.public_key()),
+                privacy: RelayPrivacy::default(),
+            }),
+            client: Client::default(),
+        };
+        for kind in [Kind::Metadata, Kind::ContactList, Kind::RelayList] {
+            for position in 0..4 {
+                let mut values = vec!["x".to_string(), "safe".into(), "extra".into()];
+                let content = if position == 0 {
+                    r#"{"unknown":{"nested":"ws://[FE80:0:0:0:0:0:0:1]:8080"}}"#
+                } else {
+                    values[position - 1] = "FE80:0:0:0:0:0:0:1".into();
+                    "{}"
+                };
+                let event = build_event(
+                    &keys,
+                    kind,
+                    content.into(),
+                    vec![Tag::parse(values).unwrap()],
+                    None,
+                )
+                .unwrap();
+                for urls in [&public_urls, &mixed_urls] {
+                    let error = service
+                        .publish(&event, urls.clone(), &private)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.code, ErrorCode::PrivateRelayMentioned);
+                    assert_eq!(error.code.as_str(), "PRIVATE_RELAY_MENTIONED");
+                    assert_eq!(
+                        serde_json::to_string(&error.code).unwrap(),
+                        "\"PRIVATE_RELAY_MENTIONED\""
+                    );
+                    assert_eq!(
+                        error.message,
+                        "This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public."
+                    );
+                }
+                // The public guard changes nothing for M2 or private-only sends.
+                assert!(validate_owner_publication(&event, &public_urls, &[]).is_ok());
+                assert!(validate_owner_publication(&event, &private_urls, &private).is_ok());
+                assert!(validate_owner_publication(&event, &BTreeSet::new(), &private).is_ok());
+            }
+            let safe = build_event(&keys, kind, "safe content".into(), vec![], None).unwrap();
+            assert!(validate_owner_publication(&safe, &mixed_urls, &private).is_ok());
+        }
+    }
 
     #[test]
     fn signed_relay_list_excludes_private_urls_without_network() {

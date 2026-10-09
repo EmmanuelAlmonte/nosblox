@@ -293,7 +293,8 @@ export type SocialErrorCode =
     | 'IDENTITY_EXISTS' | 'IDENTITY_MISSING' | 'IDENTITY_READ_ONLY' | 'IDENTITY_CORRUPT'
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
-    | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL';
+    | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
+    | 'PRIVATE_RELAY_MENTIONED';
 export interface SocialApi {
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;

@@ -78,6 +78,7 @@ describe('player-facing errors', () => {
     it.each([
         ['FOLLOWS_UNKNOWN', "Couldn't confirm your current friends list with any relay, so nothing was changed. Try again."],
         ['PUBLISH_FAILED', 'No relay accepted the change, so nothing was changed.'],
+        ['PRIVATE_RELAY_MENTIONED', 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.'],
         ['RELAY_UNREACHABLE', "Couldn't reach any relay."], ['INVALID_KEY', "That key isn't valid."],
         ['INVALID_PASSWORD', 'Wrong password, or the password is too short (8 characters minimum).'],
         ['IDENTITY_READ_ONLY', "This identity is watch-only, so it can't make changes."],

@@ -74,6 +74,7 @@ beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hook
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
 const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false, privateOnly: false };
+const privateRelayMessage = 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.';
 describe('identity forms', () => {
     it('creates an identity and prompts for backup', async () => {
         const api = new MockApi(0); await api.removeIdentity(true);
@@ -189,6 +190,21 @@ describe('friends panel', () => {
         sync.mockRejectedValue('RELAY_UNREACHABLE: detail'); mounted!.click('Sync'); await settle(); mounted!.render();
         expect(mounted!.html()).toContain("Couldn&#x27;t reach any relay."); expect(mounted!.html()).toContain('Display');
     });
+    it.each(['follow', 'unfollow'] as const)('shows the private relay refusal for %s without changing friends', async action => {
+        const { api, changed } = await friends();
+        changed.mockClear(); // The initial successful sync already refreshed the header.
+        const call = vi.spyOn(api, action).mockRejectedValue('PRIVATE_RELAY_MENTIONED: backend detail');
+        if (action === 'follow') {
+            mounted!.change('Add friend (npub/nprofile)', 'npub1example'); mounted!.render(); mounted!.submit();
+        } else {
+            mounted!.click('Unfollow'); mounted!.render(); mounted!.click('Confirm unfollow');
+        }
+        await settle(); mounted!.render();
+        expect(call).toHaveBeenCalledOnce(); expect(changed).not.toHaveBeenCalled();
+        expect(mounted!.html()).toContain(privateRelayMessage);
+        expect(mounted!.html()).toContain('role="alert"'); expect(mounted!.html()).toContain('Display');
+        expect(mounted!.html()).not.toContain('backend detail');
+    });
     it('links to Settings and skips sync without an identity', async () => {
         const api = new MockApi(0); await api.removeIdentity(true); const sync = vi.spyOn(api, 'syncSocial'); const settings = vi.fn();
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings, changed: () => {} })); await settle(); mounted.render();
@@ -208,6 +224,20 @@ describe('friends panel', () => {
     });
 });
 describe('profile and relay forms', () => {
+    it.each(['profile', 'relays'] as const)('shows the private relay refusal in the %s panel and keeps edits', async panel => {
+        const api = new MockApi(0); const changed = vi.fn();
+        const call = vi.spyOn(api, panel === 'profile' ? 'updateProfile' : 'setRelays').mockRejectedValue(new Error('PRIVATE_RELAY_MENTIONED: backend detail'));
+        const label = panel === 'profile' ? 'Name' : 'Relay 1 URL';
+        const edited = panel === 'profile' ? 'New name' : 'wss://changed.test';
+        mounted = mount(() => panel === 'profile'
+            ? React.createElement(ProfilePanel, { api, profile: { name: 'Old name', displayName: null, about: null, nip05: null }, changed })
+            : React.createElement(RelaysPanel, { api, initial: [{ url: 'wss://public.test', read: true, write: true }], changed }));
+        mounted.change(label, edited); mounted.render(); mounted.submit(); await settle(); mounted.render();
+        expect(call).toHaveBeenCalledOnce(); expect(changed).not.toHaveBeenCalled();
+        expect(mounted.input(label).props.value).toBe(edited);
+        expect(mounted.html()).toContain(privateRelayMessage); expect(mounted.html()).toContain('role="alert"');
+        expect(mounted.html()).not.toContain('backend detail');
+    });
     it('shows private-only mode from the saved snapshot and clears it after a public save', async () => {
         const api = new MockApi(0);
         const privateRelay = { url: 'wss://private.test', read: true, write: true, private: true, plaintextConfirmed: false };

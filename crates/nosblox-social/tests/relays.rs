@@ -1,5 +1,8 @@
 //! D5/S7.1a/S7.3 expectations from the specification, without sockets.
-use nosblox_social::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
+use nosblox_social::relays::{
+    mentions_private_relay, mentions_private_relay_beside, validate_relay_entry,
+    validate_relay_list, validate_relay_url,
+};
 use nosblox_social::snapshot::{RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial};
 use nosblox_social::{ErrorCode, RelayEntry, SocialConfig};
 use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
@@ -14,6 +17,163 @@ fn private(url: &str) -> RelayEntry {
         plaintext_confirmed: true,
         ..RelayEntry::public(url, true, true)
     }
+}
+
+#[test]
+fn private_mentions_match_text_and_equivalent_ip_spellings() {
+    // S7.1a compares text and parsed addresses, not just URL spellings. These
+    // are mention cases, not new D5 URL-admission cases.
+    for (url, text, expected) in [
+        ("wss://private.example.test/a", "PRIVATE.EXAMPLE.TEST", true),
+        (
+            "wss://private.example.test/a",
+            "WSS://PRIVATE.EXAMPLE.TEST/A",
+            true,
+        ),
+        (
+            "wss://private.example.test/a",
+            "prefixprivate.example.testsuffix",
+            true,
+        ),
+        (
+            "wss://private.example.test/a",
+            "wss://public.example.test",
+            false,
+        ),
+        (
+            "ws://[fe80::1]:8080",
+            "ws://[fe80:0:0:0:0:0:0:1]:8080",
+            true,
+        ),
+        (
+            "ws://[fe80::1]:8080",
+            "[FE80:0000:0000:0000:0000:0000:0000:0001]:9090",
+            true,
+        ),
+        ("ws://[fe80::1]:8080", "bare FE80:0:0:0:0:0:0:1 here", true),
+        ("ws://[fe80::1]:8080", "ip:FE80:0:0:0:0:0:0:1", true),
+        ("ws://[fe80::1]:8080", "node:FE80:0:0:0:0:0:0:1", true),
+        ("ws://[fe80::1]:8080", "(fe80:0:0:0:0:0:0:1).", true),
+        ("ws://[fe80::1]:8080", "fe80:0:0:0:0:0:0:1:8080", true),
+        ("wss://[fe80:0:0:0:0:0:0:1]", "FE80::1", true),
+        ("ws://[fe80::1]:8080", "[fe80:0:0:0:0:0:0:2]", false),
+        ("ws://[fe80::1]:8080", "[fe80:0:0:0:0:0:0:10001]", false),
+        ("ws://[fe80::1]:8080", "[fe80:0:0:0:0:0:1]", false),
+        ("ws://192.168.1.2:8080", "192.168.1.2", true),
+        ("ws://192.168.1.2:8080", "192.168.1.2:9090", true),
+        (
+            "ws://192.168.1.2:8080",
+            "ws://[::ffff:192.168.1.2]:9090",
+            true,
+        ),
+        ("ws://192.168.1.2:8080", "::FFFF:C0A8:0102", true),
+        ("ws://192.168.1.2:8080", "ip:::FFFF:C0A8:0102", true),
+        ("ws://192.168.1.2:8080", "0:0:0:0:0:ffff:c0a8:102", true),
+        ("wss://[::ffff:c0a8:102]:8080", "192.168.1.2", true),
+        ("wss://[::ffff:c0a8:102]:8080", "192.168.1.2:9090", true),
+        (
+            "wss://[::ffff:c0a8:102]:8080",
+            "[0:0:0:0:0:FFFF:192.168.1.2]:9090",
+            true,
+        ),
+        ("ws://192.168.1.2:8080", "::ffff:c0a8:103", false),
+        ("wss://[::ffff:c0a8:102]:8080", "192.168.1.3:8080", false),
+        ("ws://192.168.1.2:8080", "[::c0a8:102]", false),
+        ("wss://[::ffff:c0a8:102]:8080", "999.168.1.2", false),
+        (
+            "ws://[fe80::1]:8080",
+            "arbitrary 🦀 text without an address",
+            false,
+        ),
+        ("ws://[fe80::1]:8080", "", false),
+    ] {
+        assert_eq!(
+            mentions_private_relay(text, &[private(url)]),
+            expected,
+            "{url}: {text}"
+        );
+        assert!(
+            !mentions_private_relay(text, &[]),
+            "no private relays: {text}"
+        );
+    }
+    assert!(mentions_private_relay(
+        "[FE80:0:0:0:0:0:0:1]",
+        &[
+            private("wss://unrelated.test"),
+            private("ws://[fe80::1]:8080")
+        ],
+    ));
+}
+
+#[test]
+fn private_relay_on_a_public_relays_host_is_matched_by_full_url_only() {
+    let lan = [private("ws://192.168.1.5:7777")];
+    let public = ["ws://192.168.1.5:7000"];
+    // The public relay's own URL names the shared host but not the private relay.
+    for text in [
+        "ws://192.168.1.5:7000",
+        "relay at 192.168.1.5",
+        "ws://192.168.1.5:77770",
+    ] {
+        assert!(
+            !mentions_private_relay_beside(text, &lan, &public),
+            "{text}"
+        );
+        assert!(
+            mentions_private_relay(text, &lan),
+            "host rule without a public host: {text}"
+        );
+    }
+    for text in [
+        "ws://192.168.1.5:7777",
+        "WS://192.168.1.5:7777/",
+        "(ws://192.168.1.5:7777)",
+    ] {
+        assert!(mentions_private_relay_beside(text, &lan, &public), "{text}");
+    }
+    // Hosts compare as parsed addresses and case-insensitive names.
+    assert!(!mentions_private_relay_beside(
+        "[::ffff:192.168.1.5]",
+        &lan,
+        &["wss://[::ffff:c0a8:105]:443"],
+    ));
+    let named = [private("wss://Relay.Home.Test/private")];
+    assert!(!mentions_private_relay_beside(
+        "relay.home.test",
+        &named,
+        &["wss://relay.home.test"]
+    ));
+    assert!(mentions_private_relay_beside(
+        "wss://relay.home.test/private",
+        &named,
+        &["wss://relay.home.test"],
+    ));
+    // Different public hosts keep the strict host rule.
+    assert!(mentions_private_relay_beside(
+        "relay at 192.168.1.5",
+        &lan,
+        &["wss://public.test"]
+    ));
+    // A private relay listed among the public URLs never makes its own host public.
+    assert!(mentions_private_relay_beside(
+        "relay at 192.168.1.5",
+        &lan,
+        &["ws://192.168.1.5:7777"],
+    ));
+}
+
+#[test]
+fn private_mention_scanner_handles_long_invalid_runs_and_unicode() {
+    let private = [private("ws://[fe80::1]:8080")];
+    // Event-sized malformed runs must not trigger substring parsing at every
+    // offset, nor prevent a valid later candidate from being found.
+    let mut text = "a".repeat(1024 * 1024);
+    text.push_str(&":".repeat(1024 * 1024));
+    text.push_str(" 🦀 [not:an:ip] 999.999.999.999 ");
+    assert!(!mentions_private_relay(&text, &private));
+    text.push_str("[FE80:0:0:0:0:0:0:1]:8080");
+    assert!(mentions_private_relay(&text, &private));
 }
 
 #[test]

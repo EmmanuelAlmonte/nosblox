@@ -993,7 +993,9 @@ async fn private_host_in_cached_or_fetched_relay_content_refuses_publication_unc
     let private = Fixture::new().await;
     for cached in [false, true] {
         for content in [
-            "text mentions 127.0.0.1 in passing".to_string(),
+            // Every fixture shares 127.0.0.1 with the public relay, so only the
+            // private relay's full URL is a mention (host-only cases: tests/relays.rs).
+            format!("text mentions {} in passing", private.url),
             private.url.to_ascii_uppercase(),
         ] {
             let dir = TempDir::new();
@@ -1029,10 +1031,10 @@ async fn private_host_in_cached_or_fetched_relay_content_refuses_publication_unc
                 ])
                 .await
                 .unwrap_err();
-            assert_eq!(error.code, ErrorCode::InvalidRelayList);
+            assert_eq!(error.code, ErrorCode::PrivateRelayMentioned);
             assert_eq!(
                 error.message,
-                "Your published relay list contains text that mentions a private relay, so it was not published. Remove that text with another Nostr app, or mark the relay public."
+                "This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public."
             );
             assert_eq!(service.snapshot().await, before);
             assert_eq!(service.pool_urls().await.unwrap(), pool);
@@ -1053,6 +1055,124 @@ async fn private_host_in_cached_or_fetched_relay_content_refuses_publication_unc
     }
     public.shutdown().await;
     private.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_ip_in_profile_unknown_json_or_tags_refuses_update_unchanged() {
+    let _guard = TEST_LOCK.lock().await;
+    for in_tag in [false, true] {
+        assert_owner_private_ip_refusal(Kind::Metadata, in_tag, false).await;
+    }
+}
+
+#[tokio::test]
+async fn private_ip_in_follow_content_or_tags_refuses_follow_and_unfollow_unchanged() {
+    let _guard = TEST_LOCK.lock().await;
+    for in_tag in [false, true] {
+        for unfollow in [false, true] {
+            assert_owner_private_ip_refusal(Kind::ContactList, in_tag, unfollow).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn expanded_private_ipv6_in_relay_content_refuses_save_and_restores_pool() {
+    let _guard = TEST_LOCK.lock().await;
+    assert_owner_private_ip_refusal(Kind::RelayList, false, false).await;
+}
+
+async fn assert_owner_private_ip_refusal(kind: Kind, in_tag: bool, unfollow: bool) {
+    let public = Fixture::new().await;
+    let added = Fixture::new().await;
+    for cached in [false, true] {
+        let dir = TempDir::new();
+        let keys = Keys::generate();
+        let target = Keys::generate().public_key();
+        let existing = Keys::generate().public_key();
+        let private = RelayEntry {
+            private: true,
+            plaintext_confirmed: true,
+            ..entry("ws://[fe80::1]:8080", false, true)
+        };
+        let content = match (kind, in_tag) {
+            (Kind::Metadata, false) => {
+                r#"{"name":"Old","unknown":{"relay":"ws://[FE80:0:0:0:0:0:0:1]:8080"}}"#
+            }
+            (Kind::Metadata, true) => r#"{"name":"Old","unknown":"preserve me"}"#,
+            (_, false) => "preserved text ws://[FE80:0:0:0:0:0:0:1]:8080",
+            (_, true) => "preserved safe content",
+        };
+        let mut tags = match kind {
+            Kind::ContactList => vec![Tag::public_key(existing)],
+            Kind::RelayList => vec![tag(&["r", &public.url])],
+            _ => vec![],
+        };
+        if unfollow {
+            tags.push(Tag::public_key(target));
+        }
+        if in_tag {
+            // Include the non-p tag and its extra value after an ordinary value.
+            // Unfollow must preserve it, just like follow and profile updates.
+            tags.push(tag(&["x", "safe", "FE80:0:0:0:0:0:0:1"]));
+        }
+        let base = event(&keys, kind, 1, content, tags);
+        public.publish(&base).await;
+        let mut stored = StoredSocial::empty(&keys.public_key());
+        if cached {
+            assert!(stored.offer(&base));
+        }
+        SnapshotStore::new(&dir.0).save(&stored).unwrap();
+        RelayPrivacyStore::new(&dir.0)
+            .save(&RelayPrivacy {
+                private_relays: vec![private.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let service = public.service(&dir, &keys).await;
+        let before = service.snapshot().await;
+        let pool = service.pool_urls().await.unwrap();
+        let snapshot_bytes = fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap();
+        let privacy_bytes = fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap();
+        let error = match kind {
+            Kind::Metadata => service
+                .update_profile(ProfileEdit {
+                    name: Some("New".into()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap_err(),
+            Kind::ContactList if unfollow => service.unfollow(&target.to_hex()).await.unwrap_err(),
+            Kind::ContactList => service.follow(&target.to_hex(), None).await.unwrap_err(),
+            Kind::RelayList => service
+                .set_relays(vec![
+                    entry(&public.url, true, true),
+                    entry(&added.url, true, true),
+                    private,
+                ])
+                .await
+                .unwrap_err(),
+            _ => unreachable!(),
+        };
+        assert_eq!(error.code, ErrorCode::PrivateRelayMentioned);
+        assert_eq!(error.code.as_str(), "PRIVATE_RELAY_MENTIONED");
+        assert_eq!(
+            error.message,
+            "This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public."
+        );
+        assert_eq!(service.snapshot().await, before);
+        assert_eq!(service.pool_urls().await.unwrap(), pool);
+        assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).unwrap(), snapshot_bytes);
+        assert_eq!(
+            fs::read(dir.0.join(RELAY_PRIVACY_FILE)).unwrap(),
+            privacy_bytes
+        );
+        // The relay has exactly the seeded base; no replacement was published.
+        assert_eq!(public.newest(keys.public_key(), kind).await, Some(base));
+        assert!(added.newest(keys.public_key(), kind).await.is_none());
+        service.shutdown().await;
+    }
+    public.shutdown().await;
+    added.shutdown().await;
 }
 
 #[tokio::test]
