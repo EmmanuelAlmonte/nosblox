@@ -19,7 +19,12 @@ export function compatLabel(compat: Compat | null): string {
         default: return 'Compatibility unknown';
     }
 }
-export const joinText = (join: Join): string => join.kind === 'game-link' ? join.value
+// Direction overrides and invisible format characters could make a game link
+// display differently from what it contains, so they are shown as escapes.
+const HIDDEN_FORMAT = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+export const visibleText = (text: string): string =>
+    text.replace(HIDDEN_FORMAT, c => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+export const joinText = (join: Join): string => join.kind === 'game-link' ? visibleText(join.value)
     : `${join.host.includes(':') ? `[${join.host}]` : join.host}:${join.port}`;
 export function connectionText(check: JoinAddressCheck): string {
     switch (check.status) {
@@ -165,7 +170,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         return () => { session.current++; clearInterval(timer); };
     }, [api, revision]);
     const person = (pubkey: string, npub: string) => { const contact = snapshot?.contacts.find(contact => contact.pubkey === pubkey); return contact ? contactName(contact) : shortNpub(npub); };
-    const title = (id: string) => titles[id] ?? id;
+    // Ids come from other people; never let one name an Object.prototype member.
+    const title = (id: string) => Object.hasOwn(titles, id) ? titles[id]! : id;
     const view = session.current;
     const hosted = (invite: HostedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, hosted: old.hosted.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
     const received = (invite: ReceivedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, received: old.received.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
@@ -203,7 +209,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                             const check = await api.checkJoinAddress(join.host, join.port); const text = connectionText(check);
                             if (view === session.current) { setChecks(old => ({ ...old, [invite.inviteId]: text })); notifyRef.current(text, check.status === 'reachable' ? 'success' : 'error'); }
                         })}>Check connection</button>}{ready && <><button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Open {pkg}</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received(await api.markJoined(invite.inviteId)), `Marked ${pkg} as joined.`)}>Mark as joined</button></>}</div>}
-                        {checks[invite.inviteId] && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
+                        {Object.hasOwn(checks, invite.inviteId) && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
                     </>}
                 </li>;
             })}</ul></>}

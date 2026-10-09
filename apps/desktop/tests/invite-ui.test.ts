@@ -1,7 +1,7 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Invites, JoinDetailsDialog } from '../src/components/Invites';
+import { Invites, JoinDetailsDialog, joinText, visibleText } from '../src/components/Invites';
 import { InviteDialog } from '../src/components/Friends';
 import { Sidebar } from '../src/components/Sidebar';
 import { PackageScreen } from '../src/screens/PackageScreen';
@@ -409,5 +409,27 @@ describe('mock mode complete invite flow', () => {
         mounted = mount(() => React.createElement(Invites, { api: readyGuest, revision: 0, open: vi.fn(), notify: vi.fn() })); await settle(); mounted.render();
         expect(text(mounted.tree())).toContain('Ready to join'); expect(text(mounted.tree())).toContain('game.example/world');
         mounted.click('Mark as joined'); await settle(); mounted.render(); expect((await readyGuest.getInvites()).received[0]!.state.state).toBe('joined'); expect(launch).not.toHaveBeenCalled();
+    });
+});
+
+describe('hostile counterparty strings', () => {
+    it('renders a package id that names an Object.prototype member as plain text', async () => {
+        for (const id of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+            reset();
+            const book = receivedBook({ state: 'pending' }); book.received[0]!.packageId = id;
+            await panel(book);
+            expect(text(mounted!.tree())).toContain(`invited you to ${id}`);
+        }
+    });
+    it('shows direction overrides and invisible characters in game links as escapes', () => {
+        const spoof = '\u202Eelpmaxe.detsurt\u202C';
+        expect(visibleText(spoof)).toBe('\\u{202E}elpmaxe.detsurt\\u{202C}');
+        expect(joinText({ kind: 'game-link', value: 'a\u200Bb\u2066c\u2069\uFEFF' })).toBe('a\\u{200B}b\\u{2066}c\\u{2069}\\u{FEFF}');
+        expect(joinText({ kind: 'game-link', value: 'play.example/join?x=1' })).toBe('play.example/join?x=1');
+    });
+    it('renders the escaped game link in a joinable invite', async () => {
+        await panel(receivedBook({ state: 'joinable', descriptor: descriptor({ kind: 'game-link', value: '\u202Eelpmaxe.detsurt' }), sessionExpiresAt: now() + 600 }, { status: 'ready' }));
+        expect(text(mounted!.tree())).toContain('\\u{202E}elpmaxe.detsurt');
+        expect(text(mounted!.tree())).not.toContain('\u202E');
     });
 });
