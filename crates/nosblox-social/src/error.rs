@@ -46,6 +46,8 @@ pub enum ErrorCode {
     SignalNotContact,
     /// Signaling state is malformed, unsupported, or belongs to another owner.
     SignalStateCorrupt,
+    /// An invite operation is refused by the consent/state rules.
+    SignalFlow,
 }
 
 impl ErrorCode {
@@ -71,6 +73,7 @@ impl ErrorCode {
             Self::SignalInvalid => "SIGNAL_INVALID",
             Self::SignalNotContact => "SIGNAL_NOT_CONTACT",
             Self::SignalStateCorrupt => "SIGNAL_STATE_CORRUPT",
+            Self::SignalFlow => "SIGNAL_FLOW",
         }
     }
 }

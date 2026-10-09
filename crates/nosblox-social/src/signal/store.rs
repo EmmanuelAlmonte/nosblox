@@ -1,6 +1,6 @@
 //! Signal-only durable state. No social snapshot or social service access.
 
-use super::{REPLAY_CAPACITY, ReplayEntry, SendReport, SignalMessage};
+use super::{InviteBook, REPLAY_CAPACITY, ReplayEntry, SendReport, SignalMessage};
 use crate::util::write_atomic;
 use crate::{ErrorCode, Result, SocialError, parse_public_key};
 use nostr::event::EventId;
@@ -65,6 +65,8 @@ pub(super) struct StoredSignal {
     pub high_water_now: u64,
     pub received: Vec<StoredMessage>,
     pub sent: Vec<SentRecord>,
+    #[serde(default)]
+    pub invites: InviteBook,
     replay: Vec<SavedReplay>,
 }
 
@@ -76,6 +78,7 @@ impl StoredSignal {
             high_water_now: now,
             received: vec![],
             sent: vec![],
+            invites: InviteBook::default(),
             replay: vec![],
         }
     }
@@ -264,6 +267,28 @@ mod tests {
             package_sha256: None,
             note: None,
         }
+    }
+
+    #[test]
+    fn version_one_without_invites_loads_an_empty_book() {
+        let owner = Keys::generate().public_key();
+        let old = serde_json::json!({
+            "version": 1,
+            "owner": owner.to_hex(),
+            "highWaterNow": 200_000,
+            "received": [],
+            "sent": [],
+            "replay": []
+        });
+        let state: StoredSignal = serde_json::from_value(old).unwrap();
+        state.validate(&owner).unwrap();
+        assert_eq!(state.invites, InviteBook::default());
+        let saved = serde_json::to_value(&state).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(
+            saved["invites"],
+            serde_json::json!({"hosted": [], "received": []})
+        );
     }
 
     #[test]
