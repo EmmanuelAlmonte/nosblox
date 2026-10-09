@@ -1,0 +1,628 @@
+//! Invite consent and package compatibility only: no transport, storage or launch.
+//! Times come from callers. The sole randomness is for opaque correlation IDs.
+
+use super::{
+    MAX_INVITE_RESPONSE_TTL_SECS, MAX_REVOKE_TTL_SECS, MAX_SESSION_TTL_SECS, SessionDescriptor,
+    SignalMessage,
+};
+use nostr::key::{PublicKey, SecretKey};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use zeroize::Zeroize;
+
+pub const INVITE_CAPACITY: usize = 200;
+
+/// Take 16 OS-random bytes from nostr 0.45.5's `SecretKey::generate` /
+/// `to_secret_bytes`, avoiding another RNG dependency. This temporary key is
+/// never an identity or signer. IDs have 128 bits and are lowercase hex.
+pub fn new_id() -> String {
+    let mut bytes = SecretKey::generate().to_secret_bytes();
+    let mut id = String::with_capacity(32);
+    for byte in bytes.iter().take(16) {
+        for digit in [byte >> 4, byte & 15] {
+            id.push(char::from(if digit < 10 {
+                b'0' + digit
+            } else {
+                b'a' + digit - 10
+            }));
+        }
+    }
+    bytes.zeroize();
+    id
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HostedInviteState {
+    Invited,
+    Accepted,
+    SessionSent,
+    Declined,
+    Revoked,
+    Expired,
+}
+
+impl HostedInviteState {
+    fn terminal(self) -> bool {
+        matches!(self, Self::Declined | Self::Revoked | Self::Expired)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostedInvite {
+    pub invite_id: String,
+    pub invitee: PublicKey,
+    pub package_id: String,
+    pub package_version: String,
+    pub package_sha256: Option<String>,
+    pub created_at: u64,
+    pub expires_at: u64,
+    pub state: HostedInviteState,
+}
+
+impl HostedInvite {
+    fn expired(&self, now: u64) -> bool {
+        self.state == HostedInviteState::Expired || now >= self.expires_at
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ReceivedInviteState {
+    Pending,
+    Accepted,
+    Joinable {
+        descriptor: SessionDescriptor,
+        session_expires_at: u64,
+    },
+    Joined,
+    Declined,
+    Revoked,
+    Expired,
+}
+
+impl ReceivedInviteState {
+    fn terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Joined | Self::Declined | Self::Revoked | Self::Expired
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReceivedInvite {
+    pub invite_id: String,
+    pub host: PublicKey,
+    pub package_id: String,
+    pub package_version: String,
+    pub package_sha256: Option<String>,
+    pub note: Option<String>,
+    pub expires_at: u64,
+    pub state: ReceivedInviteState,
+}
+
+impl ReceivedInvite {
+    fn expired(&self, now: u64) -> bool {
+        let expires_at = match &self.state {
+            ReceivedInviteState::Joinable {
+                session_expires_at, ..
+            } => *session_expires_at,
+            _ => self.expires_at,
+        };
+        self.state == ReceivedInviteState::Expired || now >= expires_at
+    }
+}
+
+/// Separate 200-entry limits; successful insertions may reclaim one terminal
+/// or expired slot. Refused operations never prune or otherwise change state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InviteBook {
+    #[serde(deserialize_with = "hosted_entries")]
+    pub hosted: Vec<HostedInvite>,
+    #[serde(deserialize_with = "received_entries")]
+    pub received: Vec<ReceivedInvite>,
+}
+
+fn hosted_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HostedInvite>, D::Error> {
+    let entries = Vec::<HostedInvite>::deserialize(d)?;
+    if entries.len() > INVITE_CAPACITY
+        || entries.iter().enumerate().any(|(i, entry)| {
+            entries
+                .iter()
+                .take(i)
+                .any(|other| other.invite_id == entry.invite_id)
+        })
+    {
+        return Err(serde::de::Error::custom(
+            "Hosted invite state exceeds capacity or repeats an invite ID.",
+        ));
+    }
+    Ok(entries)
+}
+
+fn received_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ReceivedInvite>, D::Error> {
+    let entries = Vec::<ReceivedInvite>::deserialize(d)?;
+    if entries.len() > INVITE_CAPACITY
+        || entries.iter().enumerate().any(|(i, entry)| {
+            entries
+                .iter()
+                .take(i)
+                .any(|other| other.host == entry.host && other.invite_id == entry.invite_id)
+        })
+    {
+        return Err(serde::de::Error::custom(
+            "Received invite state exceeds capacity or repeats a host/invite pair.",
+        ));
+    }
+    Ok(entries)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Transition {
+    Hosted(HostedInvite),
+    Received(ReceivedInvite),
+    Noop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowError {
+    NotFound,
+    NotAllowed,
+    PackageMismatch,
+    Expired,
+    TooMany,
+    NotFlowMessage,
+    Invalid,
+}
+
+impl fmt::Display for FlowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (code, message) = match self {
+            Self::NotFound => ("FLOW_NOT_FOUND", "The invite was not found."),
+            Self::NotAllowed => (
+                "FLOW_NOT_ALLOWED",
+                "This sender or action is not allowed for this invite state.",
+            ),
+            Self::PackageMismatch => (
+                "FLOW_PACKAGE_MISMATCH",
+                "The session package does not match the invite.",
+            ),
+            Self::Expired => ("FLOW_EXPIRED", "The invite or message has expired."),
+            Self::TooMany => ("FLOW_TOO_MANY", "The invite list has no available space."),
+            Self::NotFlowMessage => (
+                "FLOW_NOT_FLOW_MESSAGE",
+                "Presence is not an invite flow message.",
+            ),
+            Self::Invalid => (
+                "FLOW_INVALID",
+                "The message or expiration does not meet the signaling rules.",
+            ),
+        };
+        write!(f, "{code}: {message}")
+    }
+}
+
+impl std::error::Error for FlowError {}
+
+fn expiration(now: u64, ttl_secs: u64) -> Result<u64, FlowError> {
+    now.checked_add(ttl_secs).ok_or(FlowError::Invalid)
+}
+
+fn validated(message: SignalMessage) -> Result<SignalMessage, FlowError> {
+    message.validate().map_err(|_| FlowError::Invalid)?;
+    Ok(message)
+}
+
+fn matching_package(
+    id: &str,
+    version: &str,
+    sha256: Option<&str>,
+    descriptor: &SessionDescriptor,
+) -> Result<(), FlowError> {
+    if id != descriptor.package_id
+        || version != descriptor.package_version
+        || sha256.is_some_and(|hash| Some(hash) != descriptor.package_sha256.as_deref())
+    {
+        return Err(FlowError::PackageMismatch);
+    }
+    Ok(())
+}
+
+/// Preflight eviction: do not remove anything until every fallible check passes.
+fn slot<T>(entries: &[T], reclaimable: impl Fn(&T) -> bool) -> Result<Option<usize>, FlowError> {
+    if entries.len() < INVITE_CAPACITY {
+        Ok(None)
+    } else if entries.len() == INVITE_CAPACITY {
+        entries
+            .iter()
+            .position(reclaimable)
+            .map(Some)
+            .ok_or(FlowError::TooMany)
+    } else {
+        Err(FlowError::TooMany)
+    }
+}
+
+impl InviteBook {
+    /// Mutates only after the outgoing message is valid. Follow-up messages
+    /// retain this invite ID; each message ID and each new session ID is fresh.
+    #[allow(clippy::too_many_arguments)] // The typed invite schema is the public operation.
+    pub fn create_invite(
+        &mut self,
+        invitee: PublicKey,
+        package_id: String,
+        package_version: String,
+        package_sha256: Option<String>,
+        note: Option<String>,
+        ttl_secs: u64,
+        now: u64,
+    ) -> Result<(SignalMessage, HostedInvite), FlowError> {
+        let invite_id = new_id();
+        let expires_at = expiration(now, ttl_secs)?;
+        let message = validated(SignalMessage::Invite {
+            v: 1,
+            id: new_id(),
+            sent_at: now,
+            expires_at,
+            invite_id: invite_id.clone(),
+            package_id: package_id.clone(),
+            package_version: package_version.clone(),
+            package_sha256: package_sha256.clone(),
+            note,
+        })?;
+        let reclaim = slot(&self.hosted, |entry| {
+            entry.state.terminal() || entry.expired(now)
+        })?;
+        let entry = HostedInvite {
+            invite_id,
+            invitee,
+            package_id,
+            package_version,
+            package_sha256,
+            created_at: now,
+            expires_at,
+            state: HostedInviteState::Invited,
+        };
+        if let Some(index) = reclaim {
+            self.hosted.remove(index);
+        }
+        self.hosted.push(entry.clone());
+        Ok((message, entry))
+    }
+
+    fn hosted_mut(&mut self, invite_id: &str, now: u64) -> Result<&mut HostedInvite, FlowError> {
+        let entry = self
+            .hosted
+            .iter_mut()
+            .find(|entry| entry.invite_id == invite_id)
+            .ok_or(FlowError::NotFound)?;
+        if entry.expired(now) {
+            return Err(FlowError::Expired);
+        }
+        Ok(entry)
+    }
+
+    /// The supplied descriptor's session ID is replaced with a fresh flow ID.
+    pub fn send_session(
+        &mut self,
+        invite_id: &str,
+        mut descriptor: SessionDescriptor,
+        now: u64,
+    ) -> Result<(SignalMessage, HostedInvite), FlowError> {
+        let entry = self.hosted_mut(invite_id, now)?;
+        if entry.state != HostedInviteState::Accepted {
+            return Err(FlowError::NotAllowed);
+        }
+        matching_package(
+            &entry.package_id,
+            &entry.package_version,
+            entry.package_sha256.as_deref(),
+            &descriptor,
+        )?;
+        descriptor.session_id = new_id();
+        let message = validated(SignalMessage::Session {
+            v: 1,
+            id: new_id(),
+            sent_at: now,
+            expires_at: expiration(now, MAX_SESSION_TTL_SECS)?,
+            invite_id: invite_id.to_owned(),
+            descriptor,
+        })?;
+        entry.state = HostedInviteState::SessionSent;
+        Ok((message, entry.clone()))
+    }
+
+    pub fn revoke(
+        &mut self,
+        invite_id: &str,
+        reason: Option<String>,
+        now: u64,
+    ) -> Result<(SignalMessage, HostedInvite), FlowError> {
+        let entry = self.hosted_mut(invite_id, now)?;
+        if entry.state.terminal() {
+            return Err(FlowError::NotAllowed);
+        }
+        let message = validated(SignalMessage::Revoke {
+            v: 1,
+            id: new_id(),
+            sent_at: now,
+            expires_at: expiration(now, MAX_REVOKE_TTL_SECS)?,
+            invite_id: invite_id.to_owned(),
+            reason,
+        })?;
+        entry.state = HostedInviteState::Revoked;
+        Ok((message, entry.clone()))
+    }
+
+    /// Local operations take only an invite ID, so refuse ambiguity across hosts
+    /// instead of choosing one contact's invite by vector order.
+    fn received_mut(&mut self, invite_id: &str) -> Result<&mut ReceivedInvite, FlowError> {
+        let mut matches = self
+            .received
+            .iter_mut()
+            .filter(|entry| entry.invite_id == invite_id);
+        let entry = matches.next().ok_or(FlowError::NotFound)?;
+        if matches.next().is_some() {
+            return Err(FlowError::NotAllowed);
+        }
+        Ok(entry)
+    }
+
+    pub fn accept(
+        &mut self,
+        invite_id: &str,
+        now: u64,
+    ) -> Result<(SignalMessage, ReceivedInvite), FlowError> {
+        self.respond(invite_id, true, now)
+    }
+
+    pub fn decline(
+        &mut self,
+        invite_id: &str,
+        now: u64,
+    ) -> Result<(SignalMessage, ReceivedInvite), FlowError> {
+        self.respond(invite_id, false, now)
+    }
+
+    fn respond(
+        &mut self,
+        invite_id: &str,
+        accept: bool,
+        now: u64,
+    ) -> Result<(SignalMessage, ReceivedInvite), FlowError> {
+        let entry = self.received_mut(invite_id)?;
+        if entry.expired(now) {
+            return Err(FlowError::Expired);
+        }
+        if entry.state != ReceivedInviteState::Pending {
+            return Err(FlowError::NotAllowed);
+        }
+        let message = validated(SignalMessage::InviteResponse {
+            v: 1,
+            id: new_id(),
+            sent_at: now,
+            expires_at: expiration(now, MAX_INVITE_RESPONSE_TTL_SECS)?,
+            invite_id: invite_id.to_owned(),
+            accept,
+        })?;
+        entry.state = if accept {
+            ReceivedInviteState::Accepted
+        } else {
+            ReceivedInviteState::Declined
+        };
+        Ok((message, entry.clone()))
+    }
+
+    /// Local bookkeeping only, never a launch. Explicit time refuses an expired
+    /// session even when the caller has not yet run `expire`.
+    pub fn mark_joined(&mut self, invite_id: &str, now: u64) -> Result<ReceivedInvite, FlowError> {
+        let entry = self.received_mut(invite_id)?;
+        if entry.expired(now) {
+            return Err(FlowError::Expired);
+        }
+        if !matches!(entry.state, ReceivedInviteState::Joinable { .. }) {
+            return Err(FlowError::NotAllowed);
+        }
+        entry.state = ReceivedInviteState::Joined;
+        Ok(entry.clone())
+    }
+
+    /// Sender authentication and follow consent belong to S1's inbox. Schema,
+    /// message expiry, invite identity, consent and package checks still happen
+    /// here. A refused message never changes even an expired entry's state.
+    pub fn apply_incoming(
+        &mut self,
+        sender: PublicKey,
+        message: &SignalMessage,
+        now: u64,
+    ) -> Result<Transition, FlowError> {
+        if matches!(message, SignalMessage::Presence { .. }) {
+            return Err(FlowError::NotFlowMessage);
+        }
+        message.validate().map_err(|_| FlowError::Invalid)?;
+        if now >= message.expires_at() {
+            return Err(FlowError::Expired);
+        }
+        match message {
+            SignalMessage::Invite {
+                invite_id,
+                package_id,
+                package_version,
+                package_sha256,
+                note,
+                expires_at,
+                ..
+            } => {
+                if let Some(entry) = self
+                    .received
+                    .iter()
+                    .find(|entry| entry.host == sender && entry.invite_id == *invite_id)
+                {
+                    return if entry.expired(now) {
+                        Err(FlowError::Expired)
+                    } else {
+                        Ok(Transition::Noop)
+                    };
+                }
+                let reclaim = slot(&self.received, |entry| {
+                    entry.state.terminal() || entry.expired(now)
+                })?;
+                let entry = ReceivedInvite {
+                    invite_id: invite_id.clone(),
+                    host: sender,
+                    package_id: package_id.clone(),
+                    package_version: package_version.clone(),
+                    package_sha256: package_sha256.clone(),
+                    note: note.clone(),
+                    expires_at: *expires_at,
+                    state: ReceivedInviteState::Pending,
+                };
+                if let Some(index) = reclaim {
+                    self.received.remove(index);
+                }
+                self.received.push(entry.clone());
+                Ok(Transition::Received(entry))
+            }
+            SignalMessage::InviteResponse {
+                invite_id, accept, ..
+            } => {
+                let entry = self
+                    .hosted
+                    .iter_mut()
+                    .find(|entry| entry.invite_id == *invite_id && entry.invitee == sender)
+                    .ok_or(FlowError::NotAllowed)?;
+                if entry.expired(now) {
+                    return Err(FlowError::Expired);
+                }
+                if entry.state != HostedInviteState::Invited {
+                    return Err(FlowError::NotAllowed);
+                }
+                entry.state = if *accept {
+                    HostedInviteState::Accepted
+                } else {
+                    HostedInviteState::Declined
+                };
+                Ok(Transition::Hosted(entry.clone()))
+            }
+            SignalMessage::Session {
+                invite_id,
+                descriptor,
+                expires_at,
+                ..
+            } => {
+                let entry = self
+                    .received
+                    .iter_mut()
+                    .find(|entry| entry.invite_id == *invite_id && entry.host == sender)
+                    .ok_or(FlowError::NotAllowed)?;
+                if entry.expired(now) {
+                    return Err(FlowError::Expired);
+                }
+                if entry.state != ReceivedInviteState::Accepted {
+                    return Err(FlowError::NotAllowed);
+                }
+                matching_package(
+                    &entry.package_id,
+                    &entry.package_version,
+                    entry.package_sha256.as_deref(),
+                    descriptor,
+                )?;
+                entry.state = ReceivedInviteState::Joinable {
+                    descriptor: descriptor.clone(),
+                    session_expires_at: *expires_at,
+                };
+                Ok(Transition::Received(entry.clone()))
+            }
+            SignalMessage::Revoke { invite_id, .. } => {
+                let entry = self
+                    .received
+                    .iter_mut()
+                    .find(|entry| entry.invite_id == *invite_id && entry.host == sender)
+                    .ok_or(FlowError::NotAllowed)?;
+                if entry.expired(now) {
+                    return Err(FlowError::Expired);
+                }
+                if entry.state.terminal() {
+                    return Err(FlowError::NotAllowed);
+                }
+                entry.state = ReceivedInviteState::Revoked;
+                Ok(Transition::Received(entry.clone()))
+            }
+            SignalMessage::Presence { .. } => Err(FlowError::NotFlowMessage),
+        }
+    }
+
+    /// Expiration is inclusive (`now >= expires_at`). Once Joinable, the
+    /// session's expiration replaces the invitation deadline. Joined is terminal.
+    pub fn expire(&mut self, now: u64) -> usize {
+        let mut changed = 0;
+        for entry in &mut self.hosted {
+            if !entry.state.terminal() && entry.expired(now) {
+                entry.state = HostedInviteState::Expired;
+                changed += 1;
+            }
+        }
+        for entry in &mut self.received {
+            if !entry.state.terminal() && entry.expired(now) {
+                entry.state = ReceivedInviteState::Expired;
+                changed += 1;
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledPackage {
+    pub package_id: String,
+    pub version: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Compat {
+    Ready,
+    InstallRequired,
+    UpdateRequired { installed: String, wanted: String },
+    HashMismatch,
+}
+
+/// This result is advisory data, never permission to launch. A different
+/// package ID needs installation. Hashes are compared only when both exist.
+pub fn compat(descriptor: &SessionDescriptor, installed: Option<&InstalledPackage>) -> Compat {
+    let Some(installed) = installed else {
+        return Compat::InstallRequired;
+    };
+    if installed.package_id != descriptor.package_id {
+        return Compat::InstallRequired;
+    }
+    if installed.version != descriptor.package_version {
+        return Compat::UpdateRequired {
+            installed: installed.version.clone(),
+            wanted: descriptor.package_version.clone(),
+        };
+    }
+    if let (Some(installed_hash), Some(wanted_hash)) =
+        (&installed.sha256, &descriptor.package_sha256)
+        && installed_hash != wanted_hash
+    {
+        return Compat::HashMismatch;
+    }
+    Compat::Ready
+}
