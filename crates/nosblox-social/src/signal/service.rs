@@ -7,7 +7,7 @@ use super::{
     WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::relays::{validate_relay_entry, validate_relay_url};
-use crate::transport::{ConnectionPolicy, PolicyTransport};
+use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, LoadedIdentity, MAX_CONTACTS, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry,
@@ -1335,7 +1335,10 @@ fn signal_client_builder_with_rate(
 ) -> ClientBuilder {
     Client::builder()
         .relay_limits(signal_relay_limits())
-        .websocket_transport(PolicyTransport::new(policy).with_incoming_rate_limit(rate, burst))
+        .websocket_transport(
+            PolicyTransport::new(policy, TransportLimits::Signaling)
+                .with_incoming_rate_limit(rate, burst),
+        )
 }
 
 #[derive(Default)]

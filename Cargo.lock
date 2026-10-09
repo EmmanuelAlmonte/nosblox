@@ -1030,6 +1030,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-happy-eyeballs",
+ "tokio-socks",
+ "tokio-tungstenite",
  "windows-sys 0.61.2",
  "zeroize",
 ]

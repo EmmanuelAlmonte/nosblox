@@ -118,8 +118,12 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - Residual risks accepted on 2026-10-09 (coordinator, reversible; re-checked in S8.1):
   (R1) the SDK's default WebSocket transport assembles messages up to 64 MiB before its
   own limits apply, per relay and transiently — the same exposure as the M2 social client;
-  hardening item H1 replaces the transport with one that bounds frames and messages (needs
-  an ADR for direct `async-wsocket`/`tokio-tungstenite` dependencies). (R2) Anyone who can
+  hardening item H1 replaces the transport with one that bounds frames and messages (ADR
+  0009; done: 1 MiB per message for signaling, 2 MiB for social). (R4, from H1) A message
+  above that limit ends the connection, so one oversized event addressed to the player on a
+  relay that stores such events makes that relay unusable for the inbox until the relay
+  drops the event (an event without expiration can stay indefinitely); other inbox relays
+  still deliver. (R2) Anyone who can
   write to a public inbox relay can flood it so that one relay hides older messages; no
   client can prove a relay delivered everything. Mitigations: several inbox relays, private
   relays (S7), and full-window rescans on every sync.

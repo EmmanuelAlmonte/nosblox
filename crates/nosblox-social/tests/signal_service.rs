@@ -1364,7 +1364,7 @@ async fn five_tag_wraps_are_counted_as_rejections_and_paging_reaches_older_invit
 }
 
 #[tokio::test]
-async fn sdk_limits_refuse_one_mib_and_100001_byte_wraps_but_inbox_counts_five_tags() {
+async fn sdk_limits_refuse_half_mib_and_100001_byte_wraps_but_inbox_counts_five_tags() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let relay = Fixture::with_relay(
         LocalRelay::builder()
@@ -1379,8 +1379,10 @@ async fn sdk_limits_refuse_one_mib_and_100001_byte_wraps_but_inbox_counts_five_t
     // Establish the expiry clock floor before choosing the exact window start.
     let service = relay.service(&dir, &owner, contacts(&sender)).await;
     let now = nosblox_social::util::unix_now();
-    let large = junk_wrap(&stranger, &owner.public_key(), now, "x".repeat(1024 * 1024));
-    assert!(large.as_json().len() > 1024 * 1024);
+    // Above the SDK's 100 KB wrap limit, below the 1 MiB transport limit: the SDK
+    // refuses it and the scan continues (larger messages fail the relay, R4).
+    let large = junk_wrap(&stranger, &owner.public_key(), now, "x".repeat(512 * 1024));
+    assert!(large.as_json().len() > 512 * 1024 && large.as_json().len() < 1024 * 1024);
     relay.add(large).await;
     let template = junk_wrap(&stranger, &owner.public_key(), now - 1, String::new());
     let event_oversize = junk_wrap(
@@ -1769,4 +1771,62 @@ async fn inbox_uses_owner_read_relays_and_counts_rejections_without_storing_them
     read.stop().await;
     write.stop().await;
     discovery.stop().await;
+}
+
+// Residual risk R4: a message above the 1 MiB transport limit ends that relay's
+// connection (tungstenite capacity errors are fatal), so it cannot answer; other
+// inbox relays still deliver. Memory stays bounded either way.
+#[tokio::test]
+async fn message_above_transport_limit_fails_only_that_relay() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let permissive = Fixture::with_relay(
+        LocalRelay::builder()
+            .max_event_size(2 * 1024 * 1024)
+            .build(),
+    )
+    .await;
+    let healthy = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let stranger = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let huge = junk_wrap(
+        &stranger,
+        &owner.public_key(),
+        now,
+        "x".repeat(1024 * 1024 + 1),
+    );
+    assert!(huge.as_json().len() > 1024 * 1024);
+    permissive.add(huge).await;
+    healthy
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now,
+        ))
+        .await;
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![
+            entry(&permissive.url, true, true),
+            entry(&healthy.url, true, true),
+        ],
+        contacts(&sender),
+    )
+    .await
+    .unwrap();
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.answered, vec![healthy.url.clone()]);
+    let scan = report
+        .relays
+        .iter()
+        .find(|scan| scan.url == permissive.url)
+        .unwrap();
+    assert!(!scan.answered);
+    assert_eq!(scan.events, 0);
+    service.shutdown().await;
 }
