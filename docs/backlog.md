@@ -12,15 +12,12 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| Integrate origin/main (Emma's 2026-10-08 signer + UI work, 23 commits) into main | `../nosblox-integrate` / `integrate/origin-main` | 01a12131-9a02-7bb2-9cef-3fde1090f71d | 2026-10-09 | resolving 12 conflicts; blocks every further merge to main |
-| S7.1b transport policy guard (review wave 1 FAIL: SDK removal race) | `../nosblox-signal-s71b` / `signal/s71b-private` | 01a1212f-f8fe-7e53-a524-7991df9c557e | 2026-10-09 | running |
-| S4a (committed f9b1c22, awaiting S7.1b + integration, then review) | `../nosblox-desktop-s4a` / `desktop/s4a-invite-api` | — | 2026-10-09 | waiting |
+| S7.1b review wave 2 (final) | `../nosblox-signal-s71b` / `signal/s71b-private` | 01a1214d-f07c-7523-aa3a-9d614958a0a8 | 2026-10-09 | running |
+| S4a (committed f9b1c22; merge main, then review after S7.1b) | `../nosblox-desktop-s4a` / `desktop/s4a-invite-api` | — | 2026-10-09 | waiting |
 
 S7.1b owns `crates/nosblox-social/src/signal/service.rs` and new `tests/signal_private.rs`; S4a owns
 `apps/desktop/**` and never edits `crates/`. S4a depends on S7.1b only behaviourally (no API change),
-so S7.1b merges first. origin/main gained 23 commits on 2026-10-08 (NIP-46 remote signer
-phase 2, Friends/Settings redesign, live-test fixes) that local main lacked; they are integrated
-before anything else merges, so main can be pushed without overwriting them.
+so S7.1b merges first. origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
 On macOS the Tauri crate's 7 `bridge::` tests fail on `main` too (they drive the Windows
 CLI); its clippy fails on macOS on `main` too (`admit.rs` MAX_PATH_UNITS unused outside
@@ -36,6 +33,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 |---|---|---|---|---|
 | M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
+| M2.2 | NIP-46 remote signer (Emma, 2026-10-08, `docs/design/social-m2-signer.md`) integrated with M3 | M2 | done | origin/main 7c739fe merged via d05ec3e/fbeb163 (conflicts resolved by Codex 01a12131 under coordinator rules; locked nostr-connect 0.45.2 fetched with lock checksums); 286 social, 17 connect, 664 desktop tests, typecheck, lint, build, clippy, fmt; remote identities refuse signaling with IDENTITY_REMOTE; signer relays exempt from private-only (spec S7.1a) |
 | P1 | Desktop polish: crash screens, toast tones, library art, real title | — | done | merge e81f09a; reviews 01a1204b (3 medium) and 01a12055 (2 medium), all fixed; last 2 fixes coordinator-verified (473 tests, 1024px check) |
 | S1 | Signaling envelope and inbox policy | M2 | done | merge aeb6b93; reviews 01a12060 (FAIL, fixed) and 01a12074 (PASS); 122 social tests pass |
 | S2 | Signaling service: send, fetch inbox, persist (replay by expiry, byte/event bounds, paging, honest accounting) | S1 | done (not a review pass) | merge 35ac3ca; reviews 01a12091 FAIL (fixed), 01a120b6 FAIL → cap reached, re-framed S2.2b c42f502 (Codex 01a120c1) and coordinator-verified (204 tests); residual risks R1/R2 accepted in spec, H1 tracked; S8.1 re-checks |
@@ -47,7 +45,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | done (not a review pass) | merge 6d7e77a; reviews 01a120af FAIL (fixed 43b90a5) and 01a120c9 FAIL → cap reached; mention guard de2ae41 (Codex 01a120d6 + coordinator shared-host rule, spec updated); coordinator-verified on main: 235 social, 594 desktop, 5 Tauri social tests, clippy, fmt, typecheck, lint; S8.1 re-checks |
-| S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436) | S3b, S7.1a | in-progress | running; must merge before S4 |
+| S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy guard in the transport for both clients | S3b, S7.1a | in-progress | 35becc0 (Codex 01a1210b + coordinator store fix); review 01a1212a FAIL (SDK removal race) → transport guard 720b3f9 (Codex 01a1212f; race test fails with guard disabled); merge ec7b784 (sync rollback scope); 310 social tests; wave 2 running |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | todo | ADR 0009 proposed (research 01a120ed): custom transport via ClientBuilder::websocket_transport, 128 KiB signaling / 2 MiB social, 4 locked crates promoted to direct; implement after the signal-crate lane frees service.rs |
