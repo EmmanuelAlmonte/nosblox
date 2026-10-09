@@ -18,6 +18,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::{JoinHandle, JoinSet};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 static RELAY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -172,6 +175,109 @@ impl Fixture {
         self.relay.shutdown();
     }
 }
+
+/// Test-only loopback proxy: use the SDK's real relay and WebSocket transport,
+/// forwarding every frame except EOSE. No production transport is replaced.
+struct WithoutEose {
+    url: String,
+    delivered: Arc<AtomicUsize>,
+    task: JoinHandle<()>,
+}
+impl WithoutEose {
+    async fn new(relay: &Fixture) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let target = relay.url.trim_start_matches("ws://").to_owned();
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let count = delivered.clone();
+        let task = tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            while let Ok((client, _)) = listener.accept().await {
+                let target = target.clone();
+                let count = count.clone();
+                connections.spawn(async move {
+                    let Ok(server) = TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let (mut client_rx, mut client_tx) = client.into_split();
+                    let (mut server_rx, mut server_tx) = server.into_split();
+                    let upload = tokio::io::copy(&mut client_rx, &mut server_tx);
+                    let download = async {
+                        // Forward the relay's HTTP upgrade response unchanged.
+                        let mut response = Vec::new();
+                        while !response.ends_with(b"\r\n\r\n") {
+                            if response.len() == 8192 {
+                                return Err::<(), _>(std::io::Error::other(
+                                    "oversize upgrade response",
+                                ));
+                            }
+                            response.push(server_rx.read_u8().await?);
+                        }
+                        client_tx.write_all(&response).await?;
+                        loop {
+                            // LocalRelay sends unmasked, unfragmented frames.
+                            let mut header =
+                                vec![server_rx.read_u8().await?, server_rx.read_u8().await?];
+                            if header[1] & 0x80 != 0 {
+                                return Err(std::io::Error::other("masked server frame"));
+                            }
+                            let len = match header[1] & 0x7f {
+                                126 => {
+                                    let len = server_rx.read_u16().await?;
+                                    header.extend(len.to_be_bytes());
+                                    u64::from(len)
+                                }
+                                127 => {
+                                    let len = server_rx.read_u64().await?;
+                                    header.extend(len.to_be_bytes());
+                                    len
+                                }
+                                len => u64::from(len),
+                            };
+                            if len > 128 * 1024 {
+                                return Err(std::io::Error::other("oversize test frame"));
+                            }
+                            let mut payload = vec![0; len as usize];
+                            server_rx.read_exact(&mut payload).await?;
+                            let message = if header[0] == 0x81 {
+                                serde_json::from_slice::<Value>(&payload).ok()
+                            } else {
+                                None
+                            };
+                            if message.as_ref().is_some_and(|message| message[0] == "EOSE") {
+                                continue;
+                            }
+                            client_tx.write_all(&header).await?;
+                            client_tx.write_all(&payload).await?;
+                            if message
+                                .as_ref()
+                                .is_some_and(|message| message[0] == "EVENT")
+                            {
+                                count.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    };
+                    // Closing either side ends both directions.
+                    tokio::select! {
+                        _ = upload => {},
+                        _ = download => {},
+                    }
+                });
+            }
+        });
+        Self {
+            url,
+            delivered,
+            task,
+        }
+    }
+}
+impl Drop for WithoutEose {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 fn relay_event(keys: &Keys, kind: u16, now: u64, tags: &[Vec<String>]) -> Event {
     EventBuilder::new(Kind::from(kind), "")
         .custom_created_at(Timestamp::from_secs(now))
@@ -697,7 +803,7 @@ async fn two_identity_invite_persists_and_both_replay_keys_survive_restart() {
     assert!(report.rejected.is_empty());
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.failed.is_empty());
-    assert!(!report.truncated);
+    assert!(report.truncated);
     assert_eq!(receiver.messages()[0].message, message);
     assert_eq!(dir_b.read()["version"], 1);
     assert_eq!(dir_b.read()["owner"], b.public_key().to_hex());
@@ -806,6 +912,116 @@ async fn no_eose_is_unreachable_and_leaves_existing_state_bytes_unchanged() {
 }
 
 #[tokio::test]
+async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let proxy = WithoutEose::new(&relay).await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    dir.write(cached_state(&owner, &sender, now, &[presence(now, 1)]));
+    // Under the SDK event/message limits, but together over the 16 MiB budget.
+    // The proxy withholds EOSE even after LocalRelay finishes sending its page.
+    let first = junk_wrap(&sender, &owner.public_key(), now, "x".repeat(60_000));
+    let event_bytes = first.as_json().len();
+    relay.add(first).await;
+    for index in 1..300 {
+        relay
+            .add(junk_wrap(
+                &sender,
+                &owner.public_key(),
+                now - index,
+                "x".repeat(60_000),
+            ))
+            .await;
+    }
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![entry(&proxy.url, true, true)],
+        contacts(&sender),
+    )
+    .await
+    .unwrap();
+    let before = fs::read(dir.path()).unwrap();
+    let messages = service.messages();
+    assert_eq!(
+        service.sync_inbox_at(now + 1000).await.unwrap_err().code,
+        ErrorCode::RelayUnreachable
+    );
+    assert!(proxy.delivered.load(Ordering::Relaxed) > 16 * 1024 * 1024 / event_bytes);
+    // Advancing by 1000 seconds would prune the presence and its replay keys
+    // and advance highWaterNow if a delivery-only budget stop counted as EOSE.
+    assert_eq!(fs::read(dir.path()).unwrap(), before);
+    assert_eq!(dir.read()["replay"].as_array().unwrap().len(), 1);
+    assert_eq!(service.messages(), messages);
+    service.shutdown().await;
+    drop(proxy);
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn partial_deliveries_are_processed_only_when_another_relay_answers() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let partial = Fixture::new().await;
+    let proxy = WithoutEose::new(&partial).await;
+    let healthy = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let wrap = timed_wrap(&sender, &owner.public_key(), &invite(now, 1), now);
+    let bytes = wrap.as_json().len();
+    partial.add(wrap).await;
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![entry(&proxy.url, true, true)],
+        contacts(&sender),
+    )
+    .await
+    .unwrap();
+    // A fresh service has written nothing yet; the state file must stay absent.
+    let before = fs::read(dir.path()).ok();
+    assert_eq!(
+        service.sync_inbox_at(now).await.unwrap_err().code,
+        ErrorCode::RelayUnreachable
+    );
+    assert_eq!(fs::read(dir.path()).ok(), before);
+    assert!(service.messages().is_empty());
+    service
+        .set_relays(vec![
+            entry(&proxy.url, true, true),
+            entry(&healthy.url, true, true),
+        ])
+        .await
+        .unwrap();
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.answered, vec![healthy.url.clone()]);
+    assert_eq!(report.accepted, 1);
+    let scan = report
+        .relays
+        .iter()
+        .find(|scan| scan.url == proxy.url)
+        .unwrap();
+    assert!(!scan.answered);
+    assert!(!scan.eose);
+    assert_eq!(scan.pages, 1);
+    assert_eq!(scan.events, 1);
+    assert_eq!(scan.bytes, bytes);
+    assert!(scan.stopped_by.is_none());
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].url, proxy.url);
+    assert!(!report.truncated);
+    assert_eq!(service.messages()[0].message, invite(now, 1));
+    service.shutdown().await;
+    drop(proxy);
+    partial.stop().await;
+    healthy.stop().await;
+}
+
+#[tokio::test]
 async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_reported() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let rejecting = Fixture::with_relay(
@@ -885,24 +1101,29 @@ async fn default_relay_cap_pages_past_600_stranger_wraps_to_contact_invite() {
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
     assert_eq!(report.rejected.get("SIGNAL_SENDER_NOT_ALLOWED"), Some(&600));
-    assert!(!report.truncated);
+    assert!(report.truncated);
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.failed.is_empty());
     assert_eq!(report.relays.len(), 1);
     let scan = &report.relays[0];
     assert_eq!(scan.url, relay.url);
     assert!(scan.answered);
-    assert!(scan.complete);
+    assert!(scan.eose);
+    assert_eq!(scan.pages, 3);
+    assert_eq!(
+        serde_json::to_value(scan.stopped_by).unwrap(),
+        "stalledPage"
+    );
     assert_eq!(scan.events, 603);
     assert_eq!(scan.bytes, expected_bytes);
-    assert!(scan.error.is_none());
+    assert!(scan.error.is_some());
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
 }
 
 #[tokio::test]
-async fn same_timestamp_bucket_larger_than_default_relay_cap_is_incomplete() {
+async fn same_timestamp_bucket_larger_than_default_relay_cap_stalls() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let relay = Fixture::new().await;
     let dir = TempDir::new();
@@ -936,7 +1157,12 @@ async fn same_timestamp_bucket_larger_than_default_relay_cap_is_incomplete() {
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.failed.is_empty());
     assert!(report.relays[0].answered);
-    assert!(!report.relays[0].complete);
+    assert!(report.relays[0].eose);
+    assert_eq!(report.relays[0].pages, 2);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "stalledPage"
+    );
     assert_eq!(report.relays[0].events, 1000);
     assert!(report.relays[0].bytes > 0);
     assert!(report.relays[0].error.is_some());
@@ -947,7 +1173,92 @@ async fn same_timestamp_bucket_larger_than_default_relay_cap_is_incomplete() {
 }
 
 #[tokio::test]
-async fn sdk_limits_refuse_one_mib_wrap_100001_bytes_and_five_tags_before_inbox() {
+async fn small_relay_cap_stalls_on_a_nonempty_page_without_new_ids() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::with_relay(LocalRelay::builder().max_query_results(100).build()).await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now - 1,
+        ))
+        .await;
+    for index in 0..600 {
+        relay
+            .add(junk_wrap(
+                &sender,
+                &owner.public_key(),
+                now,
+                format!("junk {index}"),
+            ))
+            .await;
+    }
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert!(report.truncated);
+    assert_eq!(report.answered, vec![relay.url.clone()]);
+    assert!(report.relays[0].eose);
+    assert_eq!(report.relays[0].pages, 2);
+    assert_eq!(report.relays[0].events, 200);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "stalledPage"
+    );
+    // R2: make no assertion about whether this relay exposed the older invite.
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn five_tag_wraps_are_counted_as_rejections_and_paging_reaches_older_invite() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let sender = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    relay
+        .add(timed_wrap(
+            &sender,
+            &owner.public_key(),
+            &invite(now, 1),
+            now - 501,
+        ))
+        .await;
+    for index in 0..500 {
+        let malformed = EventBuilder::new(Kind::GiftWrap, "junk")
+            .tag(Tag::public_key(owner.public_key()))
+            .tags((0..4).map(|tag| Tag::parse(["x", &tag.to_string()]).unwrap()))
+            .custom_created_at(Timestamp::from_secs(now - index))
+            .finalize(&sender)
+            .unwrap();
+        assert_eq!(malformed.tags.len(), 5);
+        relay.add(malformed).await;
+    }
+    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    let report = service.sync_inbox_at(now).await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert_eq!(report.rejected.get("SIGNAL_OVERSIZE_WRAP"), Some(&500));
+    assert_eq!(report.relays[0].events, 503);
+    assert_eq!(report.relays[0].pages, 3);
+    assert!(report.relays[0].eose);
+    assert!(report.truncated);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "stalledPage"
+    );
+    assert_eq!(service.messages()[0].message, invite(now, 1));
+    service.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn sdk_limits_refuse_one_mib_and_100001_byte_wraps_but_inbox_counts_five_tags() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let relay = Fixture::with_relay(
         LocalRelay::builder()
@@ -982,6 +1293,7 @@ async fn sdk_limits_refuse_one_mib_wrap_100001_bytes_and_five_tags_before_inbox(
         .finalize(&stranger)
         .unwrap();
     assert_eq!(tags_oversize.tags.len(), 5);
+    let tags_bytes = tags_oversize.as_json().len();
     relay.add(tags_oversize).await;
     // Use the inclusive window start so the legal wrap needs only one page.
     let genuine = timed_wrap(
@@ -994,11 +1306,13 @@ async fn sdk_limits_refuse_one_mib_wrap_100001_bytes_and_five_tags_before_inbox(
     relay.add(genuine).await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
-    assert!(report.rejected.is_empty());
+    assert_eq!(report.rejected.get("SIGNAL_OVERSIZE_WRAP"), Some(&1));
     assert!(!report.truncated);
-    assert_eq!(report.relays[0].events, 1);
-    assert_eq!(report.relays[0].bytes, legal_bytes);
-    assert!(report.relays[0].complete);
+    assert_eq!(report.relays[0].events, 2);
+    assert_eq!(report.relays[0].bytes, legal_bytes + tags_bytes);
+    assert!(report.relays[0].eose);
+    assert_eq!(report.relays[0].pages, 1);
+    assert!(report.relays[0].stopped_by.is_none());
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
@@ -1044,12 +1358,28 @@ async fn byte_budget_is_shared_across_relays_and_keeps_committed_state_valid() {
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
     assert!(report.truncated);
-    assert_eq!(report.answered.len(), 2);
-    assert!(report.failed.is_empty());
+    // Only the first relay is guaranteed to reach EOSE before the shared byte
+    // budget stops the second. EOSE scheduling must not determine this test.
+    assert!(report.relays[0].answered);
+    assert_eq!(
+        report.answered.len(),
+        report.relays.iter().filter(|scan| scan.eose).count()
+    );
+    assert_eq!(
+        report.failed.len(),
+        report.relays.iter().filter(|scan| !scan.eose).count()
+    );
     assert_eq!(report.relays.len(), 2);
-    assert!(report.relays[0].complete);
-    assert!(!report.relays[1].complete);
-    assert!(report.relays[1].answered);
+    assert!(report.relays[0].eose);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "stalledPage"
+    );
+    assert_eq!(
+        serde_json::to_value(report.relays[1].stopped_by).unwrap(),
+        "byteBudget"
+    );
+    assert_eq!(report.relays[1].answered, report.relays[1].eose);
     assert!(report.relays[1].error.is_some());
     let received_bytes: usize = report.relays.iter().map(|scan| scan.bytes).sum();
     assert!(received_bytes >= 16 * 1024 * 1024);
@@ -1119,15 +1449,19 @@ async fn later_sync_rescans_old_invite_after_relay_starts_answering() {
     let report = service.sync_inbox_at(now + 1).await.unwrap();
     assert_eq!(report.accepted, 1);
     assert_eq!(report.answered, vec![relay.url.clone()]);
-    assert!(report.relays[0].complete);
-    assert!(!report.truncated);
+    assert!(report.relays[0].eose);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "stalledPage"
+    );
+    assert!(report.truncated);
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
 }
 
 #[tokio::test]
-async fn inbox_report_distinguishes_unanswered_relay_from_complete_relay() {
+async fn inbox_report_distinguishes_unanswered_relay_from_eose_relay() {
     let _guard = RELAY_TEST_LOCK.lock().await;
     let unanswered = Fixture::with_relay(
         LocalRelay::builder()
@@ -1162,12 +1496,16 @@ async fn inbox_report_distinguishes_unanswered_relay_from_complete_relay() {
         assert_eq!(scan.bytes, 0);
         if scan.url == healthy.url {
             assert!(scan.answered);
-            assert!(scan.complete);
+            assert!(scan.eose);
+            assert!(scan.stopped_by.is_none());
+            assert_eq!(scan.pages, 1);
             assert!(scan.error.is_none());
         } else {
             assert_eq!(scan.url, unanswered.url);
             assert!(!scan.answered);
-            assert!(!scan.complete);
+            assert!(!scan.eose);
+            assert!(scan.stopped_by.is_none());
+            assert_eq!(scan.pages, 1);
             assert!(scan.error.is_some());
         }
     }
@@ -1210,7 +1548,12 @@ async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
     assert!(report.truncated);
     assert_eq!(report.relays[0].events, 2000);
     assert!(report.relays[0].answered);
-    assert!(!report.relays[0].complete);
+    assert!(report.relays[0].eose);
+    assert_eq!(report.relays[0].pages, 4);
+    assert_eq!(
+        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
+        "eventCap"
+    );
     assert_eq!(dir.read()["received"], json!([]));
     assert_eq!(dir.read()["replay"], json!([]));
     // A cursor would miss this new arrival while continuing the older range.
