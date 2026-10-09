@@ -305,6 +305,13 @@ impl SocialHub {
             .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".into())
     }
 
+    pub(crate) async fn presence_snapshot(&self) -> Result<SocialSnapshot, String> {
+        let service = self.service.lock().await.clone().ok_or_else(|| {
+            "SIGNAL_NOT_CONTACT: The current friends list is unavailable.".to_string()
+        })?;
+        Ok(service.snapshot().await)
+    }
+
     pub(crate) async fn signal_locked(self: &Arc<Self>) -> Result<Arc<SignalService>, String> {
         let service = self.service_locked().await?;
         if let Some(signal) = self.signal.lock().await.clone() {
@@ -326,6 +333,36 @@ impl SocialHub {
         identity: nosblox_social::LoadedIdentity,
         snapshot: &SocialSnapshot,
     ) -> Result<Arc<SignalService>, String> {
+        self.start_signal_at(
+            identity,
+            snapshot,
+            self.ready()?.config.data_dir.join("signal"),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_presence_sender(
+        &self,
+        identity: nosblox_social::LoadedIdentity,
+        snapshot: &SocialSnapshot,
+    ) -> Result<Arc<SignalService>, String> {
+        // No directory/file is created: a fresh store loads empty state, and
+        // send_presence never saves it. Never share the invite store here.
+        let path = self
+            .ready()?
+            .config
+            .data_dir
+            .join("presence-outbound")
+            .join(nosblox_social::signal::new_id());
+        self.start_signal_at(identity, snapshot, path).await
+    }
+
+    async fn start_signal_at(
+        &self,
+        identity: nosblox_social::LoadedIdentity,
+        snapshot: &SocialSnapshot,
+        data_dir: PathBuf,
+    ) -> Result<Arc<SignalService>, String> {
         let config = &self.ready()?.config;
         let allowlist = snapshot
             .contacts
@@ -335,7 +372,7 @@ impl SocialHub {
             .map_err(|e| e.to_string())?;
         let signal = SignalService::start(
             SignalConfig {
-                data_dir: config.data_dir.join("signal"),
+                data_dir,
                 timeout: config.timeout,
                 allow_loopback_ws: config.allow_loopback_ws,
                 discovery_relays: config.discovery_relays.clone(),
@@ -382,15 +419,14 @@ impl SocialHub {
     /// relay or contact policy) and the social result still stands; the next
     /// invite command restarts it or reports why it cannot.
     async fn refresh_signal(self: &Arc<Self>, service: &SocialService) -> Result<(), String> {
-        self.prune_presence_locked(&service.snapshot().await)
-            .await?;
+        let snapshot = service.snapshot().await;
+        let pruned = self.prune_presence_locked(&snapshot).await;
         let current = self.signal.lock().await.clone();
         let Some(signal) = current else {
             self.resume_presence_if_idle_locked(service.identity().kind)
                 .await;
-            return Ok(());
+            return pruned;
         };
-        let snapshot = service.snapshot().await;
         let allowlist = snapshot
             .contacts
             .iter()
@@ -413,10 +449,10 @@ impl SocialHub {
         }
         self.resume_presence_if_idle_locked(service.identity().kind)
             .await;
-        Ok(())
+        pruned
     }
 
-    pub(crate) async fn stop_service(&self) {
+    pub(crate) async fn stop_service(self: &Arc<Self>) {
         self.stop_hub_presence_locked().await;
         if let Some(signal) = self.signal.lock().await.take() {
             signal.shutdown().await;
@@ -427,7 +463,7 @@ impl SocialHub {
         }
     }
 
-    pub(crate) async fn shutdown(&self) {
+    pub(crate) async fn shutdown(self: &Arc<Self>) {
         let _mutation = self.identity_mutation.lock().await;
         self.stop_service().await;
     }

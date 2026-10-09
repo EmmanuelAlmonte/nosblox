@@ -2,19 +2,33 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { presenceErrorMessage } from '../src/api/socialErrors';
-import type { ContactPresence, PresenceView } from '../src/api/types';
+import type { ContactPresence, PresenceSetResult, PresenceView } from '../src/api/types';
 
 afterEach(() => vi.unstubAllGlobals());
 describe('presence IPC contract', () => {
     it('uses exactly the two typed commands and accepts no activity from the webview', async () => {
         const result: PresenceView = { enabled: true, shared: [{ pubkey: 'a'.repeat(64), npub: 'npub1example' }], contacts: [], live: true };
-        const invoke = vi.fn().mockResolvedValue(result);
+        const changed: PresenceSetResult = { presence: result, offlineUndelivered: [], statusError: null };
+        const invoke = vi.fn().mockResolvedValueOnce(result).mockResolvedValueOnce(changed);
         vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
         const api = new TauriApi();
         expect(await api.getPresence()).toEqual(result);
-        expect(await api.setPresence(true, ['a'.repeat(64)])).toEqual(result);
+        expect(await api.setPresence(true, ['a'.repeat(64)])).toEqual(changed);
         expect(invoke.mock.calls).toEqual([['presence_get', undefined], ['presence_set', { enabled: true, shared: ['a'.repeat(64)] }]]);
         expect(Object.keys(invoke.mock.calls[1]![1])).toEqual(['enabled', 'shared']);
+    });
+    it('maps rejected offline deliveries without losing the changed settings', async () => {
+        const result: PresenceSetResult = {
+            presence: { enabled: false, shared: [], contacts: [], live: false },
+            offlineUndelivered: [{ pubkey: 'a'.repeat(64), npub: 'npub1examplealex' }], statusError: null,
+        };
+        const invoke = vi.fn().mockResolvedValue(result);
+        vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+        expect(await new TauriApi().setPresence(false, [])).toEqual({
+            presence: { enabled: false, shared: [], contacts: [], live: false },
+            offlineUndelivered: [{ pubkey: 'a'.repeat(64), npub: 'npub1examplealex' }], statusError: null,
+        });
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('presence_set', { enabled: false, shared: [] });
     });
     it('maps settings, delivery and identity failures to plain explanations', () => {
         expect(presenceErrorMessage('PRESENCE_SETTINGS: corrupt')).toContain('Online status is off');
@@ -29,7 +43,7 @@ describe('mock presence consent and memory', () => {
     it('defaults off with nobody picked, allows receive-only and simulates fresh contacts', async () => {
         const api = new MockApi(0, { now: () => 1000 });
         expect(await api.getPresence()).toEqual({ enabled: false, shared: [], contacts: [], live: false });
-        const receiveOnly = await api.setPresence(true, []);
+        const { presence: receiveOnly } = await api.setPresence(true, []);
         expect(receiveOnly.enabled).toBe(true); expect(receiveOnly.live).toBe(true);
         expect(receiveOnly.shared).toEqual([]); expect(api.presenceMessages).toEqual([]);
         expect(receiveOnly.contacts.map(contact => contact.state)).toEqual(['playing', 'playing', 'online', 'offline']);
@@ -67,7 +81,7 @@ describe('mock presence consent and memory', () => {
         await expect(api.setPresence(true, [keys[0]!, 'f'.repeat(64)])).rejects.toThrow('SIGNAL_NOT_CONTACT:');
         await expect(api.setPresence(true, ['npub1example'])).rejects.toThrow('INVALID_KEY:');
         expect(api.presenceMessages).toEqual([]); expect((await api.getPresence()).enabled).toBe(false);
-        expect((await api.setPresence(true, keys.slice(0, 64))).shared).toHaveLength(64);
+        expect((await api.setPresence(true, keys.slice(0, 64))).presence.shared).toHaveLength(64);
     });
     it.each(['remote', 'read-only'] as const)('%s can get empty presence but cannot enable', async kind => {
         const api = new MockApi(0); await api.removeIdentity(true);
@@ -96,5 +110,18 @@ describe('mock presence consent and memory', () => {
         expect(api.presenceMessages.at(-1)).toEqual({ recipient: friend.pubkey, state: 'playing', packageId: 'skycraft', packageTitle: 'SkyCraft' });
         await api.setPresence(false, []); const count = api.presenceMessages.length;
         api.refreshPresence(); expect(api.presenceMessages).toHaveLength(count);
+    });
+    it('keeps unexpired incoming presence across off/on and ignores traffic while off', async () => {
+        let now = 1000; const api = new MockApi(0, { now: () => now });
+        await api.setPresence(true, []); const friend = (await api.getSocial())!.contacts[0]!;
+        const retained: ContactPresence = { npub: friend.npub, state: 'away', packageId: null, packageTitle: null, sentAt: 1001, expiresAt: 1300 };
+        api.simulatePresence(retained);
+        await api.setPresence(false, []); expect((await api.getPresence()).contacts).toEqual([]);
+        now = 1100;
+        api.simulatePresence({ ...retained, state: 'playing', sentAt: 1100 });
+        expect((await api.setPresence(true, [])).presence.contacts[0]).toEqual(retained);
+        await api.setPresence(false, []); now = 1300;
+        const expired = (await api.setPresence(true, [])).presence.contacts.find(contact => contact.npub === friend.npub)!;
+        expect(expired).toEqual({ npub: friend.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 });
     });
 });

@@ -200,8 +200,20 @@ pub(crate) struct PresenceRuntime {
     owner: Option<String>,
     settings: PresenceSettings,
     error: Option<String>,
+    dirty: bool,
     task: Option<PresenceTask>,
+    #[cfg(test)]
+    fail_save: bool,
+    #[cfg(test)]
+    send: Option<TestPresenceSend>,
 }
+
+#[cfg(test)]
+type TestPresenceSend = Arc<
+    dyn Fn(String, PresenceState) -> crate::signal::Lookup<'static, nosblox_social::PresenceReport>
+        + Send
+        + Sync,
+>;
 
 struct PresenceTask {
     cancel: mpsc::Sender<()>,
@@ -247,6 +259,64 @@ pub(crate) async fn bounded<T: Send + 'static>(
         .map_err(|_| "RELAY_UNREACHABLE: Online status did not finish in time.".to_string())?
 }
 
+// Start every recipient before awaiting any one of them. Each gets the whole
+// configured timeout, including discovery; no batch deadline or shared lock.
+async fn fanout<F, Fut>(shared: Vec<String>, timeout: Duration, send: F) -> Vec<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<(), String>> + Send + 'static,
+{
+    struct CancelFanout(Vec<Box<dyn Fn() + Send>>);
+    impl Drop for CancelFanout {
+        fn drop(&mut self) {
+            for abort in &self.0 {
+                abort();
+            }
+        }
+    }
+    let mut guard = CancelFanout(Vec::new());
+    let tasks: Vec<_> = shared
+        .into_iter()
+        .take(MAX_PRESENCE_RECIPIENTS)
+        .map(|key| {
+            let future = send(key.clone());
+            let task = tauri::async_runtime::spawn(bounded(timeout, future));
+            let abort = task.inner().abort_handle();
+            guard.0.push(Box::new(move || abort.abort()));
+            (key, task)
+        })
+        .collect();
+    let mut failed = Vec::new();
+    for (key, task) in tasks {
+        if !matches!(task.await, Ok(Ok(()))) {
+            failed.push(key);
+        }
+    }
+    failed
+}
+
+fn public_friends(shared: Vec<String>) -> Result<Vec<BTreeMap<String, String>>, String> {
+    shared
+        .into_iter()
+        .map(|key| {
+            let public =
+                nosblox_social::parse_public_key(&key).map_err(|error| error.to_string())?;
+            Ok(BTreeMap::from([
+                ("pubkey".into(), key),
+                ("npub".into(), nosblox_social::npub(&public)),
+            ]))
+        })
+        .collect()
+}
+
+fn presence_delivery(report: nosblox_social::PresenceReport) -> Result<(), String> {
+    if report.recipients.len() == 1 && !report.recipients[0].accepted_by.is_empty() {
+        Ok(())
+    } else {
+        Err("PRESENCE_DELIVERY: No relay accepted the status.".into())
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct PresenceView {
     pub enabled: bool,
@@ -274,6 +344,29 @@ impl IpcResponse for PresenceView {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct PresenceSetResult {
+    pub presence: PresenceView,
+    pub offline_undelivered: Vec<BTreeMap<String, String>>,
+    pub status_error: Option<String>,
+}
+impl IpcResponse for PresenceSetResult {
+    fn body(self) -> tauri::Result<InvokeResponseBody> {
+        let InvokeBody::Json(mut value) = InvokeBody::Json(
+            InvokeResponseBody::Json(
+                r#"{"presence":{},"offlineUndelivered":[],"statusError":null}"#.into(),
+            )
+            .deserialize()?,
+        ) else {
+            return Err(std::io::Error::other("JSON required").into());
+        };
+        value["presence"] = self.presence.body()?.deserialize()?;
+        value["offlineUndelivered"] = self.offline_undelivered.body()?.deserialize()?;
+        value["statusError"] = self.status_error.body()?.deserialize()?;
+        value.body()
+    }
+}
+
 impl SocialHub {
     pub(crate) fn stop_presence_task(&self) {
         self.presence.lock().unwrap().task.take();
@@ -290,6 +383,7 @@ impl SocialHub {
         let mut runtime = self.presence.lock().unwrap();
         runtime.task.take();
         runtime.owner = Some(identity.pubkey.clone());
+        runtime.dirty = false;
         match loaded {
             Ok(settings) => {
                 runtime.settings = settings;
@@ -304,15 +398,28 @@ impl SocialHub {
     }
 
     async fn persist_presence(&self, settings: PresenceSettings) -> Result<(), String> {
-        let path = self.social_config()?.data_dir.join(SETTINGS_FILE);
-        let saved = settings.clone();
-        tauri::async_runtime::spawn_blocking(move || saved.save(&path))
-            .await
-            .map_err(|_| io_error())??;
+        // Consent changes take effect before I/O. A locked destination must
+        // never bring a revoked friend back into the sending set.
+        {
+            let mut runtime = self.presence.lock().unwrap();
+            runtime.settings = settings.clone();
+            runtime.dirty = true;
+        }
+        let result = async {
+            #[cfg(test)]
+            if self.presence.lock().unwrap().fail_save {
+                return Err(io_error());
+            }
+            let path = self.social_config()?.data_dir.join(SETTINGS_FILE);
+            tauri::async_runtime::spawn_blocking(move || settings.save(&path))
+                .await
+                .map_err(|_| io_error())?
+        }
+        .await;
         let mut runtime = self.presence.lock().unwrap();
-        runtime.settings = settings;
-        runtime.error = None;
-        Ok(())
+        runtime.dirty = result.is_err();
+        runtime.error = result.as_ref().err().cloned();
+        result
     }
 
     pub(crate) async fn load_presence_locked(
@@ -390,72 +497,112 @@ impl SocialHub {
     }
 
     pub(crate) async fn refresh_presence_with(
-        &self,
+        self: &Arc<Self>,
         signal: Arc<SignalService>,
     ) -> Result<(), String> {
-        let shared = self.presence.lock().unwrap().settings.shared.clone();
+        let snapshot = self.presence_snapshot().await?;
+        // Repeat admission on every refresh, even when pruning could not save.
+        let _ = self.prune_presence_locked(&snapshot).await;
+        let settings = self.presence.lock().unwrap().settings.clone();
+        if !settings.enabled {
+            return Ok(());
+        }
         let packages = Arc::clone(&self.packages);
-        bounded(self.social_config()?.timeout, async move {
+        let timeout = self.social_config()?.timeout;
+        bounded(timeout, async move {
             signal
                 .start_presence()
                 .await
-                .map_err(|error| error.to_string())?;
-            if shared.is_empty() {
-                return Ok(());
-            }
-            // A failed or unverified status lookup shares no game title.
-            let playing = packages.playing().await.unwrap_or(None);
-            let (state, id, title) = match playing {
-                Some((id, title)) => (PresenceState::Playing, Some(id), Some(title)),
-                None => (PresenceState::Online, None, None),
-            };
-            let recipients = shared
-                .iter()
-                .map(|key| nosblox_social::parse_public_key(key))
-                .collect::<nosblox_social::Result<Vec<_>>>()
-                .map_err(|error| error.to_string())?;
-            let report = signal
-                .send_presence(&recipients, state, id, title)
-                .await
-                .map_err(|error| error.to_string())?;
-            if report
-                .recipients
-                .iter()
-                .any(|entry| entry.accepted_by.is_empty())
-            {
-                return Err(
-                    "PRESENCE_DELIVERY: Your online status could not reach every chosen friend."
-                        .into(),
-                );
-            }
-            Ok(())
+                .map_err(|error| error.to_string())
         })
-        .await
-    }
-
-    async fn offline_presence(&self, shared: Vec<String>) -> Result<(), String> {
-        if shared.is_empty() {
-            return Ok(());
-        }
-        let Some(signal) = self.signal.lock().await.clone() else {
-            return Ok(());
+        .await?;
+        // A failed, stalled or unverified lookup shares no game title.
+        let playing = bounded(timeout, async move { packages.playing().await })
+            .await
+            .unwrap_or(None);
+        let (state, id, title) = match playing {
+            Some((id, title)) => (PresenceState::Playing, Some(id), Some(title)),
+            None => (PresenceState::Online, None, None),
         };
-        bounded(self.social_config()?.timeout, async move {
-            let recipients = shared
-                .iter()
-                .map(|key| nosblox_social::parse_public_key(key))
-                .collect::<nosblox_social::Result<Vec<_>>>()
-                .map_err(|error| error.to_string())?;
-            signal
-                .send_presence(&recipients, PresenceState::Offline, None, None)
-                .await
-                .map_err(|error| error.to_string())?;
+        let failed = self
+            .send_presence_independently(settings.shared, &snapshot, state, id, title)
+            .await;
+        if failed.is_empty() {
             Ok(())
+        } else {
+            Err("PRESENCE_DELIVERY: Your online status could not reach every chosen friend.".into())
+        }
+    }
+
+    async fn send_presence_independently(
+        self: &Arc<Self>,
+        shared: Vec<String>,
+        snapshot: &SocialSnapshot,
+        state: PresenceState,
+        id: Option<String>,
+        title: Option<String>,
+    ) -> Vec<String> {
+        if shared.is_empty() {
+            return vec![];
+        }
+        let identity = match self.loaded_identity_locked().await {
+            Ok(Some(identity)) if identity.public_key().to_hex() == snapshot.owner => identity,
+            _ => return shared,
+        };
+        let config = match self.social_config() {
+            Ok(config) => config,
+            Err(_) => return shared,
+        };
+        let snapshot = snapshot.clone();
+        fanout(shared, config.timeout, |key| {
+            let hub = Arc::clone(self);
+            let identity = identity.clone();
+            let snapshot = snapshot.clone();
+            let id = id.clone();
+            let title = title.clone();
+            async move {
+                if !snapshot
+                    .contacts
+                    .iter()
+                    .any(|contact| contact.pubkey == key)
+                {
+                    return Err("SIGNAL_NOT_CONTACT: Friend is no longer followed.".into());
+                }
+                let recipient =
+                    nosblox_social::parse_public_key(&key).map_err(|error| error.to_string())?;
+                #[cfg(test)]
+                {
+                    let send = hub.presence.lock().unwrap().send.clone();
+                    if let Some(send) = send {
+                        return presence_delivery(send(key, state).await?);
+                    }
+                }
+                // SignalService serializes its transport operations. Each
+                // ephemeral sender needs its own operation lock and pool.
+                // A fresh, nonexistent store path loads empty state without
+                // writing; these services only ever send ephemeral presence.
+                let signal = hub.start_presence_sender(identity, &snapshot).await?;
+                let result = signal.send_presence(&[recipient], state, id, title).await;
+                signal.shutdown().await;
+                presence_delivery(result.map_err(|error| error.to_string())?)
+            }
         })
         .await
     }
 
-    pub(crate) async fn stop_hub_presence_locked(&self) {
+    async fn offline_presence(self: &Arc<Self>, shared: Vec<String>) -> Vec<String> {
+        if shared.is_empty() {
+            return vec![];
+        }
+        let snapshot = match self.presence_snapshot().await {
+            Ok(snapshot) => snapshot,
+            Err(_) => return shared,
+        };
+        self.send_presence_independently(shared, &snapshot, PresenceState::Offline, None, None)
+            .await
+    }
+
+    pub(crate) async fn stop_hub_presence_locked(self: &Arc<Self>) {
         self.stop_presence_task();
         let settings = self.presence.lock().unwrap().settings.clone();
         if settings.enabled {
@@ -467,7 +614,10 @@ impl SocialHub {
         *self.presence.lock().unwrap() = PresenceRuntime::default();
     }
 
-    pub(crate) async fn unpick_presence_locked(&self, pubkey: &str) -> Result<(), String> {
+    pub(crate) async fn unpick_presence_locked(
+        self: &Arc<Self>,
+        pubkey: &str,
+    ) -> Result<(), String> {
         let mut settings = self.presence.lock().unwrap().settings.clone();
         let key = nosblox_social::parse_public_key(pubkey)
             .map_err(|error| error.to_string())?
@@ -475,30 +625,47 @@ impl SocialHub {
         if !settings.shared.contains(&key) {
             return Ok(());
         }
-        // Signal allowlist still contains the contact here. Offline is best
-        // effort; failure must not preserve their sharing consent.
+        settings.shared.retain(|entry| entry != &key);
+        let saved = self.persist_presence(settings.clone()).await;
         if settings.enabled {
             let _ = self.offline_presence(vec![key.clone()]).await;
         }
-        settings.shared.retain(|entry| entry != &key);
-        self.persist_presence(settings).await
+        saved
     }
 
     pub(crate) async fn prune_presence_locked(
-        &self,
+        self: &Arc<Self>,
         snapshot: &SocialSnapshot,
     ) -> Result<(), String> {
-        let settings = self.presence.lock().unwrap().settings.clone();
-        for key in settings.shared {
-            if !snapshot
-                .contacts
-                .iter()
-                .any(|contact| contact.pubkey == key)
-            {
-                self.unpick_presence_locked(&key).await?;
-            }
+        let (settings, removed, dirty) = {
+            let mut runtime = self.presence.lock().unwrap();
+            let mut removed = Vec::new();
+            runtime.settings.shared.retain(|key| {
+                let followed = snapshot
+                    .contacts
+                    .iter()
+                    .any(|contact| &contact.pubkey == key);
+                if !followed {
+                    removed.push(key.clone());
+                }
+                followed
+            });
+            runtime.dirty |= !removed.is_empty();
+            (runtime.settings.clone(), removed, runtime.dirty)
+        };
+        let saved = if dirty {
+            self.persist_presence(settings.clone()).await
+        } else {
+            Ok(())
+        };
+        if settings.enabled {
+            // Already-unfollowed contacts fail admission. Do not temporarily
+            // widen the follow list, even for the one offline attempt.
+            let _ = self
+                .send_presence_independently(removed, snapshot, PresenceState::Offline, None, None)
+                .await;
         }
-        Ok(())
+        saved
     }
 
     pub(crate) async fn presence_get(self: &Arc<Self>) -> Result<PresenceView, String> {
@@ -529,14 +696,7 @@ impl SocialHub {
             enabled: settings.enabled && kind == IdentityKind::Local,
             ..PresenceView::default()
         };
-        for key in settings.shared {
-            let public =
-                nosblox_social::parse_public_key(&key).map_err(|error| error.to_string())?;
-            view.shared.push(BTreeMap::from([
-                ("pubkey".into(), key),
-                ("npub".into(), nosblox_social::npub(&public)),
-            ]));
-        }
+        view.shared = public_friends(settings.shared)?;
         if kind == IdentityKind::Local {
             if let Some(signal) = self.signal.lock().await.clone() {
                 if view.enabled {
@@ -552,7 +712,7 @@ impl SocialHub {
         self: &Arc<Self>,
         enabled: bool,
         shared: Vec<String>,
-    ) -> Result<PresenceView, String> {
+    ) -> Result<PresenceSetResult, String> {
         let _mutation = self.identity_mutation.lock().await;
         let identity = self
             .loaded_identity_locked()
@@ -572,13 +732,21 @@ impl SocialHub {
         // saved online status while the service starts.
         let service = self.service_for_presence_settings_locked().await?;
         self.ensure_presence_settings(&summary).await?;
-        let shared = validate_shared(shared, &service.snapshot().await)?;
+        let snapshot = service.snapshot().await;
+        // Remove every stale pick before validation or any status send. A save
+        // error is retained for presence_get; this change retries the safe set.
+        let _ = self.prune_presence_locked(&snapshot).await;
+        let shared = validate_shared(shared, &snapshot)?;
         let previous = self.presence.lock().unwrap().settings.clone();
-        self.persist_presence(PresenceSettings {
-            enabled,
-            shared: shared.clone(),
-        })
-        .await?;
+        if !enabled {
+            self.stop_presence_task();
+        }
+        let saved = self
+            .persist_presence(PresenceSettings {
+                enabled,
+                shared: shared.clone(),
+            })
+            .await;
         let removed = if previous.enabled {
             previous
                 .shared
@@ -588,20 +756,27 @@ impl SocialHub {
         } else {
             vec![]
         };
-        let offline = self.offline_presence(removed).await;
-        if enabled {
-            self.start_presence_task();
-            let signal = self.signal_locked().await?;
-            let refresh = self.refresh_presence_with(signal).await;
-            refresh?;
-        } else {
-            self.stop_presence_task();
+        let offline_undelivered = self.offline_presence(removed).await;
+        if !enabled {
             if let Some(signal) = self.signal.lock().await.clone() {
                 signal.stop_presence().await;
             }
         }
-        offline?;
-        self.presence_view(summary.kind).await
+        saved?;
+        let status_error = if enabled {
+            self.start_presence_task();
+            match self.signal_locked().await {
+                Ok(signal) => self.refresh_presence_with(signal).await.err(),
+                Err(error) => Some(error),
+            }
+        } else {
+            None
+        };
+        Ok(PresenceSetResult {
+            presence: self.presence_view(summary.kind).await?,
+            offline_undelivered: public_friends(offline_undelivered)?,
+            status_error,
+        })
     }
 }
 
@@ -616,7 +791,7 @@ pub(crate) async fn presence_set(
     hub: tauri::State<'_, Arc<SocialHub>>,
     enabled: bool,
     shared: Vec<String>,
-) -> Result<PresenceView, String> {
+) -> Result<PresenceSetResult, String> {
     hub.presence_set(enabled, shared).await
 }
 

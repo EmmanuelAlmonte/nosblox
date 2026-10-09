@@ -5,6 +5,7 @@ import { PresenceSettings } from '../src/components/PresenceSettings';
 import { PresenceStatus } from '../src/components/PresenceStatus';
 import { SocialFriends } from '../src/components/SocialFriends';
 import { MockApi } from '../src/api/mock';
+import { TauriApi } from '../src/api/tauri';
 import type { ContactPresence, PresenceState, PresenceView, SocialSnapshot } from '../src/api/types';
 
 // The project's DOM-free harness exercises real handlers and async state.
@@ -56,7 +57,7 @@ function mount(component: () => ReactElement) {
 }
 let mounted: ReturnType<typeof mount> | undefined;
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.active = false; hooks.effectCursor = 0; hooks.deps = []; hooks.cleanups = []; });
-afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 async function settings(api = new MockApi(0), snapshot?: SocialSnapshot) {
     const identity = await api.getIdentity(); const social = snapshot ?? await api.getSocial();
@@ -111,6 +112,38 @@ describe('online status settings', () => {
         vi.spyOn(api, 'setPresence').mockImplementation(async (enabled, shared) => { await set(enabled, shared); throw new Error('PRESENCE_DELIVERY: failed'); });
         mounted!.check('Online status', true); await settle(); mounted!.render();
         expect(mounted!.input('Online status').props.checked).toBe(true);
+        expect(mounted!.html()).toContain('could not reach every chosen friend');
+    });
+    it.each(['disable', 'unpick'] as const)('warns by name after a rejected offline send on %s, keeping the choice', async action => {
+        const fixture = new MockApi(0); const identity = await fixture.getIdentity(); const snapshot = (await fixture.getSocial())!;
+        const alex = snapshot.contacts[0]!;
+        const initial: PresenceView = { enabled: true, shared: [{ pubkey: alex.pubkey, npub: alex.npub }], contacts: [], live: true };
+        const changed: PresenceView = action === 'disable'
+            ? { enabled: false, shared: initial.shared, contacts: [], live: false }
+            : { enabled: true, shared: [], contacts: [], live: true };
+        const invoke = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce({
+            presence: changed, offlineUndelivered: [{ pubkey: alex.pubkey, npub: alex.npub }], statusError: null,
+        });
+        vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+        const api = new TauriApi();
+        mounted = mount(() => React.createElement(PresenceSettings, { api, identity, snapshot, revision: 0 }));
+        await settle(); mounted.render();
+        mounted.check(action === 'disable' ? 'Online status' : 'Alex', false);
+        await settle(); mounted.render();
+        expect(invoke).toHaveBeenLastCalledWith('presence_set', { enabled: action === 'unpick', shared: action === 'disable' ? [alex.pubkey] : [] });
+        expect(mounted.input('Online status').props.checked).toBe(action === 'unpick');
+        expect(mounted.input('Alex').props.checked).toBe(action === 'disable');
+        expect(mounted.html()).toContain('role="alert"');
+        expect(mounted.html()).toContain('Couldn&#x27;t tell Alex you went offline. Their app will show you as away until it expires.');
+    });
+    it('keeps offline warnings when refreshing the remaining picks also fails', async () => {
+        const api = await settings(); const friend = (await api.getSocial())!.contacts[0]!;
+        vi.spyOn(api, 'setPresence').mockResolvedValue({
+            presence: { enabled: true, shared: [], contacts: [], live: false },
+            offlineUndelivered: [{ pubkey: friend.pubkey, npub: friend.npub }], statusError: 'PRESENCE_DELIVERY: failed',
+        });
+        mounted!.check('Online status', true); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('Couldn&#x27;t tell Alex you went offline.');
         expect(mounted!.html()).toContain('could not reach every chosen friend');
     });
     it.each(['remote', 'read-only'] as const)('shows %s refusal without turning on', async kind => {

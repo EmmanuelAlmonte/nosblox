@@ -11,17 +11,22 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
+    const [offlineUndelivered, setOfflineUndelivered] = useState<{ pubkey: string; npub: string }[]>([]);
     useEffect(() => {
         let current = true;
-        setPresence(off); setLoading(true); setError(''); setQuery('');
+        setPresence(off); setLoading(true); setError(''); setQuery(''); setOfflineUndelivered([]);
         void api.getPresence().then(value => { if (current) setPresence(value); }, e => { if (current) setError(presenceErrorMessage(e)); })
             .finally(() => { if (current) setLoading(false); });
         return () => { current = false; };
     }, [api, identity?.pubkey, revision]);
     const shared = presence.shared.map(contact => contact.pubkey);
     const save = async (enabled: boolean, picked: string[]) => {
-        setBusy(true); setError('');
-        try { setPresence(await api.setPresence(enabled, picked)); }
+        setBusy(true); setError(''); setOfflineUndelivered([]);
+        try {
+            const result = await api.setPresence(enabled, picked);
+            setPresence(result.presence); setOfflineUndelivered(result.offlineUndelivered);
+            if (result.statusError) setError(presenceErrorMessage(result.statusError));
+        }
         catch (e) {
             setError(presenceErrorMessage(e));
             // A send may fail after consent was persisted. Read the actual
@@ -57,6 +62,11 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
             })}</div>
         </fieldset>
         {busy && <p role="status">Saving online status…</p>}
+        {offlineUndelivered.map(friend => {
+            const contact = contacts.find(contact => contact.pubkey === friend.pubkey);
+            const name = contact ? contactName(contact) : friend.npub;
+            return <p className="error-text" role="alert" key={friend.pubkey}>Couldn't tell {name} you went offline. Their app will show you as away until it expires.</p>;
+        })}
         {error && <p className="error-text" role="alert">{error}</p>}
     </section>;
 }

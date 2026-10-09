@@ -301,7 +301,7 @@ export type SocialErrorCode =
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
     getPresence(): Promise<PresenceView>;
-    setPresence(enabled: boolean, shared: string[]): Promise<PresenceView>;
+    setPresence(enabled: boolean, shared: string[]): Promise<PresenceSetResult>;
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;
     /** nsec1… or 64-hex secret. */
@@ -337,6 +337,11 @@ export interface PresenceView {
     shared: { pubkey: string; npub: string }[];
     contacts: ContactPresence[];
     live: boolean;
+}
+export interface PresenceSetResult {
+    presence: PresenceView;
+    offlineUndelivered: { pubkey: string; npub: string }[];
+    statusError: string | null;
 }
 
 // Typed desktop invite contract. Public keys are hex with an npub for display.

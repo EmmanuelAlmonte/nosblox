@@ -1,6 +1,6 @@
 import { defaultSettings, friendFixtures } from './fixtures';
 import { relayUrlPolicy } from './relayUrls';
-import { MAX_PRESENCE_RECIPIENTS, type ContactPresence, type PresenceState, type PresenceView } from './types';
+import { MAX_PRESENCE_RECIPIENTS, type ContactPresence, type PresenceSetResult, type PresenceState, type PresenceView } from './types';
 import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
@@ -26,6 +26,9 @@ export class MockSocialApi implements SocialApi, SignerApi {
         const playing = offline ? null : this.presencePlaying();
         for (const recipient of recipients) this.presenceMessages.push({ recipient, state: offline ? 'offline' : playing ? 'playing' : 'online', packageId: playing?.id ?? null, packageTitle: playing?.title ?? null });
     }
+    private prunePresence() {
+        this.presenceShared = this.presenceShared.filter(key => this.snapshot.contacts.some(contact => contact.pubkey === key));
+    }
     /** Synthetic incoming status, never saved or sourced from real accounts. */
     simulatePresence(contact: ContactPresence): void {
         if (!this.presenceEnabled || this.identity?.kind !== 'local' || !this.snapshot.contacts.some(friend => friend.npub === contact.npub)) return;
@@ -35,13 +38,20 @@ export class MockSocialApi implements SocialApi, SignerApi {
     }
     /** Simulates the hub's four-minute refresh without a background browser timer. */
     refreshPresence(): void {
+        this.prunePresence();
         if (!this.presenceEnabled) return;
         this.sendPresenceTo(this.presenceShared);
         const now = this.presenceNow();
-        for (const friend of friendFixtures) this.simulatePresence({ npub: friend.npub, state: friend.presence,
+        for (const friend of friendFixtures) {
+            // Fixture traffic supplies the initial preview only. Toggling the
+            // subscription does not invent a newer message over retained status.
+            if (this.receivedPresence.has(friend.npub)) continue;
+            this.simulatePresence({ npub: friend.npub, state: friend.presence,
             packageId: friend.packageId ?? null, packageTitle: friend.presence === 'playing' ? friend.activity.replace(/^Playing /, '') : null, sentAt: now, expiresAt: now + 300 });
+        }
     }
     async getPresence(): Promise<PresenceView> {
+        this.prunePresence();
         const enabled = this.presenceEnabled && this.identity?.kind === 'local';
         const now = this.presenceNow();
         return { enabled, live: enabled, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
@@ -50,7 +60,8 @@ export class MockSocialApi implements SocialApi, SignerApi {
                 return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
             }) : [] };
     }
-    async setPresence(enabled: boolean, shared: string[]): Promise<PresenceView> {
+    async setPresence(enabled: boolean, shared: string[]): Promise<PresenceSetResult> {
+        this.prunePresence();
         const identity = this.requireIdentity();
         if (enabled && identity.kind === 'remote') return fail('IDENTITY_REMOTE', 'Online status needs a local key.');
         if (enabled && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
@@ -61,8 +72,7 @@ export class MockSocialApi implements SocialApi, SignerApi {
         if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared.filter(key => !enabled || !unique.includes(key)), true);
         this.presenceShared = unique; this.presenceEnabled = enabled;
         if (enabled) this.refreshPresence();
-        else this.receivedPresence.clear();
-        return this.getPresence();
+        return { presence: await this.getPresence(), offlineUndelivered: [], statusError: null };
     }
     private clearPresence() {
         if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared, true);
