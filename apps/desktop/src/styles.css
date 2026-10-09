@@ -394,6 +394,14 @@ main {
   background:var(--raised);
   white-space:nowrap
 }
+.btn-danger,.small-btn-danger {
+  color:var(--bad);
+  border-color:var(--bad)
+}
+.btn-danger:hover:not(:disabled),.small-btn-danger:hover:not(:disabled) {
+  background:var(--bad-tint);
+  border-color:var(--bad)
+}
 .accept {
   background:var(--accent);
   color:var(--accent-ink);

@@ -1,5 +1,46 @@
 use super::*;
 
+#[test]
+fn signer_approval_admits_secure_ascii_urls() {
+    for url in [
+        "https://signer.example/approve?request=123",
+        "https://signer.example/approve/user@example",
+    ] {
+        assert_eq!(signer_approval_url(url), Ok(url));
+    }
+    let url = format!("https://signer.example/{}", "a".repeat(2025));
+    assert_eq!(url.len(), 2048);
+    assert_eq!(signer_approval_url(&url), Ok(url.as_str()));
+}
+
+#[test]
+fn signer_approval_refuses_unsafe_or_malformed_urls() {
+    let long = format!("https://signer.example/{}", "a".repeat(2048));
+    for url in [
+        "",
+        "http://signer.example/approve",
+        "javascript:alert(1)",
+        "file:///C:/Windows/System32/calc.exe",
+        "HTTPS://signer.example/approve",
+        "https://user@signer.example/approve",
+        "https://user:password@signer.example/approve",
+        "https://signer.example/approve now",
+        "https://signer.example/approve\n",
+        "https://signer.example/approve\0",
+        "https://signer.example/approve\u{7f}",
+        "https://signer.example/apprové",
+        "https://",
+        "https:///approve",
+        "https://?approve",
+        "https://#approve",
+        long.as_str(),
+    ] {
+        assert!(signer_approval_url(url)
+            .unwrap_err()
+            .starts_with("PAGE_REFUSED:"));
+    }
+}
+
 const SKSE_PAGE: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files";
 const ADDRESS_PAGE: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files";
 

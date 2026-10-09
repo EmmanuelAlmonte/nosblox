@@ -54,8 +54,9 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification. Presence, invites and private
-  relays now follow multiplayer-m3.md; DMs, zaps, NIP-05 verification, NIP-46
-  and avatars remain out of scope.
+  relays now follow multiplayer-m3.md. The NIP-46 remote signer (phase 2) follows
+  docs/design/social-m2-signer.md; DMs, zaps, NIP-05 verification and avatars
+  remain out of scope.
 
 ## Risk and execution bounds
 

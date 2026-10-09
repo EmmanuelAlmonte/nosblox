@@ -180,6 +180,7 @@ impl SignalService {
     }
 
     pub async fn send(&self, to: &PublicKey, message: SignalMessage) -> Result<SendReport> {
+        self.require_local_encryption()?;
         if !matches!(message, SignalMessage::Presence { .. }) {
             return Err(SocialError::new(
                 ErrorCode::SignalFlow,
@@ -322,6 +323,7 @@ impl SignalService {
 
     /// Local bookkeeping only; never sends a message or launches a game.
     pub async fn mark_joined(&self, invite_id: &str) -> Result<ReceivedInvite> {
+        self.require_local_encryption()?;
         let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
         let now = unix_now().max(next.high_water_now);
@@ -447,7 +449,18 @@ impl SignalService {
         self.client.shutdown().await;
     }
 
+    fn require_local_encryption(&self) -> Result<()> {
+        if matches!(self.identity, LoadedIdentity::Remote(_)) {
+            return Err(SocialError::new(
+                ErrorCode::IdentityRemote,
+                "Invites need a key on this PC for now. Your signer app cannot encrypt them yet.",
+            ));
+        }
+        Ok(())
+    }
+
     fn signing_keys(&self) -> Result<&Keys> {
+        self.require_local_encryption()?;
         self.identity.keys().ok_or_else(|| {
             SocialError::new(
                 ErrorCode::IdentityReadOnly,
@@ -1289,6 +1302,75 @@ mod tests {
             relays: vec![],
             truncated: false,
         }
+    }
+
+    #[tokio::test]
+    async fn remote_identity_lists_work_but_all_invite_operations_refuse_without_changes() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let local = offline_flow_service(&dir, &owner, peer).await;
+        let config = local.config.clone();
+        local.shutdown().await;
+        drop(local);
+        let service = SignalService::start(
+            config,
+            LoadedIdentity::Remote(crate::RemoteIdentity {
+                user: owner.public_key(),
+                signer: Keys::generate().public_key(),
+                relays: vec!["wss://signer.example".into()],
+                client_keys: Keys::generate(),
+                connect_secret: None,
+            }),
+            vec![],
+            HashSet::from([peer]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(service.invites().hosted.len(), 1);
+        assert_eq!(service.invites().received.len(), 2);
+        assert!(service.messages().is_empty());
+        assert_eq!(service.sent().len(), 1);
+        assert!(service.client.relays().await.is_empty());
+        let before = flow_snapshot(&service, &dir);
+        let now = unix_now();
+        let presence = SignalMessage::Presence {
+            v: 1,
+            id: "44444444444444444444444444444444".into(),
+            sent_at: now,
+            expires_at: now + 600,
+            state: PresenceState::Online,
+            package_id: None,
+            package_title: None,
+        };
+        let raw_invite = service.sent()[0].message.clone();
+        for error in [
+            service.send(&peer, presence).await.unwrap_err(),
+            service.send(&peer, raw_invite).await.unwrap_err(),
+            service.sync_inbox().await.unwrap_err(),
+            service.sync_inbox_at(now).await.unwrap_err(),
+            service
+                .invite(&peer, "skycraft".into(), "0.1.2".into(), None, None, 600)
+                .await
+                .unwrap_err(),
+            service.respond(RECEIVED_ID, true).await.unwrap_err(),
+            service.respond(RECEIVED_ID, false).await.unwrap_err(),
+            service
+                .send_session(HOSTED_ID, flow_descriptor())
+                .await
+                .unwrap_err(),
+            service.revoke(HOSTED_ID, None).await.unwrap_err(),
+            service.mark_joined(JOINABLE_ID).await.unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::IdentityRemote);
+            assert_eq!(
+                error.message,
+                "Invites need a key on this PC for now. Your signer app cannot encrypt them yet."
+            );
+            assert_eq!(flow_snapshot(&service, &dir), before);
+        }
+        assert!(service.client.relays().await.is_empty());
+        service.shutdown().await;
     }
 
     #[tokio::test]

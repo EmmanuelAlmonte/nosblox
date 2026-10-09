@@ -1,9 +1,10 @@
 import { defaultSettings, friendFixtures } from './fixtures';
 import { relayUrlPolicy } from './relayUrls';
-import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SocialApi, SocialSnapshot, SyncReport } from './types';
+import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
 const exampleIdentity: Identity = { kind: 'local', pubkey: 'example-owner', npub: 'npub1exampleidentityonlynotarealkey' };
+const exampleSignerAuthUrl = 'https://signer.example.test/approve';
 const emptyProfile = { name: null, displayName: null, about: null, nip05: null };
 const clone = <T,>(value: T): T => structuredClone(value);
 const fail = (code: string, message: string): never => { throw new Error(`${code}: ${message}`); };
@@ -12,16 +13,18 @@ const passwordValid = (password: string) => { if ([...password].length < 8) fail
 function freshSnapshot(owner: string): SocialSnapshot {
     return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false };
 }
-export class MockSocialApi implements SocialApi {
+export class MockSocialApi implements SocialApi, SignerApi {
+    private signerHandlers = new Set<(request: SignerAuthRequest) => void>();
+    private signerAuthUrl: string | null = null;
     private identity: Identity | null = clone(exampleIdentity);
     private publishedRelays: RelayEntry[] | null = null;
     private snapshot: SocialSnapshot = {
         ...freshSnapshot(exampleIdentity.pubkey), ownProfile: { ...emptyProfile, displayName: 'Emma' },
         contacts: friendFixtures.map(friend => ({ pubkey: friend.id, npub: friend.npub, petname: null, relayHint: null, profile: { ...emptyProfile, displayName: friend.name } })),
     };
-    private requireIdentity(local = false): Identity {
+    private requireIdentity(signing = false): Identity {
         if (!this.identity) return fail('IDENTITY_MISSING', 'Add an identity first.');
-        if (local && this.identity.kind !== 'local') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
+        if (signing && this.identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
         return this.identity;
     }
     private addIdentity(kind: IdentityKind, publicKey?: string): Identity {
@@ -49,13 +52,29 @@ export class MockSocialApi implements SocialApi {
         if (!publicKeyValid(publicKey)) return fail('INVALID_KEY', 'That public key is invalid.');
         return this.addIdentity('read-only', publicKey);
     }
+    async connectRemoteSigner(uri: string): Promise<Identity> {
+        if (!uri.startsWith('bunker://')) return fail('INVALID_SIGNER_URI', 'Use a bunker connection string.');
+        const identity = this.addIdentity('remote');
+        const request = { host: 'signer.example.test', url: exampleSignerAuthUrl };
+        this.signerAuthUrl = request.url;
+        for (const handler of this.signerHandlers) handler({ ...request });
+        return identity;
+    }
+    async onSignerAuthUrl(handler: (request: SignerAuthRequest) => void): Promise<() => void> {
+        this.signerHandlers.add(handler);
+        return () => { this.signerHandlers.delete(handler); };
+    }
+    async openSignerAuthUrl(url: string): Promise<void> {
+        if (url !== this.signerAuthUrl) return fail('INTERNAL', 'That approval request is no longer current.');
+    }
     async exportIdentityBackup(password: string): Promise<string> {
+        if (this.requireIdentity().kind === 'remote') return fail('IDENTITY_REMOTE', 'Back up your key in your signer app.');
         this.requireIdentity(true); passwordValid(password);
         return 'ncryptsec1examplebackuponlynotarealkey';
     }
     async removeIdentity(confirmed: boolean): Promise<void> {
         if (!confirmed) return fail('INTERNAL', 'Confirm removal first.');
-        this.identity = null; this.snapshot = freshSnapshot('');
+        this.identity = null; this.snapshot = freshSnapshot(''); this.signerAuthUrl = null;
         this.publishedRelays = null;
     }
     async getSocial(): Promise<SocialSnapshot | null> { return this.identity ? clone(this.snapshot) : null; }
@@ -107,7 +126,7 @@ export class MockSocialApi implements SocialApi {
         }
         const publicRelays = merged.filter(r => !r.private);
         if (!merged.length || merged.length > 16 || !merged.some(r => r.read) || !merged.some(r => r.write) || publicRelays.length > 0 && (!publicRelays.some(r => r.read) || !publicRelays.some(r => r.write))) return fail('INVALID_RELAY_LIST', 'Check the relay list.');
-        const publishes = this.identity?.kind === 'local' && publicRelays.length > 0;
+        const publishes = this.identity?.kind !== 'read-only' && publicRelays.length > 0;
         if (publishes) this.publishedRelays = clone(publicRelays);
         this.snapshot.privateOnly = publicRelays.length === 0;
         const base = this.snapshot.privateOnly ? [] : this.publishedRelays ?? publicRelays;
