@@ -37,8 +37,8 @@ Status of each criterion lives in `docs/backlog.md`.
 | D1 | Envelope | NIP-59 gift wrap (kind 1059, ephemeral wrap key) around a NIP-44 seal, rumor kind `NOSBLOX_SIGNAL_KIND = 7470` (provisional, app-private; never published unwrapped) with JSON content schema v1 | Existing standard, already compiled in (`nostr` feature `nip59`); hides sender, content and real time from relays |
 | D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`, and the wrap's NIP-40 expiration duration is `TTL + 2 days` (expiration is anchored to the backdated time, `nip59.rs:384`) | Otherwise relays may drop a fresh message immediately, or a stale one may look fresh |
 | D3 | Consent | Messages are accepted only from the owner's current follow list (allowlist), and only addressed to the owner (rumor `p` tag). Accepting nothing automatically: invites are shown; join details (`session`) are sent only after the invitee accepts; the host can revoke | Architecture §4.6: "a mutual follow is not consent"; join address only after mutual consent |
-| D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. A nosblox tunnel helper (iroh QUIC or similar) stays a recorded Emma decision, recommended "not now" until the WAN success matrix shows need | Keeps "never through the launcher" literally true |
-| D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for non-loopback relays. Plaintext `ws://` to a LAN relay (for example Emma's Netstr) is a Tier-3 decision, recommended "allow only for RFC1918/link-local addresses after an explicit per-relay warning" — not implemented until decided | Widening transport security is not a routine choice |
+| D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. **Decided by Emma 2026-10-09: no nosblox tunnel helper (iroh QUIC or similar) now**; revisit only after the S6.5 WAN success matrix | Keeps "never through the launcher" literally true |
+| D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for every other relay. **Decided by Emma 2026-10-09:** plaintext `ws://` is allowed only when the host is an IP literal in RFC1918 (10/8, 172.16/12, 192.168/16) or link-local (169.254/16, fe80::/10), and only after the player confirms a per-relay warning that traffic to it is unencrypted (stored with the relay entry). DNS names, CGNAT 100.64/10, IPv6 ULA and public addresses still require `wss://`. This extends social-m2's relay URL rule for these entries only | Lets a private LAN relay such as Emma's Netstr work without widening anything else |
 | D6 | Presence | Private presence only, gift-wrapped to each followed contact, off by default, TTL 10 minutes with refresh every 4 minutes while on; public NIP-38 is out of scope | Privacy default; presence reveals activity |
 | D7 | State | Signaling state in `<data_dir>/signal-state.json` (separate from `social-snapshot.json`), atomic temp → fsync → rename like the snapshot, bounded sizes | Plane separation, crash safety |
 
@@ -129,14 +129,14 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   candidate, reporting reachable/unreachable without sending game bytes.
 - S6.3 Fixture tests with loopback listeners; no external hosts.
 - S6.4 Manual: two Windows PCs on one LAN join SkyCraft through an invite (Emma).
-- S6.5 Manual WAN matrix using the game's own link (Emma); decision D4 revisited.
+- S6.5 Manual WAN matrix using the game's own link (Emma); D4 (no tunnel helper) revisited only if it shows need.
 
 ### S7 — Private relays
 - S7.1 Relay entries may be marked private; signaling prefers private relays when both
   sides share one.
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
-- S7.3 D5 decision recorded before any `ws://` LAN support.
+- S7.3 D5 as decided: `validate_relay_url` accepts `ws://` exactly for RFC1918/link-local IP literals when the entry carries `plaintextConfirmed: true`; every boundary address (first/last in and just outside each range, DNS names, CGNAT, ULA, public) has a test; the UI shows the warning before saving such a relay.
 
 ### S8 — Production acceptance
 - S8.1 Independent review of S1–S7 (auth/key handling is high risk: one Codex and one

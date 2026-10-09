@@ -32,15 +32,17 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1–S7.2 | Private relay marking and NIP-42 AUTH | S2 | todo | |
-| S7.3 | Decision D5: plaintext `ws://` to LAN relays | — | needs-emma | recommended: allow RFC1918/link-local only, per-relay warning |
+| S7.3 | Plaintext `ws://` for RFC1918/link-local relays with a per-relay warning (D5 decided) | S7.1–S7.2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 
-## Decisions waiting for Emma (none block current work)
+## Decisions
 
-- D4: nosblox tunnel helper for WAN play. Recommended: not now; revisit after S6.5.
-- D5: plaintext `ws://` to private LAN relays. Recommended: RFC1918/link-local only,
-  with an explicit per-relay warning; `wss://` elsewhere.
+- D4 (Emma, 2026-10-09): no nosblox tunnel helper now; revisit only after S6.5.
+- D5 (Emma, 2026-10-09): plaintext `ws://` only for RFC1918/link-local IP-literal
+  relays after a per-relay warning; `wss://` everywhere else.
+
+None pending.
