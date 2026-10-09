@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn relay_defaults_and_private_plaintext_admission() {
+    let public = RelayEntry::public("wss://public.test", true, true);
+    assert!(!public.private && !public.plaintext_confirmed);
+    let mut private = RelayEntry {
+        private: true,
+        plaintext_confirmed: true,
+        ..RelayEntry::public("ws://192.168.1.1", true, true)
+    };
+    assert_eq!(
+        nosblox_social::relays::validate_relay_entry(&private, false).unwrap(),
+        "ws://192.168.1.1"
+    );
+    private.plaintext_confirmed = false;
+    assert_eq!(
+        nosblox_social::relays::validate_relay_entry(&private, false)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRelayUrl
+    );
+}
+
+#[test]
 fn release_ignores_environment_hooks() {
     let root = std::env::temp_dir();
     let config = config_from(
@@ -112,11 +134,7 @@ mod windows {
     }
 
     fn relay_entry(url: String) -> RelayEntry {
-        RelayEntry {
-            url,
-            read: true,
-            write: true,
-        }
+        RelayEntry::public(url, true, true)
     }
 
     async fn setup() -> (TestDir, LocalRelay, Arc<SocialHub>) {
