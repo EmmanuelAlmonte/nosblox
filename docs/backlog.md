@@ -12,10 +12,9 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S5 desktop fix 2 (wave 2 FAIL, cap reached: UI vs in-memory state on save error, synced unfollow offline, unfollow offline failures) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a12210-4fcf-7942-93b0-e54558d270b1 | 2026-10-09 | running; then coordinator-verified merge |
-| S7.2 fix (AUTH retry double-counts the page; failure relabelled as sign-in refusal) | `../nosblox-social-s72` / `social/s72-auth` | 01a12209-8466-71e2-8673-5f649ba6d641 | 2026-10-09 | running (first pass Codex 01a121e9: 409 tests pass, 1 socket test fails) |
+| S7.2 review wave 1 | `../nosblox-social-s72` / `social/s72-auth` | 01a1221d-8ca7-7e72-94cb-4f6c165f585f | 2026-10-09 | running (441786f: 422 social tests incl. 8 AUTH socket tests) |
 
-S5 desktop owns apps/desktop/** and never edits crates/; S7.2 owns crates/nosblox-social only.
+S7.2 owns crates/nosblox-social only. S8.1 note: a small inbox whose last page only overlaps reports stoppedBy StalledPage on that relay's scan (S2 design); check whether the desktop should show it.
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -40,7 +39,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | done (not a clean review pass) | merge 8ead497; reviews 01a120e2 FAIL (raw send bypass, unvalidated book, lost early revoke → fixed 619e6fb, Codex 01a120eb) and 01a12100 (those resolved; 2 new findings fixed by coordinator 7817f08; cap reached); spec S3.5, R3 accepted; 267 social tests, clippy, fmt on main; S8.1 re-checks |
 | S4 | Desktop integration of invites and sessions (S4a commands + API, S4b UI) | S3b, S7.1b, P1 | done (not a clean review pass) | S4a merge 494c4bb (reviews 01a12171, 01a12183; fixes 8233952, 3bcee15); S4b merge 698533c (review 01a1219e: prototype-name crash and bidi spoofing in game links fixed 06fde8c, mutation-checked); main: 796 desktop tests, typecheck, lint, build; visual check of panel and join dialog at 1280 px; S8.1 re-checks; P4 tracks the narrow-width sidebar |
-| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | in-progress | crate merged 1a071be (not a clean review pass: reviews 01a12191 FAIL → 8816f5e, 01a121ad FAIL → 7f78d91; cap reached; transport rate limit 2000/s; mutation-checked; 347 social tests); desktop part running |
+| S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | done (not a clean review pass) | crate merge 1a071be (reviews 01a12191, 01a121ad; cap); desktop merge 7d87af5 (reviews 01a121db FAIL → 4e0c357, 01a12209 FAIL → 5df7842; cap; socket tests run by the coordinator); main: 386 social, 834 desktop, 63 Tauri tests; S8.1 re-checks |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
