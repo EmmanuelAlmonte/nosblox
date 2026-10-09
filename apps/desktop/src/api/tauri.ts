@@ -1,4 +1,4 @@
-import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SocialSnapshot, SyncReport } from './types';
+import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SignerAuthRequest, SocialSnapshot, SyncReport } from './types';
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
@@ -114,6 +114,25 @@ export class TauriApi implements LauncherApi {
     importIdentity(secret: string): Promise<Identity> { return this.invoke('identity_import', { secret }); }
     importEncryptedIdentity(ncryptsec: string, password: string): Promise<Identity> { return this.invoke('identity_import_encrypted', { ncryptsec, password }); }
     watchIdentity(publicKey: string): Promise<Identity> { return this.invoke('identity_watch', { publicKey }); }
+    connectRemoteSigner(uri: string): Promise<Identity> { return this.invoke('identity_connect_remote', { uri }); }
+    async openSignerAuthUrl(url: string): Promise<void> { await this.invoke<null>('signer_open_auth_url', { url }); }
+    async onSignerAuthUrl(handler: (request: SignerAuthRequest) => void): Promise<() => void> {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        const stop = await events.listen<unknown>('social://auth-url', event => {
+            const payload = event?.payload;
+            if (!payload || typeof payload !== 'object' || !('host' in payload) || !('url' in payload)) return;
+            if (typeof payload.host !== 'string' || typeof payload.url !== 'string') return;
+            try {
+                const url = new URL(payload.url);
+                if (url.protocol !== 'https:' || !url.hostname) return;
+            }
+            catch { return; }
+            handler({ host: payload.host, url: payload.url });
+        });
+        let listening = true;
+        return () => { if (listening) { listening = false; void stop(); } };
+    }
     exportIdentityBackup(password: string): Promise<string> { return this.invoke('identity_export_backup', { password }); }
     removeIdentity(confirmed: boolean): Promise<void> { return this.invoke('identity_remove', { confirmed }); }
     getSocial(): Promise<SocialSnapshot | null> { return this.invoke('social_get'); }

@@ -27,4 +27,6 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Secu
 [dev-dependencies]
 # In-process relay for social command tests (same pinned version as the crate).
 nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }
+# In-process NIP-46 signer for remote-identity command tests.
+nostr-connect = { version = "=0.45.2" }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros"] }

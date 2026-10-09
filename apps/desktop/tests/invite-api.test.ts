@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 import { catalogFixtures, friendFixtures, inviteFixtures } from '../src/api/fixtures';
-import { socialErrorCode, socialErrorMessage } from '../src/api/socialErrors';
+import { inviteErrorMessage, socialErrorCode, socialErrorMessage } from '../src/api/socialErrors';
 import type { InviteApi, InviteLists, InviteSyncReport, Join, ReceivedInvite, SentInvite, HostedInvite } from '../src/api/types';
 
 const friend = 'a'.repeat(64);
@@ -190,5 +190,14 @@ describe('mock invite consent and compatibility', () => {
     it('candidate addresses contain no metadata, secrets or forwarding endpoint', async () => {
         expect(await new MockApi(0).joinCandidates(25565)).toEqual([{ kind: 'address', host: '192.168.1.10', port: 25565 }]);
         expect(friendFixtures[0]!.id).toBe(friend);
+    });
+});
+
+describe('invite error messages', () => {
+    it('explains a remote identity in invite context and keeps the backup text elsewhere', () => {
+        const error = new Error('IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
+        expect(inviteErrorMessage(error)).toBe('Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
+        expect(socialErrorMessage(error)).toBe('Your key lives in your signer app. Back it up there.');
+        expect(inviteErrorMessage(new Error('SIGNAL_FLOW: x'))).toBe(socialErrorMessage(new Error('SIGNAL_FLOW: x')));
     });
 });

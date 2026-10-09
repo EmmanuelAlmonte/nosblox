@@ -25,6 +25,11 @@ const messages: Record<SocialErrorCode, string> = {
     SIGNAL_STATE_CORRUPT: 'Your saved invites cannot be read safely. They have been left unchanged.',
     INVALID_ADDRESS: 'Enter an IP address and a port between 1 and 65535.',
     UNUSABLE_ADDRESS: 'This IP address cannot be used to join a game.',
+    INVALID_SIGNER_URI: 'Paste the bunker:// connection string from your signer app.',
+    REMOTE_SIGNER_UNREACHABLE: "Your signer app didn't answer in time. Check it is open and online, then try again.",
+    REMOTE_SIGNER_REJECTED: 'Your signer app refused the request, so nothing was changed.',
+    REMOTE_SIGNER_MISMATCH: 'Your signer app answered with a different key. Remove this identity and connect again.',
+    IDENTITY_REMOTE: 'Your key lives in your signer app. Back it up there.',
 };
 function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
 export function socialErrorCode(e: unknown): SocialErrorCode | null {
@@ -34,4 +39,10 @@ export function socialErrorCode(e: unknown): SocialErrorCode | null {
 export function socialErrorMessage(e: unknown): string {
     const code = socialErrorCode(e);
     return code ? messages[code] : errorText(e).replace(/^[A-Z_]+:\s*/, '') || 'The action could not finish. Try again.';
+}
+/** Invite commands: a remote (signer app) identity cannot encrypt invites yet (multiplayer-m3.md). */
+export function inviteErrorMessage(e: unknown): string {
+    return socialErrorCode(e) === 'IDENTITY_REMOTE'
+        ? 'Invites need a key on this PC for now. Your signer app cannot encrypt them yet.'
+        : socialErrorMessage(e);
 }

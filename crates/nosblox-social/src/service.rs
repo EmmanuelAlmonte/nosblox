@@ -1,9 +1,10 @@
-//! Relay I/O for identity and friends (task T2). Signing happens here with the
-//! identity's `Keys`; the nostr-sdk `Client` never holds a signer.
+//! Relay I/O for identity and friends. The social relay client never holds a signer.
 
 use crate::relays::{
     mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
 };
+use crate::remote::{self, AuthUrlSink};
+use crate::signer::EventSigner;
 use crate::snapshot::{
     RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial, contacts_from_event,
 };
@@ -13,15 +14,16 @@ use crate::{
     MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayEntry, RelayFailure,
     Result, SocialConfig, SocialError, SocialSnapshot, SyncReport, parse_public_key,
 };
-use nostr::event::{Event, EventBuilder, FinalizeEvent, Kind, Tag};
+use nostr::event::{Event, EventBuilder, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent};
 use nostr::filter::Filter;
-use nostr::key::{Keys, PublicKey};
+use nostr::key::PublicKey;
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
 use nostr_sdk::relay::{RelayNotification, RelayStatus};
 use std::collections::{BTreeSet, HashMap};
 use std::future::poll_fn;
+use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
@@ -33,6 +35,12 @@ pub struct SocialService {
     /// Also serializes every read-modify-publish operation.
     state: Mutex<ServiceState>,
     client: nostr_sdk::client::Client,
+    signer: Mutex<SigningState>,
+}
+
+struct SigningState {
+    signer: Option<EventSigner>,
+    confirmed: bool,
 }
 
 #[derive(Clone)]
@@ -51,6 +59,15 @@ impl SocialService {
     /// Loads the stored state, builds a client, adds the effective relays plus
     /// discovery relays, and starts connecting without waiting.
     pub async fn start(config: SocialConfig, identity: LoadedIdentity) -> Result<Self> {
+        Self::start_with(config, identity, None).await
+    }
+
+    /// Starts without contacting the signer; approval URLs are surfaced through `auth`.
+    pub async fn start_with(
+        config: SocialConfig,
+        identity: LoadedIdentity,
+        auth: Option<Arc<dyn AuthUrlSink>>,
+    ) -> Result<Self> {
         if !config.data_dir.is_absolute() {
             return Err(SocialError::new(
                 ErrorCode::Io,
@@ -66,6 +83,11 @@ impl SocialService {
             privacy,
         };
         let client = Client::default();
+        let signer = match &identity {
+            LoadedIdentity::Local(keys) => Some(EventSigner::Local(keys.clone())),
+            LoadedIdentity::Remote(remote) => Some(EventSigner::remote(remote, &config, auth)?),
+            LoadedIdentity::ReadOnly(_) => None,
+        };
         let service = Self {
             config,
             identity,
@@ -73,6 +95,10 @@ impl SocialService {
             privacy_store,
             state: Mutex::new(state),
             client,
+            signer: Mutex::new(SigningState {
+                signer,
+                confirmed: false,
+            }),
         };
         {
             let state = service.state.lock().await;
@@ -96,7 +122,7 @@ impl SocialService {
         let read_set = self.urls(&state, true, false);
         let (events, answered, failed) = self
             .fetch(
-                read_set.clone(),
+                read_set,
                 Filter::new().author(self.identity.public_key()).kinds([
                     Kind::Metadata,
                     Kind::ContactList,
@@ -113,6 +139,7 @@ impl SocialService {
             next.social.offer(event);
         }
         self.reconcile(&next).await?;
+        let read_set = self.urls(&next, true, false);
         self.fetch_profiles(&mut next, read_set).await;
         next.social.prune_profiles();
         next.social.synced_at = Some(unix_now());
@@ -134,7 +161,7 @@ impl SocialService {
     }
 
     pub async fn update_profile(&self, edit: ProfileEdit) -> Result<PublishReport> {
-        let keys = self.signing_keys()?;
+        self.require_signer()?;
         for (value, limit, newline) in [
             (&edit.name, MAX_NAME_CHARS, false),
             (&edit.display_name, MAX_NAME_CHARS, false),
@@ -174,14 +201,16 @@ impl SocialService {
                 }
             }
         }
-        let event = build_event(
-            keys,
-            Kind::Metadata,
-            serde_json::Value::Object(object).to_string(),
-            base.map(|e| e.tags.iter().cloned().collect())
-                .unwrap_or_default(),
-            base,
-        )?;
+        let event = self
+            .sign(build_event(
+                self.identity.public_key(),
+                Kind::Metadata,
+                serde_json::Value::Object(object).to_string(),
+                base.map(|e| e.tags.iter().cloned().collect())
+                    .unwrap_or_default(),
+                base,
+            ))
+            .await?;
         let (accepted_by, rejected_by) = self
             .publish(
                 &event,
@@ -215,7 +244,7 @@ impl SocialService {
             private_relays,
         };
         let result = async {
-            let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys()
+            let (accepted_by, rejected_by) = if self.identity.can_sign()
                 && !public_relays.is_empty()
             {
                 // Refuse a known leak before adding or contacting submitted URLs.
@@ -253,13 +282,15 @@ impl SocialService {
                     .map(|e| e.content.clone())
                     .unwrap_or_default();
                 let tags = relay_list_tags(&public_relays)?;
-                let event = build_event(
-                    keys,
-                    Kind::RelayList,
-                    content,
-                    tags,
-                    next.social.relay_list_event.as_ref(),
-                )?;
+                let event = self
+                    .sign(build_event(
+                        self.identity.public_key(),
+                        Kind::RelayList,
+                        content,
+                        tags,
+                        next.social.relay_list_event.as_ref(),
+                    ))
+                    .await?;
                 let mut urls = self.urls(&state, false, true);
                 urls.extend(relays.iter().filter(|r| r.write).map(|r| r.url.clone()));
                 // New relays must be in the pool before explicit publication.
@@ -298,16 +329,35 @@ impl SocialService {
     }
 
     pub async fn shutdown(&self) {
+        let _state = self.state.lock().await;
         self.client.shutdown().await;
+        if let Some(signer) = self.signer.lock().await.signer.take() {
+            signer.shutdown().await;
+        }
     }
 
-    fn signing_keys(&self) -> Result<&Keys> {
-        self.identity.keys().ok_or_else(|| {
-            SocialError::new(
+    fn require_signer(&self) -> Result<()> {
+        if !self.identity.can_sign() {
+            return Err(SocialError::new(
                 ErrorCode::IdentityReadOnly,
                 "This identity can only read. Import its secret key to make changes.",
-            )
-        })
+            ));
+        }
+        Ok(())
+    }
+
+    async fn sign(&self, unsigned: UnsignedEvent) -> Result<Event> {
+        let mut signing = self.signer.lock().await;
+        let signer = signing.signer.as_ref().ok_or_else(internal)?;
+        let owner = self.identity.public_key();
+        if !signing.confirmed {
+            signer.confirm_user(owner).await?;
+            signing.confirmed = true;
+        }
+        let signer = signing.signer.as_ref().ok_or_else(internal)?;
+        tokio::time::timeout(self.config.signer_timeout, signer.sign(owner, unsigned))
+            .await
+            .map_err(|_| remote::unreachable())?
     }
 
     fn urls(&self, state: &ServiceState, read: bool, write: bool) -> BTreeSet<String> {
@@ -316,16 +366,16 @@ impl SocialService {
             .effective_relays(&self.config, &state.privacy)
             .into_iter()
             .filter(|r| (read && r.read) || (write && r.write))
-            .map(|r| validate_relay_entry(&r, self.config.allow_loopback_ws).unwrap_or(r.url))
+            .map(|r| {
+                validate_relay_entry(&r, self.config.allow_loopback_ws)
+                    .expect("effective relay entries are validated")
+            })
             .chain(
                 self.config
                     .discovery_relays
                     .iter()
                     .filter(|_| !state.privacy.private_only)
-                    .map(|url| {
-                        validate_relay_url(url, self.config.allow_loopback_ws)
-                            .unwrap_or_else(|_| url.clone())
-                    }),
+                    .filter_map(|url| validate_relay_url(url, self.config.allow_loopback_ws).ok()),
             )
             .collect()
     }
@@ -347,11 +397,6 @@ impl SocialService {
     async fn reconcile(&self, state: &ServiceState) -> Result<()> {
         for relay in state.social.effective_relays(&self.config, &state.privacy) {
             validate_relay_entry(&relay, self.config.allow_loopback_ws)?;
-        }
-        if !state.privacy.private_only {
-            for url in &self.config.discovery_relays {
-                validate_relay_url(url, self.config.allow_loopback_ws)?;
-            }
         }
         let urls = self.urls(state, true, true);
         if state.privacy.private_only {
@@ -700,7 +745,7 @@ impl SocialService {
         petname: Option<String>,
         follow: bool,
     ) -> Result<PublishReport> {
-        let keys = self.signing_keys()?;
+        self.require_signer()?;
         let target = parse_public_key(target)?;
         if follow && target == self.identity.public_key() {
             return Err(SocialError::new(
@@ -742,13 +787,15 @@ impl SocialService {
         } else {
             tags.retain(|tag| !is_contact_tag(tag, target));
         }
-        let event = build_event(
-            keys,
-            Kind::ContactList,
-            base.map(|e| e.content.clone()).unwrap_or_default(),
-            tags,
-            base,
-        )?;
+        let event = self
+            .sign(build_event(
+                self.identity.public_key(),
+                Kind::ContactList,
+                base.map(|e| e.content.clone()).unwrap_or_default(),
+                tags,
+                base,
+            ))
+            .await?;
         let (accepted_by, rejected_by) = self
             .publish(
                 &event,
@@ -839,12 +886,12 @@ fn relay_list_tags(relays: &[RelayEntry]) -> Result<Vec<Tag>> {
 }
 
 fn build_event(
-    keys: &Keys,
+    owner: PublicKey,
     kind: Kind,
     content: String,
     tags: Vec<Tag>,
     base: Option<&Event>,
-) -> Result<Event> {
+) -> UnsignedEvent {
     let timestamp = unix_now().max(
         base.map(|e| e.created_at.as_secs().saturating_add(1))
             .unwrap_or(0),
@@ -852,8 +899,7 @@ fn build_event(
     EventBuilder::new(kind, content)
         .tags(tags)
         .custom_created_at(Timestamp::from_secs(timestamp))
-        .finalize(keys)
-        .map_err(|_| internal())
+        .finalize_unsigned(owner)
 }
 
 fn unreachable(code: ErrorCode) -> SocialError {
@@ -873,6 +919,8 @@ fn internal() -> SocialError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nostr::event::FinalizeEvent;
+    use nostr::key::Keys;
 
     #[tokio::test]
     async fn every_owner_kind_checks_content_and_every_tag_value_before_publication() {
@@ -900,6 +948,10 @@ mod tests {
                 privacy: RelayPrivacy::default(),
             }),
             client: Client::default(),
+            signer: Mutex::new(SigningState {
+                signer: Some(EventSigner::Local(keys.clone())),
+                confirmed: false,
+            }),
         };
         for kind in [Kind::Metadata, Kind::ContactList, Kind::RelayList] {
             for position in 0..4 {
@@ -911,12 +963,13 @@ mod tests {
                     "{}"
                 };
                 let event = build_event(
-                    &keys,
+                    keys.public_key(),
                     kind,
                     content.into(),
                     vec![Tag::parse(values).unwrap()],
                     None,
                 )
+                .finalize(&keys)
                 .unwrap();
                 for urls in [&public_urls, &mixed_urls] {
                     let error = service
@@ -939,7 +992,9 @@ mod tests {
                 assert!(validate_owner_publication(&event, &private_urls, &private).is_ok());
                 assert!(validate_owner_publication(&event, &BTreeSet::new(), &private).is_ok());
             }
-            let safe = build_event(&keys, kind, "safe content".into(), vec![], None).unwrap();
+            let safe = build_event(keys.public_key(), kind, "safe content".into(), vec![], None)
+                .finalize(&keys)
+                .unwrap();
             assert!(validate_owner_publication(&safe, &mixed_urls, &private).is_ok());
         }
     }
@@ -962,12 +1017,13 @@ mod tests {
             },
         ];
         let event = build_event(
-            &keys,
+            keys.public_key(),
             Kind::RelayList,
             String::new(),
             relay_list_tags(&relays).unwrap(),
             None,
         )
+        .finalize(&keys)
         .unwrap();
         assert_eq!(event.kind, Kind::RelayList);
         event.verify().unwrap();
@@ -1014,9 +1070,13 @@ mod tests {
             store: SnapshotStore::new(&config.data_dir),
             privacy_store: RelayPrivacyStore::new(&config.data_dir),
             config,
-            identity: LoadedIdentity::Local(keys),
+            identity: LoadedIdentity::Local(keys.clone()),
             state: Mutex::new(state.clone()),
             client: Client::default(),
+            signer: Mutex::new(SigningState {
+                signer: Some(EventSigner::Local(keys.clone())),
+                confirmed: false,
+            }),
         };
         assert_eq!(
             service.urls(&state, true, false),

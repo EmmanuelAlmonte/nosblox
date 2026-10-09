@@ -197,37 +197,50 @@ impl StoredSocial {
         }
     }
 
-    /// The relays in effect: relay list event, else `local_relays`, else
-    /// `config.default_relays`, followed by private relays. A private URL wins
-    /// over a duplicate public URL and stays in the private portion's order.
-    /// Private-only mode uses only entries explicitly marked private.
+    /// First valid public source (published, local, default), followed by private
+    /// relays. Private-only mode has no public fallback. Private duplicates win.
     pub fn effective_relays(
         &self,
         config: &SocialConfig,
         privacy: &RelayPrivacy,
     ) -> Vec<RelayEntry> {
+        let private = privacy
+            .private_relays
+            .iter()
+            .filter(|relay| relay.private)
+            .cloned();
         if privacy.private_only {
-            return privacy
-                .private_relays
-                .iter()
-                .filter(|relay| relay.private)
-                .cloned()
-                .collect();
+            return private.collect();
         }
         let published = self
             .relay_list_event
             .as_ref()
             .map(|event| relays_from_event_with(event, config.allow_loopback_ws))
-            .filter(|relays| !relays.is_empty());
-        let base = published
-            .as_ref()
-            .or(self.local_relays.as_ref().filter(|r| !r.is_empty()))
-            .unwrap_or(&config.default_relays);
+            .unwrap_or_default();
         let mut result = Vec::new();
-        for relay in base.iter().chain(&privacy.private_relays) {
-            // Append the later entry so the private portion follows the public one.
-            result.retain(|existing: &RelayEntry| existing.url != relay.url);
-            result.push(relay.clone());
+        for source in [
+            published.as_slice(),
+            self.local_relays.as_deref().unwrap_or_default(),
+            &config.default_relays,
+        ] {
+            result = source
+                .iter()
+                .filter_map(|relay| {
+                    validate_relay_url(&relay.url, config.allow_loopback_ws)
+                        .ok()
+                        .map(|url| RelayEntry {
+                            url,
+                            ..relay.clone()
+                        })
+                })
+                .collect();
+            if !result.is_empty() {
+                break;
+            }
+        }
+        for relay in private {
+            result.retain(|existing| existing.url != relay.url);
+            result.push(relay);
         }
         result
     }
@@ -693,6 +706,51 @@ mod tests {
         // A misplaced public entry in stored local data must not widen the mode.
         privacy.private_relays = config.default_relays.clone();
         assert!(state.effective_relays(&config, &privacy).is_empty());
+    }
+
+    #[test]
+    fn effective_relays_filter_and_normalize_each_fallback_source() {
+        let keys = Keys::generate();
+        let mut state = StoredSocial::empty(&keys.public_key());
+        let mut config = SocialConfig::production(std::env::temp_dir());
+        let entry = |url: &str| RelayEntry::public(url, true, true);
+        config.default_relays = vec![entry("invalid"), entry(" WSS://DEFAULT.EXAMPLE/ ")];
+        state.local_relays = Some(vec![entry("ws://127.0.0.1:7777")]);
+        assert_eq!(
+            state.effective_relays(&config, &RelayPrivacy::default()),
+            vec![entry("wss://default.example")]
+        );
+        state
+            .local_relays
+            .as_mut()
+            .unwrap()
+            .push(entry(" WSS://LOCAL.EXAMPLE/ "));
+        assert_eq!(
+            state.effective_relays(&config, &RelayPrivacy::default()),
+            vec![entry("wss://local.example")]
+        );
+        state.offer(&event(
+            &keys,
+            Kind::RelayList,
+            1,
+            "",
+            vec![
+                tag(&["r", "https://invalid"]),
+                tag(&["r", "WSS://EVENT.EXAMPLE/"]),
+            ],
+        ));
+        assert_eq!(
+            state.effective_relays(&config, &RelayPrivacy::default()),
+            vec![entry("wss://event.example")]
+        );
+        state.relay_list_event = None;
+        state.local_relays = None;
+        config.default_relays = vec![entry("invalid")];
+        assert!(
+            state
+                .effective_relays(&config, &RelayPrivacy::default())
+                .is_empty()
+        );
     }
 
     #[test]
