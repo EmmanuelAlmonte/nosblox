@@ -624,3 +624,74 @@ async fn closed_sole_presence_relay_resubscribes_and_receives_later_presence() {
     assert!(!service.presence_live());
     service.shutdown().await;
 }
+
+#[tokio::test]
+async fn partial_presence_loss_resubscribes_the_recovered_relay() {
+    let healthy = Fixture::new().await;
+    let queries = Arc::new(AtomicUsize::new(0));
+    let closing = LocalRelay::builder()
+        .query_policy(CloseFirstPresence(queries.clone()))
+        .build();
+    closing
+        .run()
+        .await
+        .expect("CLOSED fixture requires loopback sockets.");
+    let closing_url = closing
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    let dir = TempDir::new();
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let service = SignalService::start(
+        SignalConfig {
+            data_dir: dir.0.clone(),
+            timeout: TIMEOUT,
+            allow_loopback_ws: true,
+            discovery_relays: vec![],
+        },
+        LoadedIdentity::Local(owner.clone()),
+        vec![
+            RelayEntry::public(&healthy.url, true, true),
+            RelayEntry::public(&closing_url, true, true),
+        ],
+        HashSet::from([peer.public_key()]),
+    )
+    .await
+    .unwrap();
+    service.start_presence().await.unwrap();
+    // B closed its subscription; A still carries presence, so it stays live.
+    wait_until(|| queries.load(Ordering::SeqCst) == 1).await;
+    healthy.wait_subscription(owner.public_key()).await;
+    assert!(service.presence_live());
+    // A partial subscription is not complete: the next start resubscribes B.
+    service.start_presence().await.unwrap();
+    wait_until(|| queries.load(Ordering::SeqCst) == 2).await;
+    let now = nosblox_social::util::unix_now();
+    // Presence that only B delivers must now arrive.
+    assert!(
+        closing.notify_event(
+            seal(
+                &peer,
+                &owner.public_key(),
+                &presence(now, 1, PresenceState::Playing)
+            )
+            .unwrap()
+        )
+    );
+    wait_until(|| {
+        !service
+            .presence(nosblox_social::util::unix_now())
+            .is_empty()
+    })
+    .await;
+    assert_eq!(
+        service.presence(now)[0].state,
+        ContactPresenceState::Playing
+    );
+    service.stop_presence().await;
+    service.shutdown().await;
+    closing.shutdown();
+}

@@ -35,6 +35,11 @@ pub const MAX_INBOX_BYTES_PER_SYNC: usize = 16 * 1024 * 1024;
 const INBOX_PAGE_SIZE: usize = 500;
 const MAX_INBOX_RELAYS: usize = 8;
 pub const MAX_PRESENCE_RECIPIENTS: usize = 64;
+/// Signaling transport reads at most this many relay messages per second per
+/// connection (S5.2): a flooding relay cannot force unbounded signature checks,
+/// while a full 2000-event inbox sync is not slowed down.
+const INCOMING_MESSAGES_PER_SECOND: u32 = 2000;
+const INCOMING_MESSAGE_BURST: u32 = 2000;
 const PRESENCE_SEND_TTL_SECS: u64 = 300;
 const PRESENCE_SENDER_INTERVAL_SECS: u64 = 10;
 const MAX_PRESENCE_WRAPS_PER_SECOND: usize = 64;
@@ -524,7 +529,7 @@ impl SignalService {
     pub async fn start_presence(&self) -> Result<()> {
         let keys = self.signing_keys()?;
         let _operation = self.operation.lock().await;
-        if self.presence_live() {
+        if self.presence_complete() {
             return Ok(());
         }
         if self.owner_urls(true).is_empty() {
@@ -539,7 +544,7 @@ impl SignalService {
             ));
         }
         self.reconcile().await?;
-        if self.presence_live() {
+        if self.presence_complete() {
             return Ok(());
         }
         {
@@ -567,6 +572,20 @@ impl SignalService {
     /// Local subscription health only; makes no network request.
     pub fn presence_live(&self) -> bool {
         lock(&self.presence_subscription).live()
+    }
+
+    /// Live on every current read relay. A relay that sent CLOSED or dropped
+    /// (even if it reconnected) makes this false, so the next start_presence
+    /// (the desktop calls it on every refresh) resubscribes on all read relays.
+    fn presence_complete(&self) -> bool {
+        let live = lock(&self.presence_subscription);
+        if !live.live() {
+            return false;
+        }
+        let carriers = lock(&live.carriers);
+        self.owner_urls(true)
+            .iter()
+            .all(|url| RelayUrl::parse(url).is_ok_and(|url| carriers.active.contains(&url)))
     }
 
     pub fn presence(&self, now: u64) -> Vec<ContactPresence> {
@@ -1306,9 +1325,17 @@ fn signal_relay_limits() -> RelayLimits {
 }
 
 fn signal_client_builder(policy: ConnectionPolicy) -> ClientBuilder {
+    signal_client_builder_with_rate(policy, INCOMING_MESSAGES_PER_SECOND, INCOMING_MESSAGE_BURST)
+}
+
+fn signal_client_builder_with_rate(
+    policy: ConnectionPolicy,
+    rate: u32,
+    burst: u32,
+) -> ClientBuilder {
     Client::builder()
         .relay_limits(signal_relay_limits())
-        .websocket_transport(PolicyTransport::new(policy).with_incoming_rate_limit(2000, 2000))
+        .websocket_transport(PolicyTransport::new(policy).with_incoming_rate_limit(rate, burst))
 }
 
 #[derive(Default)]
@@ -1705,7 +1732,6 @@ mod tests {
     // Kept beside the service to count SDK admission directly (after signature
     // verification), rather than the lossy public notification channels.
     #[tokio::test]
-    #[ignore = "requires loopback sockets; run outside the socket-blocked sandbox"]
     async fn socket_presence_flood_bounds_sdk_delivery_and_normal_invite_sync_completes() {
         use futures::SinkExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1715,9 +1741,10 @@ mod tests {
         let owner = Keys::generate();
         let peer = Keys::generate();
         let now = unix_now();
-        // Fixed 2500-event fixture, all fresh ids/signatures, generated before
-        // measuring the connection. No production signature check is bypassed.
-        let flood: Vec<_> = (0..2500)
+        // Fixed flood, all fresh ids/signatures, generated before measuring the
+        // connection; far larger than burst + rate x window.
+        const FLOOD: usize = 600;
+        let flood: Vec<_> = (0..FLOOD)
             .map(|i| {
                 EventBuilder::new(Kind::Custom(21059), i.to_string())
                     .custom_created_at(Timestamp::from_secs(now))
@@ -1744,6 +1771,7 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_secs(12), async move {
                 let (socket, _) = listener.accept().await.unwrap();
                 let mut socket = async_wsocket::native::accept_async(socket).await.unwrap();
+                let mut invite_sent = false;
                 for _ in 0..16 {
                     let Some(Ok(request)) = socket.next().await else {
                         return;
@@ -1767,7 +1795,9 @@ mod tests {
                                 .await
                                 .unwrap();
                         }
-                    } else if value[2]["kinds"][0] == 1059 && value[2].get("until").is_none() {
+                    } else if value[2]["kinds"][0] == 1059
+                        && !std::mem::replace(&mut invite_sent, true)
+                    {
                         socket
                             .send(async_wsocket::native::Message::Text(
                                 json!(["EVENT", id, wrap]).to_string().into(),
@@ -1799,7 +1829,11 @@ mod tests {
         .await
         .unwrap();
         let count = Arc::new(AtomicUsize::new(0));
-        service.client = signal_client_builder(service.policy.clone())
+        // A tight limit so the bound is far below what the SDK could verify
+        // unthrottled in the window; production uses the same transport path.
+        const RATE: u32 = 200;
+        const BURST: u32 = 200;
+        service.client = signal_client_builder_with_rate(service.policy.clone(), RATE, BURST)
             .admit_policy(CountSdkPresence(count.clone()))
             .build();
         service
@@ -1813,13 +1847,14 @@ mod tests {
         // the scheduler woke later than the requested fixed 500ms window.
         let delivered = count.load(Ordering::SeqCst);
         let elapsed = started.elapsed();
-        let bound = 1000 + (500 * elapsed.as_nanos() / 1_000_000_000) as usize;
+        let bound =
+            BURST as usize + (u128::from(RATE) * elapsed.as_nanos() / 1_000_000_000) as usize;
         assert!(delivered > 0);
         assert!(
             delivered <= bound,
             "SDK received {delivered} presence events; bound {bound}"
         );
-        assert!(delivered < 2500);
+        assert!(delivered < FLOOD);
         let report = service.sync_inbox().await.unwrap();
         assert_eq!(report.accepted, 1);
         assert_eq!(service.messages()[0].message, invite);
