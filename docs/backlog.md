@@ -12,8 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S4b review wave 1 | `../nosblox-desktop-s4b` / `desktop/s4b-invite-ui` | 01a1219e-561c-72e2-8bb9-9694c83ce7b7 | 2026-10-09 | running (3494444: 793 desktop tests; visual check at 1280 px) |
-| S5 crate fixes (review 01a12191 FAIL: pre-verify flood, tie order, 21059 in stored scan, CLOSED, stored presence) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a12198-fff6-74d2-a474-507f1262cd6b | 2026-10-09 | running; spec bb0d143 |
+| S5 crate review wave 2 (final) | `../nosblox-signal-s5` / `signal/s5-presence` | 01a121ad-b843-76f1-9f93-0193da0a924e | 2026-10-09 | running (8816f5e: 345 social tests) |
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -37,7 +36,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S2 | Signaling service: send, fetch inbox, persist (replay by expiry, byte/event bounds, paging, honest accounting) | S1 | done (not a review pass) | merge 35ac3ca; reviews 01a12091 FAIL (fixed), 01a120b6 FAIL → cap reached, re-framed S2.2b c42f502 (Codex 01a120c1) and coordinator-verified (204 tests); residual risks R1/R2 accepted in spec, H1 tracked; S8.1 re-checks |
 | S3a | Invite/session state machine with compatibility lock (pure logic) | S1 | done | merge 8058b71; 172 social tests pass (50 new) |
 | S3b | Persist the flow and connect it to the signaling service | S2, S3a | done (not a clean review pass) | merge 8ead497; reviews 01a120e2 FAIL (raw send bypass, unvalidated book, lost early revoke → fixed 619e6fb, Codex 01a120eb) and 01a12100 (those resolved; 2 new findings fixed by coordinator 7817f08; cap reached); spec S3.5, R3 accepted; 267 social tests, clippy, fmt on main; S8.1 re-checks |
-| S4 | Desktop integration of invites and sessions (S4a commands + API, S4b UI) | S3b, S7.1b, P1 | in-progress | S4a merged 494c4bb (not a clean review pass: reviews 01a12171 FAIL → 8233952 [compat from install ledger; CLI status adds package_sha256], 01a12183 FAIL → 3bcee15 [signal relay cap, isolated failures]; cap reached; 713 desktop, 46 Tauri tests on main); S4b running |
+| S4 | Desktop integration of invites and sessions (S4a commands + API, S4b UI) | S3b, S7.1b, P1 | done (not a clean review pass) | S4a merge 494c4bb (reviews 01a12171, 01a12183; fixes 8233952, 3bcee15); S4b merge 698533c (review 01a1219e: prototype-name crash and bidi spoofing in game links fixed 06fde8c, mutation-checked); main: 796 desktop tests, typecheck, lint, build; visual check of panel and join dialog at 1280 px; S8.1 re-checks; P4 tracks the narrow-width sidebar |
 | S5 | Private presence over ephemeral gift wraps (kind 21059, S5.0); picked friends only (S5.1, 09b26b0) | S2, S7.1b | in-progress | crate part running; desktop part after S4b |
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
