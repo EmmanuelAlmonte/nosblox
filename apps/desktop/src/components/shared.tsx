@@ -8,6 +8,9 @@ export type LoadState<T> = {
     status: 'ready';
     data: T;
 };
+export type ToastTone = 'success' | 'info' | 'error';
+/** Window-level notification. Errors stay until dismissed; other tones time out. */
+export type Notify = (message: string, tone?: ToastTone) => void;
 export const messageOf = (error: unknown): string => error instanceof Error ? error.message : 'The action could not finish. Try again.';
 export function useLoad<T>(loader: () => Promise<T>, key: string | number): [
     LoadState<T>,

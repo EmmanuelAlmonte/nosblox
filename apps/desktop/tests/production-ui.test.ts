@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LauncherApi } from '../src/api/types';
 import { catalogFixtures, defaultSettings } from '../src/api/fixtures';
+import indexHtml from '../index.html?raw';
 
 const noop = () => {};
 const api = {} as LauncherApi; // Static presentation never invokes an API or mutates an installation.
@@ -39,6 +40,11 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         expect(html).toMatch(/>Discover<.*>Library</);
         for (const text of ['>Create<', 'Mock data'])
             expect(html.includes(text), text).toBe(!real);
+    });
+    it('labels only the mock window title, starting from a plain base title', async () => {
+        const { windowTitle } = await modules(real);
+        expect(windowTitle()).toBe(real ? 'nosblox' : 'nosblox · Mock data');
+        expect(indexHtml).toContain('<title>nosblox</title>');
     });
     it('gates the rail and the example date panels even when rendered directly', async () => {
         const { Sidebar, SidebarPackages } = await modules(real);
@@ -103,6 +109,14 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
             expect(html.includes('All games')).toBe(data.length > 0);
             expect(html).not.toContain('class="feature"');
         }
+    });
+    it('renders Library rows for game ids without bundled art or a known badge', async () => {
+        const { LibraryContent } = await modules(real);
+        const unknown = { ...catalogFixtures[0]!, state: 'installed' as const, games: ['unknown-game'] as unknown as typeof catalogFixtures[0]['games'] };
+        const html = renderToStaticMarkup(React.createElement(LibraryContent, { open: noop, retry: noop,
+            load: { status: 'ready', data: { catalog: [unknown], games: [{ id: 'rainbow-six-siege', title: 'Rainbow Six Siege', source: 'Steam', version: 'not measured', note: '', policy: 'mods-off' }] } } }));
+        expect(html).toContain('<span class="gicon" aria-hidden="true">SK</span>');
+        expect(html).toContain('<span class="gicon" aria-hidden="true">RA</span>');
     });
     it('renders only supplied detected games and installed packages in Library', async () => {
         const { LibraryContent } = await modules(real);
