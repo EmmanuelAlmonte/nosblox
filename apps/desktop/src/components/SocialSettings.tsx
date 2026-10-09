@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Identity, ProfileEdit, PublishReport, RelayEntry, SocialApi, SocialProfile, SocialSnapshot } from '../api/types';
 import { socialErrorCode, socialErrorMessage } from '../api/socialErrors';
+import { relayUrlPolicy } from '../api/relayUrls';
 import { Dialog, Status, type LoadState } from './shared';
 
 const secretInput = { type: 'password', autoComplete: 'off', spellCheck: false } as const;
@@ -113,26 +114,41 @@ export function ProfilePanel({ api, profile, changed }: { api: SocialApi; profil
         <label className="field">About<textarea maxLength={500} value={fields.about} onChange={e => setFields({ ...fields, about: e.target.value })}/></label>
         <button className="btn" type="submit">Save profile</button></fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
-export function RelaysPanel({ api, initial, changed }: { api: SocialApi; initial: RelayEntry[]; changed: () => void }) {
+export function RelaysPanel({ api, initial, privateOnly = false, changed }: { api: SocialApi; initial: RelayEntry[]; privateOnly?: boolean; changed: () => void }) {
     const [relays, setRelays] = useState(initial);
+    const [privateOnlyMode, setPrivateOnlyMode] = useState(privateOnly);
     const [report, setReport] = useState<PublishReport | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
+    const invalid = relays.some(relay => {
+        const policy = relayUrlPolicy(relay.url);
+        return policy === 'invalid' || policy === 'lan-plaintext' && (!relay.private || !relay.plaintextConfirmed);
+    });
     const change = (index: number, edit: Partial<RelayEntry>) => setRelays(relays.map((relay, i) => i === index ? { ...relay, ...edit } : relay));
     const save = async () => {
+        if (invalid) return;
         setBusy(true); setError(''); setReport(null);
-        try { setReport(await api.setRelays(relays)); changed(); }
+        try { const result = await api.setRelays(relays); setReport(result); setPrivateOnlyMode(result.snapshot.privateOnly); changed(); }
         catch (e) { setError(socialErrorMessage(e)); }
         finally { setBusy(false); }
     };
-    return <section className="panel" aria-label="Relays"><h2>Relays</h2><form onSubmit={e => { e.preventDefault(); if (!busy) void save(); }}><fieldset disabled={busy}>
+    return <section className="panel" aria-label="Relays"><h2>Relays</h2>
+        {privateOnlyMode && <p role="status">Private only: nosblox contacts only your private relays.</p>}
+        <form onSubmit={e => { e.preventDefault(); if (!busy && !invalid) void save(); }}><fieldset disabled={busy}>
         {relays.map((relay, i) => <div className="social-relay" key={i}>
-            <label className="field">Relay {i + 1} URL<input value={relay.url} spellCheck={false} onChange={e => change(i, { url: e.target.value })}/></label>
+            <label className="field">Relay {i + 1} URL<input value={relay.url} spellCheck={false} onChange={e => change(i, { url: e.target.value, ...(relay.plaintextConfirmed ? { plaintextConfirmed: false } : {}) })}/></label>
             <label className="check"><input type="checkbox" checked={relay.read} onChange={e => change(i, { read: e.target.checked })}/>Read</label>
             <label className="check"><input type="checkbox" checked={relay.write} onChange={e => change(i, { write: e.target.checked })}/>Write</label>
+            <label className="check"><input type="checkbox" checked={relay.private ?? false} onChange={e => change(i, { private: e.target.checked, ...(!e.target.checked ? { plaintextConfirmed: false } : {}) })}/>Private — don't publish</label>
+            {relay.private && <span className="tag">Private</span>}
+            {relayUrlPolicy(relay.url) === 'lan-plaintext' && <>
+                <p id={`relay-warning-${i}`} role="alert">This relay is unencrypted. Anyone on your network can read what passes through it. Use it only on a network you trust.</p>
+                <label className="check"><input type="checkbox" required aria-describedby={`relay-warning-${i}`} checked={relay.plaintextConfirmed ?? false} onChange={e => change(i, { plaintextConfirmed: e.target.checked, ...(e.target.checked ? { private: true } : {}) })}/>I understand</label>
+            </>}
+            {relay.url.trim() && relayUrlPolicy(relay.url) === 'invalid' && <p className="error-text" role="alert">{socialErrorMessage('INVALID_RELAY_URL:')}</p>}
             <button className="small-btn" type="button" aria-label={`Remove relay ${i + 1}`} onClick={() => setRelays(relays.filter((_, index) => index !== i))}>Remove</button>
         </div>)}
-        <div className="actions"><button className="btn" type="button" onClick={() => setRelays([...relays, { url: '', read: true, write: true }])}>Add row</button><button className="btn" type="submit">Save relays</button></div>
+        <div className="actions"><button className="btn" type="button" onClick={() => setRelays([...relays, { url: '', read: true, write: true }])}>Add row</button><button className="btn" type="submit" disabled={invalid}>Save relays</button></div>
         </fieldset></form>{error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/></section>;
 }
 export function SocialSettings({ api, saved }: { api: SocialApi; saved: () => void }) {
@@ -159,6 +175,6 @@ export function SocialSettings({ api, saved }: { api: SocialApi; saved: () => vo
         {load.data.corrupt && <p role="alert" className="error-text">{socialErrorMessage('IDENTITY_CORRUPT:')}</p>}
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
         {load.data.identity?.kind === 'local' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved}/>}
-        {load.data.identity && <RelaysPanel api={api} initial={load.data.snapshot?.relays ?? []} changed={saved}/>}</>}
+        {load.data.identity && <RelaysPanel api={api} initial={load.data.snapshot?.relays ?? []} privateOnly={load.data.snapshot?.privateOnly ?? false} changed={saved}/>}</>}
     </div>;
 }

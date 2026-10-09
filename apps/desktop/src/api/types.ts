@@ -269,7 +269,7 @@ export interface ScenarioControl {
 // Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
 export type IdentityKind = 'local' | 'read-only';
 export interface Identity { kind: IdentityKind; pubkey: string; npub: string; }
-export interface RelayEntry { url: string; read: boolean; write: boolean; }
+export interface RelayEntry { url: string; read: boolean; write: boolean; private?: boolean; plaintextConfirmed?: boolean; }
 /** Claimed kind-0 fields only; nip05 is never verified in phase 1. No pictures. */
 export interface SocialProfile { name: string | null; displayName: string | null; about: string | null; nip05: string | null; }
 /** Per field: omitted = unchanged, '' = remove, text = set. */
@@ -283,6 +283,7 @@ export interface SocialSnapshot {
     /** Unix seconds of the last sync where at least one relay answered. */
     syncedAt: number | null;
     relayListPublished: boolean;
+    privateOnly: boolean;
 }
 export interface RelayFailure { url: string; error: string; }
 export interface SyncReport { snapshot: SocialSnapshot; answered: string[]; failed: RelayFailure[]; }
@@ -292,7 +293,8 @@ export type SocialErrorCode =
     | 'IDENTITY_EXISTS' | 'IDENTITY_MISSING' | 'IDENTITY_READ_ONLY' | 'IDENTITY_CORRUPT'
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
-    | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL';
+    | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
+    | 'PRIVATE_RELAY_MENTIONED';
 export interface SocialApi {
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;

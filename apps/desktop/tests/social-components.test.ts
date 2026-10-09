@@ -58,6 +58,12 @@ function mount(component: () => React.ReactElement) {
             expect(input, name).toBeDefined(); (input!.props.onChange as (e: unknown) => void)({ target: { value } });
         },
         input: (name: string) => { const label = elements(tree).find(el => el.type === 'label' && text(el) === name); return elements(label).find(el => el.type === 'input' || el.type === 'textarea')!; },
+        check: (name: string, checked: boolean) => {
+            const label = elements(tree).find(el => el.type === 'label' && text(el) === name);
+            const input = elements(label).find(el => el.type === 'input')!;
+            (input.props.onChange as (e: unknown) => void)({ target: { checked } });
+        },
+        button: (name: string) => elements(tree).find(el => el.type === 'button' && text(el) === name)!,
         submit: () => { const form = elements(tree).find(el => el.type === 'form')!; (form.props.onSubmit as (e: typeof event) => void)(event); },
         close: () => { const dialog = elements(tree).find(el => typeof el.type === 'function' && 'onClose' in el.props)!; (dialog.props.onClose as () => void)(); },
         unmount: () => cleanups.forEach(cleanup => cleanup()),
@@ -67,7 +73,8 @@ let mounted: ReturnType<typeof mount> | undefined;
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; });
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false, privateOnly: false };
+const privateRelayMessage = 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.';
 describe('identity forms', () => {
     it('creates an identity and prompts for backup', async () => {
         const api = new MockApi(0); await api.removeIdentity(true);
@@ -183,6 +190,21 @@ describe('friends panel', () => {
         sync.mockRejectedValue('RELAY_UNREACHABLE: detail'); mounted!.click('Sync'); await settle(); mounted!.render();
         expect(mounted!.html()).toContain("Couldn&#x27;t reach any relay."); expect(mounted!.html()).toContain('Display');
     });
+    it.each(['follow', 'unfollow'] as const)('shows the private relay refusal for %s without changing friends', async action => {
+        const { api, changed } = await friends();
+        changed.mockClear(); // The initial successful sync already refreshed the header.
+        const call = vi.spyOn(api, action).mockRejectedValue('PRIVATE_RELAY_MENTIONED: backend detail');
+        if (action === 'follow') {
+            mounted!.change('Add friend (npub/nprofile)', 'npub1example'); mounted!.render(); mounted!.submit();
+        } else {
+            mounted!.click('Unfollow'); mounted!.render(); mounted!.click('Confirm unfollow');
+        }
+        await settle(); mounted!.render();
+        expect(call).toHaveBeenCalledOnce(); expect(changed).not.toHaveBeenCalled();
+        expect(mounted!.html()).toContain(privateRelayMessage);
+        expect(mounted!.html()).toContain('role="alert"'); expect(mounted!.html()).toContain('Display');
+        expect(mounted!.html()).not.toContain('backend detail');
+    });
     it('links to Settings and skips sync without an identity', async () => {
         const api = new MockApi(0); await api.removeIdentity(true); const sync = vi.spyOn(api, 'syncSocial'); const settings = vi.fn();
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings, changed: () => {} })); await settle(); mounted.render();
@@ -202,6 +224,90 @@ describe('friends panel', () => {
     });
 });
 describe('profile and relay forms', () => {
+    it.each(['profile', 'relays'] as const)('shows the private relay refusal in the %s panel and keeps edits', async panel => {
+        const api = new MockApi(0); const changed = vi.fn();
+        const call = vi.spyOn(api, panel === 'profile' ? 'updateProfile' : 'setRelays').mockRejectedValue(new Error('PRIVATE_RELAY_MENTIONED: backend detail'));
+        const label = panel === 'profile' ? 'Name' : 'Relay 1 URL';
+        const edited = panel === 'profile' ? 'New name' : 'wss://changed.test';
+        mounted = mount(() => panel === 'profile'
+            ? React.createElement(ProfilePanel, { api, profile: { name: 'Old name', displayName: null, about: null, nip05: null }, changed })
+            : React.createElement(RelaysPanel, { api, initial: [{ url: 'wss://public.test', read: true, write: true }], changed }));
+        mounted.change(label, edited); mounted.render(); mounted.submit(); await settle(); mounted.render();
+        expect(call).toHaveBeenCalledOnce(); expect(changed).not.toHaveBeenCalled();
+        expect(mounted.input(label).props.value).toBe(edited);
+        expect(mounted.html()).toContain(privateRelayMessage); expect(mounted.html()).toContain('role="alert"');
+        expect(mounted.html()).not.toContain('backend detail');
+    });
+    it('shows private-only mode from the saved snapshot and clears it after a public save', async () => {
+        const api = new MockApi(0);
+        const privateRelay = { url: 'wss://private.test', read: true, write: true, private: true, plaintextConfirmed: false };
+        const saved = await api.setRelays([privateRelay]);
+        mounted = mount(() => React.createElement(SocialSettings, { api, saved: () => {} }));
+        await settle(); mounted.render();
+        const notice = 'Private only: nosblox contacts only your private relays.';
+        expect(mounted.html()).toContain(notice);
+        mounted.unmount(); hooks.states = []; hooks.effects = [];
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: saved.snapshot.relays, privateOnly: saved.snapshot.privateOnly, changed: () => {} }));
+        mounted.check("Private — don't publish", false); mounted.render();
+        expect(mounted.html()).toContain(notice);
+        vi.spyOn(api, 'setRelays').mockRejectedValueOnce(new Error('PUBLISH_FAILED:'));
+        mounted.submit(); mounted.render(); expect(mounted.html()).toContain(notice);
+        await settle(); mounted.render(); expect(mounted.html()).toContain(notice);
+        mounted.submit(); await settle(); mounted.render();
+        expect(mounted.html()).not.toContain(notice);
+        expect((await api.getSocial())?.privateOnly).toBe(false);
+        mounted.check("Private — don't publish", true); mounted.render();
+        expect(mounted.html()).not.toContain(notice);
+        mounted.submit(); await settle(); mounted.render();
+        expect(mounted.html()).toContain(notice);
+        expect((await api.getSocial())?.relays).toEqual([privateRelay]);
+    });
+    it('requires LAN warning consent, marks private, and resets consent on URL changes', async () => {
+        const api = new MockApi(0); const set = vi.spyOn(api, 'setRelays');
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: [{ url: 'ws://192.168.1.10', read: true, write: true }], changed: () => {} }));
+        expect(mounted.html()).toContain('This relay is unencrypted. Anyone on your network can read what passes through it. Use it only on a network you trust.');
+        expect(mounted.input('I understand').props.required).toBe(true);
+        expect(mounted.button('Save relays').props.disabled).toBe(true);
+        mounted.submit(); await settle(); expect(set).not.toHaveBeenCalled();
+        mounted.check("Private — don't publish", true); mounted.render();
+        expect(mounted.button('Save relays').props.disabled).toBe(true);
+        mounted.check("Private — don't publish", false); mounted.render();
+        mounted.check('I understand', true); mounted.render();
+        expect(mounted.input("Private — don't publish").props.checked).toBe(true);
+        expect(mounted.html()).toContain('>Private</span>');
+        expect(mounted.button('Save relays').props.disabled).toBe(false);
+        mounted.submit(); await settle(); mounted.render();
+        expect(set).toHaveBeenCalledExactlyOnceWith([{ url: 'ws://192.168.1.10', read: true, write: true, private: true, plaintextConfirmed: true }]);
+        mounted.change('Relay 1 URL', 'ws://10.0.0.2'); mounted.render();
+        expect(mounted.input('I understand').props.checked).toBe(false);
+        expect(mounted.button('Save relays').props.disabled).toBe(true);
+        mounted.check('I understand', true); mounted.render();
+        mounted.check("Private — don't publish", false); mounted.render();
+        expect(mounted.input('I understand').props.checked).toBe(false);
+        expect(mounted.button('Save relays').props.disabled).toBe(true);
+    });
+    it.each(['ws://relay.lan', 'ws://100.64.0.1', 'ws://[fc00::1]', 'ws://8.8.8.8', 'ws://127.0.0.1'])('rejects non-D5 plaintext %s without offering confirmation', async url => {
+        const api = new MockApi(0); const set = vi.spyOn(api, 'setRelays');
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: [{ url, read: true, write: true, private: true, plaintextConfirmed: true }], changed: () => {} }));
+        expect(mounted.html()).toContain('Use a valid secure relay address starting with wss://.');
+        expect(mounted.html()).not.toContain('I understand');
+        expect(mounted.button('Save relays').props.disabled).toBe(true);
+        mounted.submit(); await settle(); expect(set).not.toHaveBeenCalled();
+    });
+    it('labels private secure relays and saves them without a plaintext warning', async () => {
+        const api = new MockApi(0); const set = vi.spyOn(api, 'setRelays');
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: [{ url: 'wss://private.test', read: true, write: true, private: true }], changed: () => {} }));
+        expect(mounted.html()).toContain('>Private</span>');
+        expect(mounted.html()).not.toContain('I understand');
+        mounted.submit(); await settle(); expect(set).toHaveBeenCalledOnce();
+    });
+    it('loads previously confirmed private LAN relays ready to save', () => {
+        const api = new MockApi(0);
+        mounted = mount(() => React.createElement(RelaysPanel, { api, initial: [{ url: 'ws://[fe80::1]', read: true, write: true, private: true, plaintextConfirmed: true }], changed: () => {} }));
+        expect(mounted.input('I understand').props.checked).toBe(true);
+        expect(mounted.html()).toContain('>Private</span>');
+        expect(mounted.button('Save relays').props.disabled).toBe(false);
+    });
     it('sends only changed fields, including empty text to clear', async () => {
         const api = new MockApi(0); const update = vi.spyOn(api, 'updateProfile');
         mounted = mount(() => React.createElement(ProfilePanel, { api, profile: { name: 'Name', displayName: 'Display', about: 'About', nip05: null }, changed: () => {} }));

@@ -8,7 +8,7 @@ import type { LoadState } from '../src/components/shared';
 
 const profile: LoadState<Profile> = { status: 'ready', data: { displayName: 'Emma', avatarInitial: 'E', npub: 'npub1example…emma' } };
 const settings: LoadState<Settings> = { status: 'ready', data: defaultSettings };
-const social: LoadState<SocialSnapshot> = { status: 'ready', data: { owner: 'example', ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false } };
+const social: LoadState<SocialSnapshot> = { status: 'ready', data: { owner: 'example', ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false } };
 const markup = (page: 'discover' | 'settings' = 'discover', profileState: LoadState<Profile> = profile, settingsState: LoadState<Settings> = settings) => renderToStaticMarkup(React.createElement(Header, { page, profile: profileState, settings: settingsState, social: settingsState.status === 'ready' ? social : settingsState, navigate: () => {}, mockLabel: 'Mock data' }));
 
 describe('header', () => {
@@ -52,6 +52,12 @@ describe('header labels and keyboard movement', () => {
         expect(connectionLabel({ status: 'ready', data: { ...social.data, relays: [] } })).toBe('No relays');
         expect(connectionLabel({ status: 'loading' })).toBe('Loading relays…');
         expect(connectionLabel({ status: 'error', message: 'failed' })).toBe('Relays unavailable');
+    });
+    it('counts private relays with public relays', () => {
+        expect(connectionLabel({ status: 'ready', data: { relays: [
+            { url: 'wss://public.test', read: true, write: true },
+            { url: 'ws://192.168.1.1', read: true, write: true, private: true, plaintextConfirmed: true },
+        ] } })).toBe('2 relays');
     });
     it('gives the payment method context, including unavailable settings', () => {
         expect(tipPaymentsLabel(settings)).toBe('Tip payments · Phone QR');

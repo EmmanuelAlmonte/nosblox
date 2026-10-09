@@ -47,11 +47,7 @@ fn config_from(
             })?;
             config.default_relays = relays
                 .split(',')
-                .map(|url| RelayEntry {
-                    url: url.trim().to_string(),
-                    read: true,
-                    write: true,
-                })
+                .map(|url| RelayEntry::public(url.trim(), true, true))
                 .collect();
             config.discovery_relays.clear();
         }

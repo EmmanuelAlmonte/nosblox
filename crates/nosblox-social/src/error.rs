@@ -46,6 +46,8 @@ pub enum ErrorCode {
     SignalNotContact,
     /// Signaling state is malformed, unsupported, or belongs to another owner.
     SignalStateCorrupt,
+    /// An outgoing owner event mentions a private relay and would reach a public relay.
+    PrivateRelayMentioned,
     /// An invite operation is refused by the consent/state rules.
     SignalFlow,
 }
@@ -73,6 +75,7 @@ impl ErrorCode {
             Self::SignalInvalid => "SIGNAL_INVALID",
             Self::SignalNotContact => "SIGNAL_NOT_CONTACT",
             Self::SignalStateCorrupt => "SIGNAL_STATE_CORRUPT",
+            Self::PrivateRelayMentioned => "PRIVATE_RELAY_MENTIONED",
             Self::SignalFlow => "SIGNAL_FLOW",
         }
     }

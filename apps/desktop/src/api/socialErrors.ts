@@ -14,6 +14,7 @@ const messages: Record<SocialErrorCode, string> = {
     PROTECT_FAILED: "Your key couldn't be protected on this PC.",
     INVALID_RELAY_URL: 'Use a valid secure relay address starting with wss://.',
     INVALID_RELAY_LIST: 'Check your relay list for duplicates and read or write permissions.',
+    PRIVATE_RELAY_MENTIONED: 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.',
     TOO_MANY_FOLLOWS: 'Your friends list has reached its limit.',
     PROFILE_INVALID: 'Check your profile: names can have 64 characters and about can have 500.',
     IO: "Your saved social data couldn't be read or written.",
