@@ -1,7 +1,10 @@
 //! Typed signaling transport, using its own unsigned SDK client and state file.
 
 use super::store::{SignalStore, StoredSignal};
-use super::{Inbox, SentRecord, SignalMessage, StoredMessage, WRAP_EXPIRATION_SECS, seal};
+use super::{
+    Accepted, FlowError, HostedInvite, Inbox, InviteBook, ReceivedInvite, SentRecord,
+    SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, seal,
+};
 use crate::relays::validate_relay_url;
 use crate::util::unix_now;
 use crate::{
@@ -54,6 +57,9 @@ pub struct SendReport {
 pub struct InboxReport {
     pub accepted: usize,
     pub rejected: BTreeMap<String, usize>,
+    /// Newly accepted non-presence messages the flow accepted, including no-ops.
+    pub flow_applied: usize,
+    pub flow_refused: BTreeMap<String, usize>,
     pub answered: Vec<String>,
     pub failed: Vec<RelayFailure>,
     pub relays: Vec<RelayScan>,
@@ -174,8 +180,41 @@ impl SignalService {
     }
 
     pub async fn send(&self, to: &PublicKey, message: SignalMessage) -> Result<SendReport> {
-        let keys = self.signing_keys()?;
+        if !matches!(message, SignalMessage::Presence { .. }) {
+            return Err(SocialError::new(
+                ErrorCode::SignalFlow,
+                "Invites, responses, sessions and revocations can only be sent through the invite operations.",
+            ));
+        }
+        self.signing_keys()?;
         let _operation = self.operation.lock().await;
+        let next = lock(&self.state).clone();
+        let now = unix_now().max(next.high_water_now);
+        self.send_and_commit(next, to, message, now).await
+    }
+
+    /// The caller holds the operation lock. This shared send path publishes
+    /// first, then saves the sent record and any staged flow changes together.
+    async fn send_and_commit(
+        &self,
+        mut next: StoredSignal,
+        to: &PublicKey,
+        message: SignalMessage,
+        now: u64,
+    ) -> Result<SendReport> {
+        let report = self.send_message(to, &message).await?;
+        next.sent.push(SentRecord {
+            message,
+            report: report.clone(),
+        });
+        next.prune(now);
+        self.commit(next)?;
+        Ok(report)
+    }
+
+    /// Transport only; the caller holds the operation lock and owns the commit.
+    async fn send_message(&self, to: &PublicKey, message: &SignalMessage) -> Result<SendReport> {
+        let keys = self.signing_keys()?;
         if !lock(&self.settings).allowlist.contains(to) {
             return Err(SocialError::new(
                 ErrorCode::SignalNotContact,
@@ -183,27 +222,121 @@ impl SignalService {
             ));
         }
         // Validation and encryption must finish before discovery or publication.
-        let wrap = seal(keys, to, &message)?;
+        let wrap = seal(keys, to, message)?;
         let (urls, source) = self.inbox_relays(to).await;
         self.add_urls(&urls).await?;
         let published = self.publish(&wrap, urls).await;
         self.remove_temporary_relays().await;
         let (accepted_by, rejected_by) = published?;
-        let report = SendReport {
+        Ok(SendReport {
             message_id: message.id().to_owned(),
             recipient_npub: npub(to),
             accepted_by,
             rejected_by,
             inbox_source: source.into(),
-        };
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)] // The typed invite schema is the public operation.
+    pub async fn invite(
+        &self,
+        to: &PublicKey,
+        package_id: String,
+        package_version: String,
+        package_sha256: Option<String>,
+        note: Option<String>,
+        ttl_secs: u64,
+    ) -> Result<(HostedInvite, SendReport)> {
+        self.send_flow(|book, now| {
+            let (message, entry) = book.create_invite(
+                *to,
+                package_id,
+                package_version,
+                package_sha256,
+                note,
+                ttl_secs,
+                now,
+            )?;
+            Ok((message, entry.invitee, entry))
+        })
+        .await
+    }
+
+    pub async fn respond(
+        &self,
+        invite_id: &str,
+        accept: bool,
+    ) -> Result<(ReceivedInvite, SendReport)> {
+        self.send_flow(|book, now| {
+            let (message, entry) = if accept {
+                book.accept(invite_id, now)?
+            } else {
+                book.decline(invite_id, now)?
+            };
+            Ok((message, entry.host, entry))
+        })
+        .await
+    }
+
+    pub async fn send_session(
+        &self,
+        invite_id: &str,
+        descriptor: SessionDescriptor,
+    ) -> Result<(HostedInvite, SendReport)> {
+        self.send_flow(|book, now| {
+            let (message, entry) = book.send_session(invite_id, descriptor, now)?;
+            Ok((message, entry.invitee, entry))
+        })
+        .await
+    }
+
+    pub async fn revoke(
+        &self,
+        invite_id: &str,
+        reason: Option<String>,
+    ) -> Result<(HostedInvite, SendReport)> {
+        self.send_flow(|book, now| {
+            let (message, entry) = book.revoke(invite_id, reason, now)?;
+            Ok((message, entry.invitee, entry))
+        })
+        .await
+    }
+
+    async fn send_flow<T>(
+        &self,
+        build: impl FnOnce(
+            &mut InviteBook,
+            u64,
+        ) -> std::result::Result<(SignalMessage, PublicKey, T), FlowError>,
+    ) -> Result<(T, SendReport)> {
+        self.signing_keys()?;
+        let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
-        next.sent.push(SentRecord {
-            message,
-            report: report.clone(),
-        });
-        next.prune(unix_now());
+        let now = unix_now().max(next.high_water_now);
+        // InviteBook builders mutate their book. Only this staged clone changes
+        // until the shared send path has a relay acceptance and a durable save.
+        let (message, to, entry) = build(&mut next.invites, now).map_err(flow_error)?;
+        let report = self.send_and_commit(next, &to, message, now).await?;
+        Ok((entry, report))
+    }
+
+    /// Local bookkeeping only; never sends a message or launches a game.
+    pub async fn mark_joined(&self, invite_id: &str) -> Result<ReceivedInvite> {
+        let _operation = self.operation.lock().await;
+        let mut next = lock(&self.state).clone();
+        let now = unix_now().max(next.high_water_now);
+        let entry = next
+            .invites
+            .mark_joined(invite_id, now)
+            .map_err(flow_error)?;
+        next.prune(now);
         self.commit(next)?;
-        Ok(report)
+        Ok(entry)
+    }
+
+    /// Cached flow state; no network access or implicit state changes.
+    pub fn invites(&self) -> InviteBook {
+        lock(&self.state).invites.clone()
     }
 
     pub async fn sync_inbox(&self) -> Result<InboxReport> {
@@ -252,11 +385,14 @@ impl SignalService {
         let mut report = InboxReport {
             accepted: 0,
             rejected: BTreeMap::new(),
+            flow_applied: 0,
+            flow_refused: BTreeMap::new(),
             answered: fetched.answered,
             failed: fetched.failed,
             relays: fetched.relays,
             truncated: fetched.truncated,
         };
+        let mut newly_accepted = vec![];
         for event in fetched.events.into_values() {
             match inbox.accept(&event, now) {
                 Ok(accepted) => {
@@ -264,8 +400,9 @@ impl SignalService {
                     next.received.push(StoredMessage {
                         sender: accepted.sender.to_hex(),
                         wrap_id: event.id.to_hex(),
-                        message: accepted.message,
+                        message: accepted.message.clone(),
                     });
+                    newly_accepted.push(accepted);
                 }
                 Err(rejection) => {
                     // S1's stable Display prefix is the typed rejection code.
@@ -275,6 +412,7 @@ impl SignalService {
                 }
             }
         }
+        apply_flow(&mut next.invites, newly_accepted, now, &mut report);
         next.set_replay(inbox.replay_entries());
         next.prune(now);
         self.commit(next)?;
@@ -787,6 +925,56 @@ fn failure(url: String, message: &str) -> RelayFailure {
     }
 }
 
+fn flow_error(error: FlowError) -> SocialError {
+    let text = error.to_string();
+    let message = text
+        .split_once(": ")
+        .map_or(text.as_str(), |(_, message)| message);
+    SocialError::new(ErrorCode::SignalFlow, message)
+}
+
+fn apply_flow(
+    book: &mut InviteBook,
+    mut accepted: Vec<Accepted>,
+    now: u64,
+    report: &mut InboxReport,
+) {
+    // The wrap clock is deliberately randomized. State transitions use the
+    // authenticated inner clock, then causal type order, then the message ID.
+    accepted.sort_by(|a, b| {
+        a.message
+            .sent_at()
+            .cmp(&b.message.sent_at())
+            .then_with(|| flow_rank(&a.message).cmp(&flow_rank(&b.message)))
+            .then_with(|| a.message.id().cmp(b.message.id()))
+    });
+    for entry in accepted {
+        if matches!(entry.message, SignalMessage::Presence { .. }) {
+            continue;
+        }
+        match book.apply_incoming(entry.sender, &entry.message, now) {
+            Ok(Transition::Noop) => {}
+            Ok(_) => report.flow_applied += 1,
+            Err(error) => {
+                let text = error.to_string();
+                let code = text.split_once(':').map_or(text.as_str(), |(code, _)| code);
+                *report.flow_refused.entry(code.to_owned()).or_default() += 1;
+            }
+        }
+    }
+    book.expire(now);
+}
+
+fn flow_rank(message: &SignalMessage) -> u8 {
+    match message {
+        SignalMessage::Invite { .. } => 0,
+        SignalMessage::InviteResponse { .. } => 1,
+        SignalMessage::Session { .. } => 2,
+        SignalMessage::Revoke { .. } => 3,
+        SignalMessage::Presence { .. } => 4,
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -796,7 +984,570 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signal::{
+        HostedInviteState, Join, PresenceState, ReceivedInviteState, SIGNAL_STATE_FILE,
+    };
     use nostr::event::{EventBuilder, FinalizeEvent, Tag};
+    use serde_json::json;
+    use std::fs;
+
+    const HOSTED_ID: &str = "11111111111111111111111111111111";
+    const RECEIVED_ID: &str = "22222222222222222222222222222222";
+    const JOINABLE_ID: &str = "33333333333333333333333333333333";
+
+    struct FlowTemp(PathBuf);
+    impl FlowTemp {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("nosblox-signal-flow-{}", super::super::new_id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn state_path(&self) -> PathBuf {
+            self.0.join(SIGNAL_STATE_FILE)
+        }
+    }
+    impl Drop for FlowTemp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn flow_descriptor() -> SessionDescriptor {
+        SessionDescriptor {
+            session_id: "44444444444444444444444444444444".into(),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            game_version: None,
+            join: Join::Address {
+                host: "192.168.1.10".into(),
+                port: 25565,
+            },
+        }
+    }
+
+    fn flow_book(peer: PublicKey, now: u64) -> InviteBook {
+        InviteBook {
+            pending_revocations: vec![],
+            hosted: vec![HostedInvite {
+                invite_id: HOSTED_ID.into(),
+                invitee: peer,
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: None,
+                created_at: now,
+                expires_at: now + 86400,
+                state: HostedInviteState::Accepted,
+            }],
+            received: [
+                (RECEIVED_ID, ReceivedInviteState::Pending),
+                (
+                    JOINABLE_ID,
+                    ReceivedInviteState::Joinable {
+                        descriptor: flow_descriptor(),
+                        session_expires_at: now + 43200,
+                    },
+                ),
+            ]
+            .into_iter()
+            .map(|(id, state)| ReceivedInvite {
+                invite_id: id.into(),
+                host: peer,
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: None,
+                note: None,
+                expires_at: now + 86400,
+                state,
+            })
+            .collect(),
+        }
+    }
+
+    async fn offline_flow_service(dir: &FlowTemp, owner: &Keys, peer: PublicKey) -> SignalService {
+        let now = unix_now();
+        let message = SignalMessage::Invite {
+            v: 1,
+            id: "55555555555555555555555555555555".into(),
+            sent_at: now,
+            expires_at: now + 86400,
+            invite_id: HOSTED_ID.into(),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            note: None,
+        };
+        let state = json!({
+            "version": 1,
+            "owner": owner.public_key().to_hex(),
+            "highWaterNow": now,
+            "received": [],
+            "sent": [{"message": message, "report": {
+                "messageId": message.id(),
+                "recipientNpub": npub(&peer),
+                "acceptedBy": ["wss://fixture.example"],
+                "rejectedBy": [],
+                "inboxSource": "fallback"
+            }}],
+            "invites": flow_book(peer, now),
+            "replay": []
+        });
+        fs::write(dir.state_path(), serde_json::to_vec(&state).unwrap()).unwrap();
+        SignalService::start(
+            SignalConfig {
+                data_dir: dir.0.clone(),
+                timeout: Duration::from_millis(100),
+                allow_loopback_ws: true,
+                discovery_relays: vec![],
+            },
+            LoadedIdentity::Local(owner.clone()),
+            vec![],
+            HashSet::from([peer]),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn flow_snapshot(service: &SignalService, dir: &FlowTemp) -> (Vec<u8>, Vec<u8>) {
+        (
+            serde_json::to_vec(&*lock(&service.state)).unwrap(),
+            fs::read(dir.state_path()).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn no_relay_acceptance_keeps_every_flow_operation_and_file_unchanged() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let before = flow_snapshot(&service, &dir);
+        assert_eq!(
+            service
+                .invite(&peer, "skycraft".into(), "0.1.2".into(), None, None, 86400)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::PublishFailed
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        for accept in [true, false] {
+            assert_eq!(
+                service.respond(RECEIVED_ID, accept).await.unwrap_err().code,
+                ErrorCode::PublishFailed
+            );
+            assert_eq!(flow_snapshot(&service, &dir), before);
+        }
+        assert_eq!(
+            service
+                .send_session(HOSTED_ID, flow_descriptor())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::PublishFailed
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        assert_eq!(
+            service.revoke(HOSTED_ID, None).await.unwrap_err().code,
+            ErrorCode::PublishFailed
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        assert_eq!(
+            service
+                .sync_inbox_at(unix_now() + 86401)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::RelayUnreachable
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn follow_up_operations_check_the_books_counterparty_is_still_a_contact() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        // Another contact cannot stand in for the invite's original peer.
+        service
+            .set_allowlist(HashSet::from([Keys::generate().public_key()]))
+            .await;
+        let before = flow_snapshot(&service, &dir);
+        for accept in [true, false] {
+            assert_eq!(
+                service.respond(RECEIVED_ID, accept).await.unwrap_err().code,
+                ErrorCode::SignalNotContact
+            );
+            assert_eq!(flow_snapshot(&service, &dir), before);
+        }
+        assert_eq!(
+            service
+                .send_session(HOSTED_ID, flow_descriptor())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::SignalNotContact
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        assert_eq!(
+            service.revoke(HOSTED_ID, None).await.unwrap_err().code,
+            ErrorCode::SignalNotContact
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn consent_and_high_water_expiry_refuse_operations_before_transport_or_writes() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let mut state = lock(&service.state).clone();
+        state.invites.hosted[0].state = HostedInviteState::Invited;
+        state.high_water_now = unix_now() + 1000;
+        state.invites.received[1].state = ReceivedInviteState::Joinable {
+            descriptor: flow_descriptor(),
+            session_expires_at: state.high_water_now,
+        };
+        service.commit(state).unwrap();
+        let before = flow_snapshot(&service, &dir);
+        let error = service
+            .send_session(HOSTED_ID, flow_descriptor())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalFlow);
+        assert_eq!(
+            error.message,
+            "This sender or action is not allowed for this invite state."
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        let error = service.mark_joined(JOINABLE_ID).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalFlow);
+        assert_eq!(error.message, "The invite or message has expired.");
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mark_joined_persists_locally_and_failed_save_does_not_commit() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let before = flow_snapshot(&service, &dir);
+        // Block only the atomic writer's owned temporary path.
+        let temp_path = dir
+            .0
+            .join(format!(".{SIGNAL_STATE_FILE}.{}.tmp", std::process::id()));
+        fs::create_dir(&temp_path).unwrap();
+        assert_eq!(
+            service.mark_joined(JOINABLE_ID).await.unwrap_err().code,
+            ErrorCode::Io
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        fs::remove_dir(&temp_path).unwrap();
+        let sent = service.sent();
+        assert_eq!(
+            service.mark_joined(JOINABLE_ID).await.unwrap().state,
+            ReceivedInviteState::Joined {
+                descriptor: flow_descriptor()
+            }
+        );
+        assert_eq!(service.sent(), sent);
+        let book = serde_json::to_vec(&service.invites()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.state_path()).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["invites"]["received"][1]["state"]["state"], "joined");
+        service.shutdown().await;
+        let restarted = SignalService::start(
+            service.config.clone(),
+            LoadedIdentity::Local(owner),
+            vec![],
+            HashSet::from([peer]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(serde_json::to_vec(&restarted.invites()).unwrap(), book);
+        assert_eq!(restarted.sent(), sent);
+        restarted.shutdown().await;
+    }
+
+    fn flow_report() -> InboxReport {
+        InboxReport {
+            accepted: 0,
+            rejected: BTreeMap::new(),
+            flow_applied: 0,
+            flow_refused: BTreeMap::new(),
+            answered: vec![],
+            failed: vec![],
+            relays: vec![],
+            truncated: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn public_send_refuses_all_flow_types_before_identity_network_or_state_changes() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let before = flow_snapshot(&service, &dir);
+        let now = unix_now();
+        for message in [
+            SignalMessage::Invite {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: None,
+                note: None,
+            },
+            SignalMessage::InviteResponse {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                accept: true,
+            },
+            SignalMessage::Session {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 43200,
+                invite_id: HOSTED_ID.into(),
+                descriptor: flow_descriptor(),
+            },
+            SignalMessage::Revoke {
+                v: 1,
+                id: HOSTED_ID.into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                reason: None,
+            },
+        ] {
+            // A non-contact must still get the flow refusal before transport.
+            let error = service
+                .send(&Keys::generate().public_key(), message.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::SignalFlow);
+            assert_eq!(
+                error.message,
+                "Invites, responses, sessions and revocations can only be sent through the invite operations."
+            );
+            assert_eq!(flow_snapshot(&service, &dir), before);
+            let watch_dir = FlowTemp::new();
+            let watch = SignalService::start(
+                SignalConfig {
+                    data_dir: watch_dir.0.clone(),
+                    timeout: Duration::from_millis(100),
+                    allow_loopback_ws: true,
+                    discovery_relays: vec![],
+                },
+                LoadedIdentity::ReadOnly(owner.public_key()),
+                vec![],
+                HashSet::from([peer]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                watch.send(&peer, message).await.unwrap_err().code,
+                ErrorCode::SignalFlow
+            );
+            assert!(!watch_dir.state_path().exists());
+            watch.shutdown().await;
+        }
+        service.shutdown().await;
+    }
+
+    #[test]
+    fn incoming_pending_revocations_count_as_applied_and_capacity_refusal_is_counted() {
+        let host = Keys::generate().public_key();
+        let now = 200_000;
+        let messages = (0..201)
+            .map(|id| Accepted {
+                sender: host,
+                message: SignalMessage::Revoke {
+                    v: 1,
+                    id: format!("{id:032x}"),
+                    sent_at: now,
+                    expires_at: now + 1000,
+                    invite_id: format!("{id:032x}"),
+                    reason: None,
+                },
+            })
+            .collect();
+        let mut book = InviteBook::default();
+        let mut report = flow_report();
+        apply_flow(&mut book, messages, now, &mut report);
+        assert_eq!(report.flow_applied, 200);
+        assert_eq!(
+            report.flow_refused,
+            BTreeMap::from([("FLOW_TOO_MANY".into(), 1)])
+        );
+        assert_eq!(book.pending_revocations.len(), 200);
+        assert_eq!(book.pending_revocations[0].invite_id, format!("{:032x}", 0));
+        assert_eq!(
+            book.pending_revocations[199].invite_id,
+            format!("{:032x}", 199)
+        );
+        let before = book.clone();
+        let mut repeated_report = flow_report();
+        apply_flow(
+            &mut book,
+            vec![Accepted {
+                sender: host,
+                message: SignalMessage::Revoke {
+                    v: 1,
+                    id: "ffffffffffffffffffffffffffffffff".into(),
+                    sent_at: now,
+                    expires_at: now + 1000,
+                    invite_id: format!("{:032x}", 0),
+                    reason: None,
+                },
+            }],
+            now,
+            &mut repeated_report,
+        );
+        assert_eq!(book, before);
+        assert_eq!(repeated_report.flow_applied, 0);
+        assert!(repeated_report.flow_refused.is_empty());
+        apply_flow(&mut book, vec![], now + 86400, &mut report);
+        assert!(book.pending_revocations.is_empty());
+    }
+
+    #[test]
+    fn incoming_flow_uses_inner_time_then_type_then_id_and_counts_refusals() {
+        let host = Keys::generate().public_key();
+        for same_time in [true, false] {
+            let now = 200_000;
+            // IDs deliberately reverse time order when times differ.
+            let invite = SignalMessage::Invite {
+                v: 1,
+                id: "ffffffffffffffffffffffffffffffff".into(),
+                sent_at: now,
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                package_id: "skycraft".into(),
+                package_version: "0.1.2".into(),
+                package_sha256: None,
+                note: None,
+            };
+            let revoke = SignalMessage::Revoke {
+                v: 1,
+                id: "00000000000000000000000000000000".into(),
+                sent_at: now + u64::from(!same_time),
+                expires_at: now + 86400,
+                invite_id: HOSTED_ID.into(),
+                reason: None,
+            };
+            let session = SignalMessage::Session {
+                v: 1,
+                id: if same_time {
+                    "33333333333333333333333333333333"
+                } else {
+                    "00000000000000000000000000000000"
+                }
+                .into(),
+                sent_at: now + 2 * u64::from(!same_time),
+                expires_at: now + 43200,
+                invite_id: HOSTED_ID.into(),
+                descriptor: flow_descriptor(),
+            };
+            let presence = SignalMessage::Presence {
+                v: 1,
+                id: "44444444444444444444444444444444".into(),
+                sent_at: now,
+                expires_at: now + 600,
+                state: PresenceState::Online,
+                package_id: None,
+                package_title: None,
+            };
+            let mut book = InviteBook::default();
+            let mut report = flow_report();
+            apply_flow(
+                &mut book,
+                [session, revoke, presence, invite]
+                    .into_iter()
+                    .map(|message| Accepted {
+                        sender: host,
+                        message,
+                    })
+                    .collect(),
+                now + 2,
+                &mut report,
+            );
+            assert_eq!(book.received.len(), 1);
+            assert_eq!(book.received[0].state, ReceivedInviteState::Revoked);
+            assert_eq!(report.flow_applied, 2);
+            assert_eq!(
+                report.flow_refused,
+                BTreeMap::from([("FLOW_NOT_ALLOWED".into(), 1)])
+            );
+            let encoded = serde_json::to_value(&report).unwrap();
+            assert_eq!(encoded["flowApplied"], 2);
+            assert_eq!(encoded["flowRefused"]["FLOW_NOT_ALLOWED"], 1);
+        }
+    }
+
+    #[test]
+    fn incoming_flow_ignores_duplicate_noops_and_expires_after_application() {
+        let peer = Keys::generate().public_key();
+        let now = 200_000;
+        let mut book = flow_book(peer, now);
+        let duplicate = SignalMessage::Invite {
+            v: 1,
+            id: "66666666666666666666666666666666".into(),
+            sent_at: now,
+            expires_at: now + 86400,
+            invite_id: RECEIVED_ID.into(),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            note: None,
+        };
+        let mut report = flow_report();
+        apply_flow(
+            &mut book,
+            vec![Accepted {
+                sender: peer,
+                message: duplicate,
+            }],
+            now,
+            &mut report,
+        );
+        // A duplicate invite changes nothing, so it is neither applied nor refused.
+        assert_eq!(report.flow_applied, 0);
+        assert!(report.flow_refused.is_empty());
+        assert_eq!(book.received[0].state, ReceivedInviteState::Pending);
+        apply_flow(&mut book, vec![], now + 86400, &mut report);
+        assert_eq!(book.hosted[0].state, HostedInviteState::Expired);
+        assert_eq!(book.received[0].state, ReceivedInviteState::Expired);
+        assert_eq!(book.received[1].state, ReceivedInviteState::Expired);
+    }
+
+    #[test]
+    fn operation_flow_errors_use_plain_messages_and_the_appended_stable_code() {
+        let error = flow_error(FlowError::NotAllowed);
+        assert_eq!(error.code, ErrorCode::SignalFlow);
+        assert_eq!(error.code.as_str(), "SIGNAL_FLOW");
+        assert_eq!(serde_json::to_value(error.code).unwrap(), "SIGNAL_FLOW");
+        assert_eq!(
+            error.message,
+            "This sender or action is not allowed for this invite state."
+        );
+    }
 
     #[test]
     fn inbox_url_selection_caps_valid_urls_and_ignores_write_only_tags() {
