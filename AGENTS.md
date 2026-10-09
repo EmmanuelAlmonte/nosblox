@@ -24,6 +24,11 @@ Live acceptance passed on 2026-10-07 (docs/report-m1.md, "Live acceptance"):
 install, SKSE and SkyCraft load, hidden Minecraft startup, launch through nosblox
 and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed now.
 
+On 2026-10-09 Emma requested production quality, Nostr features and
+private-relay/P2P multiplayer. docs/design/multiplayer-m3.md is that work's
+specification and phase plan; docs/backlog.md tracks every criterion's status,
+evidence and active Codex lanes. Keep the backlog current in each commit.
+
 ## Scope and specification
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
@@ -41,12 +46,16 @@ and exact uninstall on Emma's Steam Skyrim 1.7.104. SkyCraft is not installed no
 - The game or port owns its simulation and networking. The launcher never steps
   simulation, relays gameplay traffic, or owns game authority.
 - Keep identity/social, signaling, optional connectivity and game data separate.
-  Do not implement multiplayer, a catalog or publishing service, port execution,
-  additional stores/titles, or a virtual file system.
+  Multiplayer support is limited to docs/design/multiplayer-m3.md (Emma,
+  2026-10-09): private presence, invites and session signaling over Nostr, and
+  connectivity that reaches the game's own networking. Never forward game bytes.
+  Do not implement a catalog or publishing service, port execution, additional
+  stores/titles, or a virtual file system.
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
-  docs/design/social-m2.md is its specification and lists what is out of scope
-  (presence, invites, DMs, zaps, NIP-05 verification, NIP-46, avatars).
+  docs/design/social-m2.md is its specification. Presence, invites and private
+  relays now follow multiplayer-m3.md; DMs, zaps, NIP-05 verification, NIP-46
+  and avatars remain out of scope.
 
 ## Risk and execution bounds
 

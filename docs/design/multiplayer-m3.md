@@ -1,0 +1,152 @@
+# Private play: presence, invites, session signaling and P2P connectivity (milestone 3)
+
+Owner: coordinator (Claude). Requested by Emma on 2026-10-09 ("production quality,
+Nostr features and private-relay/P2P multiplayer"). This document is the
+specification and phase plan. It expands the phase caps in AGENTS.md and
+`social-m2.md` for these features only; every security, data and real-game
+approval gate in AGENTS.md still applies. Implementers follow it exactly;
+anything it does not settle is a question for the coordinator.
+
+Status of each criterion lives in `docs/backlog.md`.
+
+## Boundaries (unchanged, restated because every slice is checked against them)
+
+- Four planes stay separate (ADR 0002, architecture §3):
+  identity/social (`nosblox-social` top-level modules: follows, profile, relays),
+  private signaling (`nosblox-social::signal`, its own state file),
+  optional connectivity (`crates/nosblox-connect`, no Nostr keys or relays),
+  game data (the game's or port's own protocol).
+- Gameplay traffic (ticks, inputs, world state) never goes through Nostr, the
+  launcher, the desktop backend or any nosblox process. Signaling carries only
+  who/what/where-to-join. A byte-forwarding tunnel helper is **not** in scope
+  without a separate Emma decision (see D4).
+- Relay traffic and Nostr keys stay in `nosblox-social`. Keys never reach the
+  webview. Signing happens only through typed operations; signaling adds typed
+  "send presence / invite / response / session / revoke" operations, never a
+  generic "sign or wrap arbitrary event".
+- No wallets, payments, zaps, public services, permission grants, unrelated
+  game ports or catalog work. Deployment/restore and launch gates are untouched;
+  joining a session goes through the existing install/launch confirmations.
+- Tests use nostr-sdk's in-process `LocalRelay`/`MockRelay` and temporary data
+  directories. Live relays are used only for the final manual acceptance.
+
+## Decisions
+
+| ID | Topic | Decision | Why |
+|---|---|---|---|
+| D1 | Envelope | NIP-59 gift wrap (kind 1059, ephemeral wrap key) around a NIP-44 seal, rumor kind `NOSBLOX_SIGNAL_KIND = 7470` (provisional, app-private; never published unwrapped) with JSON content schema v1 | Existing standard, already compiled in (`nostr` feature `nip59`); hides sender, content and real time from relays |
+| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`, and the wrap's NIP-40 expiration duration is `TTL + 2 days` (expiration is anchored to the backdated time, `nip59.rs:384`) | Otherwise relays may drop a fresh message immediately, or a stale one may look fresh |
+| D3 | Consent | Messages are accepted only from the owner's current follow list (allowlist), and only addressed to the owner (rumor `p` tag). Accepting nothing automatically: invites are shown; join details (`session`) are sent only after the invitee accepts; the host can revoke | Architecture §4.6: "a mutual follow is not consent"; join address only after mutual consent |
+| D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. A nosblox tunnel helper (iroh QUIC or similar) stays a recorded Emma decision, recommended "not now" until the WAN success matrix shows need | Keeps "never through the launcher" literally true |
+| D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for non-loopback relays. Plaintext `ws://` to a LAN relay (for example Emma's Netstr) is a Tier-3 decision, recommended "allow only for RFC1918/link-local addresses after an explicit per-relay warning" — not implemented until decided | Widening transport security is not a routine choice |
+| D6 | Presence | Private presence only, gift-wrapped to each followed contact, off by default, TTL 10 minutes with refresh every 4 minutes while on; public NIP-38 is out of scope | Privacy default; presence reveals activity |
+| D7 | State | Signaling state in `<data_dir>/signal-state.json` (separate from `social-snapshot.json`), atomic temp → fsync → rename like the snapshot, bounded sizes | Plane separation, crash safety |
+
+## Message schema v1 (rumor content)
+
+All messages: `{"v":1,"type":<type>,"id":<32 lowercase hex>,"sentAt":<unix s>,"expiresAt":<unix s>, ...}`.
+`sentAt` must equal the rumor `created_at`. Content ≤ 8 KiB. Unknown `v`/`type` or
+unknown fields are rejected. Maximum TTL (`expiresAt - sentAt`) per type:
+
+| type | fields | max TTL |
+|---|---|---|
+| `presence` | `state`: `online`/`playing`/`away`/`offline`; `packageId?`, `packageTitle?` (≤ 64 chars) | 10 min |
+| `invite` | `inviteId` (32 hex), `packageId`, `packageVersion`, `packageSha256?` (64 hex), `note?` (≤ 140 chars) | 24 h |
+| `invite-response` | `inviteId`, `accept` (bool) | 24 h |
+| `session` | `inviteId`, `descriptor` (SessionDescriptor v1) | 12 h |
+| `revoke` | `inviteId`, `reason?` (≤ 140 chars) | 24 h |
+
+SessionDescriptor v1: `{"sessionId":<32 hex>,"packageId","packageVersion","packageSha256?","gameVersion?","join":<Join>}`
+with `Join` one of `{"kind":"game-link","value":<≤ 512 chars, no control chars>}` or
+`{"kind":"address","host":<IP literal or DNS name ≤ 253>,"port":1..65535}`.
+A descriptor never contains a nosblox-forwarded endpoint, keys, tokens for other
+services, or gameplay data.
+
+## Phases and acceptance checks
+
+Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
+"Manual" checks need Emma on Windows machines and are never claimed from fixtures.
+
+### S1 — Signaling envelope and inbox policy (`nosblox-social::signal`, no networking)
+- S1.1 Seal/open round trip for every message type between two identities.
+- S1.2 A third identity cannot open a wrap; a relay-visible event is kind 1059, signed by
+  an ephemeral key ≠ sender, `p`-tagged to the recipient, and its JSON contains no
+  plaintext field values.
+- S1.3 Rejections (typed, not panics): tampered wrap, wrong rumor kind (ignored),
+  oversize content, unknown version/type/field, `sentAt` ≠ rumor `created_at`, expired,
+  TTL over the type maximum, more than 5 minutes in the future, recipient `p` tag ≠ self,
+  sender not on the allowlist.
+- S1.4 Replay: the same message id (and the same wrap id) is accepted once; the
+  dedupe set is bounded.
+- S1.5 Wrap NIP-40 expiration = backdated `created_at` + TTL + 2 days (D2), verified on
+  the built event.
+- S1.6 One `LocalRelay` round trip: publish a wrap, fetch it by `#p`, open and accept it.
+- S1.7 `cargo test -p nosblox-social`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo fmt --check` pass; existing tests unchanged and passing.
+
+### S2 — Signaling service: send, subscribe, store
+- S2.1 `SignalService` (or `SocialService` signal methods) sends typed messages to a
+  contact's inbox relays (their kind 10050 if known, else their NIP-65 read relays,
+  else ours), records accepted/rejected relays, never sends to non-contacts.
+- S2.2 Subscribes to kind 1059 `#p`=self since `now − 2 days − 24 h`; accepted messages
+  land in `signal-state.json` (atomic write, bounded, restart-safe); rejected ones are
+  counted, not stored.
+- S2.3 Two-identity `LocalRelay` test: A invites B, B receives within a bounded time;
+  restart B and the invite is still listed once.
+- S2.4 Read-only (watch) identities can receive nothing (no key) and send nothing,
+  with a clear error.
+
+### S3 — Invite and session flow (state machine)
+- S3.1 States: invited → accepted/declined → session-sent → joined/expired/revoked;
+  illegal transitions rejected.
+- S3.2 The host sends `session` only after a valid `invite-response accept=true` from
+  that invitee for that invite; never before; never to others.
+- S3.3 Revoke and expiry make an invite unjoinable on the invitee side.
+- S3.4 Compatibility lock: a descriptor whose package id/version/sha256 does not match
+  the invitee's installed package yields "update/install required", never a launch.
+
+### S4 — Desktop integration (Tauri commands + UI)
+- S4.1 Tauri commands mirror S2/S3 (send invite, respond, revoke, list invites,
+  presence on/off, get presence); secrets and keys never cross IPC.
+- S4.2 The real app replaces the mock invite dialog and incoming-invite card with
+  real data; presence dots appear only for fresh presence, otherwise `unknown`.
+- S4.3 Accepting an invite leads to the existing package screen; joining requires the
+  existing install/launch confirmations; no new launch path.
+- S4.4 UI tests for every state; `npm test`, typecheck, lint, build; Tauri crate
+  `cargo test`/clippy/fmt.
+
+### S5 — Presence (private)
+- S5.1 Off by default; turning it on sends `presence` to followed contacts and refreshes
+  every 4 min; turning it off sends `offline` once.
+- S5.2 Received presence older than its `expiresAt` reads as `unknown`.
+- S5.3 "Playing" is set from the supervised session state, not from the webview.
+
+### S6 — Connectivity (`crates/nosblox-connect`)
+- S6.1 Candidate gathering: LAN interface addresses (no public-IP lookup service),
+  and the game-provided link where the package declares one (SkyCraft: the link the
+  player pastes or the game shows; never scraped from game memory).
+- S6.2 Reachability check from the guest: TCP connect with timeout to an `address`
+  candidate, reporting reachable/unreachable without sending game bytes.
+- S6.3 Fixture tests with loopback listeners; no external hosts.
+- S6.4 Manual: two Windows PCs on one LAN join SkyCraft through an invite (Emma).
+- S6.5 Manual WAN matrix using the game's own link (Emma); decision D4 revisited.
+
+### S7 — Private relays
+- S7.1 Relay entries may be marked private; signaling prefers private relays when both
+  sides share one.
+- S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
+  against an AUTH-requiring `LocalRelay`.
+- S7.3 D5 decision recorded before any `ws://` LAN support.
+
+### S8 — Production acceptance
+- S8.1 Independent review of S1–S7 (auth/key handling is high risk: one Codex and one
+  Claude reviewer, finite budget of 2 waves).
+- S8.2 Two Windows machines, separate npubs, live relays: invite → accept → descriptor
+  → join SkyCraft through the game's own networking (Emma, guide 05).
+- S8.3 README/report record exact tested versions and what remains untested.
+
+## Production-quality track (desktop)
+
+- P1 `ui/polish` (crash screens, toast tones, library art, real title) — review and merge.
+- P2 Refresh `apps/desktop/docs/screenshots` after S4 lands.
+- P3 Real-app Windows check of the window title and crash screen (Emma, with S8.2).

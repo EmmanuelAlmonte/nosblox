@@ -1,0 +1,44 @@
+# nosblox backlog
+
+Source of truth for what is done and what is next. Criteria and their acceptance
+checks are defined in `docs/design/multiplayer-m3.md` (S1–S8, P1–P3). Update this
+file in the same commit as the evidence. Status values: `done`, `in-progress`,
+`todo`, `needs-emma` (a decision or manual Windows/game check only Emma can give).
+
+The next unfinished criterion is the first `todo` row whose dependencies are
+`done`. Fixture success never closes a manual row.
+
+## Active work
+
+| Lane | Worktree / branch | Codex session | Started | State |
+|---|---|---|---|---|
+| — | — | — | — | — |
+
+## Criteria
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
+| M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
+| P1 | Desktop polish: crash screens, toast tones, library art, real title | — | in-progress | branch `ui/polish` 1910ff3; review pending |
+| S1 | Signaling envelope and inbox policy | M2 | todo | |
+| S2 | Signaling service: send, subscribe, store | S1 | todo | |
+| S3 | Invite/session state machine with compatibility lock | S2 | todo | |
+| S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
+| S5 | Private presence | S2 | todo | |
+| S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | S1 | todo | |
+| S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
+| S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
+| S7.1–S7.2 | Private relay marking and NIP-42 AUTH | S2 | todo | |
+| S7.3 | Decision D5: plaintext `ws://` to LAN relays | — | needs-emma | recommended: allow RFC1918/link-local only, per-relay warning |
+| S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
+| S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
+| S8.3 | README/report with tested versions | S8.2 | todo | |
+| P2 | Refresh desktop screenshots | S4 | todo | |
+| P3 | Windows check of title and crash screen | P1 | needs-emma | |
+
+## Decisions waiting for Emma (none block current work)
+
+- D4: nosblox tunnel helper for WAN play. Recommended: not now; revisit after S6.5.
+- D5: plaintext `ws://` to private LAN relays. Recommended: RFC1918/link-local only,
+  with an explicit per-relay warning; `wss://` elsewhere.
