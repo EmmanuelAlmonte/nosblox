@@ -1,7 +1,7 @@
 //! Relay I/O for identity and friends (task T2). Signing happens here with the
 //! identity's `Keys`; the nostr-sdk `Client` never holds a signer.
 
-use crate::relays::{validate_relay_list, validate_relay_url};
+use crate::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
 use crate::snapshot::{SnapshotStore, StoredSocial, contacts_from_event};
 use crate::util::unix_now;
 use crate::{
@@ -171,9 +171,17 @@ impl SocialService {
 
     pub async fn set_relays(&self, relays: Vec<RelayEntry>) -> Result<PublishReport> {
         let relays = validate_relay_list(&relays, self.config.allow_loopback_ws)?;
+        let (private_relays, public_relays): (Vec<_>, Vec<_>) =
+            relays.iter().cloned().partition(|relay| relay.private);
+        if !public_relays.is_empty() {
+            // Private read/write flags cannot make an incomplete publication valid.
+            validate_relay_list(&public_relays, self.config.allow_loopback_ws)?;
+        }
         let mut state = self.state.lock().await;
         let mut next = state.clone();
-        let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys() {
+        let (accepted_by, rejected_by) = if let Some(keys) = self.identity.keys()
+            && !public_relays.is_empty()
+        {
             let new_urls = relays.iter().map(|r| r.url.clone()).collect();
             self.add_urls(&new_urls).await?;
             let mut read_urls = self.urls(&state, true, false);
@@ -189,18 +197,7 @@ impl SocialService {
             for event in events {
                 next.offer(&event);
             }
-            let tags = relays
-                .iter()
-                .map(|r| {
-                    let mut values = vec!["r".to_string(), r.url.clone()];
-                    if !r.read {
-                        values.push("write".into());
-                    } else if !r.write {
-                        values.push("read".into());
-                    }
-                    Tag::parse(values).map_err(|_| internal())
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let tags = relay_list_tags(&public_relays)?;
             let event = build_event(
                 keys,
                 Kind::RelayList,
@@ -225,7 +222,8 @@ impl SocialService {
         } else {
             (vec![], vec![])
         };
-        next.local_relays = Some(relays);
+        next.local_relays = Some(public_relays);
+        next.private_relays = private_relays;
         self.commit(&mut state, next).await?;
         Ok(PublishReport {
             snapshot: state.to_snapshot(&self.config),
@@ -252,15 +250,18 @@ impl SocialService {
             .effective_relays(&self.config)
             .into_iter()
             .filter(|r| (read && r.read) || (write && r.write))
-            .map(|r| r.url)
-            .chain(self.config.discovery_relays.iter().cloned())
-            .map(|url| validate_relay_url(&url, self.config.allow_loopback_ws).unwrap_or(url))
+            .map(|r| validate_relay_entry(&r, self.config.allow_loopback_ws).unwrap_or(r.url))
+            .chain(self.config.discovery_relays.iter().map(|url| {
+                validate_relay_url(url, self.config.allow_loopback_ws)
+                    .unwrap_or_else(|_| url.clone())
+            }))
             .collect()
     }
 
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
+        // Only receives normalized URLs from validated entries (set_relays), or
+        // the validated effective/discovery entries checked by reconcile.
         for url in urls {
-            validate_relay_url(url, self.config.allow_loopback_ws)?;
             self.client
                 .add_relay(url.as_str())
                 .connect_timeout(self.config.timeout)
@@ -272,10 +273,21 @@ impl SocialService {
     }
 
     async fn reconcile(&self, state: &StoredSocial) -> Result<()> {
+        for relay in state.effective_relays(&self.config) {
+            validate_relay_entry(&relay, self.config.allow_loopback_ws)?;
+        }
+        for url in &self.config.discovery_relays {
+            validate_relay_url(url, self.config.allow_loopback_ws)?;
+        }
         let urls = self.urls(state, true, true);
         self.add_urls(&urls).await?;
         for url in self.client.relays().await.keys() {
-            let normalized = validate_relay_url(url.as_str(), self.config.allow_loopback_ws)?;
+            // Pool URLs are already admitted; normalization here is only for removal.
+            let parsed = nostr::types::url::Url::parse(url.as_str()).map_err(|_| internal())?;
+            let mut normalized = parsed.to_string();
+            if parsed.path() == "/" {
+                normalized.pop();
+            }
             if !urls.contains(&normalized) {
                 self.client
                     .remove_relay(url)
@@ -644,6 +656,22 @@ fn is_contact_tag(tag: &Tag, target: PublicKey) -> bool {
         && values.get(1).and_then(|v| PublicKey::from_hex(v).ok()) == Some(target)
 }
 
+fn relay_list_tags(relays: &[RelayEntry]) -> Result<Vec<Tag>> {
+    relays
+        .iter()
+        .filter(|relay| !relay.private)
+        .map(|relay| {
+            let mut values = vec!["r".to_string(), relay.url.clone()];
+            if !relay.read {
+                values.push("write".into());
+            } else if !relay.write {
+                values.push("read".into());
+            }
+            Tag::parse(values).map_err(|_| internal())
+        })
+        .collect()
+}
+
 fn build_event(
     keys: &Keys,
     kind: Kind,
@@ -674,4 +702,103 @@ fn internal() -> SocialError {
         ErrorCode::Internal,
         "The social update could not be prepared.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_relay_list_excludes_private_urls_without_network() {
+        let keys = Keys::generate();
+        let relays = [
+            RelayEntry::public("wss://both.test", true, true),
+            RelayEntry::public("wss://read.test", true, false),
+            RelayEntry::public("wss://write.test", false, true),
+            RelayEntry {
+                private: true,
+                ..RelayEntry::public("wss://private.test", true, true)
+            },
+            RelayEntry {
+                private: true,
+                plaintext_confirmed: true,
+                ..RelayEntry::public("ws://192.168.1.1", true, true)
+            },
+        ];
+        let event = build_event(
+            &keys,
+            Kind::RelayList,
+            String::new(),
+            relay_list_tags(&relays).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(event.kind, Kind::RelayList);
+        event.verify().unwrap();
+        let tags: Vec<_> = event
+            .tags
+            .iter()
+            .map(|tag| tag.as_slice().to_vec())
+            .collect();
+        assert_eq!(
+            tags,
+            vec![
+                vec!["r", "wss://both.test"],
+                vec!["r", "wss://read.test", "read"],
+                vec!["r", "wss://write.test", "write"],
+            ]
+        );
+        assert!(!event.as_json().contains("wss://private.test"));
+        assert!(!event.as_json().contains("ws://192.168.1.1"));
+        assert!(relay_list_tags(&relays[3..]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn operation_urls_include_private_read_and_write_relays() {
+        let keys = Keys::generate();
+        let mut state = StoredSocial::empty(&keys.public_key());
+        state.private_relays = vec![
+            RelayEntry {
+                private: true,
+                plaintext_confirmed: true,
+                ..RelayEntry::public("ws://192.168.1.1", true, false)
+            },
+            RelayEntry {
+                private: true,
+                ..RelayEntry::public("wss://private-write.test", false, true)
+            },
+        ];
+        let mut config = SocialConfig::production(std::env::temp_dir());
+        config.default_relays = vec![RelayEntry::public("wss://public.test", true, true)];
+        config.discovery_relays = vec!["wss://discovery.test".into()];
+        let service = SocialService {
+            store: SnapshotStore::new(&config.data_dir),
+            config,
+            identity: LoadedIdentity::Local(keys),
+            state: Mutex::new(state.clone()),
+            client: Client::default(),
+        };
+        assert_eq!(
+            service.urls(&state, true, false),
+            [
+                "wss://public.test",
+                "wss://discovery.test",
+                "ws://192.168.1.1"
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect()
+        );
+        assert_eq!(
+            service.urls(&state, false, true),
+            [
+                "wss://public.test",
+                "wss://discovery.test",
+                "wss://private-write.test"
+            ]
+            .map(String::from)
+            .into_iter()
+            .collect()
+        );
+    }
 }

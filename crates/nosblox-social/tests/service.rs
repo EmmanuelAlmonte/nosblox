@@ -115,11 +115,7 @@ impl Fixture {
 }
 
 fn entry(url: &str, read: bool, write: bool) -> RelayEntry {
-    RelayEntry {
-        url: url.into(),
-        read,
-        write,
-    }
+    RelayEntry::public(url, read, write)
 }
 
 fn config(dir: &TempDir, relays: Vec<RelayEntry>) -> SocialConfig {
@@ -631,6 +627,131 @@ async fn set_relays_publishes_markers_and_watch_identity_stores_locally() {
     fixture.shutdown().await;
     other.shutdown().await;
     third.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_relays_are_never_in_published_tags_and_survive_sync_and_restart() {
+    let _guard = TEST_LOCK.lock().await;
+    let public = Fixture::new().await;
+    let private = Fixture::new().await;
+    let replacement = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = public.service(&dir, &keys).await;
+    let private_entry = RelayEntry {
+        private: true,
+        ..entry(&private.url, true, true)
+    };
+    let report = service
+        .set_relays(vec![private_entry.clone(), entry(&public.url, true, true)])
+        .await
+        .unwrap();
+    assert_eq!(
+        report.snapshot.relays,
+        vec![entry(&public.url, true, true), private_entry.clone()]
+    );
+    for fixture in [&public, &private] {
+        let published = fixture
+            .newest(keys.public_key(), Kind::RelayList)
+            .await
+            .unwrap();
+        assert_eq!(
+            published.tags.iter().cloned().collect::<Vec<_>>(),
+            vec![tag(&["r", &public.url])]
+        );
+        assert!(!published.as_json().contains(&private.url));
+    }
+    let newest = public
+        .newest(keys.public_key(), Kind::RelayList)
+        .await
+        .unwrap();
+    public
+        .publish(&event(
+            &keys,
+            Kind::RelayList,
+            newest.created_at.as_secs() + 1,
+            "",
+            vec![tag(&["r", &replacement.url])],
+        ))
+        .await;
+    assert_eq!(
+        service.sync().await.unwrap().snapshot.relays,
+        vec![entry(&replacement.url, true, true), private_entry.clone()]
+    );
+    let saved = SnapshotStore::new(&dir.0).load(&keys.public_key()).unwrap();
+    assert_eq!(saved.private_relays, vec![private_entry.clone()]);
+    assert_eq!(
+        saved.local_relays,
+        Some(vec![entry(&public.url, true, true)])
+    );
+    let config = public.config(&dir);
+    service.shutdown().await;
+    let restarted = SocialService::start(config, LoadedIdentity::Local(keys))
+        .await
+        .unwrap();
+    assert_eq!(
+        restarted.snapshot().await.relays,
+        vec![entry(&replacement.url, true, true), private_entry]
+    );
+    restarted.shutdown().await;
+    public.shutdown().await;
+    private.shutdown().await;
+    replacement.shutdown().await;
+}
+
+#[tokio::test]
+async fn all_private_saves_publish_nothing_and_public_part_needs_both_directions() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let private = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let service = fixture.service(&dir, &keys).await;
+    let private_entry = RelayEntry {
+        private: true,
+        ..entry(&private.url, true, true)
+    };
+    for public_entry in [
+        entry(&fixture.url, true, false),
+        entry(&fixture.url, false, true),
+    ] {
+        assert_eq!(
+            service
+                .set_relays(vec![public_entry, private_entry.clone()])
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRelayList
+        );
+    }
+    let report = service
+        .set_relays(vec![private_entry.clone()])
+        .await
+        .unwrap();
+    assert!(report.accepted_by.is_empty() && report.rejected_by.is_empty());
+    assert!(!report.snapshot.relay_list_published);
+    assert_eq!(
+        report.snapshot.relays,
+        vec![entry(&fixture.url, true, true), private_entry.clone()]
+    );
+    assert!(
+        fixture
+            .newest(keys.public_key(), Kind::RelayList)
+            .await
+            .is_none()
+    );
+    assert!(
+        private
+            .newest(keys.public_key(), Kind::RelayList)
+            .await
+            .is_none()
+    );
+    let saved = SnapshotStore::new(&dir.0).load(&keys.public_key()).unwrap();
+    assert_eq!(saved.private_relays, vec![private_entry]);
+    assert_eq!(saved.local_relays, Some(vec![]));
+    service.shutdown().await;
+    fixture.shutdown().await;
+    private.shutdown().await;
 }
 
 #[tokio::test]

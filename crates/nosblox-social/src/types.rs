@@ -121,10 +121,28 @@ pub fn parse_public_key(input: &str) -> Result<PublicKey> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayEntry {
-    /// Normalized by `relays::validate_relay_url`.
+    /// Normalized by `relays::validate_relay_entry`.
     pub url: String,
     pub read: bool,
     pub write: bool,
+    /// Local choice only; never included in a published relay list.
+    #[serde(default)]
+    pub private: bool,
+    /// Per-relay consent to unencrypted traffic on a D5 LAN address.
+    #[serde(default)]
+    pub plaintext_confirmed: bool,
+}
+
+impl RelayEntry {
+    pub fn public(url: impl Into<String>, read: bool, write: bool) -> Self {
+        Self {
+            url: url.into(),
+            read,
+            write,
+            private: false,
+            plaintext_confirmed: false,
+        }
+    }
 }
 
 /// Display fields from a kind-0 event, each trimmed and truncated to its limit.
@@ -167,7 +185,7 @@ pub struct SocialSnapshot {
     pub own_profile: Option<ProfileView>,
     /// In follow-list order.
     pub contacts: Vec<Contact>,
-    /// The relays in use (published NIP-65 list if known, else local choice, else defaults).
+    /// Published NIP-65 list, else local choice, else defaults, plus private relays.
     pub relays: Vec<RelayEntry>,
     /// Unix seconds of the last sync where at least one relay answered.
     pub synced_at: Option<u64>,
@@ -227,11 +245,7 @@ impl SocialConfig {
             data_dir,
             default_relays: DEFAULT_RELAYS
                 .iter()
-                .map(|u| RelayEntry {
-                    url: (*u).to_string(),
-                    read: true,
-                    write: true,
-                })
+                .map(|u| RelayEntry::public(*u, true, true))
                 .collect(),
             discovery_relays: DISCOVERY_RELAYS.iter().map(|u| (*u).to_string()).collect(),
             timeout: Duration::from_secs(8),

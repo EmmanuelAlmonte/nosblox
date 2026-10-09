@@ -30,11 +30,7 @@ fn snapshot() -> SocialSnapshot {
             relay_hint: None,
             profile: Some(ProfileView::default()),
         }],
-        relays: vec![RelayEntry {
-            url: "wss://r".into(),
-            read: true,
-            write: false,
-        }],
+        relays: vec![RelayEntry::public("wss://r", true, false)],
         synced_at: None,
         relay_list_published: false,
     }
@@ -76,7 +72,10 @@ fn ui_contract_field_names() {
         keys(&snap["ownProfile"]),
         sorted(&["name", "displayName", "about", "nip05"])
     );
-    assert_eq!(keys(&snap["relays"][0]), sorted(&["url", "read", "write"]));
+    assert_eq!(
+        keys(&snap["relays"][0]),
+        sorted(&["url", "read", "write", "private", "plaintextConfirmed"])
+    );
 
     let failure = RelayFailure {
         url: "wss://r".into(),

@@ -53,6 +53,12 @@ describe('header labels and keyboard movement', () => {
         expect(connectionLabel({ status: 'loading' })).toBe('Loading relays…');
         expect(connectionLabel({ status: 'error', message: 'failed' })).toBe('Relays unavailable');
     });
+    it('counts private relays with public relays', () => {
+        expect(connectionLabel({ status: 'ready', data: { relays: [
+            { url: 'wss://public.test', read: true, write: true },
+            { url: 'ws://192.168.1.1', read: true, write: true, private: true, plaintextConfirmed: true },
+        ] } })).toBe('2 relays');
+    });
     it('gives the payment method context, including unavailable settings', () => {
         expect(tipPaymentsLabel(settings)).toBe('Tip payments · Phone QR');
         expect(tipPaymentsLabel({ status: 'loading' })).toBe('Tip payments · Loading…');

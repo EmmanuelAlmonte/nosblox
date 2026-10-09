@@ -40,6 +40,9 @@ pub struct StoredSocial {
     pub relay_list_event: Option<Event>,
     /// Relay choice saved locally (read-only identity, or before any relay list exists).
     pub local_relays: Option<Vec<RelayEntry>>,
+    /// Local-only relays. Received kind-10002 events never replace this choice.
+    #[serde(default)]
+    pub private_relays: Vec<RelayEntry>,
     /// Newest kind-0 per contact, keyed by hex pubkey. Only for pubkeys in the follow list.
     pub profiles: BTreeMap<String, CachedProfile>,
     pub synced_at: Option<u64>,
@@ -54,6 +57,7 @@ impl StoredSocial {
             metadata_event: None,
             relay_list_event: None,
             local_relays: None,
+            private_relays: Vec::new(),
             profiles: BTreeMap::new(),
             synced_at: None,
         }
@@ -124,19 +128,25 @@ impl StoredSocial {
     }
 
     /// The relays in effect: relay list event, else `local_relays`, else
-    /// `config.default_relays`.
+    /// `config.default_relays`, followed by private relays. A private URL wins
+    /// over a duplicate public URL and stays in the private portion's order.
     pub fn effective_relays(&self, config: &SocialConfig) -> Vec<RelayEntry> {
-        if let Some(event) = &self.relay_list_event {
-            let relays = relays_from_event_with(event, config.allow_loopback_ws);
-            if !relays.is_empty() {
-                return relays;
-            }
-        }
-        self.local_relays
+        let published = self
+            .relay_list_event
             .as_ref()
-            .filter(|relays| !relays.is_empty())
-            .unwrap_or(&config.default_relays)
-            .clone()
+            .map(|event| relays_from_event_with(event, config.allow_loopback_ws))
+            .filter(|relays| !relays.is_empty());
+        let base = published
+            .as_ref()
+            .or(self.local_relays.as_ref().filter(|r| !r.is_empty()))
+            .unwrap_or(&config.default_relays);
+        let mut result = Vec::new();
+        for relay in base.iter().chain(&self.private_relays) {
+            // Append the later entry so the private portion follows the public one.
+            result.retain(|existing: &RelayEntry| existing.url != relay.url);
+            result.push(relay.clone());
+        }
+        result
     }
 
     /// Public view for the UI. Contacts in follow-list order, each with its cached profile.
@@ -271,7 +281,7 @@ pub(crate) fn relays_from_event_with(event: &Event, allow_loopback_ws: bool) -> 
             existing.read |= read;
             existing.write |= write;
         } else if result.len() < MAX_RELAYS {
-            result.push(RelayEntry { url, read, write });
+            result.push(RelayEntry::public(url, read, write));
         }
     }
     result
@@ -464,11 +474,7 @@ mod tests {
             vec![tag(&["r", "ws://127.0.0.1:1234"])],
         ));
         assert_eq!(state.effective_relays(&config), config.default_relays);
-        let local = vec![RelayEntry {
-            url: "wss://local.example".into(),
-            read: true,
-            write: true,
-        }];
+        let local = vec![RelayEntry::public("wss://local.example", true, true)];
         state.local_relays = Some(local.clone());
         assert_eq!(state.to_snapshot(&config).relays, local);
         config.allow_loopback_ws = true;

@@ -14,6 +14,14 @@ function setup(data: Record<string, unknown> = {}) {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe('social command contract', () => {
+    it('preserves private and plaintext flags in both directions over IPC', async () => {
+        const relays = [{ url: 'ws://192.168.1.1', read: true, write: true, private: true, plaintextConfirmed: true }];
+        const report = { snapshot: { ...snapshot, relays }, acceptedBy: [], rejectedBy: [] };
+        const { api, invoke } = setup({ social_relays_set: report, social_get: report.snapshot });
+        expect(await api.setRelays(relays)).toEqual(report);
+        expect(invoke).toHaveBeenCalledWith('social_relays_set', { relays });
+        expect((await api.getSocial())?.relays).toEqual(relays);
+    });
     const relays = [{ url: 'wss://example.test', read: true, write: false }];
     const cases: [keyof SocialApi, unknown[], string, Record<string, unknown> | undefined][] = [
         ['getIdentity', [], 'identity_get', undefined], ['createIdentity', [], 'identity_create', undefined],
@@ -89,6 +97,39 @@ describe('player-facing errors', () => {
     });
 });
 describe('in-memory social preview', () => {
+    it('uses private relays for sync and leaves an all-private save unpublished', async () => {
+        const api = new MockApi(0);
+        const defaults = (await api.getSocial())!.relays;
+        expect(defaults.every(r => r.url.startsWith('wss://'))).toBe(true);
+        const relay = { url: 'ws://192.168.1.1', read: true, write: true, private: true, plaintextConfirmed: true };
+        for (const flags of [{ private: false, plaintextConfirmed: false }, { private: true, plaintextConfirmed: false }, { private: false, plaintextConfirmed: true }]) {
+            await expect(api.setRelays([{ ...relay, ...flags }])).rejects.toThrow('INVALID_RELAY_URL:');
+        }
+        const report = await api.setRelays([relay]);
+        expect(report.acceptedBy).toEqual([]); expect(report.rejectedBy).toEqual([]);
+        expect(report.snapshot.relayListPublished).toBe(false);
+        expect(report.snapshot.relays).toEqual([...defaults, relay]);
+        expect(report.snapshot.relays.at(-1)).toEqual(relay);
+        expect((await api.syncSocial()).answered).toContain(relay.url);
+        const publicRelay = { url: 'wss://public.test', read: true, write: true };
+        const mixed = await api.setRelays([relay, publicRelay]);
+        expect(mixed.snapshot.relays).toEqual([publicRelay, relay]);
+        expect(mixed.snapshot.relayListPublished).toBe(true);
+        expect((await api.setRelays([relay])).acceptedBy).toEqual([]);
+        expect((await api.getSocial())?.relays).toEqual([publicRelay, relay]);
+        await expect(api.setRelays([{ ...publicRelay, write: false }, relay])).rejects.toThrow('INVALID_RELAY_LIST:');
+        await expect(api.setRelays([{ ...publicRelay, read: false }, relay])).rejects.toThrow('INVALID_RELAY_LIST:');
+    });
+    it('merges duplicate flags and keeps private secure relays local for watch identities', async () => {
+        const api = new MockApi(0); await api.removeIdentity(true); await api.watchIdentity('npub1example');
+        const report = await api.setRelays([
+            { url: 'wss://EXAMPLE.test/', read: true, write: false },
+            { url: 'wss://example.test', read: false, write: true, private: true },
+        ]);
+        expect(report.acceptedBy).toEqual([]);
+        expect(report.snapshot.relayListPublished).toBe(false);
+        expect(report.snapshot.relays.at(-1)).toMatchObject({ url: 'wss://example.test', read: true, write: true, private: true });
+    });
     it('starts with local identity and friend fixtures as contacts', async () => {
         const api = new MockApi(0);
         expect(await api.getIdentity()).toMatchObject({ kind: 'local', npub: expect.stringMatching(/^npub1/) });

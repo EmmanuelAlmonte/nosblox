@@ -269,7 +269,7 @@ export interface ScenarioControl {
 // Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
 export type IdentityKind = 'local' | 'read-only';
 export interface Identity { kind: IdentityKind; pubkey: string; npub: string; }
-export interface RelayEntry { url: string; read: boolean; write: boolean; }
+export interface RelayEntry { url: string; read: boolean; write: boolean; private?: boolean; plaintextConfirmed?: boolean; }
 /** Claimed kind-0 fields only; nip05 is never verified in phase 1. No pictures. */
 export interface SocialProfile { name: string | null; displayName: string | null; about: string | null; nip05: string | null; }
 /** Per field: omitted = unchanged, '' = remove, text = set. */

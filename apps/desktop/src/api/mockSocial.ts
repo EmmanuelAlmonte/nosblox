@@ -1,4 +1,5 @@
 import { defaultSettings, friendFixtures } from './fixtures';
+import { relayUrlPolicy } from './relayUrls';
 import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SocialApi, SocialSnapshot, SyncReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
@@ -9,10 +10,11 @@ const fail = (code: string, message: string): never => { throw new Error(`${code
 const publicKeyValid = (key: string): boolean => /^(npub1|nprofile1).+/.test(key) || /^[a-fA-F0-9]{64}$/.test(key);
 const passwordValid = (password: string) => { if ([...password].length < 8) fail('INVALID_PASSWORD', 'Use at least 8 characters.'); };
 function freshSnapshot(owner: string): SocialSnapshot {
-    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(url => ({ url, read: true, write: true })), syncedAt: null, relayListPublished: false };
+    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false };
 }
 export class MockSocialApi implements SocialApi {
     private identity: Identity | null = clone(exampleIdentity);
+    private publishedRelays: RelayEntry[] | null = null;
     private snapshot: SocialSnapshot = {
         ...freshSnapshot(exampleIdentity.pubkey), ownProfile: { ...emptyProfile, displayName: 'Emma' },
         contacts: friendFixtures.map(friend => ({ pubkey: friend.id, npub: friend.npub, petname: null, relayHint: null, profile: { ...emptyProfile, displayName: friend.name } })),
@@ -26,6 +28,7 @@ export class MockSocialApi implements SocialApi {
         if (this.identity) return fail('IDENTITY_EXISTS', 'An identity is already present.');
         this.identity = { ...exampleIdentity, kind, ...(publicKey ? { pubkey: publicKey, npub: publicKey.startsWith('npub1') ? publicKey : exampleIdentity.npub } : {}) };
         this.snapshot = freshSnapshot(this.identity.pubkey);
+        this.publishedRelays = null;
         return clone(this.identity);
     }
     private report(): PublishReport {
@@ -53,6 +56,7 @@ export class MockSocialApi implements SocialApi {
     async removeIdentity(confirmed: boolean): Promise<void> {
         if (!confirmed) return fail('INTERNAL', 'Confirm removal first.');
         this.identity = null; this.snapshot = freshSnapshot('');
+        this.publishedRelays = null;
     }
     async getSocial(): Promise<SocialSnapshot | null> { return this.identity ? clone(this.snapshot) : null; }
     async syncSocial(): Promise<SyncReport> {
@@ -87,13 +91,30 @@ export class MockSocialApi implements SocialApi {
     }
     async setRelays(relays: RelayEntry[]): Promise<PublishReport> {
         this.requireIdentity();
-        if (!relays.length || new Set(relays.map(r => r.url)).size !== relays.length || relays.some(r => !r.read && !r.write)) return fail('INVALID_RELAY_LIST', 'Check the relay list.');
+        const merged: RelayEntry[] = [];
         for (const relay of relays) {
-            try { const url = new URL(relay.url); if (url.protocol !== 'wss:' || !url.hostname || url.username || url.password) return fail('INVALID_RELAY_URL', 'Use a secure relay address.'); }
-            catch { return fail('INVALID_RELAY_URL', 'Use a secure relay address.'); }
+            const policy = relayUrlPolicy(relay.url);
+            if (policy === 'invalid' || policy === 'lan-plaintext' && (!relay.private || !relay.plaintextConfirmed)) return fail('INVALID_RELAY_URL', 'Use a secure relay address.');
+            if (!relay.read && !relay.write) continue;
+            const parsed = new URL(relay.url.trim());
+            const url = parsed.pathname === '/' ? parsed.href.slice(0, -1) : parsed.href;
+            const existing = merged.find(r => r.url === url);
+            if (existing) {
+                existing.read ||= relay.read; existing.write ||= relay.write;
+                existing.private ||= relay.private ?? false; existing.plaintextConfirmed ||= relay.plaintextConfirmed ?? false;
+            }
+            else merged.push({ ...relay, url });
         }
-        this.snapshot.relays = clone(relays);
-        this.snapshot.relayListPublished = this.identity?.kind === 'local';
-        return { ...this.report(), ...(this.identity?.kind === 'read-only' ? { acceptedBy: [] } : {}) };
+        const publicRelays = merged.filter(r => !r.private);
+        if (!merged.length || merged.length > 16 || !merged.some(r => r.read) || !merged.some(r => r.write) || publicRelays.length > 0 && (!publicRelays.some(r => r.read) || !publicRelays.some(r => r.write))) return fail('INVALID_RELAY_LIST', 'Check the relay list.');
+        const publishes = this.identity?.kind === 'local' && publicRelays.length > 0;
+        if (publishes) this.publishedRelays = clone(publicRelays);
+        // Like the crate: a previously published list stays effective when saving
+        // only private entries. Otherwise an empty local list falls back to defaults.
+        const base = this.publishedRelays ?? (publicRelays.length ? publicRelays : freshSnapshot(this.snapshot.owner).relays);
+        const privateRelays = merged.filter(r => r.private);
+        this.snapshot.relays = clone([...base.filter(r => !privateRelays.some(p => p.url === r.url)), ...privateRelays]);
+        this.snapshot.relayListPublished ||= publishes;
+        return { snapshot: clone(this.snapshot), acceptedBy: publishes ? this.snapshot.relays.filter(r => r.write).map(r => r.url) : [], rejectedBy: [] };
     }
 }

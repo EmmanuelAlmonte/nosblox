@@ -2,6 +2,7 @@
 
 use crate::{ErrorCode, MAX_RELAYS, RelayEntry, Result, SocialError};
 use nostr::types::url::Url;
+use std::net::IpAddr;
 
 /// Returns the normalized URL (lowercase scheme and host, no trailing slash on an
 /// empty path, no userinfo/query/fragment). Accepts `wss://` only, plus
@@ -60,7 +61,58 @@ pub fn validate_relay_url(url: &str, allow_loopback_ws: bool) -> Result<String> 
     Ok(normalized)
 }
 
-/// Normalizes each URL, merges duplicates (OR of read/write flags, first position
+/// Entry-level D5 exception. URL-only validation intentionally remains strict.
+/// LAN plaintext requires both local-only and per-relay confirmation flags.
+pub fn validate_relay_entry(relay: &RelayEntry, allow_loopback_ws: bool) -> Result<String> {
+    let original = validate_relay_url(&relay.url, allow_loopback_ws);
+    if original.is_ok() || !relay.private || !relay.plaintext_confirmed {
+        return original;
+    }
+    let input = relay.url.trim();
+    let Some((scheme, rest)) = input.split_once("://") else {
+        return original;
+    };
+    if !scheme.eq_ignore_ascii_case("ws") {
+        return original;
+    }
+    // Validate the unchanged authority/path under the existing secure URL rules.
+    // Parse the raw host as well: URL parsers can normalize non-literal IPv4 forms.
+    validate_relay_url(&format!("wss://{rest}"), false)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']').map(|(host, _)| host)
+    } else {
+        authority.split(':').next()
+    };
+    let lan = match host.and_then(|host| host.parse::<IpAddr>().ok()) {
+        Some(IpAddr::V4(ip)) => {
+            let [a, b, _, _] = ip.octets();
+            a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 169 && b == 254)
+        }
+        Some(IpAddr::V6(ip)) => ip.segments()[0] & 0xffc0 == 0xfe80,
+        None => false,
+    };
+    if !lan {
+        return original;
+    }
+    // The secure validation above already checked all syntax and URL exclusions.
+    let parsed = Url::parse(input).map_err(|_| {
+        SocialError::new(
+            ErrorCode::InvalidRelayUrl,
+            "Enter a secure relay URL (wss://).",
+        )
+    })?;
+    let mut normalized = parsed.to_string();
+    if parsed.path() == "/" {
+        normalized.pop();
+    }
+    Ok(normalized)
+}
+
+/// Normalizes each URL, merges duplicates (OR of all flags, first position
 /// kept), drops entries with neither flag. `INVALID_RELAY_LIST` if the result is
 /// empty, longer than MAX_RELAYS, or has no read relay or no write relay.
 pub fn validate_relay_list(
@@ -69,18 +121,23 @@ pub fn validate_relay_list(
 ) -> Result<Vec<RelayEntry>> {
     let mut result: Vec<RelayEntry> = Vec::new();
     for relay in relays {
-        let url = validate_relay_url(&relay.url, allow_loopback_ws)?;
+        let url = validate_relay_entry(relay, allow_loopback_ws)?;
         if !relay.read && !relay.write {
             continue;
         }
         if let Some(existing) = result.iter_mut().find(|r| r.url == url) {
             existing.read |= relay.read;
             existing.write |= relay.write;
+            existing.private |= relay.private;
+            existing.plaintext_confirmed |= relay.plaintext_confirmed;
+            validate_relay_entry(existing, allow_loopback_ws)?;
         } else {
             result.push(RelayEntry {
                 url,
                 read: relay.read,
                 write: relay.write,
+                private: relay.private,
+                plaintext_confirmed: relay.plaintext_confirmed,
             });
         }
     }
@@ -136,11 +193,7 @@ mod tests {
 
     #[test]
     fn list_validation() {
-        let entry = |url: &str, read, write| RelayEntry {
-            url: url.into(),
-            read,
-            write,
-        };
+        let entry = |url: &str, read, write| RelayEntry::public(url, read, write);
         let merged = validate_relay_list(
             &[
                 entry("wss://A/", true, false),
