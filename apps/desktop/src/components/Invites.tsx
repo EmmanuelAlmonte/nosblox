@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from 'react';
+import type { Compat, HostedInvite, Identity, InviteLists, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
+import { contactName, shortNpub } from '../api/socialMapping';
+import { inviteErrorMessage } from '../api/socialErrors';
+import { lastSynced } from './SocialFriends';
+import { Dialog, type Notify } from './shared';
+import './invites.css';
+
+export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
+    ? 'Invites need a key on this PC for now.' : identity?.kind === 'read-only'
+        ? "Watch-only: you can't receive or send invites with this identity." : identity ? '' : 'Add a Nostr identity in Settings to use invites.';
+export const privateInviteNote = 'Friends receive invites only through a private relay you both use.';
+export function compatLabel(compat: Compat | null): string {
+    switch (compat?.status) {
+        case 'ready': return 'Ready to join';
+        case 'installRequired': return 'Install required';
+        case 'updateRequired': return `Update required: installed ${compat.installed}, wanted ${compat.wanted}`;
+        case 'hashMismatch': return 'Hash mismatch';
+        default: return 'Compatibility unknown';
+    }
+}
+export const joinText = (join: Join): string => join.kind === 'game-link' ? join.value
+    : `${join.host.includes(':') ? `[${join.host}]` : join.host}:${join.port}`;
+export function connectionText(check: JoinAddressCheck): string {
+    switch (check.status) {
+        case 'reachable': return `Reachable (${check.elapsedMs} ms)`;
+        case 'refused': return 'Connection refused';
+        case 'timedOut': return 'Connection timed out';
+        case 'failed': return `Connection failed: ${inviteErrorMessage(check.error)}`;
+    }
+}
+const terminalText = (state: string) => state[0]!.toUpperCase() + state.slice(1);
+const controls = (value: string) => [...value].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159);
+/** Match IP literal syntax without DNS, sockets or a browser navigation. The API also checks usability. */
+const isIpLiteral = (host: string): boolean => {
+    if (host.includes(':')) {
+        if (!/^[a-fA-F0-9:.]+$/.test(host)) return false;
+        try { new URL(`http://[${host}]`); return true; } catch { return false; }
+    }
+    const bytes = host.split('.');
+    return bytes.length === 4 && bytes.every(byte => /^(0|[1-9][0-9]{0,2})$/.test(byte) && Number(byte) <= 255);
+};
+const validPort = (port: string) => /^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+
+export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }: {
+    api: LauncherApi; inviteId: string; name: string; onClose: () => void;
+    sent: (invite: HostedInvite) => void; notify: Notify;
+}) {
+    const [kind, setKind] = useState<Join['kind']>('game-link');
+    const [link, setLink] = useState('');
+    const [port, setPort] = useState('25565');
+    const [host, setHost] = useState('');
+    const [candidates, setCandidates] = useState<Extract<Join, { kind: 'address' }>[]>([]);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const working = useRef(false);
+    const generation = useRef(0);
+    useEffect(() => () => { generation.current++; }, []);
+    const fail = (e: unknown) => { const message = inviteErrorMessage(e); setError(message); notify(message, 'error'); };
+    const fill = async () => {
+        if (working.current) return;
+        if (!validPort(port)) { fail('INVALID_ADDRESS: port'); return; }
+        working.current = true; setBusy(true); setError('');
+        const request = ++generation.current;
+        try {
+            const found = await api.joinCandidates(Number(port));
+            if (request === generation.current) setCandidates(found);
+        } catch (e) { if (request === generation.current) fail(e); }
+        finally { if (request === generation.current) { working.current = false; setBusy(false); } }
+    };
+    const send = async () => {
+        if (working.current) return;
+        if (kind === 'game-link' && (!link.trim() || [...link].length > 512 || controls(link))) { fail('SIGNAL_INVALID: game link'); return; }
+        if (kind === 'address' && (!validPort(port) || !isIpLiteral(host))) { fail('INVALID_ADDRESS: literal'); return; }
+        working.current = true; setBusy(true); setError('');
+        const request = ++generation.current;
+        try {
+            const result = await api.sendJoinDetails(inviteId, kind === 'game-link' ? { kind, value: link } : { kind, host, port: Number(port) });
+            notify(`Join details sent to ${name}.`, 'success');
+            if (request === generation.current) { sent(result.invite); onClose(); }
+        } catch (e) { if (request === generation.current) fail(e); }
+        finally { if (request === generation.current) { working.current = false; setBusy(false); } }
+    };
+    return <Dialog title={`Send join details to ${name}`} onClose={onClose}>
+        <p>The game's own networking carries play; nosblox only passes these details to {name}.</p>
+        <form className="invite-details" onSubmit={event => { event.preventDefault(); void send(); }}>
+            <fieldset disabled={busy}><legend>Join using</legend><div className="actions">
+                <label className="check"><input type="radio" name="join-kind" checked={kind === 'game-link'} onChange={() => { setKind('game-link'); setError(''); }}/>Game link</label>
+                <label className="check"><input type="radio" name="join-kind" checked={kind === 'address'} onChange={() => { setKind('address'); setError(''); }}/>Address</label>
+            </div>
+            {kind === 'game-link' ? <label className="field">Game link<input autoComplete="off" spellCheck={false} value={link} onChange={event => setLink(event.target.value)}/><span className="hint">Paste the game's own link. Up to 512 characters, with no control characters.</span></label> : <>
+                <label className="field">Port<input inputMode="numeric" value={port} onChange={event => { setPort(event.target.value); setCandidates([]); }}/></label>
+                <button type="button" className="small-btn" onClick={() => void fill()}>Find LAN addresses</button>
+                <ul className="invite-candidates">{candidates.map(candidate => <li key={candidate.host}><button type="button" className="small-btn mono" onClick={() => setHost(candidate.host)}>{candidate.host}</button></li>)}</ul>
+                <label className="field">IP address<input autoComplete="off" spellCheck={false} value={host} onChange={event => setHost(event.target.value)}/><span className="hint">Choose a LAN address above or enter an IPv4 or IPv6 address. No hostnames.</span></label>
+            </>}
+            <div className="actions"><button className="btn btn-play" type="submit">{busy ? 'Sending…' : 'Send join details'}</button><button type="button" className="btn" onClick={onClose}>Cancel</button></div>
+            </fieldset>
+        </form>{error && <p className="error-text" role="alert">{error}</p>}
+    </Dialog>;
+}
+
+export function Invites({ api, revision, open, notify }: { api: LauncherApi; revision: number; open: (id: string) => void; notify: Notify }) {
+    const [lists, setLists] = useState<InviteLists>({ hosted: [], received: [] });
+    const [identity, setIdentity] = useState<Identity | null>(null);
+    const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
+    const [titles, setTitles] = useState<Record<string, string>>({});
+    const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [checkedAt, setCheckedAt] = useState<number | null>(null);
+    const [partial, setPartial] = useState(false);
+    const [checks, setChecks] = useState<Record<string, string>>({});
+    const [details, setDetails] = useState<HostedInvite | null>(null);
+    const session = useRef(0);
+    const bookRevision = useRef(0);
+    const working = useRef(false);
+    const syncRef = useRef<() => Promise<void>>(async () => {});
+    const notifyRef = useRef(notify); notifyRef.current = notify;
+    useEffect(() => {
+        const request = ++session.current;
+        let timer: ReturnType<typeof setInterval> | undefined;
+        let localIdentity = false;
+        const current = () => request === session.current;
+        working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
+        setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
+        const fail = (e: unknown) => { if (current()) { const message = inviteErrorMessage(e); setError(message); notifyRef.current(message, 'error'); } };
+        const sync = async () => {
+            if (!current() || working.current) return;
+            working.current = true; setBusy(true); setError('');
+            const version = bookRevision.current;
+            try {
+                const report = await api.syncInvites();
+                const social = await api.getSocial();
+                if (current()) {
+                    // A dialog can send while a poll is in flight. Its newer state wins.
+                    if (version === bookRevision.current) {
+                        setLists(report); setChecks({});
+                        setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
+                    }
+                    setSnapshot(social);
+                    if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
+                    setPartial(report.summary.truncated || report.summary.failed.length > 0);
+                }
+            } catch (e) { fail(e); }
+            finally { if (current()) { working.current = false; setBusy(false); } }
+        };
+        syncRef.current = sync;
+        void (async () => {
+            try {
+                const [social, owner] = await Promise.all([api.getSocial(), api.getIdentity()]);
+                if (!current()) return;
+                setSnapshot(social); setIdentity(owner);
+                if (!owner) return;
+                localIdentity = owner.kind === 'local';
+                if (localIdentity) timer = setInterval(() => void sync(), 90_000);
+                const [cached, catalog] = await Promise.all([api.getInvites(), api.listCatalog().catch(() => [])]);
+                if (!current()) return;
+                setLists(cached); setSnapshot(social); setIdentity(owner);
+                setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
+            } catch (e) { fail(e); }
+            finally { if (current()) { setLoading(false); working.current = false; setBusy(false); } }
+            if (current() && localIdentity) await sync();
+        })();
+        return () => { session.current++; clearInterval(timer); };
+    }, [api, revision]);
+    const person = (pubkey: string, npub: string) => { const contact = snapshot?.contacts.find(contact => contact.pubkey === pubkey); return contact ? contactName(contact) : shortNpub(npub); };
+    const title = (id: string) => titles[id] ?? id;
+    const view = session.current;
+    const hosted = (invite: HostedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, hosted: old.hosted.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
+    const received = (invite: ReceivedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, received: old.received.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
+    const act = async (operation: () => Promise<void>, message?: string) => {
+        if (working.current || identity?.kind !== 'local') return;
+        const request = session.current;
+        working.current = true; setBusy(true); setError('');
+        try { await operation(); if (message) notifyRef.current(message, 'success'); }
+        catch (e) { if (request === session.current) { const text = inviteErrorMessage(e); setError(text); notifyRef.current(text, 'error'); } }
+        finally { if (request === session.current) { working.current = false; setBusy(false); } }
+    };
+    const canAct = identity?.kind === 'local';
+    const note = inviteIdentityNote(identity);
+    return <section className="panel invites-panel" aria-label="Invites">
+        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current()}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        {loading ? <p role="status">Loading invites…</p> : <>
+            <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
+            {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}
+            {partial && <p className="hint">Some relays could not be fully checked. Sync again.</p>}
+            {!lists.received.length && !lists.hosted.length && <p className="hint">No invites yet.</p>}
+            {lists.received.length > 0 && <><h3>Received</h3><ul className="invite-list">{lists.received.map(invite => {
+                const name = person(invite.host, invite.hostNpub); const pkg = title(invite.packageId);
+                const state = invite.state; const ready = invite.compat?.status === 'ready';
+                const ended = ['joined', 'declined', 'revoked', 'expired'].includes(state.state);
+                const expired = !ended && Date.now() / 1000 >= (state.state === 'joinable' ? state.sessionExpiresAt : invite.expiresAt);
+                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}>{pkg} · {name} · {terminalText(expired ? 'expired' : state.state)}</li>;
+                return <li className="invite-item" key={invite.inviteId}>
+                    {state.state === 'pending' && <><p><strong>{name}</strong> invited you to {pkg}</p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
+                    {state.state === 'accepted' && <p>Waiting for {name} to send join details</p>}
+                    {state.state === 'joinable' && <><p>{pkg} · {name}</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                        <code className="invite-join" tabIndex={0} aria-label="Join details">{joinText(state.descriptor.join)}</code>
+                        {canAct && <div className="actions">{state.descriptor.join.kind === 'address' && <button className="small-btn" disabled={busy} onClick={() => void act(async () => {
+                            const join = state.descriptor.join;
+                            if (join.kind !== 'address') return;
+                            const check = await api.checkJoinAddress(join.host, join.port); const text = connectionText(check);
+                            if (view === session.current) { setChecks(old => ({ ...old, [invite.inviteId]: text })); notifyRef.current(text, check.status === 'reachable' ? 'success' : 'error'); }
+                        })}>Check connection</button>}{ready && <><button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Open {pkg}</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received(await api.markJoined(invite.inviteId)), `Marked ${pkg} as joined.`)}>Mark as joined</button></>}</div>}
+                        {checks[invite.inviteId] && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
+                    </>}
+                </li>;
+            })}</ul></>}
+            {lists.hosted.length > 0 && <><h3>Sent</h3><ul className="invite-list">{lists.hosted.map(invite => {
+                const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
+                const ended = ['declined', 'revoked', 'expired'].includes(invite.state); const expired = !ended && Date.now() / 1000 >= invite.expiresAt;
+                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}>{pkg} · {name} · {terminalText(expired ? 'expired' : invite.state)}</li>;
+                return <li className="invite-item" key={invite.inviteId}><p>{pkg} · {name}</p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? `${name} accepted` : 'Join details sent'}</p>
+                    {canAct && <div className="actions">{invite.state === 'accepted' && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
+                </li>;
+            })}</ul></>}
+        </>}{error && <p className="error-text" role="alert">{error}</p>}
+        {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}
+    </section>;
+}

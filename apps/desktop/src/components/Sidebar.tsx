@@ -1,10 +1,11 @@
 import { SocialFriends } from './SocialFriends';
-import { features } from '../features';
+import { features, mockMode } from '../features';
 import type { LauncherApi, LauncherPackage } from '../api/types';
 import { gameLookup } from '../api/fixtures';
 import { sortPackages } from '../screens/CatalogScreens';
 import { useLoad, type Notify } from './shared';
 import { Friends } from './Friends';
+import { Invites } from './Invites';
 
 export function sidebarSelection(catalog: LauncherPackage[], mode: 'played' | 'added'): LauncherPackage[] {
     const featured = catalog.find(pkg => pkg.featured);
@@ -23,15 +24,16 @@ export function SidebarPackages({ catalog, open }: { catalog: LauncherPackage[];
         </section>;
     })}</>;
 }
-export function Sidebar({ api, revision, open, notify, showPackages, settings = () => {}, changed = () => {} }: {
-    api: LauncherApi; revision: number; open: (id: string) => void;
+export function Sidebar({ api, revision, inviteRevision = revision, open, notify, showPackages, settings = () => {}, changed = () => {} }: {
+    api: LauncherApi; revision: number; inviteRevision?: number; open: (id: string) => void;
     notify: Notify; showPackages: boolean; settings?: () => void; changed?: () => void;
 }) {
-    return features.social ? <MockSidebar api={api} revision={revision} open={open} notify={notify} showPackages={showPackages}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed}/></aside>;
+    return mockMode ? <MockSidebar api={api} revision={revision} inviteRevision={inviteRevision} open={open} notify={notify} showPackages={showPackages}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed}/>{features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}</aside>;
 }
-function MockSidebar({ api, revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
+function MockSidebar({ api, revision, inviteRevision = revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
     const [load] = useLoad(() => api.listCatalog(), revision);
-    return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open} notify={notify}/>
+    return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open}/>
+        {features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}
         {showPackages && load.status === 'ready' && <SidebarPackages catalog={load.data} open={open}/>}
     </aside>;
 }
