@@ -13,7 +13,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
 | S2 review wave 2 of 2 (read-only) | `../nosblox-signal-s2` / `signal/s2-service` ea03276 | 01a120b6-e85f-7412-8ead-a23e66aa579d | 2026-10-09 | running |
-| S7.1a + S7.3 review wave 1 of 2 (read-only) | `../nosblox-relays-s7a` / `social/s7a-private-relays` 7d77f6a | 01a120af-e978-7e20-b8f4-cea517dad66e | 2026-10-09 | running |
+| S7.1a + S7.3 fixes after review wave 1 (FAIL: 1 high, 2 medium, 1 low) | `../nosblox-relays-s7a` / `social/s7a-private-relays` | 01a120b8-f6ef-7b53-922b-b2e73c5894eb | 2026-10-09 | running |
 
 S2 and S7.1a run in parallel with disjoint files: S2 owns signal/service.rs, store.rs, inbox.rs,
 error.rs, lib.rs re-exports and tests/signal_service.rs; S7.1a owns types.rs, relays.rs,
@@ -42,7 +42,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.1–S6.3 | Connectivity candidates and reachability (fixtures) | — | done | merge 829ff67; 17 tests stable over 5 runs |
 | S6.4 | Manual LAN join of SkyCraft through an invite | S4, S6.3 | needs-emma | |
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
-| S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | in-progress | c334319 + 7d77f6a (Codex 01a1208b, 01a1209b): 188 social, 537 desktop, 5 Tauri social tests pass outside sandbox; public relay observed untouched in private-only mode; review running |
+| S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | in-progress | c334319 + 7d77f6a (Codex 01a1208b, 01a1209b): 188 social, 537 desktop, 5 Tauri social tests pass outside sandbox; public relay observed untouched in private-only mode; review 01a120af FAIL (fail-open on snapshot corruption, private host in preserved content, pool rollback, TS/Rust parity); spec 1e92486; fixes running; wave 2 of 2 next |
 | S7.1b | Signaling prefers shared private relays | S2, S7.1a | todo | |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
