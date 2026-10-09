@@ -12,8 +12,8 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| H1 implementer (bounded WebSocket transport, ADR 0009) | `../nosblox-social-h1` / `social/h1-bounded-ws` | 01a121c0-84f6-70b2-afc7-f074d575bb8e | 2026-10-09 | running |
-| S5 desktop (presence commands, sharing choices, friends panel) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121c0-84f6-7d03-ba3c-9f3f7c81f954 | 2026-10-09 | running |
+| H1 review wave 1 | `../nosblox-social-h1` / `social/h1-bounded-ws` | 01a121d9-ab5d-7963-b5a4-eaed7c742d23 | 2026-10-09 | running (ec9e355: signaling limit raised to 1 MiB, R4 recorded; 384 social, 32 transport tests) |
+| S5 desktop review wave 1 | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121db-e475-7a52-8511-f73adfbc180c | 2026-10-09 | running (6f351d7: 825 desktop tests, Tauri presence tests) |
 
 H1 owns crates/nosblox-social (transport, client construction), the lock files and ADR 0009; S5 desktop
 owns apps/desktop/** except the desktop lock file edges, and never edits crates/.
