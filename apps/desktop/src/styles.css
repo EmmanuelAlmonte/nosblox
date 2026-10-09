@@ -1231,7 +1231,14 @@ textarea {
   flex-direction:column;
   align-items:center;
   gap:8px;
-  max-width:min(560px,calc(100vw - 70px))
+  width:min(560px,calc(100vw - 70px));
+  max-height:calc(100vh - 120px);
+  overflow-y:auto
+}
+.toast-message {
+  flex:1 1 auto;
+  min-width:0;
+  overflow-wrap:anywhere
 }
 .global-toast {
   --toast-fg:var(--ok);

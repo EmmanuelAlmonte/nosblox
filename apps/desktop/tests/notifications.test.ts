@@ -48,8 +48,10 @@ describe('toast queue', () => {
     it('replaces the previous info or success toast', () => {
         expect(pushToast([item(1, 'success')], item(2, 'info')).map(t => t.id)).toEqual([2]);
     });
-    it('keeps the newest three errors and the current non-error toast', () => {
-        const list = [item(1, 'error'), item(2, 'error'), item(3, 'error'), item(4, 'success')];
-        expect(pushToast(list, item(5, 'error')).map(t => t.id)).toEqual([2, 3, 5, 4]);
+    it('never drops an undismissed error, however many arrive', () => {
+        let list: ToastItem[] = [item(1, 'success')];
+        for (let id = 2; id <= 12; id++) list = pushToast(list, item(id, 'error'));
+        expect(list.filter(t => t.tone === 'error').map(t => t.id)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        expect(list.filter(t => t.tone !== 'error').map(t => t.id)).toEqual([1]);
     });
 });

@@ -29,14 +29,13 @@ function LauncherHeader({ api, revision, settingsRevision, ...props }: {
 }
 const toastIcons: Record<ToastTone, string> = { success: '✓', info: 'i', error: '!' };
 export function Toast({ message, tone, dismiss }: { message: string; tone: ToastTone; dismiss: () => void }) {
-    return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}><span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span>{message}</span><button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
+    return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}><span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span className="toast-message">{message}</span><button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
 }
 export type ToastItem = { id: number; message: string; tone: ToastTone };
-/** Errors stay until dismissed (newest three kept); a new info/success toast replaces the previous one. */
-export function pushToast(list: ToastItem[], next: ToastItem, maxErrors = 3): ToastItem[] {
+/** Every error stays until dismissed; a new info/success toast replaces the previous one. */
+export function pushToast(list: ToastItem[], next: ToastItem): ToastItem[] {
     const errors = list.filter(item => item.tone === 'error');
-    return next.tone === 'error' ? [...errors.slice(-(maxErrors - 1)), next, ...list.filter(item => item.tone !== 'error')]
-        : [...errors, next];
+    return next.tone === 'error' ? [...errors, next, ...list.filter(item => item.tone !== 'error')] : [...errors, next];
 }
 export function reviewShortcut(event: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'code'>): 'dev' | 'tip' | null {
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyD' && import.meta.env.DEV && mockMode) return 'dev';
