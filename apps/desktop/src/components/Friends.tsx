@@ -84,9 +84,9 @@ export function Friends({ api, revision, open, notify }: {
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const respond = async (id: string, accept: boolean) => { setBusy(true); setError(''); try {
-        const packageId = await api.respondInvite(id, accept);
-        if (packageId)
-            open(packageId);
+        const result = await api.respondInvite(id, accept);
+        if (accept)
+            open(result.invite.packageId);
         else
             notify('Invite dismissed.', 'info');
         retry();

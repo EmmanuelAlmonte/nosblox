@@ -1,4 +1,4 @@
-import type { Friend, Game, GameId, Invite, LauncherPackage, Settings } from './types';
+import type { Friend, Game, GameId, InviteLists, LauncherPackage, Settings } from './types';
 // REAL VALUES: only SkyCraft release metadata, its five Data-relative members,
 // requirements and the static PC inventory are taken from docs/recon-m1.md.
 // EXAMPLE DATA: every other package, ownership attestation, all trust labels,
@@ -85,12 +85,22 @@ export const gameFixtures: Game[] = [
     ...['Rainbow Six Siege', 'Deadlock', 'HELLDIVERS 2'].map(title => ({ id: title, title, version: 'not measured', source: 'Steam', policy: 'mods-off' as const, note: 'Online / anti-cheat policy · Mods off' })),
 ];
 export const friendFixtures: Friend[] = [
-    { id: 'alex', name: 'Alex', npub: 'npub1examplealex', presence: 'playing', activity: 'Playing SkyCraft', packageId: 'skycraft' },
-    { id: 'casey', name: 'Casey', npub: 'npub1examplecasey', presence: 'playing', activity: 'Playing FalloutCraft', packageId: 'falloutcraft' },
-    { id: 'sam', name: 'Sam', npub: 'npub1examplesam', presence: 'online', activity: 'In nosblox' },
-    { id: 'riley', name: 'Riley', npub: 'npub1exampleriley', presence: 'offline', activity: 'Last seen yesterday' },
+    { id: 'a'.repeat(64), name: 'Alex', npub: 'npub1examplealex', presence: 'playing', activity: 'Playing SkyCraft', packageId: 'skycraft' },
+    { id: 'b'.repeat(64), name: 'Casey', npub: 'npub1examplecasey', presence: 'playing', activity: 'Playing FalloutCraft', packageId: 'falloutcraft' },
+    { id: 'c'.repeat(64), name: 'Sam', npub: 'npub1examplesam', presence: 'online', activity: 'In nosblox' },
+    { id: 'd'.repeat(64), name: 'Riley', npub: 'npub1exampleriley', presence: 'offline', activity: 'Last seen yesterday' },
 ];
-export const inviteFixtures: Omit<Invite, 'joinability'>[] = [{ id: 'incoming', friend: { id: 'jordan', name: 'Jordan', npub: 'npub1examplejordan', presence: 'online', activity: 'In nosblox' }, packageId: 'skycraft', packageTitle: 'SkyCraft' }];
+/** Synthetic consent states only. No received invite is accepted automatically. */
+export function inviteFixtures(now: number): InviteLists {
+    const common = { packageId: 'skycraft', packageVersion: '0.1.2', packageSha256: catalogFixtures[0]!.sha256, expiresAt: now + 86400 };
+    return {
+        hosted: [
+            { ...common, inviteId: '1'.repeat(32), invitee: friendFixtures[0]!.id, inviteeNpub: friendFixtures[0]!.npub, createdAt: now, state: 'invited' },
+            { ...common, inviteId: '2'.repeat(32), invitee: friendFixtures[0]!.id, inviteeNpub: friendFixtures[0]!.npub, createdAt: now, state: 'accepted' },
+        ],
+        received: [{ ...common, inviteId: '3'.repeat(32), host: friendFixtures[0]!.id, hostNpub: friendFixtures[0]!.npub, note: null, state: { state: 'pending' }, compat: null }],
+    };
+}
 export const defaultSettings: Settings = {
     enabled: { qr: true, phone: true, nwc: true, handoff: true }, defaultMethod: 'qr', rules: [],
     nwcConnected: true, perZapCap: 5000, perDayCap: 10000, allowance: false,

@@ -19,6 +19,12 @@ const messages: Record<SocialErrorCode, string> = {
     PROFILE_INVALID: 'Check your profile: names can have 64 characters and about can have 500.',
     IO: "Your saved social data couldn't be read or written.",
     INTERNAL: 'The action could not finish. Try again.',
+    SIGNAL_FLOW: 'This invite cannot take that action now. Refresh your invites.',
+    SIGNAL_NOT_CONTACT: 'Only people on your current friends list can exchange invites with you.',
+    SIGNAL_INVALID: 'Check the invite text or join details. They contain an invalid value.',
+    SIGNAL_STATE_CORRUPT: 'Your saved invites cannot be read safely. They have been left unchanged.',
+    INVALID_ADDRESS: 'Enter an IP address and a port between 1 and 65535.',
+    UNUSABLE_ADDRESS: 'This IP address cannot be used to join a game.',
 };
 function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
 export function socialErrorCode(e: unknown): SocialErrorCode | null {

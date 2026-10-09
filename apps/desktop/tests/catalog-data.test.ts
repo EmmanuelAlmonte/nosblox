@@ -98,8 +98,8 @@ describe('catalog data for UI review', () => {
         api.setScenario(scenario, 'normal');
         const friends = await api.listFriends();
         const label = scenario === 'fresh' ? 'You own both' : 'Needs Skyrim Special Edition';
-        expect(friends.find(f => f.id === 'alex')?.joinability).toEqual({ canJoin: scenario === 'fresh', label });
-        expect(friends.find(f => f.id === 'casey')?.joinability).toEqual({ canJoin: false, label: 'Needs Fallout 4' });
+        expect(friends.find(f => f.id === 'a'.repeat(64))?.joinability).toEqual({ canJoin: scenario === 'fresh', label });
+        expect(friends.find(f => f.id === 'b'.repeat(64))?.joinability).toEqual({ canJoin: false, label: 'Needs Fallout 4' });
         expect((await api.listInvites())[0]?.joinability).toEqual({ canJoin: scenario === 'fresh', label });
         expect(joinability(['skyrim', 'minecraft'], ['skyrim'])).toEqual({ canJoin: false, label: 'Needs Minecraft' });
         expect(joinability(['hl2'], ['hl2'])).toEqual({ canJoin: true, label: 'You own Half-Life 2' });

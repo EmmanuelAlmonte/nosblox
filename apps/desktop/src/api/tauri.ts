@@ -1,5 +1,5 @@
-import type { Identity, ProfileEdit, PublishReport, RelayEntry, SocialSnapshot, SyncReport } from './types';
-import { contactFriend, identityProfile } from './socialMapping';
+import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SocialSnapshot, SyncReport } from './types';
+import { contactFriend, identityProfile, inviteCard } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 // Real API for the Tauri window only. It talks to the Rust host through the global
@@ -289,9 +289,29 @@ export class TauriApi implements LauncherApi {
         if (failure) throw failure.error;
     }
     async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
-    async listInvites(): Promise<Invite[]> { return []; }
-    async sendInvite(_friend: string, _id: string): Promise<string> { return unsupported(); }
-    async respondInvite(_id: string, _accept: boolean): Promise<string | null> { return unsupported(); }
+    getInvites(): Promise<InviteLists> { return this.invoke('invites_get'); }
+    syncInvites(): Promise<InviteSyncReport> { return this.invoke('invites_sync'); }
+    sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_send', { friend, packageId, note }); }
+    respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>> { return this.invoke('invite_respond', { inviteId: id, accept }); }
+    sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>> {
+        // Copy only Join fields, even if JavaScript callers attach package facts.
+        const details: Join = join.kind === 'address' ? { kind: 'address', host: join.host, port: join.port }
+            : { kind: 'game-link', value: join.value };
+        return this.invoke('invite_send_session', { inviteId: id, join: details });
+    }
+    revokeInvite(id: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_revoke', { inviteId: id }); }
+    markJoined(id: string): Promise<ReceivedInvite> { return this.invoke('invite_mark_joined', { inviteId: id }); }
+    joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]> { return this.invoke('connect_candidates', { port }); }
+    checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck> { return this.invoke('connect_probe', { host, port }); }
+    async listInvites(): Promise<Invite[]> {
+        const social = await this.getSocial();
+        if (!social) return [];
+        const invites = await this.getInvites();
+        return Promise.all(invites.received.filter(entry => entry.state.state === 'pending').map(async entry => {
+            const pkg = await this.getPackage(entry.packageId);
+            return inviteCard(entry, pkg, { canJoin: pkg.gamePresent, label: pkg.readiness }, social.contacts.find(contact => contact.pubkey === entry.host));
+        }));
+    }
     async resolveTipRecipients(_id: string): Promise<TipRecipient[]> { return []; }
     async prepareTip(_input: TipInput): Promise<PreparedTip> { return unsupported(); }
     async payTip(_method: PaymentMethod): Promise<PaymentResult> { return unsupported(); }
