@@ -1,0 +1,1120 @@
+use super::*;
+use crate::signal::{CliPackages, Lookup, PackageLookup};
+use nosblox_social::{
+    signal::InstalledPackage, ContactPresenceState, LoadedIdentity, RelayEntry, SocialConfig,
+};
+use nostr_sdk::{
+    local_relay::LocalRelay,
+    prelude::{
+        Event, EventBuilder, FinalizeEvent, Keys, Kind, MachineReadablePrefix, Tag, Timestamp,
+        WritePolicy, WritePolicyResult,
+    },
+};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    sync::Mutex,
+};
+
+struct TestDir(PathBuf);
+impl TestDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-desktop-presence-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(fs::canonicalize(path).unwrap())
+    }
+    fn config(&self, url: &str) -> SocialConfig {
+        let mut config = SocialConfig::production(self.0.clone());
+        config.default_relays = vec![RelayEntry::public(url, true, true)];
+        config.discovery_relays.clear();
+        config.allow_loopback_ws = true;
+        config.timeout = Duration::from_secs(3);
+        config
+    }
+}
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove synthetic presence fixture");
+    }
+}
+
+#[derive(Default)]
+struct Packages(AtomicBool);
+impl PackageLookup for Packages {
+    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
+        Box::pin(async { panic!("presence never reads invite package facts") })
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        Box::pin(async { panic!("presence never reads invite ledger facts") })
+    }
+    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
+        Box::pin(async {
+            Ok(self
+                .0
+                .load(Ordering::SeqCst)
+                .then(|| ("skycraft".into(), "SkyCraft".into())))
+        })
+    }
+}
+
+#[test]
+fn presence_settings_atomic_strict_and_bounded() {
+    let dir = TestDir::new();
+    let path = dir.0.join(SETTINGS_FILE);
+    assert_eq!(
+        PresenceSettings::load(&path).unwrap(),
+        PresenceSettings::default()
+    );
+    let chosen = PresenceSettings {
+        enabled: true,
+        shared: vec!["a".repeat(64)],
+    };
+    chosen.save(&path).unwrap();
+    assert_eq!(PresenceSettings::load(&path).unwrap(), chosen);
+    PresenceSettings::default().save(&path).unwrap();
+    assert_eq!(
+        PresenceSettings::load(&path).unwrap(),
+        PresenceSettings::default()
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    for invalid in [
+        r#"{"version":2,"enabled":true,"shared":[]}"#.to_string(),
+        r#"{"version":1,"enabled":"true","shared":[]}"#.into(),
+        r#"{"version":1,"enabled":true,"shared":[],"extra":0}"#.into(),
+        r#"{"version":1,"enabled":false,"enabled":true,"shared":[]}"#.into(),
+        r#"{"version":1,"enabled":true,"shared":["npub1bad"]}"#.into(),
+        format!(
+            r#"{{"version":1,"enabled":true,"shared":["{}","{}"]}}"#,
+            "a".repeat(64),
+            "a".repeat(64)
+        ),
+        format!(
+            r#"{{"version":1,"enabled":true,"shared":[{}]}}"#,
+            (0..65)
+                .map(|i| format!("\"{i:064x}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        "x".repeat(8193),
+        "broken".into(),
+    ] {
+        fs::write(&path, &invalid).unwrap();
+        assert!(PresenceSettings::load(&path)
+            .unwrap_err()
+            .starts_with("PRESENCE_SETTINGS:"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
+    }
+    // Failed replacement retains the previous destination and removes our temp.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(chosen.save(&path).is_err());
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert!(PresenceSettings::load(&path).is_err());
+}
+
+#[test]
+fn presence_validates_limit_and_current_contacts_before_any_send() {
+    let contacts = (0..65)
+        .map(|i| {
+            let key = Keys::generate().public_key();
+            nosblox_social::Contact {
+                pubkey: key.to_hex(),
+                npub: nosblox_social::npub(&key),
+                petname: Some(i.to_string()),
+                relay_hint: None,
+                profile: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let snapshot = SocialSnapshot {
+        owner: "owner".into(),
+        own_profile: None,
+        contacts,
+        relays: vec![],
+        synced_at: None,
+        relay_list_published: false,
+        private_only: false,
+    };
+    let keys: Vec<_> = snapshot
+        .contacts
+        .iter()
+        .map(|contact| contact.pubkey.clone())
+        .collect();
+    assert_eq!(
+        validate_shared(keys[..64].to_vec(), &snapshot)
+            .unwrap()
+            .len(),
+        64
+    );
+    assert!(validate_shared(keys, &snapshot)
+        .unwrap_err()
+        .starts_with("SIGNAL_INVALID:"));
+    assert!(validate_shared(vec!["a".repeat(64)], &snapshot)
+        .unwrap_err()
+        .starts_with("SIGNAL_NOT_CONTACT:"));
+    assert!(validate_shared(vec!["npub1bad".into()], &snapshot)
+        .unwrap_err()
+        .starts_with("INVALID_KEY:"));
+    assert!(validate_shared(vec![], &snapshot).unwrap().is_empty());
+}
+
+#[test]
+fn presence_cli_active_session_is_rust_status_only() {
+    for (json, expected) in [
+        (
+            r#"[{"package":"skycraft","session_active":true}]"#,
+            Some("skycraft".to_string()),
+        ),
+        (r#"[{"package":"skycraft","session_active":false}]"#, None),
+        (r#"[{"package":"skycraft","session_active":"true"}]"#, None),
+        (
+            r#"[{"package":"skycraft","session_active":true,"session_error":"unverified"}]"#,
+            None,
+        ),
+        (r#"[{"package":"unknown","session_active":true}]"#, None),
+    ] {
+        assert_eq!(
+            CliPackages::active_package(InvokeResponseBody::Json(json.into())).unwrap(),
+            expected
+        );
+    }
+    assert!(CliPackages::active_package(InvokeResponseBody::Json("{}".into())).is_err());
+}
+
+#[tokio::test]
+async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
+    let dir = TestDir::new();
+    fs::write(dir.0.join(SETTINGS_FILE), b"broken").unwrap();
+    let keys = Keys::generate();
+    let hub = SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(keys.clone()),
+        Arc::new(Packages::default()),
+    );
+    let view = hub.presence_get().await.unwrap();
+    assert!(!view.enabled && !view.live && view.shared.is_empty() && view.contacts.is_empty());
+    assert!(view
+        .settings_error
+        .unwrap()
+        .starts_with("PRESENCE_SETTINGS:"));
+    assert!(!hub.presence.lock().unwrap().settings.enabled);
+    assert!(hub.presence.lock().unwrap().task.is_none());
+    hub.shutdown().await;
+    let view = PresenceView {
+        enabled: true,
+        shared: vec![BTreeMap::from([
+            ("pubkey".into(), keys.public_key().to_hex()),
+            ("npub".into(), nosblox_social::npub(&keys.public_key())),
+        ])],
+        contacts: vec![],
+        live: true,
+        settings_error: None,
+    };
+    let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
+    else {
+        panic!("JSON");
+    };
+    assert_eq!(value.as_object().unwrap().len(), 5);
+    assert!(value["settingsError"].is_null());
+    assert_eq!(value["shared"][0].as_object().unwrap().len(), 2);
+    for name in ["secret", "keys", "nsec", "password", "token"] {
+        assert!(value.get(name).is_none());
+        assert!(value["shared"][0].get(name).is_none());
+    }
+}
+
+#[tokio::test]
+async fn presence_remote_and_read_only_get_empty_and_enable_refused() {
+    for remote in [false, true] {
+        let dir = TestDir::new();
+        let user = Keys::generate().public_key();
+        let identity = if remote {
+            LoadedIdentity::Remote(nosblox_social::RemoteIdentity {
+                user,
+                signer: Keys::generate().public_key(),
+                relays: vec!["ws://127.0.0.1:9".into()],
+                client_keys: Keys::generate(),
+                connect_secret: None,
+            })
+        } else {
+            LoadedIdentity::ReadOnly(user)
+        };
+        let hub = SocialHub::from_loaded(
+            dir.config("ws://127.0.0.1:9"),
+            identity,
+            Arc::new(Packages::default()),
+        );
+        let view = hub.presence_get().await.unwrap();
+        assert!(!view.enabled && !view.live && view.contacts.is_empty());
+        let error = hub.presence_set(true, vec![]).await.unwrap_err();
+        assert!(error.starts_with(if remote {
+            "IDENTITY_REMOTE:"
+        } else {
+            "IDENTITY_READ_ONLY:"
+        }));
+        assert!(hub.signal.lock().await.is_none());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn presence_deadline_cancels_a_stalled_operation() {
+    let result = bounded(
+        Duration::from_millis(20),
+        std::future::pending::<Result<(), String>>(),
+    )
+    .await;
+    assert!(result.unwrap_err().starts_with("RELAY_UNREACHABLE:"));
+}
+
+#[tokio::test]
+async fn presence_fanout_stall_cannot_starve_another_recipient() {
+    let (delivered, received) = tauri::async_runtime::channel(1);
+    let mut received = received;
+    let fanout = tauri::async_runtime::spawn(fanout(
+        vec!["stalled".into(), "reachable".into()],
+        Duration::from_millis(500),
+        move |key| {
+            let delivered = delivered.clone();
+            async move {
+                if key == "stalled" {
+                    return std::future::pending().await;
+                }
+                delivered.send(key).await.unwrap();
+                Ok(())
+            }
+        },
+    ));
+    assert_eq!(
+        tokio::time::timeout(Duration::from_millis(200), received.recv())
+            .await
+            .unwrap(),
+        Some("reachable".into())
+    );
+    assert!(!fanout.inner().is_finished());
+    assert_eq!(fanout.await.unwrap(), vec!["stalled"]);
+}
+
+#[tokio::test]
+async fn presence_injected_save_failure_revokes_all_stale_picks_and_retries() {
+    let dir = TestDir::new();
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = Duration::from_millis(100);
+    let packages = Arc::new(Packages::default());
+    packages.0.store(true, Ordering::SeqCst);
+    let hub = SocialHub::from_loaded(config, LoadedIdentity::Local(Keys::generate()), packages);
+    hub.presence_get().await.unwrap();
+    let previous = PresenceSettings {
+        enabled: true,
+        shared: vec![
+            Keys::generate().public_key().to_hex(),
+            Keys::generate().public_key().to_hex(),
+        ],
+    };
+    let path = dir.0.join(SETTINGS_FILE);
+    previous.save(&path).unwrap();
+    {
+        let mut runtime = hub.presence.lock().unwrap();
+        runtime.settings = previous.clone();
+        runtime.fail_save = true;
+    }
+    let snapshot = hub.presence_snapshot().await.unwrap();
+    assert!(snapshot.contacts.is_empty());
+    assert!(hub
+        .prune_presence_locked(&snapshot)
+        .await
+        .unwrap_err()
+        .starts_with("IO:"));
+    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
+    assert!(hub.presence.lock().unwrap().dirty);
+    assert_eq!(PresenceSettings::load(&path).unwrap(), previous);
+    let view = hub.presence_get().await.unwrap();
+    assert!(view.enabled && view.shared.is_empty());
+    assert!(view.settings_error.unwrap().starts_with("IO:"));
+    let signal = hub.signal.lock().await.clone().unwrap();
+    // A refresh sees the safe in-memory set, even with old disk consent and a
+    // still-failing save. Transport availability does not alter that authority.
+    let _ = hub.refresh_presence_with(signal).await;
+    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
+    assert!(hub
+        .presence_get()
+        .await
+        .unwrap()
+        .settings_error
+        .unwrap()
+        .starts_with("IO:"));
+    hub.presence.lock().unwrap().fail_save = false;
+    hub.presence_set(false, vec![]).await.unwrap();
+    assert_eq!(
+        PresenceSettings::load(&path).unwrap(),
+        PresenceSettings::default()
+    );
+    assert!(!hub.presence.lock().unwrap().dirty);
+    assert!(hub.presence.lock().unwrap().error.is_none());
+    hub.shutdown().await;
+}
+
+#[derive(Clone, Debug, Default)]
+struct PresencePolicy {
+    stalled_key: String,
+    stall: Arc<AtomicBool>,
+    reject: Arc<AtomicBool>,
+    attempted: Arc<Mutex<Vec<String>>>,
+}
+
+#[tokio::test]
+async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_task() {
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let bob = Keys::generate().public_key();
+    let charlie = Keys::generate().public_key();
+    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+    stored.contacts_event = Some(
+        EventBuilder::new(Kind::ContactList, "")
+            .tags([Tag::public_key(bob), Tag::public_key(charlie)])
+            .finalize(&owner)
+            .unwrap(),
+    );
+    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+        .save(&stored)
+        .unwrap();
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = Duration::from_millis(100);
+    let hub = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(owner),
+        Arc::new(Packages::default()),
+    );
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = attempts.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        let recorded = recorded.clone();
+        Box::pin(async move {
+            recorded.lock().unwrap().push((key.clone(), state));
+            Ok(nosblox_social::PresenceReport {
+                recipients: vec![nosblox_social::SendReport {
+                    message_id: new_id(),
+                    recipient_npub: nosblox_social::npub(
+                        &nosblox_social::parse_public_key(&key).unwrap(),
+                    ),
+                    accepted_by: vec!["wss://accepted.test".into()],
+                    rejected_by: vec![],
+                    inbox_source: "fallback".into(),
+                }],
+            })
+        })
+    }));
+    hub.presence_set(true, vec![bob.to_hex(), charlie.to_hex()])
+        .await
+        .unwrap();
+    let path = dir.0.join(SETTINGS_FILE);
+    let saved = PresenceSettings::load(&path).unwrap();
+    assert_eq!(saved.shared.len(), 2);
+    // Give liveness an explicit fixture state, independent of how the SDK
+    // handles subscription requests on an unreachable relay.
+    hub.signal
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .stop_presence()
+        .await;
+    hub.presence.lock().unwrap().fail_save = true;
+    assert!(hub
+        .presence_set(true, vec![charlie.to_hex()])
+        .await
+        .unwrap_err()
+        .starts_with("IO:"));
+    for _ in 0..2 {
+        let view = hub.presence_get().await.unwrap();
+        assert!(view.enabled);
+        assert_eq!(
+            view.shared,
+            vec![BTreeMap::from([
+                ("pubkey".into(), charlie.to_hex()),
+                ("npub".into(), nosblox_social::npub(&charlie)),
+            ])]
+        );
+        assert!(view.contacts.is_empty());
+        assert!(!view.live); // This subscription was explicitly stopped.
+        assert!(view.settings_error.as_ref().unwrap().starts_with("IO:"));
+        assert!(hub.presence.lock().unwrap().task.is_some());
+        let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
+        else {
+            panic!("JSON")
+        };
+        assert_eq!(value["enabled"], true);
+        assert_eq!(value["shared"][0]["pubkey"], charlie.to_hex());
+        assert!(value["settingsError"].as_str().unwrap().starts_with("IO:"));
+    }
+    assert_eq!(PresenceSettings::load(&path).unwrap(), saved);
+    assert_eq!(
+        attempts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, state)| key == &bob.to_hex() && *state == PresenceState::Offline)
+            .count(),
+        1
+    );
+    attempts.lock().unwrap().clear();
+    let signal = hub.signal.lock().await.clone().unwrap();
+    hub.refresh_presence_with(signal).await.unwrap();
+    assert_eq!(
+        attempts.lock().unwrap().as_slice(),
+        &[(charlie.to_hex(), PresenceState::Online)]
+    );
+    hub.presence.lock().unwrap().fail_save = false;
+    hub.presence_set(false, vec![charlie.to_hex()])
+        .await
+        .unwrap();
+    assert!(hub.presence_get().await.unwrap().settings_error.is_none());
+    hub.shutdown().await;
+}
+impl WritePolicy for PresencePolicy {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.kind == Kind::Custom(nosblox_social::signal::NOSBLOX_PRESENCE_KIND) {
+                let key = event.tags.public_keys().next().unwrap().to_hex();
+                self.attempted.lock().unwrap().push(key.clone());
+                if self.stall.load(Ordering::SeqCst) && key == self.stalled_key {
+                    return std::future::pending().await;
+                }
+                if self.reject.load(Ordering::SeqCst) {
+                    return WritePolicyResult::reject(
+                        MachineReadablePrefix::Blocked,
+                        "fixture rejects presence",
+                    );
+                }
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+async fn policy_relay(policy: PresencePolicy) -> LocalRelay {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .write_policy(policy)
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    relay
+}
+
+#[tokio::test]
+async fn presence_rejected_offline_returns_public_failures_for_disable_and_unpick() {
+    for enabled in [false, true] {
+        let policy = PresencePolicy::default();
+        let relay = policy_relay(policy.clone()).await;
+        let dir = TestDir::new();
+        let key = Keys::generate().public_key();
+        let hub = SocialHub::from_loaded(
+            dir.config(relay.url().await.as_str()),
+            LoadedIdentity::Local(Keys::generate()),
+            Arc::new(Packages::default()),
+        );
+        hub.social_follow(key.to_hex(), None).await.unwrap();
+        assert!(hub
+            .presence_set(true, vec![key.to_hex()])
+            .await
+            .unwrap()
+            .status_error
+            .is_none());
+        policy.reject.store(true, Ordering::SeqCst);
+        let result = hub.presence_set(enabled, vec![]).await.unwrap();
+        assert_eq!(result.presence.enabled, enabled);
+        assert!(result.presence.shared.is_empty());
+        assert!(result.status_error.is_none());
+        assert_eq!(
+            result.offline_undelivered,
+            vec![BTreeMap::from([
+                ("pubkey".into(), key.to_hex()),
+                ("npub".into(), nosblox_social::npub(&key))
+            ])]
+        );
+        assert_eq!(
+            PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
+            PresenceSettings {
+                enabled,
+                shared: vec![]
+            }
+        );
+        let InvokeBody::Json(value) =
+            InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+        else {
+            panic!("JSON");
+        };
+        assert_eq!(value.as_object().unwrap().len(), 3);
+        assert_eq!(value["presence"]["enabled"], enabled);
+        assert_eq!(value["offlineUndelivered"][0]["pubkey"], key.to_hex());
+        assert_eq!(
+            value["offlineUndelivered"][0]["npub"],
+            nosblox_social::npub(&key)
+        );
+        assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
+        let repeated = hub.presence_set(enabled, vec![]).await.unwrap();
+        assert!(repeated.offline_undelivered.is_empty());
+        assert_eq!(policy.attempted.lock().unwrap().len(), 2);
+        assert!(!dir.0.join("presence-outbound").exists());
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn presence_rejected_offline_unfollow_returns_failures_and_revokes_once() {
+    let policy = PresencePolicy::default();
+    let relay = policy_relay(policy.clone()).await;
+    let dir = TestDir::new();
+    let friend = Keys::generate().public_key();
+    let hub = SocialHub::from_loaded(
+        dir.config(relay.url().await.as_str()),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    hub.social_follow(friend.to_hex(), None).await.unwrap();
+    hub.presence_set(true, vec![friend.to_hex()]).await.unwrap();
+    policy.reject.store(true, Ordering::SeqCst);
+    let result = hub.social_unfollow(friend.to_hex()).await.unwrap();
+    assert!(result.snapshot.contacts.is_empty());
+    assert_eq!(result.accepted_by.len(), 1);
+    assert!(result.rejected_by.is_empty());
+    assert_eq!(
+        result.offline_undelivered,
+        vec![BTreeMap::from([
+            ("pubkey".into(), friend.to_hex()),
+            ("npub".into(), nosblox_social::npub(&friend)),
+        ])]
+    );
+    let InvokeBody::Json(value) = InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+    else {
+        panic!("JSON")
+    };
+    assert_eq!(value.as_object().unwrap().len(), 4);
+    assert!(value["snapshot"]["contacts"].as_array().unwrap().is_empty());
+    assert_eq!(value["acceptedBy"].as_array().unwrap().len(), 1);
+    assert!(value["rejectedBy"].as_array().unwrap().is_empty());
+    assert_eq!(value["offlineUndelivered"][0]["pubkey"], friend.to_hex());
+    assert_eq!(
+        value["offlineUndelivered"][0]["npub"],
+        nosblox_social::npub(&friend)
+    );
+    assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
+    assert!(hub.presence_get().await.unwrap().shared.is_empty());
+    assert!(PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+        .unwrap()
+        .shared
+        .is_empty());
+    assert!(hub
+        .social_unfollow(friend.to_hex())
+        .await
+        .unwrap()
+        .offline_undelivered
+        .is_empty());
+    assert_eq!(policy.attempted.lock().unwrap().len(), 2);
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_offline_delivery_fixture_reports_rejection_and_keeps_choices() {
+    for enabled in [false, true] {
+        for accepted in [false, true] {
+            let dir = TestDir::new();
+            let owner = Keys::generate();
+            let friend = Keys::generate().public_key();
+            let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+            stored.contacts_event = Some(
+                EventBuilder::new(Kind::ContactList, "")
+                    .tags([Tag::public_key(friend)])
+                    .finalize(&owner)
+                    .unwrap(),
+            );
+            nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+                .save(&stored)
+                .unwrap();
+            let mut config = dir.config("ws://127.0.0.1:9");
+            config.timeout = Duration::from_millis(100);
+            let hub = SocialHub::from_loaded(
+                config,
+                LoadedIdentity::Local(owner),
+                Arc::new(Packages::default()),
+            );
+            let attempts = Arc::new(Mutex::new(Vec::new()));
+            let recorded = attempts.clone();
+            hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+                let recorded = recorded.clone();
+                Box::pin(async move {
+                    recorded.lock().unwrap().push((key.clone(), state));
+                    let recipient = nosblox_social::parse_public_key(&key).unwrap();
+                    Ok(nosblox_social::PresenceReport {
+                        recipients: vec![nosblox_social::SendReport {
+                            message_id: new_id(),
+                            recipient_npub: nosblox_social::npub(&recipient),
+                            accepted_by: if state != PresenceState::Offline || accepted {
+                                vec!["wss://accepted.test".into()]
+                            } else {
+                                vec![]
+                            },
+                            rejected_by: vec![nosblox_social::RelayFailure {
+                                url: "wss://rejected.test".into(),
+                                error: "fixture rejection".into(),
+                            }],
+                            inbox_source: "fallback".into(),
+                        }],
+                    })
+                })
+            }));
+            hub.presence_set(true, vec![friend.to_hex()]).await.unwrap();
+            let result = hub.presence_set(enabled, vec![]).await.unwrap();
+            assert_eq!(result.presence.enabled, enabled);
+            assert!(result.presence.shared.is_empty());
+            let expected = if accepted {
+                vec![]
+            } else {
+                vec![BTreeMap::from([
+                    ("pubkey".into(), friend.to_hex()),
+                    ("npub".into(), nosblox_social::npub(&friend)),
+                ])]
+            };
+            assert_eq!(result.offline_undelivered, expected);
+            let InvokeBody::Json(value) =
+                InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+            else {
+                panic!("JSON");
+            };
+            assert_eq!(
+                value["offlineUndelivered"].as_array().unwrap().len(),
+                usize::from(!accepted)
+            );
+            if !accepted {
+                assert_eq!(value["offlineUndelivered"][0]["pubkey"], friend.to_hex());
+                assert_eq!(
+                    value["offlineUndelivered"][0]["npub"],
+                    nosblox_social::npub(&friend)
+                );
+            }
+            assert_eq!(
+                PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
+                PresenceSettings {
+                    enabled,
+                    shared: vec![]
+                }
+            );
+            hub.presence_set(enabled, vec![]).await.unwrap();
+            assert_eq!(
+                attempts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, state)| *state == PresenceState::Offline)
+                    .count(),
+                1
+            );
+            hub.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stalls() {
+    let mut peers = [Keys::generate(), Keys::generate()];
+    peers.sort_by_key(|key| key.public_key().to_hex());
+    let [stalled, reachable] = peers;
+    let policy = PresencePolicy {
+        stalled_key: stalled.public_key().to_hex(),
+        ..Default::default()
+    };
+    let relay = policy_relay(policy.clone()).await;
+    let url = relay.url().await.to_string();
+    let da = TestDir::new();
+    let db = TestDir::new();
+    let owner = Keys::generate();
+    let mut config = da.config(&url);
+    config.timeout = Duration::from_secs(2);
+    let packages = Arc::new(Packages::default());
+    let a = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(owner.clone()),
+        packages.clone(),
+    );
+    let b = SocialHub::from_loaded(
+        db.config(&url),
+        LoadedIdentity::Local(reachable.clone()),
+        Arc::new(Packages::default()),
+    );
+    a.social_follow(stalled.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    a.social_follow(reachable.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    b.social_follow(owner.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    b.presence_set(true, vec![]).await.unwrap();
+    let shared = vec![
+        stalled.public_key().to_hex(),
+        reachable.public_key().to_hex(),
+    ];
+    a.presence_set(true, shared.clone()).await.unwrap();
+    let npub = nosblox_social::npub(&owner.public_key());
+    sees(&b, &npub, ContactPresenceState::Online).await;
+    // Refresh status must also be independent. Let the receive rate limit pass.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    policy.stall.store(true, Ordering::SeqCst);
+    packages.0.store(true, Ordering::SeqCst);
+    let hub = a.clone();
+    let refresh = tauri::async_runtime::spawn(async move {
+        let _mutation = hub.identity_mutation.lock().await;
+        let signal = hub.signal.lock().await.clone().unwrap();
+        hub.refresh_presence_with(signal).await
+    });
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        sees(&b, &npub, ContactPresenceState::Playing),
+    )
+    .await
+    .unwrap();
+    assert!(!refresh.inner().is_finished());
+    assert!(refresh
+        .await
+        .unwrap()
+        .unwrap_err()
+        .starts_with("PRESENCE_DELIVERY:"));
+    let hub = a.clone();
+    let disable = tauri::async_runtime::spawn(async move { hub.presence_set(false, shared).await });
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        sees(&b, &npub, ContactPresenceState::Offline),
+    )
+    .await
+    .unwrap();
+    assert!(!disable.inner().is_finished());
+    let result = disable.await.unwrap().unwrap();
+    assert!(!result.presence.enabled);
+    assert_eq!(
+        result.offline_undelivered,
+        vec![BTreeMap::from([
+            ("pubkey".into(), stalled.public_key().to_hex()),
+            ("npub".into(), nosblox_social::npub(&stalled.public_key()))
+        ])]
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save_fails() {
+    let policy = PresencePolicy::default();
+    let relay = policy_relay(policy.clone()).await;
+    let url = relay.url().await.to_string();
+    let dir = TestDir::new();
+    let friend_dir = TestDir::new();
+    let owner = Keys::generate();
+    let bob_keys = Keys::generate();
+    let bob = bob_keys.public_key();
+    let packages = Arc::new(Packages::default());
+    packages.0.store(true, Ordering::SeqCst);
+    let hub = SocialHub::from_loaded(
+        dir.config(&url),
+        LoadedIdentity::Local(owner.clone()),
+        packages.clone(),
+    );
+    let friend = SocialHub::from_loaded(
+        friend_dir.config(&url),
+        LoadedIdentity::Local(bob_keys),
+        Arc::new(Packages::default()),
+    );
+    hub.social_follow(bob.to_hex(), None).await.unwrap();
+    friend
+        .social_follow(owner.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    friend.presence_set(true, vec![]).await.unwrap();
+    hub.presence_set(true, vec![bob.to_hex()]).await.unwrap();
+    let owner_npub = nosblox_social::npub(&owner.public_key());
+    sees(&friend, &owner_npub, ContactPresenceState::Playing).await;
+    let publisher = nostr_sdk::client::Client::default();
+    publisher.add_relay(&url).await.unwrap();
+    publisher.connect().await;
+    let remove = EventBuilder::new(Kind::ContactList, "")
+        .custom_created_at(Timestamp::from_secs(nosblox_social::util::unix_now() + 2))
+        .finalize(&owner)
+        .unwrap();
+    publisher.send_event(&remove).await.unwrap();
+    hub.presence.lock().unwrap().fail_save = true;
+    assert!(hub.social_sync().await.unwrap_err().starts_with("IO:"));
+    sees(&friend, &owner_npub, ContactPresenceState::Offline).await;
+    assert_eq!(
+        policy.attempted.lock().unwrap().as_slice(),
+        &[bob.to_hex(), bob.to_hex()]
+    );
+    assert!(hub.presence_snapshot().await.unwrap().contacts.is_empty());
+    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
+    assert!(hub
+        .presence_get()
+        .await
+        .unwrap()
+        .settings_error
+        .unwrap()
+        .starts_with("IO:"));
+    policy.attempted.lock().unwrap().clear();
+    packages.0.store(true, Ordering::SeqCst);
+    let signal = hub.signal.lock().await.clone().unwrap();
+    hub.refresh_presence_with(signal).await.unwrap();
+    assert!(policy.attempted.lock().unwrap().is_empty());
+    hub.presence.lock().unwrap().fail_save = false;
+    // Following Bob again does not restore the revoked selection, even though
+    // the on-disk file still contained it before this successful change.
+    hub.social_follow(bob.to_hex(), None).await.unwrap();
+    assert!(PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+        .unwrap()
+        .shared
+        .is_empty());
+    assert!(hub.presence_get().await.unwrap().shared.is_empty());
+    assert!(policy.attempted.lock().unwrap().is_empty());
+    hub.shutdown().await;
+    friend.shutdown().await;
+    publisher.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_task_stops_and_resets_at_the_identity_lifecycle_boundary() {
+    let dir = TestDir::new();
+    let hub = SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    hub.presence.lock().unwrap().settings.enabled = true;
+    hub.start_presence_task();
+    let abort = hub
+        .presence
+        .lock()
+        .unwrap()
+        .task
+        .as_ref()
+        .unwrap()
+        .task
+        .inner()
+        .abort_handle();
+    assert!(!abort.is_finished());
+    // This is the lifecycle operation used by identity change, removal and exit.
+    hub.stop_service().await;
+    assert!(hub.presence.lock().unwrap().task.is_none());
+    assert!(!hub.presence.lock().unwrap().settings.enabled);
+    assert!(hub.presence.lock().unwrap().owner.is_none());
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while !abort.is_finished() {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Repeated shutdown never starts a task or sends presence again.
+    hub.shutdown().await;
+    assert!(hub.presence.lock().unwrap().task.is_none());
+}
+
+#[tokio::test]
+async fn presence_enable_failure_keeps_saved_consent_visible_and_disable_stops_task() {
+    let dir = TestDir::new();
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = Duration::from_millis(100);
+    let hub = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    hub.presence_get().await.unwrap();
+    // Force a deterministic subscription refusal, independent of whether the
+    // SDK queues a subscribe request for a disconnected socket.
+    hub.signal
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .set_relays(vec![])
+        .await
+        .unwrap();
+    assert!(hub
+        .presence_set(true, vec![])
+        .await
+        .unwrap()
+        .status_error
+        .is_some());
+    assert!(
+        PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+            .unwrap()
+            .enabled
+    );
+    assert!(hub.presence_get().await.unwrap().enabled);
+    assert!(hub.presence.lock().unwrap().task.is_some());
+    let disabled = hub.presence_set(false, vec![]).await.unwrap();
+    assert!(!disabled.presence.enabled && !disabled.presence.live);
+    assert!(hub.presence.lock().unwrap().task.is_none());
+    assert!(
+        !PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+            .unwrap()
+            .enabled
+    );
+    hub.shutdown().await;
+}
+
+async fn sees(hub: &Arc<SocialHub>, npub: &str, state: ContactPresenceState) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let view = hub.presence_get().await.unwrap();
+        if view
+            .contacts
+            .iter()
+            .any(|entry| entry.npub == npub && entry.state == state)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected fresh {state:?} presence"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let da = TestDir::new();
+    let db = TestDir::new();
+    let ka = Keys::generate();
+    let kb = Keys::generate();
+    let packages = Arc::new(Packages::default());
+    let a = SocialHub::from_loaded(
+        da.config(&url),
+        LoadedIdentity::Local(ka.clone()),
+        packages.clone(),
+    );
+    let b = SocialHub::from_loaded(
+        db.config(&url),
+        LoadedIdentity::Local(kb.clone()),
+        Arc::new(Packages::default()),
+    );
+    a.social_follow(kb.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    b.social_follow(ka.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    let shared = vec![kb.public_key().to_hex()];
+    let npub = nosblox_social::npub(&ka.public_key());
+    let observer = nostr_sdk::client::Client::default();
+    observer.add_relay(&url).await.unwrap();
+    observer.connect().await;
+    let mut notifications = observer.notifications();
+    observer
+        .subscribe(nostr_sdk::prelude::ReqTarget::single(
+            url.as_str(),
+            vec![nostr_sdk::prelude::Filter::new()
+                .kind(nostr_sdk::prelude::Kind::Custom(
+                    nosblox_social::signal::NOSBLOX_PRESENCE_KIND,
+                ))
+                .pubkey(kb.public_key())],
+        ))
+        .await
+        .unwrap();
+    assert!(!a.presence_get().await.unwrap().enabled);
+    assert!(a.presence.lock().unwrap().task.is_none());
+    b.presence_set(true, vec![]).await.unwrap();
+    a.presence_set(true, shared.clone()).await.unwrap();
+    assert!(a.presence.lock().unwrap().task.is_some());
+    sees(&b, &npub, ContactPresenceState::Online).await;
+    // The crate's per-sender rate limit is 10 s. Expected states come from S5.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    packages.0.store(true, Ordering::SeqCst);
+    a.refresh_presence_with(a.signal.lock().await.clone().unwrap())
+        .await
+        .unwrap();
+    sees(&b, &npub, ContactPresenceState::Playing).await;
+    let status = b
+        .presence_get()
+        .await
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|entry| entry.npub == npub)
+        .unwrap();
+    assert_eq!(status.package_id.as_deref(), Some("skycraft"));
+    assert_eq!(status.package_title.as_deref(), Some("SkyCraft"));
+    a.presence_set(true, vec![]).await.unwrap();
+    sees(&b, &npub, ContactPresenceState::Offline).await;
+    a.presence_set(false, vec![]).await.unwrap();
+    assert!(a.presence.lock().unwrap().task.is_none());
+    assert!(!a.signal.lock().await.as_ref().unwrap().presence_live());
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    a.presence_set(true, shared.clone()).await.unwrap();
+    sees(&b, &npub, ContactPresenceState::Playing).await;
+    a.shutdown().await;
+    sees(&b, &npub, ContactPresenceState::Offline).await;
+    // A cold settings command must not first restore/announce online status.
+    let a = SocialHub::from_loaded(
+        da.config(&url),
+        LoadedIdentity::Local(ka.clone()),
+        packages.clone(),
+    );
+    a.presence_set(false, shared.clone()).await.unwrap();
+    sees(&b, &npub, ContactPresenceState::Offline).await;
+    // Repeating off must not send another offline wrap.
+    a.presence_set(false, shared.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    a.presence_set(true, shared.clone()).await.unwrap();
+    sees(&b, &npub, ContactPresenceState::Playing).await;
+    a.social_unfollow(shared[0].clone()).await.unwrap();
+    sees(&b, &npub, ContactPresenceState::Offline).await;
+    assert!(PresenceSettings::load(&da.0.join(SETTINGS_FILE))
+        .unwrap()
+        .shared
+        .is_empty());
+    a.shutdown().await;
+    assert!(a.presence.lock().unwrap().task.is_none());
+    let restarted = SocialHub::from_loaded(da.config(&url), LoadedIdentity::Local(ka), packages);
+    assert!(restarted.presence_get().await.unwrap().enabled);
+    assert!(restarted.presence.lock().unwrap().task.is_some());
+    restarted.shutdown().await;
+    b.shutdown().await;
+    let mut wraps = BTreeSet::new();
+    while let Ok(Some(notification)) = tokio::time::timeout(
+        Duration::from_millis(300),
+        std::future::poll_fn(|cx| notifications.as_mut().poll_next(cx)),
+    )
+    .await
+    {
+        if let nostr_sdk::client::ClientNotification::Event { event, .. } = notification {
+            if event.kind
+                == nostr_sdk::prelude::Kind::Custom(nosblox_social::signal::NOSBLOX_PRESENCE_KIND)
+            {
+                wraps.insert(event.id);
+            }
+        }
+    }
+    // Online, playing, unpick-offline, playing, shutdown-offline, cold-disable
+    // offline, playing, unfollow-offline. Receive-only and repeated off send none.
+    assert_eq!(wraps.len(), 8);
+    observer.shutdown().await;
+}

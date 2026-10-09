@@ -235,8 +235,8 @@ describe('friends panel', () => {
         vi.spyOn(api, 'getIdentity').mockResolvedValue(remote);
         vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
         vi.spyOn(api, 'syncSocial').mockResolvedValue({ snapshot, answered: [], failed: [] });
-        let resolve: (report: PublishReport) => void = () => {};
-        const call = vi.spyOn(api, action).mockImplementation(() => new Promise<PublishReport>(done => { resolve = done; }));
+        let resolve: (report: PublishReport & { offlineUndelivered: [] }) => void = () => {};
+        const call = vi.spyOn(api, action).mockImplementation(() => new Promise<PublishReport & { offlineUndelivered: [] }>(done => { resolve = done; }));
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed: () => {} }));
         await settle(); mounted.render();
         expect(mounted.html()).toContain('Add friend'); expect(mounted.html()).toContain('Unfollow');
@@ -248,7 +248,7 @@ describe('friends panel', () => {
         else { mounted.click('Unfollow'); mounted.render(); mounted.click('Confirm unfollow'); }
         mounted.render();
         expect(mounted.html()).toContain('Approve in your signer app...'); expect(call).toHaveBeenCalledOnce();
-        resolve({ snapshot, acceptedBy: [], rejectedBy: [] }); await settle(); mounted.render();
+        resolve({ snapshot, acceptedBy: [], rejectedBy: [], offlineUndelivered: [] }); await settle(); mounted.render();
         expect(mounted.html()).not.toContain('Approve in your signer app...');
     });
     async function friends() {
@@ -270,7 +270,7 @@ describe('friends panel', () => {
     it('adds with an optional nickname and confirms unfollow', async () => {
         const { api } = await friends();
         const follow = vi.spyOn(api, 'follow').mockResolvedValue({ snapshot, acceptedBy: [], rejectedBy: [] });
-        const unfollow = vi.spyOn(api, 'unfollow').mockResolvedValue({ snapshot, acceptedBy: [], rejectedBy: [] });
+        const unfollow = vi.spyOn(api, 'unfollow').mockResolvedValue({ snapshot, acceptedBy: [], rejectedBy: [], offlineUndelivered: [] });
         mounted!.click('Add friend'); mounted!.render();
         mounted!.change('Add friend (npub/nprofile)', 'npub1example'); mounted!.change('Nickname (optional)', 'Buddy'); mounted!.render(); mounted!.submit(); await settle(); mounted!.render();
         expect(follow).toHaveBeenCalledExactlyOnceWith('npub1example', 'Buddy');

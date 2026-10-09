@@ -143,6 +143,19 @@ describe('friends panel layout', () => {
 });
 
 describe('friends panel actions', () => {
+    it('warns by the removed friend name after a rejected offline unfollow and keeps the revocation', async () => {
+        const ann = contact('b'.repeat(64), { name: 'Ann' });
+        const { api } = await panel(snapshotOf([ann]));
+        const unfollow = vi.spyOn(api, 'unfollow').mockResolvedValue({ snapshot: snapshotOf([]), acceptedBy: ['wss://accepted.test'], rejectedBy: [],
+            offlineUndelivered: [{ pubkey: ann.pubkey, npub: ann.npub }] });
+        mounted!.click('Unfollow'); mounted!.render(); mounted!.click('Confirm unfollow'); await settle(); mounted!.render();
+        expect(unfollow).toHaveBeenCalledExactlyOnceWith(ann.pubkey);
+        expect(mounted!.html()).toContain('aria-label="0 friends"'); expect(mounted!.html()).toContain('No friends yet.');
+        expect(mounted!.html()).not.toContain('Confirm unfollow'); expect(mounted!.html()).not.toContain('aria-label="Unfollow Ann"');
+        expect(mounted!.html()).toContain('role="alert"');
+        expect(mounted!.html()).toContain('Couldn&#x27;t tell Ann you went offline. Their app will show you as away until it expires.');
+        expect(mounted!.html()).not.toContain(ann.npub);
+    });
     it('toggles the add form, cancels by clearing and hiding it, and hides it after a follow', async () => {
         const snapshot = snapshotOf([contact('a', { name: 'Ann' })]);
         const { api } = await panel(snapshot);

@@ -4,6 +4,7 @@ import { socialErrorCode, socialErrorMessage } from '../api/socialErrors';
 import { relayUrlPolicy } from '../api/relayUrls';
 import { Dialog, Status, type LoadState } from './shared';
 import './settings.css';
+import { PresenceSettings } from './PresenceSettings';
 
 const secretInput = { type: 'password', autoComplete: 'off', spellCheck: false } as const;
 const kindLabels: Record<IdentityKind, string> = { local: 'Key on this PC', remote: 'Signer app', 'read-only': 'Watch-only' };
@@ -246,6 +247,7 @@ export function SocialSettings({ api, revision, saved }: { api: SocialApi & Sign
     return <div className="settings-stack"><Status state={load} retry={retry}/>{load.status === 'ready' && <>
         {load.data.corrupt && <p role="alert" className="error-text">{socialErrorMessage('IDENTITY_CORRUPT:')}</p>}
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
+        <PresenceSettings key={load.data.identity?.pubkey ?? 'none'} api={api} identity={load.data.identity} snapshot={load.data.snapshot} revision={revision}/>
         {load.data.identity && load.data.identity.kind !== 'read-only' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved} remote={load.data.identity.kind === 'remote'} report={profileReport} setReport={setProfileReport}/>}
         {load.data.identity && <RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} privateOnly={load.data.snapshot?.privateOnly ?? false} changed={saved} remote={load.data.identity.kind === 'remote'} report={relaysReport} setReport={setRelaysReport}/>}</>}
     </div>;

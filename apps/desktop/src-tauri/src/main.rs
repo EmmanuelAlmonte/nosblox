@@ -2,6 +2,7 @@
 
 mod admit;
 mod bridge;
+mod presence;
 mod signal;
 mod social;
 mod spawn;
@@ -44,6 +45,8 @@ fn main() {
             social::social_unfollow,
             social::social_profile_update,
             social::social_relays_set,
+            presence::presence_get,
+            presence::presence_set,
             signal::invites_get,
             signal::invites_sync,
             signal::invite_send,

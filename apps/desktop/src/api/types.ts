@@ -286,6 +286,7 @@ export interface SocialSnapshot {
 export interface RelayFailure { url: string; error: string; }
 export interface SyncReport { snapshot: SocialSnapshot; answered: string[]; failed: RelayFailure[]; }
 export interface PublishReport { snapshot: SocialSnapshot; acceptedBy: string[]; rejectedBy: RelayFailure[]; }
+export interface UnfollowReport extends PublishReport { offlineUndelivered: { pubkey: string; npub: string }[]; }
 /** Stable error codes; errors arrive as "CODE: message". */
 export type SocialErrorCode =
     | 'IDENTITY_EXISTS' | 'IDENTITY_MISSING' | 'IDENTITY_READ_ONLY' | 'IDENTITY_CORRUPT'
@@ -294,11 +295,14 @@ export type SocialErrorCode =
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
     | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_NOT_CONTACT'
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
+    | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
     | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE';
 /** The signer asks the player to approve in a browser (NIP-46 auth_url). */
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
+    getPresence(): Promise<PresenceView>;
+    setPresence(enabled: boolean, shared: string[]): Promise<PresenceSetResult>;
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;
     /** nsec1… or 64-hex secret. */
@@ -313,9 +317,33 @@ export interface SocialApi {
     getSocial(): Promise<SocialSnapshot | null>;
     syncSocial(): Promise<SyncReport>;
     follow(target: string, petname?: string): Promise<PublishReport>;
-    unfollow(pubkey: string): Promise<PublishReport>;
+    unfollow(pubkey: string): Promise<UnfollowReport>;
     updateProfile(edit: ProfileEdit): Promise<PublishReport>;
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
+}
+
+export const MAX_PRESENCE_RECIPIENTS = 64;
+export type PresenceState = 'playing' | 'online' | 'away' | 'offline' | 'unknown';
+/** Received presence is memory-only. Timestamps are Unix seconds. */
+export interface ContactPresence {
+    npub: string;
+    state: PresenceState;
+    packageId: string | null;
+    packageTitle: string | null;
+    sentAt: number;
+    expiresAt: number;
+}
+export interface PresenceView {
+    enabled: boolean;
+    shared: { pubkey: string; npub: string }[];
+    contacts: ContactPresence[];
+    live: boolean;
+    settingsError: string | null;
+}
+export interface PresenceSetResult {
+    presence: PresenceView;
+    offlineUndelivered: { pubkey: string; npub: string }[];
+    statusError: string | null;
 }
 
 // Typed desktop invite contract. Public keys are hex with an npub for display.
