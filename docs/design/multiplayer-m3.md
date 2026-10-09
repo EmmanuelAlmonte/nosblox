@@ -161,7 +161,14 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   to **private-only mode** (`StoredSocial.private_only`): the relays in use are exactly
   the private relays, no published list, local list, default or discovery relay is
   contacted for reads or publishes, and a kind 10002 fetched later does not change that.
-  Saving a list that has non-private entries leaves private-only mode. (S7.1a.) Signaling
+  Saving a list that has non-private entries leaves private-only mode. The privacy
+  settings (private relays and private-only mode) live in their own file,
+  `relay-privacy.json`, written atomically and loaded strictly: if it is unreadable the
+  social service refuses to start (fail closed) instead of falling back to public relays;
+  a quarantined or damaged `social-snapshot.json` never changes them. A kind 10002 is not
+  published while its preserved base `content` mentions the host of any private relay
+  (the save fails with a plain explanation; nothing is rewritten silently). After any
+  failed save the client's relay pool is restored to the previous state. (S7.1a.) Signaling
   prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
