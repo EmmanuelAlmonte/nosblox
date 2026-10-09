@@ -1,14 +1,16 @@
 //! Private, typed NIP-59 signaling (schema v1, multiplayer-m3.md).
 //!
-//! This plane has no networking or persistence and never accesses social state.
-//! Callers supply the current follow allowlist and the current Unix time to the
-//! inbox. Only typed signaling messages can be sealed; game traffic is excluded.
+//! The envelope, inbox and flow are pure. `SignalService` adds relay I/O and
+//! `signal-state.json` persistence with its own client; nothing here reads or
+//! writes social state. Callers supply the follow allowlist and relays. Only typed
+//! signaling messages can be sealed; game traffic is excluded.
 
 mod envelope;
+mod flow;
 mod inbox;
 mod message;
-
-mod flow;
+mod service;
+mod store;
 
 pub use envelope::{MAX_SEAL_JSON_BYTES, MAX_WRAP_CONTENT_CHARS, Opened, open, seal};
 pub use inbox::{Accepted, Inbox, Rejection, ReplayEntry};
@@ -35,8 +37,6 @@ pub const MAX_REVOKE_TTL_SECS: u64 = 86400;
 /// Unexpired entries are never evicted; a full inbox refuses new messages.
 pub const REPLAY_CAPACITY: usize = 1024;
 
-mod service;
-mod store;
 pub use service::{
     InboxReport, MAX_INBOX_EVENTS_PER_SYNC, SendReport, SignalConfig, SignalService,
 };
