@@ -12,7 +12,7 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S1 review wave 1 of 2 (read-only) | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12060-9bef-7c00-83fb-fe3fe5cccb55 | 2026-10-09 | running |
+| S1 fixes after review wave 1 (FAIL: 1 high, 2 medium, 1 low) | `../nosblox-signal-s1` / `signal/s1-envelope` | 01a12068-aa41-7230-9610-c2b0512b96dc | 2026-10-09 | running |
 
 Codex's workspace sandbox blocks network sockets, so the coordinator runs relay and
 socket tests outside it. nosblox-core and nosblox-cli suites need Windows: on macOS
@@ -25,7 +25,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | M1 | Milestone 1 SkyCraft install/launch/uninstall | — | done | `docs/report-m1.md` (live 2026-10-07) |
 | M2 | Nostr identity and friends (phase 1) | — | done | `docs/design/social-m2.md`, merge c3a1f3a |
 | P1 | Desktop polish: crash screens, toast tones, library art, real title | — | done | merge e81f09a; reviews 01a1204b (3 medium) and 01a12055 (2 medium), all fixed; last 2 fixes coordinator-verified (473 tests, 1024px check) |
-| S1 | Signaling envelope and inbox policy | M2 | in-progress | `signal/s1-envelope` add35bb; nosblox-social 104 tests pass (48 new); review running |
+| S1 | Signaling envelope and inbox policy | M2 | in-progress | `signal/s1-envelope` add35bb; review 01a12060 FAIL (pre-auth size bound, seal kind, replay eviction, id case); spec tightened 03fcbf3; fixes running; wave 2 of 2 next |
 | S2 | Signaling service: send, subscribe, store (also: persist replay ids, evict by expiry) | S1 | todo | |
 | S3 | Invite/session state machine with compatibility lock | S2 | todo | |
 | S4 | Desktop integration of invites and sessions | S3, P1 | todo | |
