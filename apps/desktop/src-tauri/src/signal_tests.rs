@@ -2,7 +2,11 @@ use super::*;
 use nosblox_social::signal::{HostedInviteState, ReceivedInviteState};
 use nosblox_social::{LoadedIdentity, RelayEntry, SocialConfig};
 use nostr_sdk::{local_relay::LocalRelay, prelude::Keys};
-use std::{fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 struct TestDir(PathBuf);
 impl TestDir {
@@ -43,6 +47,8 @@ struct Packages {
     installed: bool,
     version: &'static str,
     sha256: Option<String>,
+    catalog_version: &'static str,
+    catalog_sha256: Option<String>,
 }
 impl Default for Packages {
     fn default() -> Self {
@@ -50,6 +56,8 @@ impl Default for Packages {
             installed: true,
             version: "0.1.2",
             sha256: Some("a".repeat(64)),
+            catalog_version: "0.1.2",
+            catalog_sha256: Some("a".repeat(64)),
         }
     }
 }
@@ -61,15 +69,19 @@ impl PackageLookup for Packages {
             }
             Ok(InstalledPackage {
                 package_id: id.into(),
-                version: self.version.into(),
-                sha256: self.sha256.clone(),
+                version: self.catalog_version.into(),
+                sha256: self.catalog_sha256.clone(),
             })
         })
     }
     fn installed<'a>(&'a self, id: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
         Box::pin(async move {
             if self.installed {
-                self.package(id).await.map(Some)
+                Ok(Some(InstalledPackage {
+                    package_id: id.into(),
+                    version: self.version.into(),
+                    sha256: self.sha256.clone(),
+                }))
             } else {
                 Ok(None)
             }
@@ -551,4 +563,309 @@ async fn signal_compat_reports_missing_old_and_mismatched_packages() {
     }
     #[cfg(not(windows))]
     assert!(CliPackages.installed("skycraft").await.unwrap().is_none());
+}
+
+#[test]
+fn signal_cli_status_reads_ledger_version_and_hash_only() {
+    let hash = "a".repeat(64);
+    let status = format!(
+        r#"[
+        {{"package":"other","version":"9.0","state":"deployed","package_sha256":"{}"}},
+        {{"package":"skycraft","version":"0.2.0","state":"restored","package_sha256":"{}"}},
+        {{"package":"skycraft","version":"0.1.2","state":"deployed","package_sha256":"{hash}"}}
+    ]"#,
+        "b".repeat(64),
+        "b".repeat(64)
+    );
+    assert_eq!(
+        CliPackages::installed_status("skycraft", InvokeResponseBody::Json(status)).unwrap(),
+        Some(InstalledPackage {
+            package_id: "skycraft".into(),
+            version: "0.1.2".into(),
+            sha256: Some(hash),
+        })
+    );
+    for hash_field in [",\"package_sha256\":null", ""] {
+        let status = format!(
+            r#"[{{"package":"skycraft","version":"0.1.2","state":"deployed"{hash_field}}}]"#
+        );
+        let package = CliPackages::installed_status("skycraft", InvokeResponseBody::Json(status))
+            .unwrap()
+            .unwrap();
+        assert_eq!(package.version, "0.1.2");
+        assert_eq!(package.sha256, None);
+    }
+}
+
+fn compatibility_hub(dir: &TestDir, packages: Packages) -> Arc<SocialHub> {
+    SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(packages),
+    )
+}
+
+fn joinable_package() -> ReceivedInvite {
+    received(
+        Join::GameLink {
+            value: "game.example/join".into(),
+        },
+        u64::MAX,
+    )
+}
+
+#[tokio::test]
+async fn signal_compat_catalog_upgrade_preserves_installed_ledger_facts() {
+    let dir = TestDir::new();
+    let hub = compatibility_hub(
+        &dir,
+        Packages {
+            catalog_version: "0.2.0",
+            catalog_sha256: Some("b".repeat(64)),
+            ..Packages::default()
+        },
+    );
+    assert_eq!(
+        hub.received_view(joinable_package()).await.unwrap().compat,
+        Some(Compat::Ready)
+    );
+    let mut newer = joinable_package();
+    let ReceivedInviteState::Joinable { descriptor, .. } = &mut newer.state else {
+        panic!("joinable fixture")
+    };
+    descriptor.package_version = "0.2.0".into();
+    descriptor.package_sha256 = Some("b".repeat(64));
+    assert_eq!(
+        hub.received_view(newer).await.unwrap().compat,
+        Some(Compat::UpdateRequired {
+            installed: "0.1.2".into(),
+            wanted: "0.2.0".into(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn signal_compat_same_version_catalog_hash_change_preserves_ledger_hash() {
+    let dir = TestDir::new();
+    let hub = compatibility_hub(
+        &dir,
+        Packages {
+            catalog_sha256: Some("b".repeat(64)),
+            ..Packages::default()
+        },
+    );
+    assert_eq!(
+        hub.received_view(joinable_package()).await.unwrap().compat,
+        Some(Compat::Ready)
+    );
+    let mut changed = joinable_package();
+    let ReceivedInviteState::Joinable { descriptor, .. } = &mut changed.state else {
+        panic!("joinable fixture")
+    };
+    descriptor.package_sha256 = Some("b".repeat(64));
+    assert_eq!(
+        hub.received_view(changed).await.unwrap().compat,
+        Some(Compat::HashMismatch)
+    );
+}
+
+#[tokio::test]
+async fn signal_compat_unknown_ledger_hash_is_unproven() {
+    let dir = TestDir::new();
+    let hub = compatibility_hub(
+        &dir,
+        Packages {
+            sha256: None,
+            ..Packages::default()
+        },
+    );
+    assert_eq!(
+        hub.received_view(joinable_package()).await.unwrap().compat,
+        Some(Compat::HashMismatch)
+    );
+    let mut unpinned = joinable_package();
+    let ReceivedInviteState::Joinable { descriptor, .. } = &mut unpinned.state else {
+        panic!("joinable fixture")
+    };
+    descriptor.package_sha256 = None;
+    assert_eq!(
+        hub.received_view(unpinned).await.unwrap().compat,
+        Some(Compat::Ready)
+    );
+}
+
+#[tokio::test]
+async fn signal_compat_matching_ledger_hash_is_ready() {
+    let dir = TestDir::new();
+    let hub = compatibility_hub(&dir, Packages::default());
+    assert_eq!(
+        hub.received_view(joinable_package()).await.unwrap().compat,
+        Some(Compat::Ready)
+    );
+}
+
+struct NoPackageLookups;
+impl PackageLookup for NoPackageLookups {
+    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
+        panic!("remote invite must be refused before catalog lookup");
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        panic!("remote invite must be refused before installed-package lookup");
+    }
+}
+
+fn remote_hub(dir: &TestDir) -> (Arc<SocialHub>, String) {
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.default_relays.clear();
+    let user = Keys::generate().public_key();
+    let hub = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Remote(nosblox_social::RemoteIdentity {
+            user,
+            signer: Keys::generate().public_key(),
+            relays: vec!["ws://127.0.0.1:9".into()],
+            client_keys: Keys::generate(),
+            connect_secret: None,
+        }),
+        Arc::new(NoPackageLookups),
+    );
+    (hub, user.to_hex())
+}
+
+fn state_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, files);
+            } else {
+                files.insert(
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
+async fn remote_command_error(hub: &Arc<SocialHub>, command: &str) -> String {
+    let id = "1".repeat(32);
+    match command {
+        "send" => hub
+            .invite_send("a".repeat(64), "skycraft".into(), None)
+            .await
+            .err(),
+        "accept" => hub.invite_respond(id, true).await.err(),
+        "decline" => hub.invite_respond(id, false).await.err(),
+        "session" => hub
+            .invite_send_session(id, Join::GameLink { value: "ok".into() })
+            .await
+            .err(),
+        "revoke" => hub.invite_revoke(id).await.err(),
+        "joined" => hub.invite_mark_joined(id).await.err(),
+        "sync" => hub.invites_sync().await.err(),
+        _ => panic!("unknown test command"),
+    }
+    .unwrap()
+}
+
+async fn remote_invite_refused(command: &str) {
+    // Test fresh identities and damaged caches; neither may reach book loading.
+    for damaged_cache in [false, true] {
+        let dir = TestDir::new();
+        if damaged_cache {
+            fs::create_dir(dir.0.join("signal")).unwrap();
+            fs::write(
+                dir.0.join("signal/signal-state.json"),
+                b"invalid signal fixture",
+            )
+            .unwrap();
+            fs::write(
+                dir.0.join("social-snapshot.json"),
+                b"invalid social fixture",
+            )
+            .unwrap();
+        }
+        let (hub, _) = remote_hub(&dir);
+        let before = state_files(&dir.0);
+        assert_eq!(remote_command_error(&hub, command).await, "IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.");
+        assert_eq!(state_files(&dir.0), before);
+        assert!(hub.signal.lock().await.is_none());
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn signal_remote_send_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("send").await;
+}
+#[tokio::test]
+async fn signal_remote_accept_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("accept").await;
+}
+#[tokio::test]
+async fn signal_remote_decline_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("decline").await;
+}
+#[tokio::test]
+async fn signal_remote_session_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("session").await;
+}
+#[tokio::test]
+async fn signal_remote_revoke_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("revoke").await;
+}
+#[tokio::test]
+async fn signal_remote_joined_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("joined").await;
+}
+#[tokio::test]
+async fn signal_remote_sync_refuses_before_lookup_without_file_changes() {
+    remote_invite_refused("sync").await;
+}
+
+#[tokio::test]
+async fn signal_remote_cached_listing_still_works() {
+    let dir = TestDir::new();
+    let (hub, owner) = remote_hub(&dir);
+    let now = nosblox_social::util::unix_now();
+    let mut host = hosted();
+    host.created_at = now;
+    host.expires_at = now + 600;
+    let mut guest = joinable_package();
+    guest.expires_at = now + 600;
+    guest.state = ReceivedInviteState::Pending;
+    let cached = InviteBook {
+        hosted: vec![host.clone()],
+        received: vec![guest.clone()],
+        ..InviteBook::default()
+    };
+    let saved = fields(
+        InvokeResponseBody::Json(format!(r#"{{"version":1,"owner":"{owner}","highWaterNow":{now},"received":[],"sent":[],"replay":[]}}"#)),
+        vec![("invites", cached.body().unwrap())],
+    ).unwrap();
+    let InvokeResponseBody::Json(saved) = saved else {
+        panic!("JSON fixture")
+    };
+    fs::create_dir(dir.0.join("signal")).unwrap();
+    fs::write(dir.0.join("signal/signal-state.json"), saved).unwrap();
+    let book = hub.invites_get().await.unwrap();
+    assert_eq!(book.hosted.len(), 1);
+    assert_eq!(book.received.len(), 1);
+    assert_eq!(book.hosted[0].0, host);
+    assert_eq!(book.received[0].invite, guest);
+    let before = state_files(&dir.0);
+    for command in [
+        "send", "accept", "decline", "session", "revoke", "joined", "sync",
+    ] {
+        assert_eq!(remote_command_error(&hub, command).await, "IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.");
+        assert_eq!(state_files(&dir.0), before);
+    }
+    let book = hub.invites_get().await.unwrap();
+    assert_eq!(book.hosted[0].0, host);
+    assert_eq!(book.received[0].invite, guest);
+    hub.shutdown().await;
 }

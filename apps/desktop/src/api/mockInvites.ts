@@ -24,10 +24,11 @@ export class MockInvites implements InviteApi {
         return result;
     }
     private id() { return (++this.sequence).toString(16).padStart(32, '0'); }
-    private async identity(send = false) {
+    private async identity(action: 'list' | 'mutate' | 'sync' = 'list') {
         const identity = await this.social.getIdentity();
         if (!identity) return fail('IDENTITY_MISSING', 'Add an identity first.');
-        if (send && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
+        if (action !== 'list' && identity.kind === 'remote') return fail('IDENTITY_REMOTE', 'Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
+        if (action === 'mutate' && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
         return identity;
     }
     private expire() {
@@ -44,7 +45,7 @@ export class MockInvites implements InviteApi {
         try { pkg = this.packageInfo(descriptor.packageId); } catch { return { status: 'installRequired' }; }
         if (!['installed', 'playing', 'recovered', 'drift-blocked'].includes(pkg.state)) return { status: 'installRequired' };
         if (pkg.version !== descriptor.packageVersion) return { status: 'updateRequired', installed: pkg.version, wanted: descriptor.packageVersion };
-        if (pkg.sha256 && descriptor.packageSha256 && pkg.sha256 !== descriptor.packageSha256) return { status: 'hashMismatch' };
+        if (descriptor.packageSha256 && pkg.sha256 !== descriptor.packageSha256) return { status: 'hashMismatch' };
         return { status: 'ready' };
     }
     private hosted(id: string) {
@@ -72,14 +73,14 @@ export class MockInvites implements InviteApi {
         return copy(this.book);
     }
     async syncInvites(): Promise<InviteSyncReport> {
-        const identity = await this.identity();
+        const identity = await this.identity('sync');
         const answered = identity.kind === 'read-only' ? [] : (await this.social.getSocial())!.relays.filter(relay => relay.read).map(relay => relay.url);
         return { ...await this.getInvites(), summary: { accepted: 0, rejected: {}, flowApplied: 0, flowRefused: {}, answered, failed: [],
             relays: answered.map(url => ({ url, answered: true, eose: true, pages: 1, events: 0, bytes: 0, stoppedBy: null, error: null })), truncated: false } };
     }
     async sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> {
         return this.serial(async guard => {
-            await this.identity(true);
+            await this.identity('mutate');
             if (!/^[a-f0-9]{64}$/.test(friend)) return fail('INVALID_KEY', 'Choose a contact’s hexadecimal public key.');
             const contact = await this.contact(friend);
             if (note !== undefined && ([...note].length > 140 || controlChars(note))) return fail('SIGNAL_INVALID', 'Use at most 140 characters without control characters.');
@@ -101,7 +102,7 @@ export class MockInvites implements InviteApi {
     }
     async respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>> {
         return this.serial(async guard => {
-            await this.identity(true); const invite = this.received(id);
+            await this.identity('mutate'); const invite = this.received(id);
             if (invite.state.state !== 'pending') return fail('SIGNAL_FLOW', 'This invite has already been answered or ended.');
             const next = { ...invite, state: { state: accept ? 'accepted' as const : 'declined' as const } };
             const result = await this.sent(next, invite.host); guard(); Object.assign(invite, next); return result;
@@ -109,7 +110,7 @@ export class MockInvites implements InviteApi {
     }
     async sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>> {
         return this.serial(async guard => {
-            await this.identity(true); const invite = this.hosted(id);
+            await this.identity('mutate'); const invite = this.hosted(id);
             if (invite.state !== 'accepted') return fail('SIGNAL_FLOW', 'Wait until this person accepts the invite.');
             if (join.kind === 'address') validateAddress(join.host, join.port);
             else if (join.kind !== 'game-link' || [...join.value].length > 512 || controlChars(join.value)) return fail('SIGNAL_INVALID', 'Check the game link.');
@@ -119,7 +120,7 @@ export class MockInvites implements InviteApi {
     }
     async revokeInvite(id: string): Promise<SentInvite<HostedInvite>> {
         return this.serial(async guard => {
-            await this.identity(true); const invite = this.hosted(id);
+            await this.identity('mutate'); const invite = this.hosted(id);
             if (!['invited', 'accepted', 'sessionSent'].includes(invite.state)) return fail('SIGNAL_FLOW', 'This invite has already ended.');
             const next: HostedInvite = { ...invite, state: 'revoked' };
             const result = await this.sent(next, invite.invitee); guard(); Object.assign(invite, next); return result;
@@ -127,7 +128,7 @@ export class MockInvites implements InviteApi {
     }
     async markJoined(id: string): Promise<ReceivedInvite> {
         return this.serial(async guard => {
-            await this.identity(true); const invite = this.received(id);
+            await this.identity('mutate'); const invite = this.received(id);
             if (invite.state.state !== 'joinable') return fail('SIGNAL_FLOW', 'This invite is not joinable.');
             guard();
             invite.state = { state: 'joined', descriptor: invite.state.descriptor };

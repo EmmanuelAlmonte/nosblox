@@ -17,6 +17,35 @@ pub(crate) trait PackageLookup: Send + Sync {
 }
 
 pub(crate) struct CliPackages;
+impl CliPackages {
+    fn installed_status(
+        id: &str,
+        body: InvokeResponseBody,
+    ) -> Result<Option<InstalledPackage>, String> {
+        let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
+        else {
+            return Err("INTERNAL: Installed packages could not be read.".into());
+        };
+        let entries = value
+            .as_array()
+            .ok_or_else(|| "INTERNAL: Invalid package status.".to_string())?;
+        let Some(entry) = entries.iter().find(|entry| {
+            entry["package"].as_str() == Some(id) && entry["state"].as_str() == Some("deployed")
+        }) else {
+            return Ok(None);
+        };
+        let version = entry["version"]
+            .as_str()
+            .ok_or_else(|| "INTERNAL: The installed version is unavailable.".to_string())?;
+        // Both facts describe the ledger, even after the catalog changes.
+        Ok(Some(InstalledPackage {
+            package_id: id.into(),
+            version: version.into(),
+            sha256: entry["package_sha256"].as_str().map(str::to_owned),
+        }))
+    }
+}
+
 impl PackageLookup for CliPackages {
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
         Box::pin(async move {
@@ -63,32 +92,7 @@ impl PackageLookup for CliPackages {
             if !bridge::CliBridge::locate()?.binary.is_file() {
                 return Ok(None);
             }
-            let body = bridge::status().await?.body().map_err(ipc_error)?;
-            let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
-            else {
-                return Err("INTERNAL: Installed packages could not be read.".into());
-            };
-            let entries = value
-                .as_array()
-                .ok_or_else(|| "INTERNAL: Invalid package status.".to_string())?;
-            let Some(entry) = entries.iter().find(|entry| {
-                entry["package"].as_str() == Some(id) && entry["state"].as_str() == Some("deployed")
-            }) else {
-                return Ok(None);
-            };
-            let version = entry["version"]
-                .as_str()
-                .ok_or_else(|| "INTERNAL: The installed version is unavailable.".to_string())?;
-            let package = self.package(id).await?;
-            // The ledger's version is the installed version. A newer catalog hash
-            // cannot be attributed to an older installation.
-            Ok(Some(InstalledPackage {
-                package_id: id.into(),
-                version: version.into(),
-                sha256: (package.version == version)
-                    .then_some(package.sha256)
-                    .flatten(),
-            }))
+            Self::installed_status(id, bridge::status().await?.body().map_err(ipc_error)?)
         })
     }
 }
@@ -201,7 +205,17 @@ impl SocialHub {
             ReceivedInviteState::Joinable { descriptor, .. }
             | ReceivedInviteState::Joined { descriptor } => {
                 let installed = self.packages.installed(&descriptor.package_id).await?;
-                Some(compat(descriptor, installed.as_ref()))
+                Some(match compat(descriptor, installed.as_ref()) {
+                    Compat::Ready
+                        if descriptor.package_sha256.is_some()
+                            && installed
+                                .as_ref()
+                                .is_some_and(|package| package.sha256.is_none()) =>
+                    {
+                        Compat::HashMismatch
+                    }
+                    result => result,
+                })
             }
             _ => None,
         };
@@ -232,11 +246,11 @@ impl SocialHub {
 
     pub(crate) async fn invites_sync(self: &Arc<Self>) -> Result<InviteSyncReport, String> {
         let _operation = self.identity_mutation.lock().await;
-        let social = self.service_locked().await?;
+        let kind = self.invite_identity_locked().await?;
         let signal = self.signal_locked().await?;
         // Watch identities cannot decrypt. Listing/sync still work without pretending
         // a relay answered, or claiming receipt of any encrypted message.
-        let inbox = if social.identity().kind == IdentityKind::ReadOnly {
+        let inbox = if kind == IdentityKind::ReadOnly {
             None
         } else {
             Some(signal.sync_inbox().await.map_err(|e| e.to_string())?)

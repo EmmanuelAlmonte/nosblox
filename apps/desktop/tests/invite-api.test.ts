@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
+import { MockInvites } from '../src/api/mockInvites';
 import { catalogFixtures, friendFixtures, inviteFixtures } from '../src/api/fixtures';
 import { inviteErrorMessage, socialErrorCode, socialErrorMessage } from '../src/api/socialErrors';
 import type { InviteApi, InviteLists, InviteSyncReport, Join, ReceivedInvite, SentInvite, HostedInvite } from '../src/api/types';
@@ -168,6 +169,13 @@ describe('mock invite consent and compatibility', () => {
             expect((await preview.getInvites()).received[0]!.compat).toEqual(expected);
         }
     });
+    it('treats an unknown installed hash as unproven when the descriptor has a hash', async () => {
+        const pkg = structuredClone(catalogFixtures[0]!);
+        pkg.state = 'installed';
+        pkg.sha256 = null;
+        const preview = new MockInvites(new MockApi(0), () => pkg, () => 1000, joinable(1000));
+        expect((await preview.getInvites()).received[0]!.compat).toEqual({ status: 'hashMismatch' });
+    });
     it('watch identities list and sync, refuse all mutations, and removal clears state', async () => {
         const api = new MockApi(0); await api.removeIdentity(true); await api.watchIdentity(friend);
         expect(await api.getInvites()).toEqual({ hosted: [], received: [] });
@@ -177,6 +185,52 @@ describe('mock invite consent and compatibility', () => {
         await api.removeIdentity(true);
         await expect(api.getInvites()).rejects.toThrow('IDENTITY_MISSING:');
     });
+    it.each(['send', 'accept', 'decline', 'session', 'revoke', 'joined', 'sync'] as const)(
+        'remote identities refuse %s before lookup and leave preview state unchanged', async command => {
+            const api = new MockApi(0, { now: () => 1000, invites: joinable(1000) });
+            await api.removeIdentity(true);
+            const identity = await api.connectRemoteSigner('bunker://example');
+            expect(identity.kind).toBe('remote');
+            await api.follow(friend);
+            // Seed a cached list after connecting so refusal cannot quietly clear it.
+            api.setScenario('installed', 'normal');
+            const beforeInvites = await api.getInvites();
+            const beforeSocial = await api.getSocial();
+            const beforePackage = await api.getPackage('skycraft');
+            expect(beforeInvites.hosted).toHaveLength(2);
+            expect(beforeInvites.received).toHaveLength(1);
+            expect(beforeSocial?.contacts.map(contact => contact.pubkey)).toEqual([friend]);
+            const actions = {
+                send: () => api.sendInvite(friend, 'skycraft'),
+                accept: () => api.respondInvite(pending, true),
+                decline: () => api.respondInvite(pending, false),
+                session: () => api.sendJoinDetails(accepted, address),
+                revoke: () => api.revokeInvite(id),
+                joined: () => api.markJoined(pending),
+                sync: () => api.syncInvites(),
+            };
+            await expect(actions[command]()).rejects.toThrow(
+                'IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
+            expect(await api.getInvites()).toEqual(beforeInvites);
+            expect(await api.getSocial()).toEqual(beforeSocial);
+            expect(await api.getPackage('skycraft')).toEqual(beforePackage);
+            expect(await api.getIdentity()).toEqual(identity);
+            // A bad package or missing invite must not take precedence over identity.
+            const missing = 'f'.repeat(32);
+            const invalid = {
+                send: () => api.sendInvite(friend, 'missing-package'),
+                accept: () => api.respondInvite(missing, true),
+                decline: () => api.respondInvite(missing, false),
+                session: () => api.sendJoinDetails(missing, address),
+                revoke: () => api.revokeInvite(missing),
+                joined: () => api.markJoined(missing),
+                sync: () => api.syncInvites(),
+            };
+            await expect(invalid[command]()).rejects.toThrow(
+                'IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
+            expect(await api.getInvites()).toEqual(beforeInvites);
+            expect(await api.getSocial()).toEqual(beforeSocial);
+        });
     it('reports the private relay list on sync and delivery', async () => {
         const api = new MockApi(0);
         const relay = { url: 'wss://private.test', read: true, write: true, private: true };

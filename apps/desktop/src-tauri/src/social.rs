@@ -216,16 +216,19 @@ impl SocialHub {
         })?
     }
 
+    async fn loaded_identity_locked(
+        self: &Arc<Self>,
+    ) -> Result<Option<nosblox_social::LoadedIdentity>, String> {
+        #[cfg(test)]
+        if let Some(identity) = &self.ready()?.loaded {
+            return Ok(Some(identity.clone()));
+        }
+        self.store_job(IdentityStore::load).await
+    }
+
     // The caller holds identity_mutation, including during startup and shutdown.
     async fn start_stored(self: &Arc<Self>) -> Result<Option<Arc<SocialService>>, String> {
-        #[cfg(test)]
-        let loaded = self.ready()?.loaded.clone();
-        #[cfg(not(test))]
-        let loaded = None;
-        let Some(identity) = (match loaded {
-            Some(identity) => Some(identity),
-            None => self.store_job(IdentityStore::load).await?,
-        }) else {
+        let Some(identity) = self.loaded_identity_locked().await? else {
             return Ok(None);
         };
         let service = Arc::new(
@@ -316,8 +319,29 @@ impl SocialHub {
             .ok_or_else(|| "INTERNAL: The signaling service is unavailable.".into())
     }
 
+    pub(crate) async fn invite_identity_locked(self: &Arc<Self>) -> Result<IdentityKind, String> {
+        // Admission precedes service startup, book loading and package lookup.
+        let current = self.service.lock().await.clone();
+        let kind = match current {
+            Some(service) => service.identity().kind,
+            None => {
+                self.loaded_identity_locked()
+                    .await?
+                    .ok_or_else(|| {
+                        "IDENTITY_MISSING: Create or import an identity first.".to_string()
+                    })?
+                    .summary()
+                    .kind
+            }
+        };
+        if kind == IdentityKind::Remote {
+            return Err("IDENTITY_REMOTE: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.".into());
+        }
+        Ok(kind)
+    }
+
     pub(crate) async fn writable_locked(self: &Arc<Self>) -> Result<(), String> {
-        if self.service_locked().await?.identity().kind == IdentityKind::ReadOnly {
+        if self.invite_identity_locked().await? == IdentityKind::ReadOnly {
             return Err("IDENTITY_READ_ONLY: This identity is watch-only. Import its secret key to send invites.".into());
         }
         Ok(())
