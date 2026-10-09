@@ -2276,6 +2276,8 @@ dependencies = [
 name = "nosblox-social"
 version = "0.1.0"
 dependencies = [
+ "async-wsocket",
+ "futures",
  "nostr",
  "nostr-connect",
  "nostr-sdk",

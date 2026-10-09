@@ -8,6 +8,8 @@ rust-version = "1.93"
 publish = false
 
 [dependencies]
+futures = { version = "=0.3.34", default-features = false, features = ["std"] }
+async-wsocket = { version = "=0.17.0", default-features = false }
 nostr-sdk = { version = "=0.45.4" }
 # NIP-46 remote signer client (docs/design/social-m2-signer.md).
 nostr-connect = { version = "=0.45.2" }

@@ -8,6 +8,7 @@ use crate::signer::EventSigner;
 use crate::snapshot::{
     RelayPrivacy, RelayPrivacyStore, SnapshotStore, StoredSocial, contacts_from_event,
 };
+use crate::transport::{ConnectionPolicy, PolicyTransport};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
@@ -35,6 +36,7 @@ pub struct SocialService {
     /// Also serializes every read-modify-publish operation.
     state: Mutex<ServiceState>,
     client: nostr_sdk::client::Client,
+    policy: ConnectionPolicy,
     signer: Mutex<SigningState>,
 }
 
@@ -82,7 +84,10 @@ impl SocialService {
             social: store.load(&identity.public_key())?,
             privacy,
         };
-        let client = Client::default();
+        let policy = ConnectionPolicy::new(config.timeout);
+        let client = Client::builder()
+            .websocket_transport(PolicyTransport::new(policy.clone()))
+            .build();
         let signer = match &identity {
             LoadedIdentity::Local(keys) => Some(EventSigner::Local(keys.clone())),
             LoadedIdentity::Remote(remote) => Some(EventSigner::remote(remote, &config, auth)?),
@@ -95,15 +100,22 @@ impl SocialService {
             privacy_store,
             state: Mutex::new(state),
             client,
+            policy,
             signer: Mutex::new(SigningState {
                 signer,
                 confirmed: false,
             }),
         };
+        let startup = service.policy.scope();
         {
             let state = service.state.lock().await;
-            service.reconcile(&state).await?;
+            if let Err(error) = service.reconcile(&state).await {
+                service.policy.shutdown().await;
+                service.client.shutdown().await;
+                return Err(error);
+            }
         }
+        startup.commit();
         Ok(service)
     }
 
@@ -119,6 +131,9 @@ impl SocialService {
     /// Fetches the owner's kinds 0, 3, 10002, then kind 0 for every contact.
     pub async fn sync(&self) -> Result<SyncReport> {
         let mut state = self.state.lock().await;
+        // A cancelled earlier sync can leave uncommitted entries in the SDK
+        // pool even though its scope restored admission. Repair before reads.
+        self.reconcile(&state).await?;
         let read_set = self.urls(&state, true, false);
         let (events, answered, failed) = self
             .fetch(
@@ -138,13 +153,24 @@ impl SocialService {
         for event in &events {
             next.social.offer(event);
         }
-        self.reconcile(&next).await?;
-        let read_set = self.urls(&next, true, false);
-        self.fetch_profiles(&mut next, read_set).await;
-        next.social.prune_profiles();
-        next.social.synced_at = Some(unix_now());
-        self.store.save(&next.social)?;
-        *state = next;
+        // Profiles are read from the relays the fetched list selects, so the pool
+        // changes before the save; a failed save restores the pool and policy (S7.1a).
+        let previous_pool = self.pool_urls().await?;
+        let policy_change = self.policy.scope();
+        let result = async {
+            self.reconcile(&next).await?;
+            let read_set = self.urls(&next, true, false);
+            self.fetch_profiles(&mut next, read_set).await;
+            next.social.prune_profiles();
+            next.social.synced_at = Some(unix_now());
+            self.commit(&mut state, next).await
+        }
+        .await;
+        if result.is_err() {
+            self.restore_pool(&previous_pool).await?;
+        }
+        result?;
+        policy_change.commit();
         Ok(SyncReport {
             snapshot: state.to_snapshot(&self.config),
             answered,
@@ -237,6 +263,7 @@ impl SocialService {
         }
         let mut state = self.state.lock().await;
         let previous_pool = self.pool_urls().await?;
+        let policy_change = self.policy.scope();
         let mut next = state.clone();
         next.privacy = RelayPrivacy {
             version: 1,
@@ -321,6 +348,7 @@ impl SocialService {
         }
         let (accepted_by, rejected_by) = result?;
         *state = next;
+        policy_change.commit();
         Ok(PublishReport {
             snapshot: state.to_snapshot(&self.config),
             accepted_by,
@@ -330,6 +358,7 @@ impl SocialService {
 
     pub async fn shutdown(&self) {
         let _state = self.state.lock().await;
+        self.policy.shutdown().await;
         self.client.shutdown().await;
         if let Some(signer) = self.signer.lock().await.signer.take() {
             signer.shutdown().await;
@@ -383,6 +412,7 @@ impl SocialService {
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
         // Only receives normalized URLs from validated entries (set_relays), or
         // the validated effective/discovery entries checked by reconcile.
+        self.policy.extend_allowed(urls);
         for url in urls {
             self.client
                 .add_relay(url.as_str())
@@ -399,6 +429,7 @@ impl SocialService {
             validate_relay_entry(&relay, self.config.allow_loopback_ws)?;
         }
         let urls = self.urls(state, true, true);
+        self.policy.set_allowed(&urls).await;
         if state.privacy.private_only {
             // add_urls connects the pool: remove public relays before that can
             // reconnect an old default, discovery or published-list relay.
@@ -436,6 +467,7 @@ impl SocialService {
     }
 
     async fn remove_other_relays(&self, urls: &BTreeSet<String>) -> Result<()> {
+        self.policy.set_allowed(urls).await;
         for url in self.client.relays().await.keys() {
             // Pool URLs are already admitted; normalization here is only for removal.
             let parsed = nostr::types::url::Url::parse(url.as_str()).map_err(|_| internal())?;
@@ -703,6 +735,7 @@ impl SocialService {
 
     async fn commit(&self, state: &mut ServiceState, next: ServiceState) -> Result<()> {
         let previous_pool = self.pool_urls().await?;
+        let policy_change = self.policy.scope();
         let result = async {
             self.reconcile(&next).await?;
             self.store.save(&next.social)
@@ -713,6 +746,7 @@ impl SocialService {
         }
         result?;
         *state = next;
+        policy_change.commit();
         Ok(())
     }
 
@@ -938,6 +972,7 @@ mod tests {
             "nosblox-owner-guard-{}",
             keys.public_key().to_hex()
         )));
+        let policy = ConnectionPolicy::new(config.timeout);
         let service = SocialService {
             store: SnapshotStore::new(&config.data_dir),
             privacy_store: RelayPrivacyStore::new(&config.data_dir),
@@ -947,7 +982,10 @@ mod tests {
                 social: StoredSocial::empty(&keys.public_key()),
                 privacy: RelayPrivacy::default(),
             }),
-            client: Client::default(),
+            client: Client::builder()
+                .websocket_transport(PolicyTransport::new(policy.clone()))
+                .build(),
+            policy,
             signer: Mutex::new(SigningState {
                 signer: Some(EventSigner::Local(keys.clone())),
                 confirmed: false,
@@ -1066,13 +1104,17 @@ mod tests {
         let mut config = SocialConfig::production(std::env::temp_dir());
         config.default_relays = vec![RelayEntry::public("wss://public.test", true, true)];
         config.discovery_relays = vec!["wss://discovery.test".into()];
+        let policy = ConnectionPolicy::new(config.timeout);
         let service = SocialService {
             store: SnapshotStore::new(&config.data_dir),
             privacy_store: RelayPrivacyStore::new(&config.data_dir),
             config,
             identity: LoadedIdentity::Local(keys.clone()),
             state: Mutex::new(state.clone()),
-            client: Client::default(),
+            client: Client::builder()
+                .websocket_transport(PolicyTransport::new(policy.clone()))
+                .build(),
+            policy,
             signer: Mutex::new(SigningState {
                 signer: Some(EventSigner::Local(keys.clone())),
                 confirmed: false,
