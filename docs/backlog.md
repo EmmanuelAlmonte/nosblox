@@ -12,11 +12,9 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| H1 review wave 1 | `../nosblox-social-h1` / `social/h1-bounded-ws` | 01a121d9-ab5d-7963-b5a4-eaed7c742d23 | 2026-10-09 | running (ec9e355: signaling limit raised to 1 MiB, R4 recorded; 384 social, 32 transport tests) |
-| S5 desktop review wave 1 | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121db-e475-7a52-8511-f73adfbc180c | 2026-10-09 | running (6f351d7: 825 desktop tests, Tauri presence tests) |
+| S5 desktop fixes (review 01a121db FAIL: stale consent on save failure, shared fan-out timeout, hidden offline rejection, mock memory) | `../nosblox-desktop-s5` / `desktop/s5-presence-ui` | 01a121e8-7eef-73c3-b196-ad8256711bd7 | 2026-10-09 | running |
 
-H1 owns crates/nosblox-social (transport, client construction), the lock files and ADR 0009; S5 desktop
-owns apps/desktop/** except the desktop lock file edges, and never edits crates/.
+S5 desktop owns apps/desktop/** and never edits crates/.
 
 origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
 
@@ -49,7 +47,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy transport for both clients (ADR 0009) | S3b, S7.1a | done (not a clean review pass) | merge 1a343d4; reviews 01a1212a FAIL (SDK removal race → transport guard 720b3f9) and 01a1214d FAIL (established sockets, cancellation → a85acf8, Codex 01a12155/01a12160); cap reached; coordinator-verified: 319 social tests, clippy, fmt, mutation checks on race and socket tests; S8.1 re-checks |
 | S7.2 | NIP-42 AUTH for user-added relays | S2 | todo | |
 | S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | todo | |
-| H1 | Bounded WebSocket transport (frame/message limits) for social and signaling clients; ADR for direct deps (residual risk R1) | S2 | in-progress | ADR 0009 (policy wrapper accepted 1465f28); size limits running |
+| H1 | Bounded WebSocket transport (frame/message/write limits) for social and signaling clients (residual risk R1) | S2 | done | merge cf87d4c; ADR 0009 accepted; Codex 01a121c0 + coordinator (signaling 1 MiB, R4 recorded, socket tests repaired); review 01a121d9 (unbounded write buffer → cap 8f0caed; scenario not reproducible, documented); 386 social tests, 34 transport-limit tests (limits removed → 7 fail); S8.1 re-checks |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | todo | |
