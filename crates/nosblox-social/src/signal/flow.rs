@@ -727,8 +727,21 @@ impl InviteBook {
                         .iter_mut()
                         .find(|entry| entry.host == sender && entry.invite_id == *invite_id)
                     {
-                        pending.keep_until = pending.keep_until.max(keep_until);
+                        // A repeat that extends nothing changes nothing.
+                        if keep_until <= pending.keep_until {
+                            return Ok(Transition::Noop);
+                        }
+                        pending.keep_until = keep_until;
                         return Ok(Transition::PendingRevocation(pending.clone()));
+                    }
+                    // An invite arriving after keep_until would be expired anyway.
+                    if keep_until <= now {
+                        return Ok(Transition::Noop);
+                    }
+                    if self.pending_revocations.len() >= INVITE_CAPACITY {
+                        // Reclaim only slots that have already lapsed; live ones are never evicted.
+                        self.pending_revocations
+                            .retain(|entry| entry.keep_until > now);
                     }
                     if self.pending_revocations.len() >= INVITE_CAPACITY {
                         return Err(FlowError::TooMany);

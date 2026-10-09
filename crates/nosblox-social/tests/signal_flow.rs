@@ -598,12 +598,12 @@ fn pending_revocation_capacity_never_evicts_and_duplicate_is_idempotent() {
     }
     assert_eq!(guest.pending_revocations.len(), 200);
     let before = guest.clone();
-    assert!(matches!(
+    assert_eq!(
         guest
             .apply_incoming(person(1), &revoke_message(&format!("{:032x}", 0)), NOW)
             .unwrap(),
-        Transition::PendingRevocation(_)
-    ));
+        Transition::Noop
+    );
     assert_eq!(guest, before);
     refused(&mut guest, FlowError::TooMany, |book| {
         book.apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
@@ -613,6 +613,34 @@ fn pending_revocation_capacity_never_evicts_and_duplicate_is_idempotent() {
         .apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
         .unwrap();
     assert_eq!(guest.pending_revocations.len(), 1);
+}
+
+#[test]
+fn lapsed_pending_revocations_free_capacity_without_waiting_for_expire() {
+    let mut guest = InviteBook::default();
+    for id in 0..200 {
+        guest
+            .apply_incoming(person(1), &revoke_message(&format!("{id:032x}")), NOW)
+            .unwrap();
+    }
+    let keep_until = guest.pending_revocations[0].keep_until;
+    // expire() has not run; the lapsed slots are reclaimed by the insertion itself.
+    let mut fresh = revoke_message(INVITE_ID);
+    if let SignalMessage::Revoke {
+        sent_at,
+        expires_at,
+        ..
+    } = &mut fresh
+    {
+        *sent_at = keep_until;
+        *expires_at = keep_until + 60;
+    }
+    assert!(matches!(
+        guest.apply_incoming(person(2), &fresh, keep_until).unwrap(),
+        Transition::PendingRevocation(_)
+    ));
+    assert_eq!(guest.pending_revocations.len(), 1);
+    assert_eq!(guest.pending_revocations[0].host, person(2));
 }
 
 #[test]

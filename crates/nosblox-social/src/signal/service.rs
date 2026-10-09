@@ -1421,7 +1421,7 @@ mod tests {
             &mut repeated_report,
         );
         assert_eq!(book, before);
-        assert_eq!(repeated_report.flow_applied, 1);
+        assert_eq!(repeated_report.flow_applied, 0);
         assert!(repeated_report.flow_refused.is_empty());
         apply_flow(&mut book, vec![], now + 86400, &mut report);
         assert!(book.pending_revocations.is_empty());
