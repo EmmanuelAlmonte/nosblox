@@ -1,13 +1,17 @@
 use super::message::invalid;
 use super::{
-    MAX_SIGNAL_CONTENT_BYTES, NOSBLOX_SIGNAL_KIND, Rejection, SignalMessage, WRAP_EXPIRATION_SECS,
+    MAX_SIGNAL_CONTENT_BYTES, NOSBLOX_PRESENCE_KIND, NOSBLOX_SIGNAL_KIND, Rejection, SignalMessage,
+    WRAP_EXPIRATION_SECS,
 };
 use crate::Result;
 use nostr::event::{
     Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent,
 };
 use nostr::key::{Keys, PublicKey};
-use nostr::nips::{nip44, nip59::GiftWrapBuilder};
+use nostr::nips::{
+    nip44,
+    nip59::{GiftWrapBuilder, GiftWrapSealBuilder},
+};
 use nostr::types::Timestamp;
 use serde_json::Value;
 use std::time::Duration;
@@ -48,6 +52,25 @@ pub fn seal(sender: &Keys, recipient: &PublicKey, message: &SignalMessage) -> Re
         .custom_created_at(Timestamp::from_secs(message.sent_at()))
         .tag(Tag::public_key(*recipient))
         .finalize_unsigned(sender.public_key());
+    if matches!(message, SignalMessage::Presence { .. }) {
+        let seal = GiftWrapSealBuilder::new(rumor, *recipient)
+            .finalize(sender)
+            .map_err(|_| invalid("The signaling message could not be encrypted."))?;
+        let ephemeral = Keys::generate();
+        let content = nip44::encrypt(
+            ephemeral.secret_key(),
+            recipient,
+            seal.as_json(),
+            nip44::Version::V2,
+        )
+        .map_err(|_| invalid("The signaling message could not be encrypted."))?;
+        return EventBuilder::new(Kind::Custom(NOSBLOX_PRESENCE_KIND), content)
+            .custom_created_at(Timestamp::from_secs(message.sent_at()))
+            .tag(Tag::public_key(*recipient))
+            .tag(Tag::expiration(Timestamp::from_secs(message.expires_at())))
+            .finalize(&ephemeral)
+            .map_err(|_| invalid("The signaling message could not be encrypted."));
+    }
     GiftWrapBuilder::new(*recipient, rumor)
         .expiration(Duration::from_secs(WRAP_EXPIRATION_SECS))
         .finalize(sender)
@@ -57,7 +80,8 @@ pub fn seal(sender: &Keys, recipient: &PublicKey, message: &SignalMessage) -> Re
 /// Unwrap and check the typed protocol. Wrong kinds are ignored (`NotForUs`).
 /// No library error or untrusted content is included in rejection messages.
 pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejection> {
-    if wrap.kind != Kind::GiftWrap {
+    let presence_wrap = wrap.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND);
+    if wrap.kind != Kind::GiftWrap && !presence_wrap {
         return Err(Rejection::NotForUs);
     }
     // Bound all attacker-controlled outer fields before hashing, signature
@@ -97,6 +121,9 @@ pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejec
     if rumor.tags.len() != 1 || rumor.tags.iter().next() != Some(&expected) {
         return Err(Rejection::RecipientMismatch);
     }
+    if presence_wrap && !wrap.tags.iter().any(|tag| tag == &expected) {
+        return Err(Rejection::RecipientMismatch);
+    }
     if rumor.content.len() > MAX_SIGNAL_CONTENT_BYTES {
         return Err(Rejection::OversizeContent);
     }
@@ -113,6 +140,15 @@ pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejec
         return Err(Rejection::TtlTooLong);
     }
     message.validate().map_err(|_| Rejection::InvalidMessage)?;
+    if presence_wrap != matches!(message, SignalMessage::Presence { .. }) {
+        return Err(Rejection::NotForUs);
+    }
+    if presence_wrap
+        && (wrap.created_at.as_secs() != message.sent_at()
+            || wrap.tags.expiration().map(|t| t.as_secs()) != Some(message.expires_at()))
+    {
+        return Err(Rejection::InvalidMessage);
+    }
     Ok(Opened {
         sender: seal.pubkey,
         message,
@@ -203,4 +239,108 @@ fn parse_message(content: &str) -> std::result::Result<SignalMessage, Rejection>
     // Parse the original bytes again rather than the Value: serde's typed
     // deserializer also rejects duplicate known fields and invalid field types.
     serde_json::from_str(content).map_err(|_| Rejection::InvalidMessage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signal::{Inbox, PresenceState};
+    use std::collections::HashSet;
+
+    fn presence(time: u64) -> SignalMessage {
+        SignalMessage::Presence {
+            v: 1,
+            id: "11111111111111111111111111111111".into(),
+            sent_at: time,
+            expires_at: time + 600,
+            state: PresenceState::Online,
+            package_id: None,
+            package_title: None,
+        }
+    }
+
+    #[test]
+    fn presence_outer_kind_recipient_time_and_expiration_are_required() {
+        let sender = Keys::generate();
+        let owner = Keys::generate();
+        let time = 200_000;
+        let wrap = seal(&sender, &owner.public_key(), &presence(time)).unwrap();
+        let seal_json = nip44::decrypt(owner.secret_key(), &wrap.pubkey, &wrap.content).unwrap();
+        for (kind, recipient, timestamp, expiration, expected) in [
+            (
+                Kind::GiftWrap,
+                owner.public_key(),
+                time,
+                Some(time + 600),
+                Rejection::NotForUs,
+            ),
+            (
+                Kind::Custom(21059),
+                sender.public_key(),
+                time,
+                Some(time + 600),
+                Rejection::RecipientMismatch,
+            ),
+            (
+                Kind::Custom(21059),
+                owner.public_key(),
+                time - 1,
+                Some(time + 600),
+                Rejection::InvalidMessage,
+            ),
+            (
+                Kind::Custom(21059),
+                owner.public_key(),
+                time,
+                None,
+                Rejection::InvalidMessage,
+            ),
+            (
+                Kind::Custom(21059),
+                owner.public_key(),
+                time,
+                Some(time + 601),
+                Rejection::InvalidMessage,
+            ),
+        ] {
+            let ephemeral = Keys::generate();
+            let content = nip44::encrypt(
+                ephemeral.secret_key(),
+                &owner.public_key(),
+                &seal_json,
+                nip44::Version::V2,
+            )
+            .unwrap();
+            let mut builder = EventBuilder::new(kind, content)
+                .tag(Tag::public_key(recipient))
+                .custom_created_at(Timestamp::from_secs(timestamp));
+            if let Some(expiration) = expiration {
+                builder = builder.tag(Tag::expiration(Timestamp::from_secs(expiration)));
+            }
+            let changed = builder.finalize(&ephemeral).unwrap();
+            assert_eq!(open(&owner, &changed), Err(expected));
+        }
+    }
+
+    #[test]
+    fn live_presence_skew_is_inclusive_at_plus_and_minus_300_seconds() {
+        let sender = Keys::generate();
+        let owner = Keys::generate();
+        let now = 200_000;
+        for (sent_at, expected) in [
+            (now - 301, Some(Rejection::Expired)),
+            (now - 300, None),
+            (now + 300, None),
+            (now + 301, Some(Rejection::FutureMessage)),
+        ] {
+            let event = seal(&sender, &owner.public_key(), &presence(sent_at)).unwrap();
+            let mut inbox = Inbox::new(owner.clone(), HashSet::from([sender.public_key()]));
+            let result = inbox.accept(&event, now);
+            if let Some(expected) = expected {
+                assert_eq!(result, Err(expected));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
 }

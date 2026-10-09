@@ -2,36 +2,47 @@
 
 use super::store::{SignalStore, StoredSignal};
 use super::{
-    Accepted, FlowError, HostedInvite, Inbox, InviteBook, ReceivedInvite, SentRecord,
-    SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, seal,
+    Accepted, FlowError, HostedInvite, Inbox, InviteBook, NOSBLOX_PRESENCE_KIND, PresenceState,
+    ReceivedInvite, SentRecord, SessionDescriptor, SignalMessage, StoredMessage, Transition,
+    WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport};
 use crate::util::unix_now;
 use crate::{
-    ErrorCode, LoadedIdentity, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry, RelayFailure,
-    Result, SocialError, npub,
+    ErrorCode, LoadedIdentity, MAX_CONTACTS, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry,
+    RelayFailure, Result, SocialError, npub,
 };
+use futures::StreamExt;
 use nostr::event::{Event, EventId, Kind};
 use nostr::filter::{Filter, MatchEventOptions};
 use nostr::key::{Keys, PublicKey};
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::{RelayUrl, Timestamp};
-use nostr_sdk::client::Client;
+use nostr_sdk::client::{Client, ClientBuilder, ReqTarget};
 use nostr_sdk::relay::{RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
 pub const MAX_INBOX_EVENTS_PER_SYNC: usize = 2000;
 pub const MAX_INBOX_BYTES_PER_SYNC: usize = 16 * 1024 * 1024;
 const INBOX_PAGE_SIZE: usize = 500;
 const MAX_INBOX_RELAYS: usize = 8;
+pub const MAX_PRESENCE_RECIPIENTS: usize = 64;
+/// Signaling transport reads at most this many relay messages per second per
+/// connection (S5.2): a flooding relay cannot force unbounded signature checks,
+/// while a full 2000-event inbox sync is not slowed down.
+const INCOMING_MESSAGES_PER_SECOND: u32 = 2000;
+const INCOMING_MESSAGE_BURST: u32 = 2000;
+const PRESENCE_SEND_TTL_SECS: u64 = 300;
+const PRESENCE_SENDER_INTERVAL_SECS: u64 = 10;
+const MAX_PRESENCE_WRAPS_PER_SECOND: usize = 64;
 type EventPosition = (Reverse<u64>, EventId);
 type EventBatch = BTreeMap<EventPosition, Event>;
 
@@ -51,6 +62,242 @@ pub struct SendReport {
     pub accepted_by: Vec<String>,
     pub rejected_by: Vec<RelayFailure>,
     pub inbox_source: String,
+}
+
+/// One bounded fan-out result; an unreachable recipient does not hide the
+/// results for the other picked friends. Contains at most 64 reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PresenceReport {
+    pub recipients: Vec<SendReport>,
+}
+
+/// Display-only state. `unknown` is never a valid schema-v1 wire state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContactPresenceState {
+    Unknown,
+    Online,
+    Playing,
+    Away,
+    Offline,
+}
+
+impl From<PresenceState> for ContactPresenceState {
+    fn from(state: PresenceState) -> Self {
+        match state {
+            PresenceState::Online => Self::Online,
+            PresenceState::Playing => Self::Playing,
+            PresenceState::Away => Self::Away,
+            PresenceState::Offline => Self::Offline,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ContactPresence {
+    pub npub: String,
+    pub state: ContactPresenceState,
+    pub package_id: Option<String>,
+    pub package_title: Option<String>,
+    pub sent_at: u64,
+    pub expires_at: u64,
+}
+
+#[derive(Default)]
+struct PresenceSubscription {
+    enabled: bool,
+    id: Option<SubscriptionId>,
+    task: Option<JoinHandle<()>>,
+    carriers: Arc<Mutex<PresenceCarriers>>,
+}
+
+#[derive(Default)]
+struct PresenceCarriers {
+    ready: bool,
+    active: BTreeSet<RelayUrl>,
+}
+
+impl PresenceCarriers {
+    fn observe(
+        &mut self,
+        url: &RelayUrl,
+        id: &SubscriptionId,
+        notification: Option<&RelayNotification>,
+    ) {
+        let closed = matches!(notification,
+            Some(RelayNotification::Message { message })
+                if matches!(message.as_ref(), RelayMessage::Closed { subscription_id, .. }
+                    if subscription_id.as_ref() == id));
+        let disconnected = matches!(
+            notification,
+            Some(RelayNotification::RelayStatus {
+                status: RelayStatus::Disconnected
+                    | RelayStatus::Terminated
+                    | RelayStatus::Banned
+                    | RelayStatus::Sleeping
+                    | RelayStatus::Shutdown
+            }) | None
+        );
+        if closed || disconnected {
+            self.active.remove(url);
+        }
+    }
+}
+
+impl PresenceSubscription {
+    fn live(&self) -> bool {
+        let carriers = lock(&self.carriers);
+        self.enabled
+            && self.task.as_ref().is_some_and(|task| !task.is_finished())
+            && carriers.ready
+            && !carriers.active.is_empty()
+    }
+}
+
+/// All live state is memory-only. Inbox replay sets/vectors are bounded by
+/// REPLAY_CAPACITY (1024) and pruned by expiry. Both maps hold at most one entry
+/// per followed contact and at most MAX_CONTACTS (5000). The live allowlist also
+/// has that cap; oversized caller lists fail closed. No rejected sender
+/// consumes map capacity. The pre-decryption budget is shared across all relays;
+/// transport backpressure separately bounds the SDK's signature checks.
+struct PresenceMemory {
+    keys: Keys,
+    inbox: Inbox,
+    latest: HashMap<PublicKey, SignalMessage>,
+    last_received: HashMap<PublicKey, u64>,
+    budget_second: u64,
+    budget_used: usize,
+    high_water_now: u64,
+}
+
+impl PresenceMemory {
+    fn new(keys: Keys, allowlist: HashSet<PublicKey>) -> Self {
+        let allowlist = bounded_presence_allowlist(allowlist);
+        Self {
+            inbox: Inbox::new(keys.clone(), allowlist),
+            keys,
+            latest: HashMap::new(),
+            last_received: HashMap::new(),
+            budget_second: 0,
+            budget_used: 0,
+            high_water_now: 0,
+        }
+    }
+
+    fn set_allowlist(&mut self, allowlist: HashSet<PublicKey>) {
+        let allowlist = bounded_presence_allowlist(allowlist);
+        self.latest.retain(|sender, _| allowlist.contains(sender));
+        self.last_received
+            .retain(|sender, _| allowlist.contains(sender));
+        self.inbox.set_allowlist(allowlist);
+    }
+
+    fn receive(&mut self, event: &Event, now: u64) -> bool {
+        if event.kind != Kind::Custom(NOSBLOX_PRESENCE_KIND) {
+            return false;
+        }
+        let now = now.max(self.high_water_now);
+        self.high_water_now = now;
+        if now > self.budget_second {
+            self.budget_second = now;
+            self.budget_used = 0;
+        }
+        if self.budget_used >= MAX_PRESENCE_WRAPS_PER_SECOND {
+            return false;
+        }
+        self.budget_used += 1;
+        // Excess traffic does only constant work, including no map scans.
+        self.inbox.prune_expired(now);
+        self.last_received
+            .retain(|_, time| now.saturating_sub(*time) < PRESENCE_SENDER_INTERVAL_SECS);
+        let Ok(opened) = open(&self.keys, event) else {
+            return false;
+        };
+        let sender = opened.sender;
+        // Going offline is never rate limited, so quitting right after a status
+        // change does not leave a stale "playing" for the rest of its lifetime.
+        // It still counts toward the per-second budget above.
+        let offline = matches!(
+            opened.message,
+            SignalMessage::Presence {
+                state: PresenceState::Offline,
+                ..
+            }
+        );
+        if (self.last_received.contains_key(&sender) && !offline)
+            || (!self.latest.contains_key(&sender) && self.latest.len() >= MAX_CONTACTS)
+        {
+            return false;
+        }
+        let Ok(accepted) = self.inbox.accept_opened(event.id, opened, now) else {
+            return false;
+        };
+        self.last_received.insert(sender, now);
+        let newer = self
+            .latest
+            .get(&sender)
+            .is_none_or(|old| presence_order(&accepted.message) > presence_order(old));
+        if newer {
+            self.latest.insert(sender, accepted.message);
+        }
+        true
+    }
+
+    fn view(&self, now: u64) -> Vec<ContactPresence> {
+        let mut result: Vec<_> = self
+            .latest
+            .iter()
+            .filter_map(|(sender, message)| {
+                let SignalMessage::Presence {
+                    state,
+                    package_id,
+                    package_title,
+                    sent_at,
+                    expires_at,
+                    ..
+                } = message
+                else {
+                    return None;
+                };
+                let fresh = *expires_at > now;
+                Some(ContactPresence {
+                    npub: npub(sender),
+                    state: if fresh {
+                        (*state).into()
+                    } else {
+                        ContactPresenceState::Unknown
+                    },
+                    package_id: if fresh { package_id.clone() } else { None },
+                    package_title: if fresh { package_title.clone() } else { None },
+                    sent_at: *sent_at,
+                    expires_at: *expires_at,
+                })
+            })
+            .collect();
+        result.sort_by(|a, b| a.npub.cmp(&b.npub));
+        result
+    }
+}
+
+fn presence_order(message: &SignalMessage) -> (u64, bool, &str) {
+    let offline = matches!(
+        message,
+        SignalMessage::Presence {
+            state: PresenceState::Offline,
+            ..
+        }
+    );
+    (message.sent_at(), offline, message.id())
+}
+
+fn bounded_presence_allowlist(allowlist: HashSet<PublicKey>) -> HashSet<PublicKey> {
+    if allowlist.len() <= MAX_CONTACTS {
+        allowlist
+    } else {
+        HashSet::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +329,8 @@ pub struct RelayScan {
     pub stopped_by: Option<StopReason>,
     /// Events delivered by the SDK, including page overlap and relay duplicates.
     pub events: usize,
+    /// Ephemeral presence skipped during stored inbox scans, before deduplication.
+    pub ignored: usize,
     /// Normalized event JSON bytes delivered by the SDK, before deduplication.
     pub bytes: usize,
     pub error: Option<String>,
@@ -111,6 +360,8 @@ pub struct SignalService {
     operation: tokio::sync::Mutex<()>,
     client: Client,
     policy: ConnectionPolicy,
+    presence_memory: Arc<Mutex<Option<PresenceMemory>>>,
+    presence_subscription: Mutex<PresenceSubscription>,
 }
 
 impl SignalService {
@@ -148,11 +399,10 @@ impl SignalService {
             operation: tokio::sync::Mutex::new(()),
             // ClientBuilder applies these limits to every relay before it can
             // forward events into SDK notification and subscription buffers.
-            client: Client::builder()
-                .relay_limits(signal_relay_limits())
-                .websocket_transport(PolicyTransport::new(policy.clone()))
-                .build(),
+            client: signal_client_builder(policy.clone()).build(),
             policy,
+            presence_memory: Arc::new(Mutex::new(None)),
+            presence_subscription: Mutex::new(PresenceSubscription::default()),
         };
         let startup = service.policy.scope();
         let result = async {
@@ -173,6 +423,13 @@ impl SignalService {
 
     pub async fn set_allowlist(&self, allowlist: HashSet<PublicKey>) {
         let _operation = self.operation.lock().await;
+        if let Some(memory) = lock(&self.presence_memory).as_mut() {
+            memory.set_allowlist(if allowlist.len() <= MAX_CONTACTS {
+                allowlist.clone()
+            } else {
+                HashSet::new()
+            });
+        }
         lock(&self.settings).allowlist = allowlist;
     }
 
@@ -180,6 +437,7 @@ impl SignalService {
     pub async fn set_relays(&self, relays: Vec<RelayEntry>) -> Result<()> {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
         let _operation = self.operation.lock().await;
+        self.close_presence_subscription().await;
         let urls = base_urls(&relays, &self.config.discovery_relays);
         let previous = {
             let mut settings = lock(&self.settings);
@@ -192,9 +450,11 @@ impl SignalService {
             lock(&self.settings).relays = previous;
             self.remove_relays_except(&self.base_urls()).await;
             let _ = self.add_urls(&self.base_urls()).await;
+            let _ = self.subscribe_presence().await;
             return Err(error);
         }
         self.remove_temporary_relays().await;
+        self.subscribe_presence().await?;
         Ok(())
     }
 
@@ -208,9 +468,264 @@ impl SignalService {
         }
         self.signing_keys()?;
         let _operation = self.operation.lock().await;
-        let next = lock(&self.state).clone();
-        let now = unix_now().max(next.high_water_now);
-        self.send_and_commit(next, to, message, now).await
+        self.send_message(to, &message).await
+    }
+
+    /// Explicit picked friends only. Validate the entire fan-out before any
+    /// discovery, connections or publication. No persistent state is touched.
+    pub async fn send_presence(
+        &self,
+        recipients: &[PublicKey],
+        state: PresenceState,
+        package_id: Option<String>,
+        package_title: Option<String>,
+    ) -> Result<PresenceReport> {
+        let keys = self.signing_keys()?;
+        if recipients.len() > MAX_PRESENCE_RECIPIENTS {
+            return Err(super::message::invalid(
+                "Choose at most 64 friends to share presence with.",
+            ));
+        }
+        let _operation = self.operation.lock().await;
+        if recipients
+            .iter()
+            .any(|to| !lock(&self.settings).allowlist.contains(to))
+        {
+            return Err(SocialError::new(
+                ErrorCode::SignalNotContact,
+                "The recipient is not on your current follow list.",
+            ));
+        }
+        let now = unix_now();
+        let message = SignalMessage::Presence {
+            v: 1,
+            id: super::new_id(),
+            sent_at: now,
+            expires_at: now.saturating_add(PRESENCE_SEND_TTL_SECS),
+            state,
+            package_id,
+            package_title,
+        };
+        message.validate()?;
+        // Deduplicate picked friends; at most 64 separately encrypted wraps.
+        let wraps = recipients
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|to| seal(keys, &to, &message).map(|wrap| (to, wrap)))
+            .collect::<Result<Vec<_>>>()?;
+        let mut reports = Vec::with_capacity(wraps.len());
+        for (to, wrap) in wraps {
+            reports.push(self.send_wrap(&to, &message, &wrap).await?);
+        }
+        Ok(PresenceReport {
+            recipients: reports,
+        })
+    }
+
+    /// Off by default. One live subscription ID across only the owner's read
+    /// relays, with no history window. The client transport enforces admission.
+    pub async fn start_presence(&self) -> Result<()> {
+        let keys = self.signing_keys()?;
+        let _operation = self.operation.lock().await;
+        if self.presence_complete() {
+            return Ok(());
+        }
+        if self.owner_urls(true).is_empty() {
+            return Err(SocialError::new(
+                ErrorCode::RelayUnreachable,
+                "Choose a read relay to receive presence.",
+            ));
+        }
+        if lock(&self.settings).allowlist.len() > MAX_CONTACTS {
+            return Err(super::message::invalid(
+                "The presence follow list exceeds 5000 contacts.",
+            ));
+        }
+        self.reconcile().await?;
+        if self.presence_complete() {
+            return Ok(());
+        }
+        {
+            let mut memory = lock(&self.presence_memory);
+            if memory.is_none() {
+                *memory = Some(PresenceMemory::new(
+                    keys.clone(),
+                    lock(&self.settings).allowlist.clone(),
+                ));
+            }
+        }
+        lock(&self.presence_subscription).enabled = true;
+        if let Err(error) = self.subscribe_presence().await {
+            self.stop_presence_locked().await;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub async fn stop_presence(&self) {
+        let _operation = self.operation.lock().await;
+        self.stop_presence_locked().await;
+    }
+
+    /// Local subscription health only; makes no network request.
+    pub fn presence_live(&self) -> bool {
+        lock(&self.presence_subscription).live()
+    }
+
+    /// Live on every current read relay. A relay that sent CLOSED or dropped
+    /// (even if it reconnected) makes this false, so the next start_presence
+    /// (the desktop calls it on every refresh) resubscribes on all read relays.
+    fn presence_complete(&self) -> bool {
+        let live = lock(&self.presence_subscription);
+        if !live.live() {
+            return false;
+        }
+        let carriers = lock(&live.carriers);
+        self.owner_urls(true)
+            .iter()
+            .all(|url| RelayUrl::parse(url).is_ok_and(|url| carriers.active.contains(&url)))
+    }
+
+    pub fn presence(&self, now: u64) -> Vec<ContactPresence> {
+        if self.identity.keys().is_none() {
+            return vec![];
+        }
+        lock(&self.presence_memory)
+            .as_ref()
+            .map_or_else(Vec::new, |memory| memory.view(now))
+    }
+
+    async fn stop_presence_locked(&self) {
+        lock(&self.presence_subscription).enabled = false;
+        self.close_presence_subscription().await;
+        // Keep unexpired replay keys across stop/start. Cached contact state
+        // still expires normally; stopping only closes the live subscription.
+    }
+
+    async fn close_presence_subscription(&self) {
+        let id = {
+            let mut live = lock(&self.presence_subscription);
+            if let Some(task) = live.task.take() {
+                task.abort();
+            }
+            *lock(&live.carriers) = PresenceCarriers::default();
+            // Keep ownership until SDK cleanup completes. Cancellation or a
+            // timeout must not orphan IDs and grow the SDK subscription maps.
+            live.id.clone()
+        };
+        if let Some(id) = id {
+            let closed = tokio::time::timeout(self.config.timeout, async {
+                self.client.unsubscribe(&id).await
+            })
+            .await;
+            if matches!(closed, Ok(Ok(_))) {
+                lock(&self.presence_subscription).id = None;
+            }
+        }
+    }
+
+    /// Called with the operation lock, including after a relay mode switch.
+    async fn subscribe_presence(&self) -> Result<()> {
+        if !lock(&self.presence_subscription).enabled {
+            return Ok(());
+        }
+        self.close_presence_subscription().await;
+        if lock(&self.presence_subscription).id.is_some() {
+            return Err(SocialError::new(
+                ErrorCode::RelayUnreachable,
+                "The previous presence subscription could not close in time.",
+            ));
+        }
+        let urls = self.owner_urls(true);
+        // Keep the enabled choice while all read relays are disabled; a later
+        // set_relays resumes it without making a public/discovery fallback.
+        if urls.is_empty() {
+            return Ok(());
+        }
+        let id = SubscriptionId::generate();
+        let filter = Filter::new()
+            .kind(Kind::Custom(NOSBLOX_PRESENCE_KIND))
+            .pubkey(self.identity.public_key())
+            .since(Timestamp::from_secs(unix_now()));
+        let memory = self.presence_memory.clone();
+        let received_id = id.clone();
+        let received_filter = filter.clone();
+        // ClientNotification has no disconnect status. Use per-relay streams,
+        // bounded by the configured relay cap, and retain a terminal sentinel.
+        let mut streams = Vec::with_capacity(urls.len());
+        let mut active = BTreeSet::new();
+        for url in &urls {
+            if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
+                let url = relay.url().clone();
+                active.insert(url.clone());
+                streams.push(
+                    relay
+                        .notifications()
+                        .map(Some)
+                        .chain(futures::stream::once(async { None }))
+                        .map(move |notification| (url.clone(), notification))
+                        .boxed(),
+                );
+            }
+        }
+        let carriers = Arc::new(Mutex::new(PresenceCarriers {
+            ready: false,
+            active,
+        }));
+        let received_carriers = carriers.clone();
+        let mut notifications = futures::stream::select_all(streams);
+        let task = tokio::spawn(async move {
+            while let Some((relay_url, notification)) = notifications.next().await {
+                lock(&received_carriers).observe(&relay_url, &received_id, notification.as_ref());
+                // Message includes replays, unlike SDK-deduplicated Event.
+                if let Some(RelayNotification::Message { message }) = notification
+                    && let RelayMessage::Event {
+                        subscription_id,
+                        event,
+                    } = message.as_ref()
+                    && subscription_id.as_ref() == &received_id
+                    && lock(&received_carriers).active.contains(&relay_url)
+                    && received_filter.match_event(event, MatchEventOptions::new())
+                    && let Some(memory) = lock(&memory).as_mut()
+                {
+                    memory.receive(event, unix_now());
+                }
+            }
+            lock(&received_carriers).active.clear();
+        });
+        {
+            let mut live = lock(&self.presence_subscription);
+            live.id = Some(id.clone());
+            live.task = Some(task);
+            live.carriers = carriers.clone();
+        }
+        let output = tokio::time::timeout(self.config.timeout, async {
+            self.client
+                .subscribe(ReqTarget::manual(
+                    urls.iter().map(|url| (url.as_str(), vec![filter.clone()])),
+                ))
+                .with_id(id)
+                .await
+        })
+        .await;
+        if let Ok(Ok(report)) = output
+            && !report.success.is_empty()
+        {
+            let mut carriers = lock(&carriers);
+            // Never resurrect a relay that sent CLOSED while subscribe awaited.
+            carriers
+                .active
+                .retain(|url| report.success.contains_key(url));
+            carriers.ready = true;
+            return Ok(());
+        }
+        self.close_presence_subscription().await;
+        Err(SocialError::new(
+            ErrorCode::RelayUnreachable,
+            "No read relay could subscribe to presence.",
+        ))
     }
 
     /// The caller holds the operation lock. This shared send path publishes
@@ -243,12 +758,25 @@ impl SignalService {
         }
         // Validation and encryption must finish before discovery or publication.
         let wrap = seal(keys, to, message)?;
+        let report = self.send_wrap(to, message, &wrap).await?;
+        if report.accepted_by.is_empty() {
+            return Err(publish_failed());
+        }
+        Ok(report)
+    }
+
+    async fn send_wrap(
+        &self,
+        to: &PublicKey,
+        message: &SignalMessage,
+        wrap: &Event,
+    ) -> Result<SendReport> {
         self.reconcile().await?;
         let (urls, source) = self.inbox_relays(to).await;
         let _temporary_policy = self.policy.scope();
         let published = async {
             self.add_urls(&urls).await?;
-            self.publish(&wrap, urls).await
+            self.publish(wrap, urls).await
         }
         .await;
         self.remove_temporary_relays().await;
@@ -421,6 +949,11 @@ impl SignalService {
         };
         let mut newly_accepted = vec![];
         for event in fetched.events.into_values() {
+            // Live ephemeral wraps are never inbox messages, even if a relay
+            // violates the stored request filter.
+            if event.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND) {
+                continue;
+            }
             match inbox.accept(&event, now) {
                 Ok(accepted) => {
                     report.accepted += 1;
@@ -471,6 +1004,8 @@ impl SignalService {
 
     pub async fn shutdown(&self) {
         let _operation = self.operation.lock().await;
+        self.stop_presence_locked().await;
+        *lock(&self.presence_memory) = None;
         self.policy.shutdown().await;
         self.client.shutdown().await;
     }
@@ -546,7 +1081,15 @@ impl SignalService {
     async fn reconcile(&self) -> Result<()> {
         let urls = self.base_urls();
         self.remove_relays_except(&urls).await;
-        self.add_urls(&urls).await
+        self.add_urls(&urls).await?;
+        let restart_presence = {
+            let live = lock(&self.presence_subscription);
+            live.enabled && !live.live()
+        };
+        if restart_presence {
+            self.subscribe_presence().await?;
+        }
+        Ok(())
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
@@ -637,6 +1180,7 @@ impl SignalService {
                 pages: 0,
                 stopped_by: None,
                 events: 0,
+                ignored: 0,
                 bytes: 0,
                 error: None,
             };
@@ -737,16 +1281,25 @@ impl SignalService {
                 }
             }
         }
-        if accepted.is_empty() {
-            return Err(SocialError::new(
-                ErrorCode::PublishFailed,
-                "No relay accepted the signaling message. Your saved messages have not changed.",
-            ));
-        }
         accepted.sort();
         rejected.sort_by(|a, b| a.url.cmp(&b.url));
         Ok((accepted, rejected))
     }
+}
+
+impl Drop for SignalService {
+    fn drop(&mut self) {
+        if let Some(task) = lock(&self.presence_subscription).task.take() {
+            task.abort();
+        }
+    }
+}
+
+fn publish_failed() -> SocialError {
+    SocialError::new(
+        ErrorCode::PublishFailed,
+        "No relay accepted the signaling message. Your saved messages have not changed.",
+    )
 }
 
 #[derive(Default)]
@@ -765,8 +1318,24 @@ fn signal_relay_limits() -> RelayLimits {
         },
         events: nostr_sdk::relay::RelayEventLimits::default()
             .set_max_size_per_kind(Kind::GiftWrap, Some(100_000))
-            .set_max_num_tags_per_kind(Kind::GiftWrap, Some(16)),
+            .set_max_num_tags_per_kind(Kind::GiftWrap, Some(16))
+            .set_max_size_per_kind(Kind::Custom(NOSBLOX_PRESENCE_KIND), Some(100_000))
+            .set_max_num_tags_per_kind(Kind::Custom(NOSBLOX_PRESENCE_KIND), Some(16)),
     }
+}
+
+fn signal_client_builder(policy: ConnectionPolicy) -> ClientBuilder {
+    signal_client_builder_with_rate(policy, INCOMING_MESSAGES_PER_SECOND, INCOMING_MESSAGE_BURST)
+}
+
+fn signal_client_builder_with_rate(
+    policy: ConnectionPolicy,
+    rate: u32,
+    burst: u32,
+) -> ClientBuilder {
+    Client::builder()
+        .relay_limits(signal_relay_limits())
+        .websocket_transport(PolicyTransport::new(policy).with_incoming_rate_limit(rate, burst))
 }
 
 #[derive(Default)]
@@ -799,6 +1368,7 @@ impl FetchBudget {
 struct Page {
     events: usize,
     observed_events: usize,
+    ignored: usize,
     new_ids: usize,
     oldest: Option<u64>,
 }
@@ -816,6 +1386,38 @@ impl Page {
         // result cap may be smaller than our requested page size.
         self.events > 0 && self.new_ids == 0
     }
+}
+
+fn record_inbox_delivery(
+    event: Event,
+    filter: &Filter,
+    stored_inbox: bool,
+    scan: &mut RelayScan,
+    events: &mut EventBatch,
+    budget: &mut FetchBudget,
+    page: &mut Page,
+) -> std::result::Result<(), &'static str> {
+    let bytes = event.as_json().len();
+    scan.events = scan.events.saturating_add(1);
+    scan.bytes = scan.bytes.saturating_add(bytes);
+    let retain = budget.record(bytes);
+    if stored_inbox && event.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND) {
+        scan.ignored = scan.ignored.saturating_add(1);
+        page.ignored = page.ignored.saturating_add(1);
+    } else if !filter.match_event(&event, MatchEventOptions::new()) {
+        return Err("The relay returned an event outside the requested page.");
+    } else {
+        let position = (Reverse(event.created_at.as_secs()), event.id);
+        page.record(&event, !events.contains_key(&position));
+        if retain {
+            events.entry(position).or_insert(event);
+        }
+    }
+    if let Some(reason) = budget.stopped_by {
+        scan.stopped_by = Some(reason);
+        return Err("The shared inbox event or byte budget was exhausted.");
+    }
+    Ok(())
 }
 
 async fn fetch_relay(
@@ -860,22 +1462,7 @@ async fn fetch_relay(
                 event = poll_fn(|cx| stream.as_mut().poll_next(cx)), if !done => {
                     match event {
                         Some(Ok(event)) => {
-                            let bytes = event.as_json().len();
-                            scan.events = scan.events.saturating_add(1);
-                            scan.bytes = scan.bytes.saturating_add(bytes);
-                            let retain = budget.record(bytes);
-                            if !filter.match_event(&event, MatchEventOptions::new()) {
-                                return Err("The relay returned an event outside the requested page.");
-                            }
-                            let position = (Reverse(event.created_at.as_secs()), event.id);
-                            page.record(&event, !events.contains_key(&position));
-                            if retain {
-                                events.entry(position).or_insert(event);
-                            }
-                            if let Some(reason) = budget.stopped_by {
-                                scan.stopped_by = Some(reason);
-                                return Err("The shared inbox event or byte budget was exhausted.");
-                            }
+                            record_inbox_delivery(event, &filter, window_start.is_some(), scan, events, budget, &mut page)?;
                         },
                         Some(Err(_)) => return Err("The relay event stream failed."),
                         None => done = true,
@@ -899,7 +1486,7 @@ async fn fetch_relay(
                 }
             }
         }
-        if page.events != page.observed_events {
+        if page.events.saturating_add(page.ignored) != page.observed_events {
             return Err(
                 "The SDK event and notification streams disagreed; events may have been lost.",
             );
@@ -1094,6 +1681,305 @@ mod tests {
     const RECEIVED_ID: &str = "22222222222222222222222222222222";
     const JOINABLE_ID: &str = "33333333333333333333333333333333";
 
+    fn empty_scan() -> RelayScan {
+        RelayScan {
+            url: "wss://relay.example".into(),
+            answered: false,
+            eose: false,
+            pages: 0,
+            stopped_by: None,
+            events: 0,
+            ignored: 0,
+            bytes: 0,
+            error: None,
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct CountSdkPresence(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl nostr_sdk::policy::AdmitPolicy for CountSdkPresence {
+        fn admit_event<'a>(
+            &'a self,
+            _: &'a RelayUrl,
+            _: &'a SubscriptionId,
+            event: &'a Event,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = std::result::Result<
+                            nostr_sdk::policy::AdmitStatus,
+                            nostr_sdk::error::Error,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            if event.kind == Kind::Custom(21059) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            Box::pin(async { Ok(nostr_sdk::policy::AdmitStatus::Success) })
+        }
+    }
+
+    struct AbortSocketTask(JoinHandle<()>);
+    impl Drop for AbortSocketTask {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    // Kept beside the service to count SDK admission directly (after signature
+    // verification), rather than the lossy public notification channels.
+    #[tokio::test]
+    async fn socket_presence_flood_bounds_sdk_delivery_and_normal_invite_sync_completes() {
+        use futures::SinkExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::time::Instant;
+
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = unix_now();
+        // Fixed flood, all fresh ids/signatures, generated before measuring the
+        // connection; far larger than burst + rate x window.
+        const FLOOD: usize = 600;
+        let flood: Vec<_> = (0..FLOOD)
+            .map(|i| {
+                EventBuilder::new(Kind::Custom(21059), i.to_string())
+                    .custom_created_at(Timestamp::from_secs(now))
+                    .tag(Tag::public_key(owner.public_key()))
+                    .finalize(&peer)
+                    .unwrap()
+            })
+            .collect();
+        let invite = SignalMessage::Invite {
+            v: 1,
+            id: "11111111111111111111111111111111".into(),
+            sent_at: now,
+            expires_at: now + 86400,
+            invite_id: "11111111111111111111111111111111".into(),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            note: None,
+        };
+        let wrap = seal(&peer, &owner.public_key(), &invite).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = AbortSocketTask(tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(12), async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = async_wsocket::native::accept_async(socket).await.unwrap();
+                let mut invite_sent = false;
+                for _ in 0..16 {
+                    let Some(Ok(request)) = socket.next().await else {
+                        return;
+                    };
+                    let Ok(text) = request.to_text() else {
+                        continue;
+                    };
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+                        continue;
+                    };
+                    if value[0] != "REQ" {
+                        continue;
+                    }
+                    let id = value[1].as_str().unwrap();
+                    if value[2]["kinds"][0] == 21059 {
+                        for event in &flood {
+                            socket
+                                .send(async_wsocket::native::Message::Text(
+                                    json!(["EVENT", id, event]).to_string().into(),
+                                ))
+                                .await
+                                .unwrap();
+                        }
+                    } else if value[2]["kinds"][0] == 1059
+                        && !std::mem::replace(&mut invite_sent, true)
+                    {
+                        socket
+                            .send(async_wsocket::native::Message::Text(
+                                json!(["EVENT", id, wrap]).to_string().into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    socket
+                        .send(async_wsocket::native::Message::Text(
+                            json!(["EOSE", id]).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
+        }));
+        let mut service = SignalService::start(
+            SignalConfig {
+                data_dir: dir.0.clone(),
+                timeout: Duration::from_secs(8),
+                allow_loopback_ws: true,
+                discovery_relays: vec![],
+            },
+            LoadedIdentity::Local(owner),
+            vec![],
+            HashSet::from([peer.public_key()]),
+        )
+        .await
+        .unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        // A tight limit so the bound is far below what the SDK could verify
+        // unthrottled in the window; production uses the same transport path.
+        const RATE: u32 = 200;
+        const BURST: u32 = 200;
+        service.client = signal_client_builder_with_rate(service.policy.clone(), RATE, BURST)
+            .admit_policy(CountSdkPresence(count.clone()))
+            .build();
+        service
+            .set_relays(vec![RelayEntry::public(&url, true, true)])
+            .await
+            .unwrap();
+        let started = Instant::now();
+        service.start_presence().await.unwrap();
+        tokio::time::sleep_until(started + Duration::from_millis(500)).await;
+        // Count first, then measure elapsed: never reject a valid token because
+        // the scheduler woke later than the requested fixed 500ms window.
+        let delivered = count.load(Ordering::SeqCst);
+        let elapsed = started.elapsed();
+        let bound =
+            BURST as usize + (u128::from(RATE) * elapsed.as_nanos() / 1_000_000_000) as usize;
+        assert!(delivered > 0);
+        assert!(
+            delivered <= bound,
+            "SDK received {delivered} presence events; bound {bound}"
+        );
+        assert!(delivered < FLOOD);
+        let report = service.sync_inbox().await.unwrap();
+        assert_eq!(report.accepted, 1);
+        assert_eq!(service.messages()[0].message, invite);
+        assert_eq!(service.invites().received.len(), 1);
+        service.shutdown().await;
+        drop(server);
+    }
+
+    #[test]
+    fn stored_scan_ignores_presence_counts_budgets_and_keeps_invite_cursor() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        let presence = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now, 1, PresenceState::Online),
+        )
+        .unwrap();
+        let invite = EventBuilder::new(Kind::GiftWrap, "invite ciphertext")
+            .custom_created_at(Timestamp::from_secs(now - 100))
+            .tag(Tag::public_key(owner.public_key()))
+            .finalize(&peer)
+            .unwrap();
+        let filter = Filter::new()
+            .kind(Kind::GiftWrap)
+            .pubkey(owner.public_key());
+        let mut scan = empty_scan();
+        let mut events = EventBatch::new();
+        let mut budget = FetchBudget::default();
+        let mut page = Page::default();
+        record_inbox_delivery(
+            presence.clone(),
+            &filter,
+            true,
+            &mut scan,
+            &mut events,
+            &mut budget,
+            &mut page,
+        )
+        .unwrap();
+        assert_eq!(scan.events, 1);
+        assert_eq!(scan.ignored, 1);
+        assert_eq!(scan.bytes, presence.as_json().len());
+        assert_eq!(budget.events, 1);
+        assert!(events.is_empty());
+        assert_eq!(page.oldest, None);
+        record_inbox_delivery(
+            invite.clone(),
+            &filter,
+            true,
+            &mut scan,
+            &mut events,
+            &mut budget,
+            &mut page,
+        )
+        .unwrap();
+        assert_eq!(scan.events, 2);
+        assert_eq!(scan.ignored, 1);
+        assert_eq!(
+            budget.bytes,
+            presence.as_json().len() + invite.as_json().len()
+        );
+        assert_eq!(page.oldest, Some(now - 100));
+        assert_eq!(page.events + page.ignored, 2);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events.values().next().unwrap().id, invite.id);
+        assert!(!page.stalled());
+        // Presence counts even at the event and byte budget boundaries.
+        for byte_cap in [false, true] {
+            let mut scan = empty_scan();
+            let mut budget = FetchBudget {
+                events: if byte_cap {
+                    0
+                } else {
+                    MAX_INBOX_EVENTS_PER_SYNC - 1
+                },
+                bytes: if byte_cap {
+                    MAX_INBOX_BYTES_PER_SYNC - presence.as_json().len()
+                } else {
+                    0
+                },
+                stopped_by: None,
+            };
+            let result = record_inbox_delivery(
+                presence.clone(),
+                &filter,
+                true,
+                &mut scan,
+                &mut EventBatch::new(),
+                &mut budget,
+                &mut Page::default(),
+            );
+            assert_eq!(
+                result,
+                Err("The shared inbox event or byte budget was exhausted.")
+            );
+            assert_eq!(scan.ignored, 1);
+            assert_eq!(
+                scan.stopped_by,
+                Some(if byte_cap {
+                    StopReason::ByteBudget
+                } else {
+                    StopReason::EventCap
+                })
+            );
+        }
+        // Every other mismatch still terminates the page.
+        let mismatch = EventBuilder::new(Kind::TextNote, "wrong kind")
+            .finalize(&peer)
+            .unwrap();
+        assert_eq!(
+            record_inbox_delivery(
+                mismatch,
+                &filter,
+                true,
+                &mut empty_scan(),
+                &mut EventBatch::new(),
+                &mut FetchBudget::default(),
+                &mut Page::default()
+            ),
+            Err("The relay returned an event outside the requested page.")
+        );
+    }
+
     struct FlowTemp(PathBuf);
     impl FlowTemp {
         fn new() -> Self {
@@ -1124,6 +2010,435 @@ mod tests {
                 host: "192.168.1.10".into(),
                 port: 25565,
             },
+        }
+    }
+
+    fn live_message(now: u64, id: u128, state: PresenceState) -> SignalMessage {
+        SignalMessage::Presence {
+            v: 1,
+            id: format!("{id:032x}"),
+            sent_at: now,
+            expires_at: now + 300,
+            state,
+            package_id: Some("skycraft".into()),
+            package_title: Some("SkyCraft".into()),
+        }
+    }
+
+    #[test]
+    fn presence_memory_latest_expiry_offline_and_unfollow_are_memory_only() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let message = live_message(now, 1, PresenceState::Playing);
+        let event = seal(&peer, &owner.public_key(), &message).unwrap();
+        assert!(memory.receive(&event, now));
+        let got = memory.view(now);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].npub, npub(&peer.public_key()));
+        assert_eq!(got[0].state, ContactPresenceState::Playing);
+        assert_eq!(got[0].package_id.as_deref(), Some("skycraft"));
+        assert_eq!(got[0].package_title.as_deref(), Some("SkyCraft"));
+        assert_eq!(
+            memory.view(now + 299)[0].state,
+            ContactPresenceState::Playing
+        );
+        let expired = memory.view(now + 300);
+        assert_eq!(expired[0].state, ContactPresenceState::Unknown);
+        assert!(expired[0].package_id.is_none());
+        assert!(expired[0].package_title.is_none());
+        // A supplied display clock cannot advance the live acceptance clock.
+        let event = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now + 10, 2, PresenceState::Offline),
+        )
+        .unwrap();
+        assert!(memory.receive(&event, now + 10));
+        assert_eq!(
+            memory.view(now + 10)[0].state,
+            ContactPresenceState::Offline
+        );
+        assert_eq!(memory.latest.len(), 1);
+        memory.set_allowlist(HashSet::new());
+        assert!(memory.view(now + 10).is_empty());
+        assert!(memory.last_received.is_empty());
+        assert!(!memory.receive(&event, now + 20));
+        memory.set_allowlist(HashSet::from([peer.public_key()]));
+        assert!(!memory.receive(&event, now + 20));
+        assert!(memory.view(now + 20).is_empty());
+    }
+
+    #[test]
+    fn presence_memory_replay_and_sender_rate_are_bounded_until_expiry() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let first = live_message(now, 1, PresenceState::Online);
+        let wrap = seal(&peer, &owner.public_key(), &first).unwrap();
+        assert!(memory.receive(&wrap, now));
+        assert!(!memory.receive(&wrap, now));
+        let newer = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now + 1, 2, PresenceState::Away),
+        )
+        .unwrap();
+        assert!(!memory.receive(&newer, now + 9));
+        assert!(!memory.receive(&wrap, now + 10));
+        let rewrapped = seal(&peer, &owner.public_key(), &first).unwrap();
+        assert!(!memory.receive(&rewrapped, now + 10));
+        assert_eq!(memory.inbox.replay_len(), 1);
+        assert!(memory.receive(&newer, now + 10));
+        assert_eq!(memory.inbox.replay_len(), 2);
+        assert_eq!(memory.latest.len(), 1);
+        assert_eq!(memory.last_received.len(), 1);
+        assert_eq!(memory.view(now + 10)[0].state, ContactPresenceState::Away);
+        assert!(!memory.receive(&wrap, now + 301));
+        assert_eq!(memory.inbox.replay_len(), 0);
+    }
+
+    #[test]
+    fn presence_memory_accepts_offline_inside_the_sender_interval() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let playing = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now, 1, PresenceState::Playing),
+        )
+        .unwrap();
+        assert!(memory.receive(&playing, now));
+        let away = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now + 1, 2, PresenceState::Away),
+        )
+        .unwrap();
+        assert!(!memory.receive(&away, now + 1));
+        let offline = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now + 2, 3, PresenceState::Offline),
+        )
+        .unwrap();
+        assert!(memory.receive(&offline, now + 2));
+        assert_eq!(memory.view(now + 2)[0].state, ContactPresenceState::Offline);
+        // A replayed offline wrap is still refused.
+        assert!(!memory.receive(&offline, now + 3));
+    }
+
+    #[test]
+    fn presence_offline_wins_equal_sent_at_with_lower_id_in_both_orders() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        for other in [
+            PresenceState::Online,
+            PresenceState::Away,
+            PresenceState::Playing,
+        ] {
+            let offline = seal(
+                &peer,
+                &owner.public_key(),
+                &live_message(now, 1, PresenceState::Offline),
+            )
+            .unwrap();
+            let active = seal(&peer, &owner.public_key(), &live_message(now, 2, other)).unwrap();
+            for events in [[&offline, &active], [&active, &offline]] {
+                let mut memory =
+                    PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+                for (index, event) in events.into_iter().enumerate() {
+                    assert!(memory.receive(event, now + index as u64 * 10));
+                }
+                assert_eq!(
+                    memory.view(now + 10)[0].state,
+                    ContactPresenceState::Offline
+                );
+                assert_eq!(
+                    memory.latest[&peer.public_key()].id(),
+                    "00000000000000000000000000000001"
+                );
+                let later =
+                    seal(&peer, &owner.public_key(), &live_message(now + 1, 3, other)).unwrap();
+                assert!(memory.receive(&later, now + 20));
+                assert_eq!(
+                    memory.view(now + 20)[0].state,
+                    ContactPresenceState::from(other)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn presence_liveness_tracks_closed_and_disconnect_per_relay() {
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let id = SubscriptionId::new("presence");
+        let task = tokio::spawn(std::future::pending());
+        let live = PresenceSubscription {
+            enabled: true,
+            id: Some(id.clone()),
+            task: Some(task),
+            carriers: Arc::new(Mutex::new(PresenceCarriers {
+                ready: true,
+                active: BTreeSet::from([first.clone(), second.clone()]),
+            })),
+        };
+        let closed = |id| RelayNotification::Message {
+            message: Box::new(RelayMessage::Closed {
+                subscription_id: std::borrow::Cow::Owned(id),
+                message: std::borrow::Cow::Borrowed("blocked: closed"),
+            }),
+        };
+        lock(&live.carriers).observe(&first, &id, Some(&closed(SubscriptionId::new("inbox"))));
+        assert!(live.live());
+        assert_eq!(lock(&live.carriers).active.len(), 2);
+        lock(&live.carriers).observe(&first, &id, Some(&closed(id.clone())));
+        assert!(live.live());
+        assert_eq!(lock(&live.carriers).active.len(), 1);
+        lock(&live.carriers).observe(
+            &second,
+            &id,
+            Some(&RelayNotification::RelayStatus {
+                status: RelayStatus::Disconnected,
+            }),
+        );
+        assert!(!live.live());
+        assert!(lock(&live.carriers).active.is_empty());
+        live.task.unwrap().abort();
+    }
+
+    #[test]
+    fn presence_memory_orders_by_inner_time_then_id_and_ignores_strangers() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let stranger = Keys::generate();
+        let now = 200_000;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let stranger_wrap = seal(
+            &stranger,
+            &owner.public_key(),
+            &live_message(now, 100, PresenceState::Playing),
+        )
+        .unwrap();
+        assert!(!memory.receive(&stranger_wrap, now));
+        assert!(memory.latest.is_empty());
+        assert!(memory.last_received.is_empty());
+        assert_eq!(memory.inbox.replay_len(), 0);
+        for (received_at, sent_at, id, state, expected) in [
+            (
+                now,
+                now,
+                2,
+                PresenceState::Online,
+                ContactPresenceState::Online,
+            ),
+            (
+                now + 10,
+                now,
+                3,
+                PresenceState::Away,
+                ContactPresenceState::Away,
+            ),
+            (
+                now + 20,
+                now,
+                1,
+                PresenceState::Playing,
+                ContactPresenceState::Away,
+            ),
+            (
+                now + 30,
+                now - 1,
+                100,
+                PresenceState::Playing,
+                ContactPresenceState::Away,
+            ),
+            (
+                now + 40,
+                now + 1,
+                4,
+                PresenceState::Offline,
+                ContactPresenceState::Offline,
+            ),
+        ] {
+            let event = seal(
+                &peer,
+                &owner.public_key(),
+                &live_message(sent_at, id, state),
+            )
+            .unwrap();
+            assert!(memory.receive(&event, received_at));
+            assert_eq!(memory.view(received_at)[0].state, expected);
+            assert_eq!(memory.latest.len(), 1);
+        }
+    }
+
+    #[test]
+    fn presence_memory_bounds_pre_crypto_work_at_64_wraps_per_second() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let junk = EventBuilder::new(Kind::Custom(21059), "not ciphertext")
+            .tag(Tag::public_key(owner.public_key()))
+            .finalize(&peer)
+            .unwrap();
+        for _ in 0..64 {
+            assert!(!memory.receive(&junk, now));
+        }
+        let valid = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now, 1, PresenceState::Online),
+        )
+        .unwrap();
+        assert!(!memory.receive(&valid, now));
+        assert_eq!(memory.budget_used, 64);
+        assert!(memory.latest.is_empty());
+        assert!(memory.receive(&valid, now + 1));
+        assert_eq!(memory.budget_used, 1);
+    }
+
+    #[tokio::test]
+    async fn presence_send_validates_all_recipients_and_never_writes_state() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let before = fs::read(dir.state_path()).unwrap();
+        let error = service
+            .send_presence(&[peer; 65], PresenceState::Online, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalInvalid);
+        let error = service
+            .send_presence(
+                &[peer, Keys::generate().public_key()],
+                PresenceState::Online,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalNotContact);
+        let error = service
+            .send_presence(&[peer], PresenceState::Playing, None, Some("x".repeat(65)))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::SignalInvalid);
+        assert!(service.client.relays().all().await.is_empty());
+        assert!(service.presence(unix_now()).is_empty());
+        let sent = service.sent();
+        let report = service
+            .send_presence(
+                &[peer, peer],
+                PresenceState::Playing,
+                Some("skycraft".into()),
+                Some("SkyCraft".into()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.recipients.len(), 1);
+        assert_eq!(report.recipients[0].recipient_npub, npub(&peer));
+        assert!(report.recipients[0].accepted_by.is_empty());
+        assert_eq!(service.sent(), sent);
+        assert_eq!(fs::read(dir.state_path()).unwrap(), before);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn presence_receive_stop_and_unfollow_leave_disk_unchanged_and_keep_live_replay() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let service = offline_flow_service(&dir, &owner, peer.public_key()).await;
+        let before = fs::read(dir.state_path()).unwrap();
+        let now = unix_now();
+        let event = seal(
+            &peer,
+            &owner.public_key(),
+            &live_message(now, 1, PresenceState::Playing),
+        )
+        .unwrap();
+        let mut memory = PresenceMemory::new(owner, HashSet::from([peer.public_key()]));
+        assert!(memory.receive(&event, now));
+        *lock(&service.presence_memory) = Some(memory);
+        assert_eq!(
+            service.presence(now)[0].state,
+            ContactPresenceState::Playing
+        );
+        service.stop_presence().await;
+        assert_eq!(
+            service.presence(now)[0].state,
+            ContactPresenceState::Playing
+        );
+        {
+            let mut guard = lock(&service.presence_memory);
+            let memory = guard.as_mut().unwrap();
+            assert_eq!(memory.inbox.replay_len(), 1);
+            assert!(!memory.receive(&event, now + 10));
+        }
+        service.set_allowlist(HashSet::new()).await;
+        assert!(service.presence(now).is_empty());
+        assert_eq!(fs::read(dir.state_path()).unwrap(), before);
+        service.shutdown().await;
+        assert_eq!(fs::read(dir.state_path()).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn presence_remote_and_read_only_refuse_with_existing_identity_errors() {
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        for (identity, expected, explanation) in [
+            (
+                LoadedIdentity::ReadOnly(owner.public_key()),
+                ErrorCode::IdentityReadOnly,
+                "This identity has no secret key. Import it to send or decrypt signaling messages.",
+            ),
+            (
+                LoadedIdentity::Remote(crate::RemoteIdentity {
+                    user: owner.public_key(),
+                    signer: peer,
+                    relays: vec!["wss://signer.example".into()],
+                    client_keys: Keys::generate(),
+                    connect_secret: None,
+                }),
+                ErrorCode::IdentityRemote,
+                "Invites need a key on this PC for now. Your signer app cannot encrypt them yet.",
+            ),
+        ] {
+            let dir = FlowTemp::new();
+            let service = SignalService::start(
+                SignalConfig {
+                    data_dir: dir.0.clone(),
+                    timeout: Duration::from_millis(10),
+                    allow_loopback_ws: false,
+                    discovery_relays: vec![],
+                },
+                identity,
+                vec![],
+                HashSet::from([peer]),
+            )
+            .await
+            .unwrap();
+            let error = service
+                .send_presence(&[peer], PresenceState::Online, None, None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, expected);
+            assert_eq!(error.message, explanation);
+            let error = service.start_presence().await.unwrap_err();
+            assert_eq!(error.code, expected);
+            assert_eq!(error.message, explanation);
+            assert!(service.presence(unix_now()).is_empty());
+            assert!(!dir.state_path().exists());
+            service.shutdown().await;
         }
     }
 
@@ -1952,6 +3267,14 @@ mod tests {
         assert_eq!(limits.messages.max_size, Some(131_072));
         assert_eq!(limits.events.get_max_size(&Kind::GiftWrap), Some(100_000));
         assert_eq!(limits.events.get_max_num_tags(&Kind::GiftWrap), Some(16));
+        assert_eq!(
+            limits.events.get_max_size(&Kind::Custom(21059)),
+            Some(100_000)
+        );
+        assert_eq!(
+            limits.events.get_max_num_tags(&Kind::Custom(21059)),
+            Some(16)
+        );
         assert_eq!(limits.events.get_max_num_tags(&Kind::RelayList), Some(2000));
     }
 

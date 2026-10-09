@@ -22,10 +22,12 @@ pub use flow::{
 };
 
 pub const NOSBLOX_SIGNAL_KIND: u16 = 7470;
+/// Live-only NIP-59 envelope for presence (S5.0).
+pub const NOSBLOX_PRESENCE_KIND: u16 = 21059;
 pub const MAX_SIGNAL_CONTENT_BYTES: usize = 8192;
 pub const MAX_FUTURE_SKEW_SECS: u64 = 300;
 pub const WRAP_TIMESTAMP_TWEAK_SECS: u64 = 172800;
-/// D2: identical relay-visible lifetime for every message type.
+/// D2: identical relay-visible lifetime for every stored message type.
 pub const WRAP_EXPIRATION_SECS: u64 = 86_400 + 172_800;
 
 pub const MAX_PRESENCE_TTL_SECS: u64 = 600;
@@ -38,7 +40,8 @@ pub const MAX_REVOKE_TTL_SECS: u64 = 86400;
 pub const REPLAY_CAPACITY: usize = 1024;
 
 pub use service::{
-    InboxReport, MAX_INBOX_EVENTS_PER_SYNC, SendReport, SignalConfig, SignalService,
+    ContactPresence, ContactPresenceState, InboxReport, MAX_INBOX_EVENTS_PER_SYNC,
+    MAX_PRESENCE_RECIPIENTS, PresenceReport, SendReport, SignalConfig, SignalService,
 };
 pub use store::{
     MAX_RECEIVED_MESSAGES, MAX_SENT_RECORDS, SIGNAL_STATE_FILE, SentRecord, StoredMessage,

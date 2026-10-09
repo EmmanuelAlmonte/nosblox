@@ -1,3 +1,4 @@
+use futures::{SinkExt, StreamExt};
 use nosblox_social::signal::{Inbox, SIGNAL_STATE_FILE, SignalMessage, seal};
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService};
 use nostr::event::{Event, EventBuilder, FinalizeEvent, FinalizeUnsignedEvent, Kind, Tag};
@@ -90,6 +91,14 @@ fn presence(now: u64, id: u128) -> SignalMessage {
         package_id: None,
         package_title: None,
     }
+}
+// Stored-inbox expiry fixtures use an invite, since presence is now live only.
+fn short_invite(now: u64, id: u128) -> SignalMessage {
+    let mut message = invite(now, id);
+    if let SignalMessage::Invite { expires_at, .. } = &mut message {
+        *expires_at = now + 600;
+    }
+    message
 }
 fn empty_state(owner: &Keys, now: u64) -> Value {
     json!({"version": 1, "owner": owner.public_key().to_hex(), "highWaterNow": now, "received": [], "sent": [], "replay": []})
@@ -272,6 +281,105 @@ impl Drop for WithoutEose {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+// A bounded hostile server is needed: LocalRelay correctly filters out 21059
+// when answering a stored inbox request. One connection, at most eight pages.
+struct PresenceBeforeInvite {
+    url: String,
+    task: JoinHandle<()>,
+}
+
+impl PresenceBeforeInvite {
+    async fn new(presence: Event, invite: Event) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async move {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = async_wsocket::native::accept_async(socket).await.unwrap();
+                let mut first = true;
+                for _ in 0..8 {
+                    let Some(Ok(request)) = socket.next().await else {
+                        return;
+                    };
+                    let Ok(text) = request.to_text() else {
+                        continue;
+                    };
+                    let Ok(value) = serde_json::from_str::<Value>(text) else {
+                        continue;
+                    };
+                    if value[0] != "REQ" {
+                        continue;
+                    }
+                    let id = value[1].as_str().unwrap();
+                    // Return the first page once, then honest empty pages.
+                    if std::mem::take(&mut first) {
+                        for event in [&presence, &invite] {
+                            socket
+                                .send(async_wsocket::native::Message::Text(
+                                    json!(["EVENT", id, event]).to_string().into(),
+                                ))
+                                .await
+                                .unwrap();
+                        }
+                    }
+                    socket
+                        .send(async_wsocket::native::Message::Text(
+                            json!(["EOSE", id]).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await
+            .ok();
+        });
+        Self { url, task }
+    }
+}
+
+impl Drop for PresenceBeforeInvite {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn stored_inbox_skips_fresh_presence_before_invite_and_eose() {
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    let ephemeral = seal(&peer, &owner.public_key(), &presence(now, 1)).unwrap();
+    let message = invite(now, 2);
+    let stored = seal(&peer, &owner.public_key(), &message).unwrap();
+    let bytes = ephemeral.as_json().len() + stored.as_json().len();
+    let relay = PresenceBeforeInvite::new(ephemeral, stored).await;
+    let dir = TempDir::new();
+    let service = SignalService::start(
+        config(&dir),
+        LoadedIdentity::Local(owner),
+        vec![entry(&relay.url, true, true)],
+        contacts(&peer),
+    )
+    .await
+    .unwrap();
+    let report = service.sync_inbox().await.unwrap();
+    assert_eq!(report.accepted, 1);
+    assert!(report.rejected.is_empty());
+    assert!(!report.truncated);
+    assert_eq!(report.relays.len(), 1);
+    let scan = &report.relays[0];
+    assert!(scan.answered && scan.eose);
+    assert_eq!(scan.ignored, 1);
+    assert_eq!(scan.events, 2);
+    assert_eq!(scan.bytes, bytes);
+    assert_eq!(scan.pages, 2);
+    assert_eq!(scan.stopped_by, None);
+    assert_eq!(scan.error, None);
+    assert_eq!(service.messages()[0].message, message);
+    assert_eq!(service.invites().received.len(), 1);
+    service.shutdown().await;
 }
 
 fn relay_event(keys: &Keys, kind: u16, now: u64, tags: &[Vec<String>]) -> Event {
@@ -530,7 +638,7 @@ async fn offline_cached_messages_are_newest_first_and_unexpired_after_restart() 
         &owner,
         &sender,
         now,
-        &[invite(now, 1), invite(now + 1, 2), presence(now, 3)],
+        &[invite(now, 1), invite(now + 1, 2), short_invite(now, 3)],
     );
     state["highWaterNow"] = (now + 600).into();
     dir.write(state);
@@ -614,16 +722,16 @@ async fn send_uses_only_recipient_nip17_relay_and_keeps_planes_separate() {
     assert_eq!(report.message_id, format!("{:032x}", 1));
     assert_eq!(report.accepted_by, vec![second.url.clone()]);
     assert!(report.rejected_by.is_empty());
-    assert_eq!(second.wraps(recipient.public_key()).await.len(), 1);
+    assert!(second.wraps(recipient.public_key()).await.is_empty());
     assert!(first.wraps(recipient.public_key()).await.is_empty());
-    assert_eq!(service.sent().len(), 1);
+    assert!(service.sent().is_empty());
     assert_eq!(
         fs::read(dir.0.join("social-snapshot.json")).unwrap(),
         b"social plane sentinel"
     );
     service.shutdown().await;
     let restarted = first.service(&dir, &owner, contacts(&recipient)).await;
-    assert_eq!(restarted.sent()[0].report, report);
+    assert!(restarted.sent().is_empty());
     restarted.shutdown().await;
     first.stop().await;
     second.stop().await;
@@ -709,7 +817,7 @@ async fn send_falls_back_to_nip65_read_then_owner_write_not_discovery() {
         .unwrap();
     assert_eq!(report.inbox_source, "fallback");
     assert_eq!(report.accepted_by, vec![owner_write.url.clone()]);
-    assert_eq!(owner_write.wraps(unknown.public_key()).await.len(), 1);
+    assert!(owner_write.wraps(unknown.public_key()).await.is_empty());
     assert!(owner_read.wraps(unknown.public_key()).await.is_empty());
     assert!(discovery.wraps(unknown.public_key()).await.is_empty());
     service.shutdown().await;
@@ -834,7 +942,7 @@ async fn clock_rollback_cannot_resurrect_expired_wrap_after_prune_or_restart() {
     let owner = Keys::generate();
     let now = nosblox_social::util::unix_now();
     relay
-        .add(seal(&sender, &owner.public_key(), &presence(now, 1)).unwrap())
+        .add(seal(&sender, &owner.public_key(), &short_invite(now, 1)).unwrap())
         .await;
     let service = relay.service(&dir, &owner, contacts(&sender)).await;
     assert_eq!(service.sync_inbox_at(now).await.unwrap().accepted, 1);
@@ -918,7 +1026,7 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
     let owner = Keys::generate();
     let sender = Keys::generate();
     let now = nosblox_social::util::unix_now();
-    dir.write(cached_state(&owner, &sender, now, &[presence(now, 1)]));
+    dir.write(cached_state(&owner, &sender, now, &[short_invite(now, 1)]));
     // Under the SDK event/message limits, but together over the 16 MiB budget.
     // The proxy withholds EOSE even after LocalRelay finishes sending its page.
     let first = junk_wrap(&sender, &owner.public_key(), now, "x".repeat(60_000));
@@ -949,7 +1057,7 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
         ErrorCode::RelayUnreachable
     );
     assert!(proxy.delivered.load(Ordering::Relaxed) > 16 * 1024 * 1024 / event_bytes);
-    // Advancing by 1000 seconds would prune the presence and its replay keys
+    // Advancing by 1000 seconds would prune the invite and its replay keys
     // and advance highWaterNow if a delivery-only budget stop counted as EOSE.
     assert_eq!(fs::read(dir.path()).unwrap(), before);
     assert_eq!(dir.read()["replay"].as_array().unwrap().len(), 1);
@@ -1024,7 +1132,7 @@ async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_repo
     let _guard = RELAY_TEST_LOCK.lock().await;
     let rejecting = Fixture::with_relay(
         LocalRelay::builder()
-            .blacklist_kinds(&[Kind::GiftWrap])
+            .blacklist_kinds(&[Kind::Custom(21059)])
             .build(),
     )
     .await;
@@ -1060,7 +1168,7 @@ async fn rejected_publication_leaves_state_unchanged_and_partial_success_is_repo
     assert_eq!(report.accepted_by, vec![healthy.url.clone()]);
     assert_eq!(report.rejected_by.len(), 1);
     assert_eq!(report.rejected_by[0].url, rejecting.url);
-    assert_eq!(service.sent().len(), 1);
+    assert!(service.sent().is_empty());
     service.shutdown().await;
     rejecting.stop().await;
     healthy.stop().await;
