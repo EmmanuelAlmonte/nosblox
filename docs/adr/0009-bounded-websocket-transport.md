@@ -57,6 +57,12 @@ R4 (multiplayer-m3.md) records what remains.
 Social: contact lists may be 1 MiB (social-m2.md), so 2 MiB leaves room for the
 envelope and JSON escaping. Existing event, tag and per-sync byte limits stay.
 
+Writes are bounded as well: `max_write_buffer_size` = message limit + 64 KiB, which
+holds the largest outgoing message (a 1 MiB contact list). Review 01a121d9 asked
+for this against a relay that floods pings while never reading; on this stack
+tokio-tungstenite already stops reading while its write side is blocked (a
+loopback test holds about 1,300 pongs either way), so the cap is a second bound.
+
 Behaviour kept unchanged: rustls with webpki roots (connector `None`), normal
 server-name validation, unauthenticated SOCKS5 proxy support, ping support, and
 explicit sink error mapping (nostr-sdk avoids `sink_map_err`).
@@ -133,7 +139,9 @@ connect directly.
   wrap without ending the scan; `message_above_transport_limit_fails_only_that_relay`
   shows R4: a message above 1 MiB ends that relay's connection while another inbox
   relay still delivers the invite.
-- Full nosblox-social suite: 384 passed; clippy `-D warnings` and fmt clean.
+- Ping flood with a blocked reader: pongs held stay below the write cap for both
+  clients (`*_ping_flood_with_blocked_reader_is_bounded`).
+- Full nosblox-social suite: 386 passed; clippy `-D warnings` and fmt clean.
 - Lock files: Cargo.lock and apps/desktop/src-tauri/Cargo.lock gain only the edges
   to tokio-tungstenite, tokio-happy-eyeballs and tokio-socks (already locked).
 - Not verified here: SOCKS5 proxying and Windows TLS at runtime (S8.2).

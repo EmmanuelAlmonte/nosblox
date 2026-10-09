@@ -39,10 +39,14 @@ impl TransportLimits {
             Self::Social => 2_097_152,
             Self::Signaling => 1_048_576,
         };
+        // Writes are bounded too: a relay that stops reading while sending pings
+        // must not grow the queued pong replies without limit. The cap holds our
+        // largest outgoing message (a 1 MiB contact list on the social client).
         WebSocketConfig::default()
             .max_frame_size(Some(size))
             .max_message_size(Some(size))
             .read_buffer_size(16_384)
+            .max_write_buffer_size(size + 65_536)
     }
 }
 
@@ -693,7 +697,7 @@ mod tests {
     use tokio::time::Instant;
 
     #[test]
-    fn client_configs_match_adr_limits_and_keep_other_defaults() {
+    fn client_configs_match_adr_limits_bound_writes_and_keep_other_defaults() {
         for (limits, size) in [
             (TransportLimits::Signaling, 1_048_576),
             (TransportLimits::Social, 2_097_152),
@@ -704,7 +708,8 @@ mod tests {
             assert_eq!(config.read_buffer_size, 16_384);
             let default = WebSocketConfig::default();
             assert_eq!(config.write_buffer_size, default.write_buffer_size);
-            assert_eq!(config.max_write_buffer_size, default.max_write_buffer_size);
+            assert_eq!(config.max_write_buffer_size, size + 65_536);
+            assert!(config.max_write_buffer_size > config.write_buffer_size);
             assert_eq!(
                 config.accept_unmasked_frames,
                 default.accept_unmasked_frames

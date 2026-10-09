@@ -404,3 +404,71 @@ async fn both_sdk_clients_round_trip_through_policy_transport() {
         original.shutdown();
     }
 }
+
+// A relay that floods pings and never reads must not make the client hold an
+// unbounded queue of pong replies. tokio-tungstenite stops reading while its
+// write side is blocked (verified: the result is identical without the write
+// cap), and max_write_buffer_size is a second bound. Either way the pongs held
+// stay below the configured cap.
+async fn ping_flood_with_blocked_reader_holds_bounded_pongs(limits: TransportLimits, cap: usize) {
+    const PINGS: usize = 60_000;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
+    let (release, held_open) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let ping = frame(true, 0x9, &[b'p'; 125]);
+        // Never read: the client's pong replies pile up on its side.
+        for _ in 0..PINGS {
+            if socket.get_mut().write_all(&ping).await.is_err() {
+                break;
+            }
+        }
+        let _ = socket.get_mut().flush().await;
+        let _ = held_open.await;
+    });
+    let (sink, mut stream) = connect(&url, limits).await;
+    let mut pings = 0;
+    let started = Instant::now();
+    // The client either stalls (backpressure) or fails; it never keeps reading.
+    let _ = timeout(Duration::from_secs(3), async {
+        loop {
+            match stream.next().await {
+                Some(Ok(Message::Ping(_))) => pings += 1,
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            }
+        }
+    })
+    .await;
+    // Each automatic pong is a masked 125-byte control frame: 2 + 4 + 125 bytes.
+    let held = pings * (2 + 4 + 125);
+    eprintln!(
+        "ping flood: {pings} pings, {held} pong bytes in {:?}",
+        started.elapsed()
+    );
+    assert!(pings < PINGS, "client absorbed every ping");
+    assert!(held <= cap, "held {held} pong bytes, cap {cap}");
+    drop((sink, stream));
+    let _ = release.send(());
+    timeout(Duration::from_secs(30), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn signaling_ping_flood_with_blocked_reader_is_bounded() {
+    ping_flood_with_blocked_reader_holds_bounded_pongs(
+        TransportLimits::Signaling,
+        1_048_576 + 65_536,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn social_ping_flood_with_blocked_reader_is_bounded() {
+    ping_flood_with_blocked_reader_holds_bounded_pongs(TransportLimits::Social, 2_097_152 + 65_536)
+        .await;
+}
