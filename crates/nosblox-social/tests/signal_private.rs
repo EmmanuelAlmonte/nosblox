@@ -20,7 +20,9 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
@@ -53,6 +55,7 @@ impl Drop for TempDir {
 struct Traffic {
     connections: Arc<AtomicUsize>,
     active: Arc<AtomicUsize>,
+    client_bytes: Arc<AtomicUsize>,
     queries: Arc<Mutex<Vec<Filter>>>,
     events: Arc<Mutex<Vec<Event>>>,
 }
@@ -137,6 +140,44 @@ impl Drop for ActiveConnection {
     }
 }
 
+// Count all client traffic, including WebSocket ping/close/control frames.
+struct CountedConnection {
+    socket: TcpStream,
+    client_bytes: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for CountedConnection {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.socket).poll_read(cx, buf);
+        self.client_bytes
+            .fetch_add(buf.filled().len() - before, Ordering::SeqCst);
+        result
+    }
+}
+
+impl AsyncWrite for CountedConnection {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.socket).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.socket).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.socket).poll_shutdown(cx)
+    }
+}
+
 struct ObservedRelay {
     relay: LocalRelay,
     url: String,
@@ -171,10 +212,14 @@ impl ObservedRelay {
             loop {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        let Ok((mut downstream, _)) = accepted else { break };
+                        let Ok((downstream, _)) = accepted else { break };
                         observed.connections.fetch_add(1, Ordering::SeqCst);
                         observed.active.fetch_add(1, Ordering::SeqCst);
                         let active = ActiveConnection(observed.active.clone());
+                        let mut downstream = CountedConnection {
+                            socket: downstream,
+                            client_bytes: observed.client_bytes.clone(),
+                        };
                         let target = target.clone();
                         sessions.spawn(async move {
                             let _active = active;
@@ -281,6 +326,52 @@ async fn invite(service: &SignalService, peer: &Keys) -> String {
         .unwrap()
         .0
         .invite_id
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn private_switch_closes_established_public_socket_before_return() {
+    let public = ObservedRelay::new().await;
+    let private = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    let dir = TempDir::new();
+    let service = start(
+        &dir,
+        &owner,
+        &peer,
+        vec![entry(&public, false, true, true)],
+        &[],
+    )
+    .await;
+    let first = service.send(&peer.public_key(), presence()).await.unwrap();
+    assert_eq!(first.accepted_by, std::slice::from_ref(&public.url));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(public.traffic.active.load(Ordering::SeqCst), 1);
+    let counts = public.traffic.counts();
+    service
+        .set_relays(vec![entry(&private, true, true, true)])
+        .await
+        .unwrap();
+    let bytes = public.traffic.client_bytes.load(Ordering::SeqCst);
+    // Allow only the loopback peer's EOF observation, bounded to 100 ms.
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while public.traffic.active.load(Ordering::SeqCst) != 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(public.traffic.active.load(Ordering::SeqCst), 0);
+    assert_eq!(public.traffic.client_bytes.load(Ordering::SeqCst), bytes);
+    assert_eq!(public.traffic.counts(), counts);
+    let sent = service.send(&peer.public_key(), presence()).await.unwrap();
+    assert_eq!(sent.inbox_source, "private");
+    assert_eq!(sent.accepted_by, std::slice::from_ref(&private.url));
+    assert_eq!(
+        service.sync_inbox().await.unwrap().answered,
+        std::slice::from_ref(&private.url)
+    );
+    assert_eq!(public.traffic.active.load(Ordering::SeqCst), 0);
+    assert_eq!(public.traffic.client_bytes.load(Ordering::SeqCst), bytes);
+    assert_eq!(public.traffic.counts(), counts);
+    service.shutdown().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

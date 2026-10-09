@@ -131,6 +131,9 @@ impl SocialService {
     /// Fetches the owner's kinds 0, 3, 10002, then kind 0 for every contact.
     pub async fn sync(&self) -> Result<SyncReport> {
         let mut state = self.state.lock().await;
+        // A cancelled earlier sync can leave uncommitted entries in the SDK
+        // pool even though its scope restored admission. Repair before reads.
+        self.reconcile(&state).await?;
         let read_set = self.urls(&state, true, false);
         let (events, answered, failed) = self
             .fetch(

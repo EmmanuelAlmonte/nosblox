@@ -243,6 +243,7 @@ impl SignalService {
         }
         // Validation and encryption must finish before discovery or publication.
         let wrap = seal(keys, to, message)?;
+        self.reconcile().await?;
         let (urls, source) = self.inbox_relays(to).await;
         let _temporary_policy = self.policy.scope();
         let published = async {
@@ -373,6 +374,7 @@ impl SignalService {
     pub async fn sync_inbox_at(&self, now: u64) -> Result<InboxReport> {
         let keys = self.signing_keys()?;
         let _operation = self.operation.lock().await;
+        self.reconcile().await?;
         let mut next = lock(&self.state).clone();
         let now = now.max(next.high_water_now);
         let allowlist = lock(&self.settings).allowlist.clone();
@@ -537,6 +539,14 @@ impl SignalService {
 
     async fn remove_temporary_relays(&self) {
         self.remove_relays_except(&self.base_urls()).await;
+    }
+
+    /// Repair pool membership after a cancelled settings change or send before
+    /// any operation can fetch or publish using the committed base settings.
+    async fn reconcile(&self) -> Result<()> {
+        let urls = self.base_urls();
+        self.remove_relays_except(&urls).await;
+        self.add_urls(&urls).await
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
@@ -1810,6 +1820,63 @@ mod tests {
                 Err(error) => assert_eq!(error.code, ErrorCode::InvalidRelayUrl),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn fetch_and_publish_reconcile_pool_after_cancelled_temporary_operation() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        for publish in [false, true] {
+            // Model cancellation after the pool was changed but before cleanup.
+            // No connect() is called: the regression remains socket-free.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), async {
+                    let _scope = service.policy.scope();
+                    service.policy.extend_allowed(["wss://temporary.example"]);
+                    service
+                        .client
+                        .add_relay("wss://temporary.example")
+                        .await
+                        .unwrap();
+                    std::future::pending::<()>().await;
+                })
+                .await
+                .is_err()
+            );
+            assert_eq!(service.client.relays().all().await.len(), 1);
+            let error = if publish {
+                let now = unix_now();
+                service
+                    .send(
+                        &peer,
+                        SignalMessage::Presence {
+                            v: 1,
+                            id: super::super::new_id(),
+                            sent_at: now,
+                            expires_at: now + 600,
+                            state: PresenceState::Online,
+                            package_id: None,
+                            package_title: None,
+                        },
+                    )
+                    .await
+                    .unwrap_err()
+            } else {
+                service.sync_inbox().await.unwrap_err()
+            };
+            assert_eq!(
+                error.code,
+                if publish {
+                    ErrorCode::PublishFailed
+                } else {
+                    ErrorCode::RelayUnreachable
+                }
+            );
+            assert!(service.client.relays().all().await.is_empty());
+        }
+        service.shutdown().await;
     }
 
     #[tokio::test]
