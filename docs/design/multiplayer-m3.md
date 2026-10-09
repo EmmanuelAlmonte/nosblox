@@ -145,7 +145,11 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   (`StoredSocial.private_relays`, separate from the published list), are always part of
   the relays in use, and are never published in kind 10002. Saving a list publishes kind
   10002 from the non-private entries only (which must then include a read and a write
-  relay); a list with no non-private entries publishes nothing. (S7.1a.) Signaling
+  relay); a list with no non-private entries publishes nothing and switches the account
+  to **private-only mode** (`StoredSocial.private_only`): the relays in use are exactly
+  the private relays, no published list, local list, default or discovery relay is
+  contacted for reads or publishes, and a kind 10002 fetched later does not change that.
+  Saving a list that has non-private entries leaves private-only mode. (S7.1a.) Signaling
   prefers a private relay both sides share (S7.1b, with S3b/S5).
 - S7.2 NIP-42 AUTH answered with the owner's key only for relays the user added, tested
   against an AUTH-requiring `LocalRelay`.
