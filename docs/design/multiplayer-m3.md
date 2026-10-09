@@ -35,7 +35,7 @@ Status of each criterion lives in `docs/backlog.md`.
 | ID | Topic | Decision | Why |
 |---|---|---|---|
 | D1 | Envelope | NIP-59 gift wrap (kind 1059, ephemeral wrap key) around a NIP-44 seal, rumor kind `NOSBLOX_SIGNAL_KIND = 7470` (provisional, app-private; never published unwrapped) with JSON content schema v1 | Existing standard, already compiled in (`nostr` feature `nip59`); hides sender, content and real time from relays |
-| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`, and the wrap's NIP-40 expiration duration is `TTL + 2 days` (expiration is anchored to the backdated time, `nip59.rs:384`) | Otherwise relays may drop a fresh message immediately, or a stale one may look fresh |
+| D2 | Freshness | Real time is the rumor's `created_at` inside the encryption. The wrap's `created_at` is randomised up to 2 days back by nostr (`nip59.rs:45`, `:381`), so subscriptions look back `2 days + max TTL`. Every wrap's NIP-40 expiration duration is the same `24 h + 2 days` regardless of message type (expiration is anchored to the backdated time, `nip59.rs:384`); the real TTL lives only inside the encryption | Otherwise relays may drop a fresh message immediately, a stale one may look fresh, or relays could infer the message type from the expiration |
 | D3 | Consent | Messages are accepted only from the owner's current follow list (allowlist), and only addressed to the owner (rumor `p` tag). Accepting nothing automatically: invites are shown; join details (`session`) are sent only after the invitee accepts; the host can revoke | Architecture §4.6: "a mutual follow is not consent"; join address only after mutual consent |
 | D4 | P2P scope | Connectivity = the game's own networking reached directly: LAN address, or the game's own relay/link (SkyCraft's link, e4mc). nosblox gathers and checks candidates and carries them in the descriptor; it forwards no game bytes. **Decided by Emma 2026-10-09: no nosblox tunnel helper (iroh QUIC or similar) now**; revisit only after the S6.5 WAN success matrix | Keeps "never through the launcher" literally true |
 | D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for every other relay. **Decided by Emma 2026-10-09:** plaintext `ws://` is allowed only when the host is an IP literal in RFC1918 (10/8, 172.16/12, 192.168/16) or link-local (169.254/16, fe80::/10), and only after the player confirms a per-relay warning that traffic to it is unencrypted (stored with the relay entry). DNS names, CGNAT 100.64/10, IPv6 ULA and public addresses still require `wss://`. This extends social-m2's relay URL rule for these entries only | Lets a private LAN relay such as Emma's Netstr work without widening anything else |
@@ -45,6 +45,8 @@ Status of each criterion lives in `docs/backlog.md`.
 ## Message schema v1 (rumor content)
 
 All messages: `{"v":1,"type":<type>,"id":<32 lowercase hex>,"sentAt":<unix s>,"expiresAt":<unix s>, ...}`.
+Every id (`id`, `inviteId`, `sessionId`) is 32 lowercase hex; `packageSha256` is 64 lowercase hex.
+Replay protection is per sender: the key is (sender, `id`), plus the wrap event id.
 `sentAt` must equal the rumor `created_at`. Content ≤ 8 KiB. Unknown `v`/`type` or
 unknown fields are rejected. Maximum TTL (`expiresAt - sentAt`) per type:
 
@@ -76,10 +78,15 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   oversize content, unknown version/type/field, `sentAt` ≠ rumor `created_at`, expired,
   TTL over the type maximum, more than 5 minutes in the future, recipient `p` tag ≠ self,
   sender not on the allowlist.
-- S1.4 Replay: the same message id (and the same wrap id) is accepted once; the
-  dedupe set is bounded.
-- S1.5 Wrap NIP-40 expiration = backdated `created_at` + TTL + 2 days (D2), verified on
-  the built event.
+- S1.4 Replay: the same (sender, id), and the same wrap id, is accepted once until the
+  message expires; the set is bounded, and when it is full of unexpired entries new
+  messages are refused rather than old entries forgotten.
+- S1.5 Wrap NIP-40 expiration = backdated `created_at` + 24 h + 2 days for every type (D2),
+  verified on the built event.
+- S1.8 Before any signature check or decryption, refuse wraps whose content exceeds the
+  NIP-44 v2 maximum payload (87,472 base64 characters) or whose outer tags are not the
+  expected `p` (+ optional `expiration`) shape. The decrypted seal must be kind 13 and
+  signed by the rumor's author.
 - S1.6 One `LocalRelay` round trip: publish a wrap, fetch it by `#p`, open and accept it.
 - S1.7 `cargo test -p nosblox-social`, `cargo clippy --all-targets -- -D warnings`,
   `cargo fmt --check` pass; existing tests unchanged and passing.
