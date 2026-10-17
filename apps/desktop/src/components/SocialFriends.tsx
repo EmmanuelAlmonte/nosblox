@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Contact, Identity, PublishReport, SocialApi, SocialSnapshot, SyncReport } from '../api/types';
-import { contactName, shortNpub } from '../api/socialMapping';
+import { contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
 import './social.css';
@@ -137,7 +137,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
                 <input type="search" autoComplete="off" spellCheck={false} placeholder="Search friends" value={query} onChange={e => setQuery(e.target.value)}/></label>}
             {needle && shown.length === 0 && <p className="hint">{`No friends match "${needle}".`}</p>}
             {shown.length > 0 && <ul className="social-contacts">{shown.map(contact => {
-                const name = contactName(contact); const nip05 = contact.profile?.nip05;
+                const name = contactName(contact); const nip05 = contact.profile?.nip05 && visibleText(contact.profile.nip05);
                 return <li className="social-contact" key={contact.pubkey}>
                     <span className={`social-avatar tint-${avatarTint(contact.pubkey)}`} aria-hidden="true">{avatarInitial(contact)}</span>
                     <div className="who"><strong className="social-line" title={name}>{name}</strong>

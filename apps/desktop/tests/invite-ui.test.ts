@@ -1,7 +1,7 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Invites, JoinDetailsDialog, joinText, visibleText } from '../src/components/Invites';
+import { Invites, JoinDetailsDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
 import { InviteDialog } from '../src/components/Friends';
 import { Sidebar } from '../src/components/Sidebar';
 import { PackageScreen } from '../src/screens/PackageScreen';
@@ -261,6 +261,37 @@ describe('sync, identity and failures', () => {
         const book = receivedBook({ state: 'pending' }); const { sync } = await panel(book);
         const partial = report(book); partial.summary.truncated = true; sync.mockResolvedValue(partial);
         mounted!.click('Sync'); await settle(); mounted!.render(); expect(text(mounted!.tree())).toContain('Some relays could not be fully checked. Sync again.');
+    });
+    // S8.1 desktop finding 4: the crate reports a boundary stalled page on every normal sync (signal F2).
+    type Scan = InviteSyncReport['summary']['relays'][number];
+    const scan = (fields: Partial<Scan> = {}): Scan => ({ url: 'wss://relay.test', answered: true, eose: true, pages: 2, events: 1, bytes: 800, stoppedBy: null, error: null, ...fields });
+    const stalled = scan({ stoppedBy: 'stalledPage', error: 'The relay page brought no new event ids.' });
+    const summary = (relays: Scan[], fields: Partial<InviteSyncReport['summary']> = {}): InviteSyncReport['summary'] =>
+        ({ ...report({ hosted: [], received: [] }).summary, relays, truncated: relays.some(relay => relay.stoppedBy !== null), ...fields });
+    it.each([
+        ['a boundary stalled page (before the crate fix)', [stalled]],
+        ['a complete scan (after the crate fix)', [scan()]],
+        ['a full page at the window start', [scan({ stoppedBy: 'windowBoundary' })]],
+    ] as const)('does not warn for %s', (_, relays) => {
+        expect(syncIncomplete(summary([...relays]))).toBe(false);
+    });
+    it.each([
+        ['a failed relay', summary([stalled], { failed: [{ url: 'wss://down.test', error: 'The relay did not answer.' }] })],
+        ['the byte budget', summary([scan({ stoppedBy: 'byteBudget' })])],
+        ['the event cap', summary([stalled, scan({ url: 'wss://b.test', stoppedBy: 'eventCap', error: 'The shared inbox fetch budget was exhausted.' })])],
+        ['a later page that failed', summary([scan({ error: 'The relay closed the inbox request.' })])],
+        ['truncation with no relay detail', summary([], { truncated: true })],
+    ] as const)('warns for %s', (_, value) => {
+        expect(syncIncomplete(value)).toBe(true);
+    });
+    it('shows no warning after a normal sync that ends on a boundary stalled page', async () => {
+        const book = receivedBook({ state: 'pending' }); const { sync } = await panel(book);
+        const normal = report(book); normal.summary.relays = [stalled]; normal.summary.truncated = true; sync.mockResolvedValue(normal);
+        mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toContain('could not be fully checked');
+        const capped = report(book); capped.summary.relays = [scan({ stoppedBy: 'eventCap' })]; capped.summary.truncated = true; sync.mockResolvedValue(capped);
+        mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain('Some relays could not be fully checked. Sync again.');
     });
     it('maps an action refusal through inviteErrorMessage and never navigates', async () => {
         const { api, notify, open } = await panel(receivedBook({ state: 'pending' }));
