@@ -275,32 +275,159 @@ async fn presence_deadline_cancels_a_stalled_operation() {
     assert!(result.unwrap_err().starts_with("RELAY_UNREACHABLE:"));
 }
 
-#[tokio::test]
-async fn presence_fanout_stall_cannot_starve_another_recipient() {
-    let (delivered, received) = tauri::async_runtime::channel(1);
-    let mut received = received;
-    let fanout = tauri::async_runtime::spawn(fanout(
-        vec!["stalled".into(), "reachable".into()],
-        Duration::from_millis(500),
-        move |key| {
-            let delivered = delivered.clone();
-            async move {
-                if key == "stalled" {
-                    return std::future::pending().await;
-                }
-                delivered.send(key).await.unwrap();
-                Ok(())
-            }
-        },
-    ));
-    assert_eq!(
-        tokio::time::timeout(Duration::from_millis(200), received.recv())
-            .await
+fn accepted(key: &str) -> nosblox_social::PresenceReport {
+    nosblox_social::PresenceReport {
+        recipients: vec![nosblox_social::SendReport {
+            message_id: new_id(),
+            recipient_npub: nosblox_social::npub(&nosblox_social::parse_public_key(key).unwrap()),
+            accepted_by: vec!["wss://accepted.test".into()],
+            rejected_by: vec![],
+            inbox_source: "fallback".into(),
+        }],
+    }
+}
+
+/// A hub whose stored follow list holds `contacts`, on an unreachable relay.
+fn offline_hub(dir: &TestDir, owner: &Keys, contacts: &[Keys]) -> Arc<SocialHub> {
+    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+    stored.contacts_event = Some(
+        EventBuilder::new(Kind::ContactList, "")
+            .tags(contacts.iter().map(|key| Tag::public_key(key.public_key())))
+            .finalize(owner)
             .unwrap(),
-        Some("reachable".into())
     );
-    assert!(!fanout.inner().is_finished());
-    assert_eq!(fanout.await.unwrap(), vec!["stalled"]);
+    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+        .save(&stored)
+        .unwrap();
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = Duration::from_millis(300);
+    SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(owner.clone()),
+        Arc::new(Packages::default()),
+    )
+}
+
+#[tokio::test]
+async fn presence_batch_stall_cannot_starve_a_later_recipient() {
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let mut peers = [Keys::generate(), Keys::generate()];
+    peers.sort_by_key(|key| key.public_key().to_hex());
+    let [stalled, reachable] = peers.clone().map(|key| key.public_key().to_hex());
+    let hub = offline_hub(&dir, &owner, &peers);
+    hub.presence_get().await.unwrap();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = attempts.clone();
+    let stuck = stalled.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, _| {
+        recorded.lock().unwrap().push(key.clone());
+        if key == stuck {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(async move { Ok(accepted(&key)) })
+    }));
+    let snapshot = hub.presence_snapshot().await.unwrap();
+    let failed = tokio::time::timeout(
+        Duration::from_secs(5),
+        hub.send_presence_batch(
+            vec![stalled.clone(), reachable.clone()],
+            &snapshot,
+            PresenceState::Online,
+            None,
+            None,
+        ),
+    )
+    .await
+    .expect("each send is bounded by the configured timeout");
+    assert_eq!(failed, vec![stalled.clone()]);
+    assert_eq!(attempts.lock().unwrap().as_slice(), &[stalled, reachable]);
+    hub.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_enable_with_failed_save_still_shares_this_session() {
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let bob = Keys::generate();
+    let hub = offline_hub(&dir, &owner, std::slice::from_ref(&bob));
+    hub.presence_get().await.unwrap();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = attempts.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        recorded.lock().unwrap().push((key.clone(), state));
+        Box::pin(async move { Ok(accepted(&key)) })
+    }));
+    hub.presence.lock().unwrap().fail_save = true;
+    let error = hub
+        .presence_set(true, vec![bob.public_key().to_hex()])
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("IO:"), "{error}");
+    // The switch reads on, and it is on: the refresh task runs and status was sent.
+    let view = hub.presence_get().await.unwrap();
+    assert!(view.enabled);
+    assert!(view.settings_error.unwrap().starts_with("IO:"));
+    assert!(hub.presence.lock().unwrap().task.is_some());
+    assert_eq!(
+        attempts.lock().unwrap().as_slice(),
+        &[(bob.public_key().to_hex(), PresenceState::Online)]
+    );
+    assert!(
+        !PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+            .unwrap()
+            .enabled
+    );
+    hub.shutdown().await;
+}
+
+#[derive(Debug, Default, Clone)]
+struct ConnectionPeers {
+    presence_writers: Arc<Mutex<BTreeSet<SocketAddr>>>,
+}
+impl WritePolicy for ConnectionPeers {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.kind == Kind::Custom(nosblox_social::signal::NOSBLOX_PRESENCE_KIND) {
+                self.presence_writers.lock().unwrap().insert(*addr);
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+
+#[tokio::test]
+async fn presence_refresh_uses_one_relay_client_for_every_friend() {
+    let peers = ConnectionPeers::default();
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .write_policy(peers.clone())
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    let dir = TestDir::new();
+    let hub = SocialHub::from_loaded(
+        dir.config(relay.url().await.as_str()),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    let friends: Vec<String> = (0..8)
+        .map(|_| Keys::generate().public_key().to_hex())
+        .collect();
+    for friend in &friends {
+        hub.social_follow(friend.clone(), None).await.unwrap();
+    }
+    let result = hub.presence_set(true, friends).await.unwrap();
+    assert_eq!(result.status_error, None);
+    let writers = peers.presence_writers.lock().unwrap().len();
+    hub.shutdown().await;
+    assert_eq!(writers, 1, "one sender connection published all 8 statuses");
 }
 
 #[tokio::test]
@@ -418,15 +545,7 @@ async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_ta
     let path = dir.0.join(SETTINGS_FILE);
     let saved = PresenceSettings::load(&path).unwrap();
     assert_eq!(saved.shared.len(), 2);
-    // Give liveness an explicit fixture state, independent of how the SDK
-    // handles subscription requests on an unreachable relay.
-    hub.signal
-        .lock()
-        .await
-        .as_ref()
-        .unwrap()
-        .stop_presence()
-        .await;
+    attempts.lock().unwrap().clear();
     hub.presence.lock().unwrap().fail_save = true;
     assert!(hub
         .presence_set(true, vec![charlie.to_hex()])
@@ -444,7 +563,6 @@ async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_ta
             ])]
         );
         assert!(view.contacts.is_empty());
-        assert!(!view.live); // This subscription was explicitly stopped.
         assert!(view.settings_error.as_ref().unwrap().starts_with("IO:"));
         assert!(hub.presence.lock().unwrap().task.is_some());
         let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
@@ -465,6 +583,11 @@ async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_ta
             .count(),
         1
     );
+    // The failed save still refreshed the change it applies in memory.
+    assert!(attempts
+        .lock()
+        .unwrap()
+        .contains(&(charlie.to_hex(), PresenceState::Online)));
     attempts.lock().unwrap().clear();
     let signal = hub.signal.lock().await.clone().unwrap();
     hub.refresh_presence_with(signal).await.unwrap();
@@ -782,13 +905,15 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
         let signal = hub.signal.lock().await.clone().unwrap();
         hub.refresh_presence_with(signal).await
     });
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        sees(&b, &npub, ContactPresenceState::Playing),
+    // The stalled send times out (2 s) and retires its sender; a fresh sender
+    // then reaches the second friend in the same refresh.
+    sees_within(
+        &b,
+        &npub,
+        ContactPresenceState::Playing,
+        Duration::from_secs(8),
     )
-    .await
-    .unwrap();
-    assert!(!refresh.inner().is_finished());
+    .await;
     assert!(refresh
         .await
         .unwrap()
@@ -796,13 +921,13 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
         .starts_with("PRESENCE_DELIVERY:"));
     let hub = a.clone();
     let disable = tauri::async_runtime::spawn(async move { hub.presence_set(false, shared).await });
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        sees(&b, &npub, ContactPresenceState::Offline),
+    sees_within(
+        &b,
+        &npub,
+        ContactPresenceState::Offline,
+        Duration::from_secs(8),
     )
-    .await
-    .unwrap();
-    assert!(!disable.inner().is_finished());
+    .await;
     let result = disable.await.unwrap().unwrap();
     assert!(!result.presence.enabled);
     assert_eq!(
@@ -856,7 +981,8 @@ async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save
         .unwrap();
     publisher.send_event(&remove).await.unwrap();
     hub.presence.lock().unwrap().fail_save = true;
-    assert!(hub.social_sync().await.unwrap_err().starts_with("IO:"));
+    // The sync applied, so it reports success; the save error is settingsError.
+    hub.social_sync().await.unwrap();
     sees(&friend, &owner_npub, ContactPresenceState::Offline).await;
     assert_eq!(
         policy.attempted.lock().unwrap().as_slice(),
@@ -886,6 +1012,18 @@ async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save
         .is_empty());
     assert!(hub.presence_get().await.unwrap().shared.is_empty());
     assert!(policy.attempted.lock().unwrap().is_empty());
+    // Unfollowing a picked friend also reports the unfollow, not the save error.
+    hub.presence_set(true, vec![bob.to_hex()]).await.unwrap();
+    hub.presence.lock().unwrap().fail_save = true;
+    hub.social_unfollow(bob.to_hex()).await.unwrap();
+    assert!(hub.presence_snapshot().await.unwrap().contacts.is_empty());
+    assert!(hub
+        .presence_get()
+        .await
+        .unwrap()
+        .settings_error
+        .unwrap()
+        .starts_with("IO:"));
     hub.shutdown().await;
     friend.shutdown().await;
     publisher.shutdown().await;
@@ -973,7 +1111,16 @@ async fn presence_enable_failure_keeps_saved_consent_visible_and_disable_stops_t
 }
 
 async fn sees(hub: &Arc<SocialHub>, npub: &str, state: ContactPresenceState) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    sees_within(hub, npub, state, Duration::from_secs(3)).await
+}
+
+async fn sees_within(
+    hub: &Arc<SocialHub>,
+    npub: &str,
+    state: ContactPresenceState,
+    within: Duration,
+) {
+    let deadline = std::time::Instant::now() + within;
     loop {
         let view = hub.presence_get().await.unwrap();
         if view

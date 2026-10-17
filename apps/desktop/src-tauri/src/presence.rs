@@ -19,6 +19,8 @@ use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 const SETTINGS_FILE: &str = "presence-settings.json";
 const MAX_SETTINGS_BYTES: u64 = 8192;
 const REFRESH: Duration = Duration::from_secs(4 * 60);
+/// Sender pools per batch: one, plus one replacement after a stalled send.
+const MAX_PRESENCE_SENDERS: usize = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PresenceSettings {
@@ -259,42 +261,6 @@ pub(crate) async fn bounded<T: Send + 'static>(
         .map_err(|_| "RELAY_UNREACHABLE: Online status did not finish in time.".to_string())?
 }
 
-// Start every recipient before awaiting any one of them. Each gets the whole
-// configured timeout, including discovery; no batch deadline or shared lock.
-async fn fanout<F, Fut>(shared: Vec<String>, timeout: Duration, send: F) -> Vec<String>
-where
-    F: Fn(String) -> Fut,
-    Fut: Future<Output = Result<(), String>> + Send + 'static,
-{
-    struct CancelFanout(Vec<Box<dyn Fn() + Send>>);
-    impl Drop for CancelFanout {
-        fn drop(&mut self) {
-            for abort in &self.0 {
-                abort();
-            }
-        }
-    }
-    let mut guard = CancelFanout(Vec::new());
-    let tasks: Vec<_> = shared
-        .into_iter()
-        .take(MAX_PRESENCE_RECIPIENTS)
-        .map(|key| {
-            let future = send(key.clone());
-            let task = tauri::async_runtime::spawn(bounded(timeout, future));
-            let abort = task.inner().abort_handle();
-            guard.0.push(Box::new(move || abort.abort()));
-            (key, task)
-        })
-        .collect();
-    let mut failed = Vec::new();
-    for (key, task) in tasks {
-        if !matches!(task.await, Ok(Ok(()))) {
-            failed.push(key);
-        }
-    }
-    failed
-}
-
 pub(crate) fn public_friends(shared: Vec<String>) -> Result<Vec<BTreeMap<String, String>>, String> {
     shared
         .into_iter()
@@ -528,7 +494,7 @@ impl SocialHub {
             None => (PresenceState::Online, None, None),
         };
         let failed = self
-            .send_presence_independently(settings.shared, &snapshot, state, id, title)
+            .send_presence_batch(settings.shared, &snapshot, state, id, title)
             .await;
         if failed.is_empty() {
             Ok(())
@@ -537,7 +503,12 @@ impl SocialHub {
         }
     }
 
-    async fn send_presence_independently(
+    /// One sender pool for the whole batch, one recipient at a time, each send
+    /// bounded by the configured timeout. A send that times out retires its
+    /// sender, whose connections may be wedged, and the next recipient gets a
+    /// fresh one, at most MAX_PRESENCE_SENDERS per batch. Returns the keys that
+    /// were not delivered.
+    async fn send_presence_batch(
         self: &Arc<Self>,
         shared: Vec<String>,
         snapshot: &SocialSnapshot,
@@ -552,45 +523,101 @@ impl SocialHub {
             Ok(Some(identity)) if identity.public_key().to_hex() == snapshot.owner => identity,
             _ => return shared,
         };
-        let config = match self.social_config() {
-            Ok(config) => config,
+        let timeout = match self.social_config() {
+            Ok(config) => config.timeout,
             Err(_) => return shared,
         };
-        let snapshot = snapshot.clone();
-        fanout(shared, config.timeout, |key| {
-            let hub = Arc::clone(self);
-            let identity = identity.clone();
-            let snapshot = snapshot.clone();
-            let id = id.clone();
-            let title = title.clone();
-            async move {
-                if !snapshot
-                    .contacts
-                    .iter()
-                    .any(|contact| contact.pubkey == key)
+        #[cfg(test)]
+        let injected = self.presence.lock().unwrap().send.clone();
+        let (mut sender, mut started) = (None::<Arc<SignalService>>, 0);
+        let mut failed = Vec::new();
+        let mut keys = shared.into_iter().take(MAX_PRESENCE_RECIPIENTS);
+        while let Some(key) = keys.next() {
+            let recipient = match nosblox_social::parse_public_key(&key) {
+                Ok(recipient)
+                    if snapshot
+                        .contacts
+                        .iter()
+                        .any(|contact| contact.pubkey == key) =>
                 {
-                    return Err("SIGNAL_NOT_CONTACT: Friend is no longer followed.".into());
+                    recipient
                 }
-                let recipient =
-                    nosblox_social::parse_public_key(&key).map_err(|error| error.to_string())?;
-                #[cfg(test)]
+                _ => {
+                    failed.push(key);
+                    continue;
+                }
+            };
+            #[cfg(test)]
+            if let Some(send) = injected.clone() {
+                let attempt = send(key.clone(), state);
+                if bounded(timeout, async move { presence_delivery(attempt.await?) })
+                    .await
+                    .is_err()
                 {
-                    let send = hub.presence.lock().unwrap().send.clone();
-                    if let Some(send) = send {
-                        return presence_delivery(send(key, state).await?);
+                    failed.push(key);
+                }
+                continue;
+            }
+            let signal = match sender.clone() {
+                Some(signal) => signal,
+                None if started < MAX_PRESENCE_SENDERS => {
+                    started += 1;
+                    let hub = Arc::clone(self);
+                    let (identity, snapshot) = (identity.clone(), snapshot.clone());
+                    // A fresh, nonexistent store path loads empty state without
+                    // writing; this service only ever sends ephemeral presence.
+                    let start = async move { hub.start_presence_sender(identity, &snapshot).await };
+                    match bounded(timeout, start).await {
+                        Ok(signal) => {
+                            sender = Some(Arc::clone(&signal));
+                            signal
+                        }
+                        Err(_) => {
+                            failed.push(key);
+                            failed.extend(keys.by_ref());
+                            break;
+                        }
                     }
                 }
-                // SignalService serializes its transport operations. Each
-                // ephemeral sender needs its own operation lock and pool.
-                // A fresh, nonexistent store path loads empty state without
-                // writing; these services only ever send ephemeral presence.
-                let signal = hub.start_presence_sender(identity, &snapshot).await?;
-                let result = signal.send_presence(&[recipient], state, id, title).await;
-                signal.shutdown().await;
-                presence_delivery(result.map_err(|error| error.to_string())?)
+                None => {
+                    failed.push(key);
+                    failed.extend(keys.by_ref());
+                    break;
+                }
+            };
+            let sending = Arc::clone(&signal);
+            let (id, title) = (id.clone(), title.clone());
+            let send = async move {
+                Ok(sending
+                    .send_presence(&[recipient], state, id, title)
+                    .await
+                    .map_err(|error| error.to_string()))
+            };
+            match bounded(timeout, send).await {
+                Ok(report) => {
+                    if report.and_then(presence_delivery).is_err() {
+                        failed.push(key);
+                    }
+                }
+                Err(_) => {
+                    failed.push(key);
+                    sender = None;
+                    // Shut it down off the hub lock; it may be stuck on a relay.
+                    drop(tauri::async_runtime::spawn(bounded(timeout, async move {
+                        signal.shutdown().await;
+                        Ok(())
+                    })));
+                }
             }
-        })
-        .await
+        }
+        if let Some(signal) = sender {
+            let _ = bounded(timeout, async move {
+                signal.shutdown().await;
+                Ok(())
+            })
+            .await;
+        }
+        failed
     }
 
     async fn offline_presence(self: &Arc<Self>, shared: Vec<String>) -> Vec<String> {
@@ -601,7 +628,7 @@ impl SocialHub {
             Ok(snapshot) => snapshot,
             Err(_) => return shared,
         };
-        self.send_presence_independently(shared, &snapshot, PresenceState::Offline, None, None)
+        self.send_presence_batch(shared, &snapshot, PresenceState::Offline, None, None)
             .await
     }
 
@@ -629,13 +656,13 @@ impl SocialHub {
             return Ok(vec![]);
         }
         settings.shared.retain(|entry| entry != &key);
-        let saved = self.persist_presence(settings.clone()).await;
+        // A save error stays in settingsError; the unpick already applies.
+        let _ = self.persist_presence(settings.clone()).await;
         let failed = if settings.enabled {
             self.offline_presence(vec![key]).await
         } else {
             vec![]
         };
-        saved?;
         public_friends(failed)
     }
 
@@ -660,7 +687,7 @@ impl SocialHub {
             .collect();
         // Only the prior follow list admits this final offline attempt. The
         // caller holds identity_mutation and has not refreshed the allowlist.
-        self.send_presence_independently(removed, previous, PresenceState::Offline, None, None)
+        self.send_presence_batch(removed, previous, PresenceState::Offline, None, None)
             .await
     }
 
@@ -776,7 +803,8 @@ impl SocialHub {
                 signal.stop_presence().await;
             }
         }
-        saved?;
+        // Consent already applies in memory, so a failed save still starts sharing
+        // (reported as settingsError); the IO error is returned afterwards.
         let status_error = if enabled {
             self.start_presence_task();
             match self.signal_locked().await {
@@ -786,6 +814,7 @@ impl SocialHub {
         } else {
             None
         };
+        saved?;
         Ok(PresenceSetResult {
             presence: self.presence_view(summary.kind).await?,
             offline_undelivered: public_friends(offline_undelivered)?,

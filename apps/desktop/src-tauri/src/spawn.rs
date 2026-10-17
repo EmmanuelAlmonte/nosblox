@@ -7,9 +7,14 @@
 //! Tests exercise the same spawn path that ships; there is no test-only spawn.
 use std::ffi::{OsStr, OsString};
 
-/// Fixture overrides the bridge passes only as explicit CLI flags (debug builds).
-/// They are removed from the child's environment so the CLI never reads them itself.
-pub(crate) const STRIPPED_ENV: [&str; 2] = ["NOSBLOX_STEAM_ROOT", "NOSBLOX_DATA_DIR"];
+/// Fixture overrides the CLI would otherwise read from its environment. The bridge
+/// passes the first two only as explicit CLI flags (debug builds); the Downloads
+/// override has no flag and never reaches the CLI from the desktop app.
+pub(crate) const STRIPPED_ENV: [&str; 3] = [
+    "NOSBLOX_STEAM_ROOT",
+    "NOSBLOX_DATA_DIR",
+    "NOSBLOX_DOWNLOADS_DIR",
+];
 
 /// CreateProcessW's documented command-line limit, in UTF-16 units including NUL.
 #[cfg(any(windows, test))]

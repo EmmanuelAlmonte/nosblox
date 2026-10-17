@@ -440,22 +440,23 @@ impl SocialHub {
     /// Brings signaling in line with the social snapshot before a social command
     /// returns. If signaling cannot follow, it is stopped (never left on an older
     /// relay or contact policy) and the social result still stands; the next
-    /// invite command restarts it or reports why it cannot.
+    /// invite command restarts it or reports why it cannot. A presence save
+    /// error never replaces the social result: it stays in settingsError.
     async fn refresh_signal(
         self: &Arc<Self>,
         service: &SocialService,
         previous: &SocialSnapshot,
-    ) -> Result<Vec<String>, String> {
+    ) -> Vec<String> {
         let snapshot = service.snapshot().await;
         let offline_undelivered = self
             .offline_removed_presence_locked(previous, &snapshot)
             .await;
-        let pruned = self.prune_presence_locked(&snapshot).await;
+        let _ = self.prune_presence_locked(&snapshot).await;
         let current = self.signal.lock().await.clone();
         let Some(signal) = current else {
             self.resume_presence_if_idle_locked(service.identity().kind)
                 .await;
-            return pruned.map(|()| offline_undelivered);
+            return offline_undelivered;
         };
         let allowlist = snapshot
             .contacts
@@ -479,7 +480,7 @@ impl SocialHub {
         }
         self.resume_presence_if_idle_locked(service.identity().kind)
             .await;
-        pruned.map(|()| offline_undelivered)
+        offline_undelivered
     }
 
     pub(crate) async fn stop_service(self: &Arc<Self>) {
@@ -612,7 +613,7 @@ impl SocialHub {
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         let result = service.sync().await.map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await?;
+        self.refresh_signal(&service, &previous).await;
         result
     }
 
@@ -628,7 +629,7 @@ impl SocialHub {
             .follow(&target, petname)
             .await
             .map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await?;
+        self.refresh_signal(&service, &previous).await;
         result
     }
 
@@ -641,9 +642,10 @@ impl SocialHub {
         let previous = service.snapshot().await;
         let mut offline_undelivered = self.unpick_presence_locked(&pubkey).await?;
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
-        offline_undelivered.extend(public_friends(
-            self.refresh_signal(&service, &previous).await?,
-        )?);
+        // After the unfollow: every key here came from a followed contact.
+        offline_undelivered.extend(
+            public_friends(self.refresh_signal(&service, &previous).await).unwrap_or_default(),
+        );
         result.map(|report| UnfollowReport {
             report,
             offline_undelivered,
@@ -670,7 +672,7 @@ impl SocialHub {
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         let result = service.set_relays(relays).await.map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await?;
+        self.refresh_signal(&service, &previous).await;
         result
     }
 }
