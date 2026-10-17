@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Compat, HostedInvite, Identity, InviteLists, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
-import { contactName, shortNpub } from '../api/socialMapping';
+import type { Compat, HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
+import { MAX_PACKAGE_TEXT, boundedText, contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
@@ -14,18 +14,26 @@ export function compatLabel(compat: Compat | null): string {
     switch (compat?.status) {
         case 'ready': return 'Ready to join';
         case 'installRequired': return 'Install required';
-        case 'updateRequired': return `Update required: installed ${compat.installed}, wanted ${compat.wanted}`;
+        case 'updateRequired': return `Update required: installed ${boundedText(compat.installed, MAX_PACKAGE_TEXT)}, wanted ${boundedText(compat.wanted, MAX_PACKAGE_TEXT)}`;
         case 'hashMismatch': return 'Hash mismatch';
         default: return 'Compatibility unknown';
     }
 }
-// Direction overrides and invisible format characters could make a game link
-// display differently from what it contains, so they are shown as escapes.
-const HIDDEN_FORMAT = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
-export const visibleText = (text: string): string =>
-    text.replace(HIDDEN_FORMAT, c => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
+export { visibleText };
 export const joinText = (join: Join): string => join.kind === 'game-link' ? visibleText(join.value)
     : `${join.host.includes(':') ? `[${join.host}]` : join.host}:${join.port}`;
+type SyncSummary = InviteSyncReport['summary'];
+type RelayScan = SyncSummary['relays'][number];
+/**
+ * A relay scan that may have missed messages. `stalledPage` is not one: the
+ * crate reports it on every normal sync when the last page repeats the oldest
+ * event (S8.1 signal F2). `windowBoundary` is a full page at the window start.
+ */
+const incompleteScan = (relay: RelayScan): boolean => relay.stoppedBy !== 'stalledPage'
+    && (relay.error !== null || (relay.stoppedBy !== null && relay.stoppedBy !== 'windowBoundary'));
+/** True when a relay failed, hit a fetch limit or failed on a later page. */
+export const syncIncomplete = (summary: SyncSummary): boolean => summary.failed.length > 0
+    || summary.relays.some(incompleteScan) || (summary.truncated && summary.relays.length === 0);
 export function connectionText(check: JoinAddressCheck): string {
     switch (check.status) {
         case 'reachable': return `Reachable (${check.elapsedMs} ms)`;
@@ -145,7 +153,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                     }
                     setSnapshot(social);
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
-                    setPartial(report.summary.truncated || report.summary.failed.length > 0);
+                    setPartial(syncIncomplete(report.summary));
                 }
             } catch (e) { fail(e); }
             finally { if (current()) { working.current = false; setBusy(false); } }
@@ -171,7 +179,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     }, [api, revision]);
     const person = (pubkey: string, npub: string) => { const contact = snapshot?.contacts.find(contact => contact.pubkey === pubkey); return contact ? contactName(contact) : shortNpub(npub); };
     // Ids come from other people; never let one name an Object.prototype member.
-    const title = (id: string) => Object.hasOwn(titles, id) ? titles[id]! : id;
+    const title = (id: string) => Object.hasOwn(titles, id) ? titles[id]! : boundedText(id, MAX_PACKAGE_TEXT);
     const view = session.current;
     const hosted = (invite: HostedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, hosted: old.hosted.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
     const received = (invite: ReceivedInvite) => { if (view === session.current) { bookRevision.current++; setLists(old => ({ ...old, received: old.received.map(entry => entry.inviteId === invite.inviteId ? invite : entry) })); } };
@@ -197,11 +205,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
                 const ended = ['joined', 'declined', 'revoked', 'expired'].includes(state.state);
                 const expired = !ended && Date.now() / 1000 >= (state.state === 'joinable' ? state.sessionExpiresAt : invite.expiresAt);
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}>{pkg} · {name} · {terminalText(expired ? 'expired' : state.state)}</li>;
+                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : state.state)}</li>;
                 return <li className="invite-item" key={invite.inviteId}>
-                    {state.state === 'pending' && <><p><strong>{name}</strong> invited you to {pkg}</p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
-                    {state.state === 'accepted' && <p>Waiting for {name} to send join details</p>}
-                    {state.state === 'joinable' && <><p>{pkg} · {name}</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
+                    {state.state === 'accepted' && <p>Waiting for <bdi>{name}</bdi> to send join details</p>}
+                    {state.state === 'joinable' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Join details">{joinText(state.descriptor.join)}</code>
                         {canAct && <div className="actions">{state.descriptor.join.kind === 'address' && <button className="small-btn" disabled={busy} onClick={() => void act(async () => {
                             const join = state.descriptor.join;
@@ -216,8 +224,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             {lists.hosted.length > 0 && <><h3>Sent</h3><ul className="invite-list">{lists.hosted.map(invite => {
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const ended = ['declined', 'revoked', 'expired'].includes(invite.state); const expired = !ended && Date.now() / 1000 >= invite.expiresAt;
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}>{pkg} · {name} · {terminalText(expired ? 'expired' : invite.state)}</li>;
-                return <li className="invite-item" key={invite.inviteId}><p>{pkg} · {name}</p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? `${name} accepted` : 'Join details sent'}</p>
+                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : invite.state)}</li>;
+                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? `${name} accepted` : 'Join details sent'}</p>
                     {canAct && <div className="actions">{invite.state === 'accepted' && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
                 </li>;
             })}</ul></>}

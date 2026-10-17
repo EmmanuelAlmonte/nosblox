@@ -187,7 +187,7 @@ const presence = (state: PresenceState): ContactPresence => ({ npub: 'npub1examp
 describe('fresh presence in friends', () => {
     it.each([['playing', 'Playing SkyCraft'], ['online', 'Online'], ['away', 'Away'], ['offline', 'Offline']] as const)('renders a dot and %s label', (state, label) => {
         const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: presence(state), now: 1100 }));
-        expect(html).toContain(`presence-dot presence-${state}`); expect(html).toContain(label);
+        expect(html).toContain(`presence-dot presence-${state}`); expect(html.replace(/<[^>]*>/g, '')).toContain(label);
     });
     it('renders no label or dot for unknown, absent, or expired presence', () => {
         for (const entry of [undefined, presence('unknown'), { ...presence('playing'), expiresAt: 1100 }]) {
