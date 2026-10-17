@@ -12,11 +12,14 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S7.2 fix 3 (wave 2 01a1223e FAIL, cap reached: temporary connections, buffered AUTH, per-challenge outcomes, report bound) | `../nosblox-social-s72` / `social/s72-auth` | 01a12246-2757-75d3-a808-fb3914041737 | 2026-10-09 | stopped by Emma mid-run; partial uncommitted edits in auth.rs and transport.rs; branch at 72958b1 (not merged) |
+| S7.2 redo from spec (Emma, 2026-10-17: the Mac's `social/s72-auth` at 72958b1 is unreachable, never pushed) | Claude session s72-auth / `claude/s72-auth-75d866` | — (Claude session) | 2026-10-17 | stopped at a usage limit; not reviewed |
+| S8.1 wave 1, Claude reviewer (signaling, presence/private relays, desktop) | Claude sessions; reports in `%LOCALAPPDATA%\codex-bg\reviews\s81-*.md` | — | 2026-10-17 | reports written (1 high, 10 medium, 9 low); not yet triaged |
+
+Windows verification (2026-10-17, this PC, Rust 1.99.0): main 00741ed passed 834 desktop tests, typecheck, lint, build and 86 Tauri tests; it failed Tauri clippy (2 needless borrows) and the flood test (2 s timeout too short for Windows debug throughput). Merge of `fix/win-checks` (47957b7, 22df3c8; Codex 01a1488c) fixed both and gave throughput-bound tests a 30 s limit with a "finish within 15 s" guard. Coordinator re-run: 657 root tests, 86 Tauri tests, clippy and fmt for both, the flood and shared-budget tests 5 of 5 each.
 
 S7.2 owns crates/nosblox-social only. S8.1 note: a small inbox whose last page only overlaps reports stoppedBy StalledPage on that relay's scan (S2 design); check whether the desktop should show it.
 
-origin/main's 23 commits of 2026-10-08 are integrated (fbeb163); main is ahead of origin/main, not behind.
+origin/main's 23 commits of 2026-10-08 are integrated (fbeb163). The 2026-10-09 work was done on macOS and pushed; the Windows checkout was fast-forwarded to it on 2026-10-17.
 
 On macOS the Tauri crate's 7 `bridge::` tests fail on `main` too (they drive the Windows
 CLI); its clippy fails on macOS on `main` too (`admit.rs` MAX_PATH_UNITS unused outside

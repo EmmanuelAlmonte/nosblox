@@ -876,11 +876,11 @@ fn signal_relays_keep_every_private_relay_then_public_in_order() {
     let private: Vec<_> = (0..3)
         .map(|i| RelayEntry {
             private: true,
-            ..RelayEntry::public(&format!("wss://private{i}.test"), true, true)
+            ..RelayEntry::public(format!("wss://private{i}.test"), true, true)
         })
         .collect();
     let public: Vec<_> = (0..16)
-        .map(|i| RelayEntry::public(&format!("wss://public{i}.test"), true, true))
+        .map(|i| RelayEntry::public(format!("wss://public{i}.test"), true, true))
         .collect();
     let mixed: Vec<_> = public.iter().chain(private.iter()).cloned().collect();
     let chosen = crate::social::signal_relays(mixed);

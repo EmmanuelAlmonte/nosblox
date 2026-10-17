@@ -1042,8 +1042,13 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
             ))
             .await;
     }
+    // Windows debug builds can need more than TIMEOUT to receive 16 MiB.
+    // Leave headroom, then require the budget stop well before this deadline.
+    let timeout = Duration::from_secs(30);
+    let mut cfg = config(&dir);
+    cfg.timeout = timeout;
     let service = SignalService::start(
-        config(&dir),
+        cfg,
         LoadedIdentity::Local(owner),
         vec![entry(&proxy.url, true, true)],
         contacts(&sender),
@@ -1052,10 +1057,14 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
     .unwrap();
     let before = fs::read(dir.path()).unwrap();
     let messages = service.messages();
-    assert_eq!(
-        service.sync_inbox_at(now + 1000).await.unwrap_err().code,
-        ErrorCode::RelayUnreachable
+    let started = std::time::Instant::now();
+    let result = service.sync_inbox_at(now + 1000).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < timeout / 2,
+        "expected a byte-budget stop before the {timeout:?} timeout; sync took {elapsed:?}"
     );
+    assert_eq!(result.unwrap_err().code, ErrorCode::RelayUnreachable);
     assert!(proxy.delivered.load(Ordering::Relaxed) > 16 * 1024 * 1024 / event_bytes);
     // Advancing by 1000 seconds would prune the invite and its replay keys
     // and advance highWaterNow if a delivery-only budget stop counted as EOSE.
@@ -1452,8 +1461,13 @@ async fn byte_budget_is_shared_across_relays_and_keeps_committed_state_valid() {
             relay.add(event).await;
         }
     }
+    // Two relays must deliver over 16 MiB before the shared budget stops them.
+    // Keep Windows debug throughput separate from the timeout behavior.
+    let timeout = Duration::from_secs(30);
+    let mut cfg = config(&dir);
+    cfg.timeout = timeout;
     let service = SignalService::start(
-        config(&dir),
+        cfg,
         LoadedIdentity::Local(owner.clone()),
         vec![
             entry(&first.url, true, true),
@@ -1463,7 +1477,14 @@ async fn byte_budget_is_shared_across_relays_and_keeps_committed_state_valid() {
     )
     .await
     .unwrap();
-    let report = service.sync_inbox_at(now).await.unwrap();
+    let started = std::time::Instant::now();
+    let result = service.sync_inbox_at(now).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < timeout / 2,
+        "expected a shared byte-budget stop before the {timeout:?} timeout; sync took {elapsed:?}"
+    );
+    let report = result.unwrap();
     assert_eq!(report.accepted, 1);
     assert!(report.truncated);
     // Only the first relay is guaranteed to reach EOSE before the shared byte

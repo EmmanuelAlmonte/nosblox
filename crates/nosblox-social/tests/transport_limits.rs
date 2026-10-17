@@ -20,6 +20,9 @@ use tokio_tungstenite::tungstenite::{Error as NativeError, error::CapacityError}
 use transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 
 const WAIT: Duration = Duration::from_secs(2);
+// Payload tests move up to 2 MiB per message; throughput is not under test.
+// Header-only rejection, connection setup and intentional stalls keep WAIT.
+const PAYLOAD_WAIT: Duration = Duration::from_secs(30);
 
 struct Server {
     url: Url,
@@ -28,12 +31,12 @@ struct Server {
 }
 
 impl Server {
-    async fn raw(frames: Vec<Vec<u8>>) -> Self {
+    async fn raw(frames: Vec<Vec<u8>>, wait: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("ws://{}", listener.local_addr().unwrap())).unwrap();
         let (release, held_open) = oneshot::channel();
         let task = tokio::spawn(async move {
-            timeout(WAIT * 4, async move {
+            timeout(wait * 4, async move {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
                 // The client may close as soon as it rejects a message; a
@@ -113,16 +116,21 @@ fn frame(final_fragment: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-async fn capacity_failure(limits: TransportLimits, expected: usize, frames: Vec<Vec<u8>>) {
-    let server = Server::raw(frames).await;
+async fn capacity_failure(
+    limits: TransportLimits,
+    expected: usize,
+    frames: Vec<Vec<u8>>,
+    wait: Duration,
+) {
+    let server = Server::raw(frames, wait).await;
     let (sink, mut stream) = connect(&server.url, limits).await;
     let started = Instant::now();
-    let error: Error = timeout(WAIT, stream.next())
+    let error: Error = timeout(wait, stream.next())
         .await
         .expect("client waited for more payload or a final fragment")
         .expect("client stream ended without a capacity error")
         .expect_err("oversized message was accepted");
-    assert!(started.elapsed() < WAIT);
+    assert!(started.elapsed() < wait);
     assert_eq!(error.kind(), ErrorKind::Transport);
     assert!(
         matches!(
@@ -140,7 +148,7 @@ async fn capacity_failure(limits: TransportLimits, expected: usize, frames: Vec<
 }
 
 async fn header_only(limits: TransportLimits, expected: usize) {
-    capacity_failure(limits, expected, vec![header(true, 1, expected + 1)]).await;
+    capacity_failure(limits, expected, vec![header(true, 1, expected + 1)], WAIT).await;
 }
 
 async fn unfinished(limits: TransportLimits, expected: usize, opcode: u8) {
@@ -152,6 +160,7 @@ async fn unfinished(limits: TransportLimits, expected: usize, opcode: u8) {
             frame(false, 0, &vec![b'x'; expected - expected / 2]),
             frame(false, 0, b"x"),
         ],
+        PAYLOAD_WAIT,
     )
     .await;
 }
@@ -169,9 +178,9 @@ async fn exact_limit(limits: TransportLimits, expected: usize) {
             } else {
                 vec![frame(true, opcode, &payload)]
             };
-            let server = Server::raw(frames).await;
+            let server = Server::raw(frames, PAYLOAD_WAIT).await;
             let (_sink, mut stream) = connect(&server.url, limits).await;
-            let message = timeout(WAIT, stream.next())
+            let message = timeout(PAYLOAD_WAIT, stream.next())
                 .await
                 .unwrap()
                 .unwrap()
@@ -193,6 +202,7 @@ async fn limit_plus_one(limits: TransportLimits, expected: usize) {
             limits,
             expected,
             vec![frame(true, opcode, &vec![b'x'; expected + 1])],
+            WAIT,
         )
         .await;
         // Each frame fits: this checks the assembled message limit as well.
@@ -203,6 +213,7 @@ async fn limit_plus_one(limits: TransportLimits, expected: usize) {
                 frame(false, opcode, &vec![b'x'; expected]),
                 frame(true, 0, b"x"),
             ],
+            PAYLOAD_WAIT,
         )
         .await;
     }
