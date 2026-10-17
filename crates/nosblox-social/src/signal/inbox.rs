@@ -177,7 +177,7 @@ impl Inbox {
         self.replay.clone()
     }
 
-    pub(super) fn prune_expired(&mut self, now: u64) {
+    fn prune_expired(&mut self, now: u64) {
         self.replay.retain(|entry| {
             if now >= entry.expires_at {
                 self.message_ids
@@ -200,15 +200,13 @@ impl Inbox {
         self.accept_opened(wrap.id, opened, now)
     }
 
-    /// Share acceptance policy with the live receiver after its authenticated
-    /// sender rate check. Never call this with an unauthenticated rumor.
-    pub(super) fn accept_opened(
-        &mut self,
-        wrap_id: EventId,
-        opened: Opened,
+    /// The sender, expiry and clock checks of `accept_opened`, without touching
+    /// replay state. Live presence keeps its own per-sender replay state.
+    pub(super) fn check_opened(
+        &self,
+        opened: &Opened,
         now: u64,
-    ) -> std::result::Result<Accepted, Rejection> {
-        self.prune_expired(now);
+    ) -> std::result::Result<(), Rejection> {
         if !self.allowlist.contains(&opened.sender) {
             return Err(Rejection::SenderNotAllowed);
         }
@@ -223,6 +221,18 @@ impl Inbox {
         {
             return Err(Rejection::Expired);
         }
+        Ok(())
+    }
+
+    /// Never call this with an unauthenticated rumor.
+    fn accept_opened(
+        &mut self,
+        wrap_id: EventId,
+        opened: Opened,
+        now: u64,
+    ) -> std::result::Result<Accepted, Rejection> {
+        self.prune_expired(now);
+        self.check_opened(&opened, now)?;
         let message_key = (opened.sender, opened.message.id().to_owned());
         if self.message_ids.contains(&message_key) || self.wrap_ids.contains(&wrap_id) {
             return Err(Rejection::Duplicate);
