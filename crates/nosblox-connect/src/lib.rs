@@ -90,6 +90,11 @@ pub struct Candidate {
     pub source: CandidateSource,
 }
 
+/// An off-link documentation address (TEST-NET-1, RFC 5737). No LAN or VPN
+/// route covers it, so the default route picks the IPv4 source address; a
+/// split-tunnel VPN that routes only 10/8 cannot claim the lookup.
+const IPV4_ROUTE_TARGET: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+
 /// Look up LAN candidates locally, without sending packets.
 ///
 /// Each family may fail independently. Only private, shared-CGNAT, and
@@ -100,7 +105,7 @@ pub fn lan_candidates(port: u16) -> Vec<Candidate> {
     let routes = [
         (
             SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-            SocketAddr::from((Ipv4Addr::new(10, 255, 255, 254), 9)),
+            SocketAddr::from((IPV4_ROUTE_TARGET, 9)),
         ),
         (
             SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
@@ -272,6 +277,16 @@ mod tests {
 
     fn assert_scope(address: &str, expected: AddressScope) {
         assert_eq!(classify(address.parse().unwrap()), expected, "{address}");
+    }
+
+    #[test]
+    fn ipv4_route_lookup_targets_an_off_link_documentation_address() {
+        // A private target such as 10.255.255.254 lets a VPN route for 10/8
+        // choose the source address instead of the default route.
+        assert_eq!(
+            classify(IpAddr::V4(IPV4_ROUTE_TARGET)),
+            AddressScope::Unusable
+        );
     }
 
     #[test]

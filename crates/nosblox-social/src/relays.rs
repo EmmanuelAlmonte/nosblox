@@ -1,7 +1,7 @@
 //! Relay URL and relay-list validation (task T2). Pure functions, no network.
 
 use crate::{ErrorCode, MAX_RELAYS, RelayEntry, Result, SocialError};
-use nostr::types::url::Url;
+use nostr::types::url::{self, Url};
 use std::net::IpAddr;
 
 /// Returns the normalized URL (lowercase scheme and host, no trailing slash on an
@@ -193,8 +193,41 @@ pub fn mentions_private_relay(text: &str, private: &[RelayEntry]) -> bool {
     }
     // Numeric/dotted runs find IPv4 even when a port or hexadecimal prose
     // adjoins it; parsing rejects malformed addresses and punctuation is ignored.
-    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+    if text
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
         .any(|token| matches_ip(token.trim_matches('.')))
+    {
+        return true;
+    }
+    // Other IPv4 spellings that URL parsers and inet_aton accept: decimal
+    // (3232235786), hexadecimal (0xc0a8010a), octal (0300.0250.1.10), short
+    // (192.168.266) and mixed parts. Compare the WHATWG host parse, the same
+    // parser that normalizes relay URLs.
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .any(|token| whatwg_ipv4(token).is_some_and(|ip| addresses.contains(&IpAddr::V4(ip))))
+}
+
+/// The address WHATWG host parsing reads from `token`, if it is an IPv4
+/// spelling. Only runs of one to four numeric parts (decimal, `0x` hex or
+/// leading-zero octal, an optional final dot) are parsed, so each run costs at
+/// most one bounded parse and DNS names are never parsed.
+fn whatwg_ipv4(token: &str) -> Option<std::net::Ipv4Addr> {
+    let token = token.trim_start_matches('.');
+    let parts = token.strip_suffix('.').unwrap_or(token);
+    let numeric = |part: &str| {
+        let (digits, radix) = part
+            .strip_prefix("0x")
+            .or_else(|| part.strip_prefix("0X"))
+            .map_or((part, 10), |hex| (hex, 16));
+        !part.is_empty() && digits.chars().all(|c| c.is_digit(radix))
+    };
+    if parts.len() > 253 || parts.split('.').count() > 4 || !parts.split('.').all(numeric) {
+        return None;
+    }
+    match Url::parse(&format!("ws://{parts}/")).ok()?.host()? {
+        url::Host::Ipv4(ip) => Some(ip),
+        _ => None,
+    }
 }
 
 fn unmap(ip: IpAddr) -> IpAddr {

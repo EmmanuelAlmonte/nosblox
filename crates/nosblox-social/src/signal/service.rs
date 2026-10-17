@@ -3,8 +3,8 @@
 use super::store::{SignalStore, StoredSignal};
 use super::{
     Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
-    NOSBLOX_PRESENCE_KIND, PresenceState, ReceivedInvite, SentRecord, SessionDescriptor,
-    SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
+    MAX_PRESENCE_TTL_SECS, NOSBLOX_PRESENCE_KIND, PresenceState, ReceivedInvite, SentRecord,
+    SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{RelayAuth, SIGN_IN_REFUSED, needs_sign_in, send_with_sign_in};
 use crate::relays::{validate_relay_entry, validate_relay_url};
@@ -41,8 +41,10 @@ pub const MAX_PRESENCE_RECIPIENTS: usize = 64;
 /// while a full 2000-event inbox sync is not slowed down.
 const INCOMING_MESSAGES_PER_SECOND: u32 = 2000;
 const INCOMING_MESSAGE_BURST: u32 = 2000;
-const PRESENCE_SEND_TTL_SECS: u64 = 300;
 const PRESENCE_SENDER_INTERVAL_SECS: u64 = 10;
+/// Relay-list events read per relay in a recipient lookup; only the newest
+/// kind 10050 and kind 10002 are kept.
+const MAX_RELAY_LIST_LOOKUP_EVENTS: usize = 16;
 const MAX_PRESENCE_WRAPS_PER_SECOND: usize = 64;
 type EventPosition = (Reverse<u64>, EventId);
 type EventBatch = BTreeMap<EventPosition, Event>;
@@ -157,16 +159,21 @@ impl PresenceSubscription {
     }
 }
 
-/// All live state is memory-only. Inbox replay sets/vectors are bounded by
-/// REPLAY_CAPACITY (1024) and pruned by expiry. Both maps hold at most one entry
-/// per followed contact and at most MAX_CONTACTS (5000). The live allowlist also
-/// has that cap; oversized caller lists fail closed. No rejected sender
-/// consumes map capacity. The pre-decryption budget is shared across all relays;
-/// transport backpressure separately bounds the SDK's signature checks.
+/// All live state is memory-only. Presence is "latest wins", so replay state is
+/// per sender: `floor` keeps the newest accepted order key, and anything not
+/// newer is refused. One sender therefore holds one entry and cannot crowd out
+/// other contacts (the shared inbox replay set is not used for presence).
+/// `latest` and `last_received` hold at most one entry per followed contact.
+/// `floor` outlives an unfollow until its message is too old to be accepted
+/// again, and all three maps are capped at MAX_CONTACTS (5000). The live
+/// allowlist also has that cap; oversized caller lists fail closed. No rejected
+/// sender consumes map capacity. The pre-decryption budget is shared across all
+/// relays; transport backpressure separately bounds the SDK's signature checks.
 struct PresenceMemory {
     keys: Keys,
     inbox: Inbox,
     latest: HashMap<PublicKey, SignalMessage>,
+    floor: HashMap<PublicKey, PresenceKey>,
     last_received: HashMap<PublicKey, u64>,
     budget_second: u64,
     budget_used: usize,
@@ -180,6 +187,7 @@ impl PresenceMemory {
             inbox: Inbox::new(keys.clone(), allowlist),
             keys,
             latest: HashMap::new(),
+            floor: HashMap::new(),
             last_received: HashMap::new(),
             budget_second: 0,
             budget_used: 0,
@@ -210,9 +218,11 @@ impl PresenceMemory {
         }
         self.budget_used += 1;
         // Excess traffic does only constant work, including no map scans.
-        self.inbox.prune_expired(now);
         self.last_received
             .retain(|_, time| now.saturating_sub(*time) < PRESENCE_SENDER_INTERVAL_SECS);
+        // A message no newer than a pruned floor is too old for check_opened.
+        self.floor
+            .retain(|_, key| now.saturating_sub(key.0) <= MAX_FUTURE_SKEW_SECS);
         let Ok(opened) = open(&self.keys, event) else {
             return false;
         };
@@ -229,20 +239,19 @@ impl PresenceMemory {
         );
         if (self.last_received.contains_key(&sender) && !offline)
             || (!self.latest.contains_key(&sender) && self.latest.len() >= MAX_CONTACTS)
+            || (!self.floor.contains_key(&sender) && self.floor.len() >= MAX_CONTACTS)
+            || self.inbox.check_opened(&opened, now).is_err()
         {
             return false;
         }
-        let Ok(accepted) = self.inbox.accept_opened(event.id, opened, now) else {
+        // Replays (same id, any wrap) and older statuses are refused here.
+        let key = presence_key(&opened.message);
+        if self.floor.get(&sender).is_some_and(|floor| key <= *floor) {
             return false;
-        };
-        self.last_received.insert(sender, now);
-        let newer = self
-            .latest
-            .get(&sender)
-            .is_none_or(|old| presence_order(&accepted.message) > presence_order(old));
-        if newer {
-            self.latest.insert(sender, accepted.message);
         }
+        self.floor.insert(sender, key);
+        self.last_received.insert(sender, now);
+        self.latest.insert(sender, opened.message);
         true
     }
 
@@ -282,7 +291,10 @@ impl PresenceMemory {
     }
 }
 
-fn presence_order(message: &SignalMessage) -> (u64, bool, &str) {
+/// Presence order (S5.2): later sentAt, then offline on a tie, then higher id.
+type PresenceKey = (u64, bool, String);
+
+fn presence_key(message: &SignalMessage) -> PresenceKey {
     let offline = matches!(
         message,
         SignalMessage::Presence {
@@ -290,7 +302,7 @@ fn presence_order(message: &SignalMessage) -> (u64, bool, &str) {
             ..
         }
     );
-    (message.sent_at(), offline, message.id())
+    (message.sent_at(), offline, message.id().to_owned())
 }
 
 fn bounded_presence_allowlist(allowlist: HashSet<PublicKey>) -> HashSet<PublicKey> {
@@ -547,7 +559,8 @@ impl SignalService {
             v: 1,
             id: super::new_id(),
             sent_at: now,
-            expires_at: now.saturating_add(PRESENCE_SEND_TTL_SECS),
+            // D6: TTL 10 minutes, refreshed every 4 minutes by the caller.
+            expires_at: now.saturating_add(MAX_PRESENCE_TTL_SECS),
             state,
             package_id,
             package_title,
@@ -589,10 +602,8 @@ impl SignalService {
                 "The presence follow list exceeds 5000 contacts.",
             ));
         }
-        self.reconcile().await?;
-        if self.presence_complete() {
-            return Ok(());
-        }
+        // Only start_presence reports a presence subscription failure.
+        self.reconcile_relays().await?;
         {
             let mut memory = lock(&self.presence_memory);
             if memory.is_none() {
@@ -646,7 +657,7 @@ impl SignalService {
     async fn stop_presence_locked(&self) {
         lock(&self.presence_subscription).enabled = false;
         self.close_presence_subscription().await;
-        // Keep unexpired replay keys across stop/start. Cached contact state
+        // Keep per-sender replay floors across stop/start. Cached contact state
         // still expires normally; stopping only closes the live subscription.
     }
 
@@ -818,11 +829,15 @@ impl SignalService {
         wrap: &Event,
     ) -> Result<SendReport> {
         self.reconcile().await?;
-        let (urls, source) = self.inbox_relays(to).await;
+        // Presence is live and refreshed, so it stops waiting for slow relays
+        // shortly after one relay answers (lookup) or accepts (publish).
+        let settle = matches!(message, SignalMessage::Presence { .. })
+            .then(|| presence_settle(self.config.timeout));
+        let (urls, source) = self.inbox_relays(to, settle).await;
         let _temporary_policy = self.policy.scope();
         let published = async {
             self.add_urls(&urls).await?;
-            self.publish(wrap, urls).await
+            self.publish(wrap, urls, settle).await
         }
         .await;
         self.remove_temporary_relays().await;
@@ -1166,18 +1181,25 @@ impl SignalService {
 
     /// Repair pool membership after a cancelled settings change or send before
     /// any operation can fetch or publish using the committed base settings.
+    /// Restarting a dropped presence subscription is best-effort: sends and
+    /// syncs do not need it, so a failure leaves presence not live (the next
+    /// start_presence retries and reports the error) and is not returned here.
     async fn reconcile(&self) -> Result<()> {
-        let urls = self.base_urls();
-        self.remove_relays_except(&urls).await;
-        self.add_urls(&urls).await?;
+        self.reconcile_relays().await?;
         let restart_presence = {
             let live = lock(&self.presence_subscription);
             live.enabled && !live.live()
         };
         if restart_presence {
-            self.subscribe_presence().await?;
+            let _ = self.subscribe_presence().await;
         }
         Ok(())
+    }
+
+    async fn reconcile_relays(&self) -> Result<()> {
+        let urls = self.base_urls();
+        self.remove_relays_except(&urls).await;
+        self.add_urls(&urls).await
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
@@ -1204,38 +1226,42 @@ impl SignalService {
         }
     }
 
-    async fn inbox_relays(&self, recipient: &PublicKey) -> (BTreeSet<String>, &'static str) {
+    /// Asks every read and discovery relay at once, all within one timeout, so
+    /// a hanging relay cannot delay the others. With `settle`, the lookup stops
+    /// at most that long after the first relay answers.
+    async fn inbox_relays(
+        &self,
+        recipient: &PublicKey,
+        settle: Option<Duration>,
+    ) -> (BTreeSet<String>, &'static str) {
         let private_only = private_only(&lock(&self.settings).relays);
         if private_only {
             return (self.owner_urls(false), "private");
         }
         let mut urls = self.owner_urls(true);
         urls.extend(self.config.discovery_relays.iter().cloned());
-        let fetched = self
-            .fetch(
-                urls,
-                Filter::new()
-                    .author(*recipient)
-                    .kinds([Kind::InboxRelays, Kind::RelayList]),
-                None,
-            )
-            .await;
-        let newest = |kind| {
-            fetched
-                .events
-                .values()
-                .filter(|event| event.kind == kind && event.pubkey == *recipient)
-                .filter(|event| {
-                    serde_json::to_vec(event)
-                        .is_ok_and(|bytes| bytes.len() <= MAX_RELAY_LIST_EVENT_BYTES)
-                        && event.verify().is_ok()
-                })
-                .max_by(|a, b| {
-                    a.created_at
-                        .cmp(&b.created_at)
-                        .then_with(|| b.id.cmp(&a.id))
-                })
-        };
+        let filter = Filter::new()
+            .author(*recipient)
+            .kinds([Kind::InboxRelays, Kind::RelayList])
+            .limit(MAX_RELAY_LIST_LOOKUP_EVENTS);
+        let mut lookups: futures::stream::FuturesUnordered<_> = urls
+            .iter()
+            .map(|url| lookup_relay_lists(&self.client, url, filter.clone(), recipient))
+            .collect();
+        let mut deadline = tokio::time::Instant::now() + self.config.timeout;
+        let mut found: Vec<Event> = vec![];
+        while let Ok(Some((answered, events))) =
+            tokio::time::timeout_at(deadline, lookups.next()).await
+        {
+            for event in events {
+                keep_newest_relay_list(&mut found, event);
+            }
+            if answered && let Some(settle) = settle {
+                deadline = deadline.min(tokio::time::Instant::now() + settle);
+            }
+        }
+        drop(lookups);
+        let newest = |kind| found.iter().find(|event| event.kind == kind);
         if let Some(event) = newest(Kind::InboxRelays) {
             let urls = inbox_urls(event, self.config.allow_loopback_ws);
             if !urls.is_empty() {
@@ -1335,10 +1361,13 @@ impl SignalService {
         fetched
     }
 
+    /// With `settle`, returns at most that long after the first relay accepts;
+    /// relays still pending then are reported as not having answered.
     async fn publish(
         &self,
         event: &Event,
         urls: BTreeSet<String>,
+        settle: Option<Duration>,
     ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
@@ -1380,12 +1409,30 @@ impl SignalService {
         }
         let mut accepted = vec![];
         let mut rejected = vec![];
-        while let Some(result) = tasks.join_next_with_id().await {
+        let mut deadline = None;
+        loop {
+            let next = match deadline {
+                Some(deadline) => {
+                    match tokio::time::timeout_at(deadline, tasks.join_next_with_id()).await {
+                        Ok(next) => next,
+                        Err(_) => break,
+                    }
+                }
+                None => tasks.join_next_with_id().await,
+            };
+            let Some(result) = next else {
+                break;
+            };
             match result {
                 Ok((id, (url, result))) => {
                     pending.remove(&id);
                     match result {
-                        Ok(Ok(())) => accepted.push(url),
+                        Ok(Ok(())) => {
+                            accepted.push(url);
+                            if let Some(settle) = settle {
+                                deadline.get_or_insert(tokio::time::Instant::now() + settle);
+                            }
+                        }
                         Ok(Err(Some(error))) => rejected.push(failure(url, String::as_str(&error))),
                         _ => rejected.push(failure(
                             url,
@@ -1399,6 +1446,13 @@ impl SignalService {
                     }
                 }
             }
+        }
+        tasks.abort_all();
+        for url in pending.into_values() {
+            rejected.push(failure(
+                url,
+                "The relay had not answered when another relay accepted the status.",
+            ));
         }
         accepted.sort();
         rejected.sort_by(|a, b| a.url.cmp(&b.url));
@@ -1725,6 +1779,58 @@ async fn fetch_relay(
             filter = filter.until(Timestamp::from_secs(oldest));
         }
         limit = budget.page_limit();
+    }
+}
+
+/// A quarter of the timeout, at most one second.
+fn presence_settle(timeout: Duration) -> Duration {
+    (timeout / 4).min(Duration::from_secs(1))
+}
+
+/// One relay's part of a recipient lookup: whether it answered (its request
+/// ended), and at most the newest valid kind 10050 and kind 10002 it sent.
+/// The caller bounds the time; at most MAX_RELAY_LIST_LOOKUP_EVENTS are read.
+async fn lookup_relay_lists(
+    client: &Client,
+    url: &str,
+    filter: Filter,
+    recipient: &PublicKey,
+) -> (bool, Vec<Event>) {
+    let mut found = vec![];
+    let Ok(Some(relay)) = client.relay(url).await else {
+        return (false, found);
+    };
+    if relay.try_connect().await.is_err() {
+        return (false, found);
+    }
+    let Ok(mut stream) = relay.stream_events(filter).await else {
+        return (false, found);
+    };
+    for _ in 0..MAX_RELAY_LIST_LOOKUP_EVENTS {
+        match stream.next().await {
+            Some(Ok(event)) => {
+                if event.pubkey == *recipient
+                    && matches!(event.kind, Kind::InboxRelays | Kind::RelayList)
+                    && event.as_json().len() <= MAX_RELAY_LIST_EVENT_BYTES
+                    && event.verify().is_ok()
+                {
+                    keep_newest_relay_list(&mut found, event);
+                }
+            }
+            Some(Err(_)) => return (false, found),
+            None => return (true, found),
+        }
+    }
+    (true, found)
+}
+
+/// Keeps one event per kind: the latest `created_at`, then the lower id.
+fn keep_newest_relay_list(found: &mut Vec<Event>, event: Event) {
+    let rank = |event: &Event| (event.created_at, Reverse(event.id));
+    match found.iter_mut().find(|old| old.kind == event.kind) {
+        Some(old) if rank(&event) > rank(old) => *old = event,
+        Some(_) => {}
+        None => found.push(event),
     }
 }
 
@@ -2322,14 +2428,18 @@ mod tests {
         assert!(!memory.receive(&wrap, now + 10));
         let rewrapped = seal(&peer, &owner.public_key(), &first).unwrap();
         assert!(!memory.receive(&rewrapped, now + 10));
-        assert_eq!(memory.inbox.replay_len(), 1);
+        assert_eq!(memory.floor.len(), 1);
         assert!(memory.receive(&newer, now + 10));
-        assert_eq!(memory.inbox.replay_len(), 2);
+        assert_eq!(memory.floor.len(), 1);
         assert_eq!(memory.latest.len(), 1);
         assert_eq!(memory.last_received.len(), 1);
         assert_eq!(memory.view(now + 10)[0].state, ContactPresenceState::Away);
         assert!(!memory.receive(&wrap, now + 301));
-        assert_eq!(memory.inbox.replay_len(), 0);
+        assert!(!memory.receive(&newer, now + 301));
+        assert_eq!(memory.floor.len(), 1);
+        // Once the floor's message is too old to accept, the floor is dropped.
+        assert!(!memory.receive(&newer, now + 302));
+        assert!(memory.floor.is_empty());
     }
 
     #[test]
@@ -2385,7 +2495,11 @@ mod tests {
                 let mut memory =
                     PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
                 for (index, event) in events.into_iter().enumerate() {
-                    assert!(memory.receive(event, now + index as u64 * 10));
+                    // Latest wins: the active status is refused after offline.
+                    assert_eq!(
+                        memory.receive(event, now + index as u64 * 10),
+                        index == 0 || event.id == offline.id
+                    );
                 }
                 assert_eq!(
                     memory.view(now + 10)[0].state,
@@ -2461,7 +2575,7 @@ mod tests {
         assert!(!memory.receive(&stranger_wrap, now));
         assert!(memory.latest.is_empty());
         assert!(memory.last_received.is_empty());
-        assert_eq!(memory.inbox.replay_len(), 0);
+        assert!(memory.floor.is_empty());
         for (received_at, sent_at, id, state, expected) in [
             (
                 now,
@@ -2505,9 +2619,12 @@ mod tests {
                 &live_message(sent_at, id, state),
             )
             .unwrap();
-            assert!(memory.receive(&event, received_at));
+            // Only a newer status is accepted; older ones change nothing.
+            let newer = expected == ContactPresenceState::from(state);
+            assert_eq!(memory.receive(&event, received_at), newer);
             assert_eq!(memory.view(received_at)[0].state, expected);
             assert_eq!(memory.latest.len(), 1);
+            assert_eq!(memory.floor.len(), 1);
         }
     }
 
@@ -2613,7 +2730,7 @@ mod tests {
         {
             let mut guard = lock(&service.presence_memory);
             let memory = guard.as_mut().unwrap();
-            assert_eq!(memory.inbox.replay_len(), 1);
+            assert_eq!(memory.floor.len(), 1);
             assert!(!memory.receive(&event, now + 10));
         }
         service.set_allowlist(HashSet::new()).await;
@@ -3642,5 +3759,111 @@ mod tests {
             scan_order(urls, &BTreeSet::new()),
             ["ws://192.168.1.2", "wss://a.example", "wss://b.example"].map(String::from)
         );
+    }
+}
+
+/// S8.1 P3: presence replay state is per sender, so one followed contact
+/// cannot fill shared replay capacity and block every other contact.
+#[cfg(test)]
+mod presence_replay_regressions {
+    use super::*;
+    use crate::signal::REPLAY_CAPACITY;
+
+    fn presence(sent_at: u64, ttl: u64, id: u128, state: PresenceState) -> SignalMessage {
+        SignalMessage::Presence {
+            v: 1,
+            id: format!("{id:032x}"),
+            sent_at,
+            expires_at: sent_at + ttl,
+            state,
+            package_id: None,
+            package_title: None,
+        }
+    }
+
+    #[test]
+    fn offline_flood_from_one_followed_contact_does_not_block_other_presence() {
+        let owner = Keys::generate();
+        let flooder = Keys::generate();
+        let friend = Keys::generate();
+        let now = 200_000u64;
+        let mut memory = PresenceMemory::new(
+            owner.clone(),
+            HashSet::from([flooder.public_key(), friend.public_key()]),
+        );
+        // 16 s at the full 64 wraps/s budget: enough offline wraps to fill
+        // the shared replay set. Maximum future skew plus maximum TTL let
+        // each one live about 15 minutes.
+        for second in 0..16u64 {
+            for i in 0..64u64 {
+                let sent = now + second + MAX_FUTURE_SKEW_SECS;
+                let wrap = seal(
+                    &flooder,
+                    &owner.public_key(),
+                    &presence(
+                        sent,
+                        MAX_PRESENCE_TTL_SECS,
+                        u128::from(second * 64 + i + 1),
+                        PresenceState::Offline,
+                    ),
+                )
+                .unwrap();
+                memory.receive(&wrap, now + second);
+            }
+        }
+        const { assert!(16 * 64 >= REPLAY_CAPACITY) };
+        // One replay entry per sender, whatever the sender sends.
+        assert_eq!(memory.floor.len(), 1);
+        assert_eq!(memory.latest.len(), 1);
+        assert_eq!(memory.inbox.replay_len(), 0);
+        for (offset, id) in [(60u64, 9_001u128), (600, 9_002), (880, 9_003)] {
+            let t = now + offset;
+            let wrap = seal(
+                &friend,
+                &owner.public_key(),
+                &presence(t, 300, id, PresenceState::Online),
+            )
+            .unwrap();
+            assert!(memory.receive(&wrap, t), "friend refused at +{offset}s");
+            let shown = memory
+                .view(t)
+                .into_iter()
+                .find(|contact| contact.npub == npub(&friend.public_key()))
+                .unwrap();
+            assert_eq!(shown.state, ContactPresenceState::Online);
+            // The flooder's floor is dropped once its message is too old.
+            assert!(memory.floor.len() <= 2);
+        }
+    }
+
+    #[test]
+    fn replayed_and_older_presence_is_refused_per_sender() {
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let now = 200_000u64;
+        let mut memory = PresenceMemory::new(owner.clone(), HashSet::from([peer.public_key()]));
+        let current = presence(now, 600, 2, PresenceState::Playing);
+        let wrap = seal(&peer, &owner.public_key(), &current).unwrap();
+        assert!(memory.receive(&wrap, now));
+        // The same message in a fresh wrap, and an older unseen message,
+        // arrive after the sender interval and are still refused.
+        let rewrapped = seal(&peer, &owner.public_key(), &current).unwrap();
+        assert!(!memory.receive(&rewrapped, now + 20));
+        let older = seal(
+            &peer,
+            &owner.public_key(),
+            &presence(now - 1, 600, 9, PresenceState::Online),
+        )
+        .unwrap();
+        assert!(!memory.receive(&older, now + 30));
+        assert_eq!(
+            memory.view(now + 30)[0].state,
+            ContactPresenceState::Playing
+        );
+        // Unfollow and refollow does not reopen the replay window.
+        memory.set_allowlist(HashSet::new());
+        memory.set_allowlist(HashSet::from([peer.public_key()]));
+        assert!(!memory.receive(&rewrapped, now + 40));
+        assert!(memory.view(now + 40).is_empty());
     }
 }

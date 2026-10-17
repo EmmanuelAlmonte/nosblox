@@ -86,6 +86,39 @@ fn private_mentions_match_text_and_equivalent_ip_spellings() {
             false,
         ),
         ("ws://[fe80::1]:8080", "", false),
+        // Other IPv4 spellings, compared as WHATWG host parses (S7.1a).
+        ("ws://192.168.1.10:7777", "ws://3232235786:7777", true),
+        ("ws://192.168.1.10:7777", "ws://0xc0a8010a:7777", true),
+        ("ws://192.168.1.10:7777", "ws://0XC0A8010A:7777", true),
+        ("ws://192.168.1.10:7777", "ws://0300.0250.1.10:7777", true),
+        ("ws://192.168.1.10:7777", "ws://0300.0250.01.012:7777", true),
+        ("ws://192.168.1.10:7777", "ws://192.168.266:7777", true),
+        ("ws://192.168.1.10:7777", "ws://192.11010314:7777", true),
+        (
+            "ws://192.168.1.10:7777",
+            "ws://0xc0.0xa8.0x1.0xa:7777",
+            true,
+        ),
+        ("ws://192.168.1.10:7777", "ws://0xc0.168.1.012./", true),
+        ("ws://192.168.1.10:7777", "relay at 3232235786", true),
+        ("ws://192.168.1.10:7777", "user@0xc0a8010a", true),
+        ("wss://[::ffff:c0a8:10a]:7777", "ws://3232235786:7777", true),
+        ("ws://192.168.1.10:7777", "ws://3232235787:7777", false),
+        ("ws://192.168.1.10:7777", "ws://0xc0a8010b:7777", false),
+        ("ws://192.168.1.10:7777", "ws://0300.0250.1.11:7777", false),
+        ("ws://192.168.1.10:7777", "ws://192.168.267:7777", false),
+        (
+            "ws://192.168.1.10:7777",
+            "ws://0xc0a8010a.example:7777",
+            false,
+        ),
+        ("ws://192.168.1.10:7777", "ws://0x1c0a8010a:7777", false),
+        ("ws://192.168.1.10:7777", "ws://09.168.1.10:7777", false),
+        (
+            "ws://192.168.1.10:7777",
+            "version 1.2.3.4.5 build 0xff",
+            false,
+        ),
     ] {
         assert_eq!(
             mentions_private_relay(text, &[private(url)]),
@@ -173,6 +206,20 @@ fn private_mention_scanner_handles_long_invalid_runs_and_unicode() {
     text.push_str(" 🦀 [not:an:ip] 999.999.999.999 ");
     assert!(!mentions_private_relay(&text, &private));
     text.push_str("[FE80:0:0:0:0:0:0:1]:8080");
+    assert!(mentions_private_relay(&text, &private));
+}
+
+#[test]
+fn private_mention_scanner_bounds_long_numeric_runs() {
+    let private = [private("ws://192.168.1.10:7777")];
+    // A megabyte of digits or hex is never handed to the URL parser, and
+    // does not hide a later spelling of the address.
+    let mut text = "9".repeat(1024 * 1024);
+    text.push(' ');
+    text.push_str(&format!("0x{}", "0".repeat(1024 * 1024)));
+    text.push_str(" 0.0.0.0.0 ");
+    assert!(!mentions_private_relay(&text, &private));
+    text.push_str("0xc0a8010a");
     assert!(mentions_private_relay(&text, &private));
 }
 
@@ -453,4 +500,93 @@ fn effective_order_private_wins_and_new_public_list_keeps_private() {
         reloaded.effective_relays(&config, &reloaded_privacy),
         state.effective_relays(&config, &privacy)
     );
+}
+
+#[test]
+fn d5_entry_rule_holds_at_range_boundaries_and_against_bypass_spellings() {
+    // S8.1 review soundness check (S7.3): RFC1918/link-local ws:// needs both
+    // flags; every other spelling of a host is refused even with both.
+    let entry = |url: &str, private: bool, confirmed: bool| RelayEntry {
+        private,
+        plaintext_confirmed: confirmed,
+        ..RelayEntry::public(url, true, true)
+    };
+    let accepted = [
+        "ws://10.0.0.0",
+        "ws://10.255.255.255",
+        "ws://172.16.0.0",
+        "ws://172.31.255.255",
+        "ws://192.168.0.0",
+        "ws://192.168.255.255",
+        "ws://169.254.0.0",
+        "ws://169.254.255.255",
+        "ws://[fe80::]",
+        "ws://[febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
+        "WS://10.0.0.1:7777/",
+        "ws://[FE80::1]:7777",
+    ];
+    let refused = [
+        "ws://9.255.255.255",
+        "ws://11.0.0.0",
+        "ws://172.15.255.255",
+        "ws://172.32.0.0",
+        "ws://192.167.255.255",
+        "ws://192.169.0.0",
+        "ws://169.253.255.255",
+        "ws://169.255.0.0",
+        "ws://[fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff]",
+        "ws://[fec0::]",
+        "ws://100.64.0.1",
+        "ws://100.127.255.255",
+        "ws://[fc00::1]",
+        "ws://[fd12:3456::1]",
+        "ws://127.0.0.1",
+        "ws://localhost",
+        "ws://8.8.8.8",
+        "ws://lan.local",
+        "ws://router",
+        "ws://10.0.0.1.",
+        "ws://0x0a.0.0.1",
+        "ws://0xa000001",
+        "ws://012.0.0.1",
+        "ws://10.00.0.1",
+        "ws://167772161",
+        "ws://10.1",
+        "ws://10.0.1",
+        "ws://[::ffff:10.0.0.1]",
+        "ws://[::ffff:a00:1]",
+        "ws://[::10.0.0.1]",
+        "ws://[fe80::1%25eth0]",
+        "ws://user@10.0.0.1",
+        "ws://10.0.0.1@evil.example",
+        "ws://:pw@10.0.0.1",
+        "ws://evil.example#@10.0.0.1",
+        "ws://10.0.0.1\\@evil.example",
+        "ws://10.0.0.1%2f@evil.example",
+        "ws://\u{ff11}\u{ff10}.0.0.1",
+        "ws://10.0.0.1?x",
+        "ws://10.0.0.1:99999",
+        "ws://10.0.0.1 /",
+        "ws:10.0.0.1",
+        "ws:/10.0.0.1",
+        "ws:\\\\10.0.0.1",
+        "wss+ws://10.0.0.1",
+    ];
+    let mut failures = vec![];
+    for url in accepted {
+        if validate_relay_entry(&entry(url, true, true), false).is_err() {
+            failures.push(format!("expected accept: {url}"));
+        }
+        if validate_relay_entry(&entry(url, true, false), false).is_ok()
+            || validate_relay_entry(&entry(url, false, true), false).is_ok()
+        {
+            failures.push(format!("accepted without both flags: {url}"));
+        }
+    }
+    for url in refused {
+        if let Ok(normalized) = validate_relay_entry(&entry(url, true, true), false) {
+            failures.push(format!("bypass accepted {url:?} -> {normalized}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
