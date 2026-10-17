@@ -25,12 +25,12 @@ export const joinText = (join: Join): string => join.kind === 'game-link' ? visi
 type SyncSummary = InviteSyncReport['summary'];
 type RelayScan = SyncSummary['relays'][number];
 /**
- * A relay scan that may have missed messages. `stalledPage` is not one: the
- * crate reports it on every normal sync when the last page repeats the oldest
- * event (S8.1 signal F2). `windowBoundary` is a full page at the window start.
+ * A relay scan that may have missed messages. Since S8.1 signal F2 the crate
+ * reports `stalledPage` only for a full page with no new ids, so it is a real
+ * stop. `windowBoundary` is a full page at the window start and is not shown.
  */
-const incompleteScan = (relay: RelayScan): boolean => relay.stoppedBy !== 'stalledPage'
-    && (relay.error !== null || (relay.stoppedBy !== null && relay.stoppedBy !== 'windowBoundary'));
+const incompleteScan = (relay: RelayScan): boolean => relay.stoppedBy !== 'windowBoundary'
+    && (relay.error !== null || relay.stoppedBy !== null || !relay.complete);
 /** True when a relay failed, hit a fetch limit or failed on a later page. */
 export const syncIncomplete = (summary: SyncSummary): boolean => summary.failed.length > 0
     || summary.relays.some(incompleteScan) || (summary.truncated && summary.relays.length === 0);

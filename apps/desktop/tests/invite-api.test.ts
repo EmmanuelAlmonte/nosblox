@@ -15,7 +15,7 @@ const delivery = { messageId: '4'.repeat(32), recipientNpub: 'npub1examplealex',
 const hosted: SentInvite<HostedInvite> = { invite: book.hosted[0]!, delivery };
 const received: SentInvite<ReceivedInvite> = { invite: book.received[0]!, delivery };
 const sync: InviteSyncReport = { ...book, summary: { accepted: 1, rejected: { NotContact: 2 }, flowApplied: 1, flowRefused: {}, answered: ['wss://relay.test'], failed: [{ url: 'wss://failed.test', error: 'Timeout' }],
-    relays: [{ url: 'wss://relay.test', answered: true, eose: true, pages: 2, events: 1, bytes: 800, stoppedBy: 'byteBudget', error: null }], truncated: true } };
+    relays: [{ url: 'wss://relay.test', answered: true, complete: false, eose: true, pages: 2, events: 1, bytes: 800, stoppedBy: 'byteBudget', error: null }], truncated: true } };
 function setup(command: string, result: unknown) {
     const invoke = vi.fn(async (name: string) => name === command ? result : undefined);
     vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });

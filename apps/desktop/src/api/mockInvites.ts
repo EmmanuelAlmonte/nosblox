@@ -76,7 +76,7 @@ export class MockInvites implements InviteApi {
         const identity = await this.identity('sync');
         const answered = identity.kind === 'read-only' ? [] : (await this.social.getSocial())!.relays.filter(relay => relay.read).map(relay => relay.url);
         return { ...await this.getInvites(), summary: { accepted: 0, rejected: {}, flowApplied: 0, flowRefused: {}, answered, failed: [],
-            relays: answered.map(url => ({ url, answered: true, eose: true, pages: 1, events: 0, bytes: 0, stoppedBy: null, error: null })), truncated: false } };
+            relays: answered.map(url => ({ url, answered: true, complete: true, eose: true, pages: 1, events: 0, bytes: 0, stoppedBy: null, error: null })), truncated: false } };
     }
     async sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> {
         return this.serial(async guard => {

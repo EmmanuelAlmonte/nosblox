@@ -293,7 +293,7 @@ export type SocialErrorCode =
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
-    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_NOT_CONTACT'
+    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_CLOCK_BEHIND' | 'RELAY_AUTH_REQUIRED' | 'INSTALL_REQUIRED' | 'SIGNAL_NOT_CONTACT'
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
     | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
@@ -378,8 +378,8 @@ export interface InviteSyncReport extends InviteLists {
     summary: {
         accepted: number; rejected: Record<string, number>; flowApplied: number;
         flowRefused: Record<string, number>; answered: string[]; failed: RelayFailure[];
-        relays: { url: string; answered: boolean; eose: boolean; pages: number; events: number;
-            bytes: number; stoppedBy: 'byteBudget' | 'eventCap' | 'stalledPage' | 'windowBoundary' | null;
+        relays: { url: string; answered: boolean; complete: boolean; eose: boolean; pages: number; events: number;
+            bytes: number; stoppedBy: 'byteBudget' | 'eventCap' | 'stalledPage' | 'windowBoundary' | 'pageFailed' | null;
             error: string | null }[];
         truncated: boolean;
     };
