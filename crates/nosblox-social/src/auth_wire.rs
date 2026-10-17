@@ -431,6 +431,35 @@ mod tests {
     }
 
     #[test]
+    fn admit_refuses_an_armed_answer_while_the_relay_is_not_answerable() {
+        use nostr::event::{FinalizeEvent, IntoEventBuilder};
+        let keys = nostr::key::Keys::generate();
+        let relay = "wss://r.example/";
+        let event = nip42::ClientAuthentication::new("c1", RelayUrl::parse(relay).unwrap())
+            .into_event_builder()
+            .finalize(&keys)
+            .unwrap();
+        let text = ClientMessage::Auth(std::borrow::Cow::Borrowed(&event)).as_json();
+        for answerable in [false, true] {
+            let mut book = AuthBook::default();
+            let mut connection = ConnectionAuth::new(1, "wss://r.example".into());
+            connection.observe(r#"["AUTH","c1"]"#, &mut book);
+            let (reply, mut replied) = oneshot::channel();
+            assert!(connection.arm(&event, "c1".into(), reply, &mut book));
+            // Second layer: even an armed answer is refused at write time.
+            assert_eq!(
+                connection.admit(&text, relay, answerable, &mut book),
+                answerable
+            );
+            assert_eq!(connection.revealed, answerable);
+            assert_eq!(
+                matches!(replied.try_recv(), Ok(AuthReply::Withdrawn)),
+                !answerable
+            );
+        }
+    }
+
+    #[test]
     fn book_bounds_relays_records_counts_and_detail() {
         let mut book = AuthBook::default();
         for index in 0..(MAX_AUTH_RELAYS + 10) {
