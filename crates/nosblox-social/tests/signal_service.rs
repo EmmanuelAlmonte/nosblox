@@ -909,7 +909,9 @@ async fn two_identity_invite_persists_and_both_replay_keys_survive_restart() {
     assert!(report.rejected.is_empty());
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.failed.is_empty());
-    assert!(report.truncated);
+    // The scan ends on a one-event repeat page: complete, not stalled.
+    assert!(!report.truncated);
+    assert!(report.relays[0].complete);
     assert_eq!(receiver.messages()[0].message, message);
     assert_eq!(dir_b.read()["version"], 1);
     assert_eq!(dir_b.read()["owner"], b.public_key().to_hex());
@@ -1029,8 +1031,9 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
     dir.write(cached_state(&owner, &sender, now, &[short_invite(now, 1)]));
     // Under the SDK event/message limits, but together over the 16 MiB budget.
     // The proxy withholds EOSE even after LocalRelay finishes sending its page.
+    // The first page is limited so that it cannot reach the byte budget
+    // (S8.1 F1), so this flood ends at the relay timeout, never as an answer.
     let first = junk_wrap(&sender, &owner.public_key(), now, "x".repeat(60_000));
-    let event_bytes = first.as_json().len();
     relay.add(first).await;
     for index in 1..300 {
         relay
@@ -1042,11 +1045,9 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
             ))
             .await;
     }
-    // Windows debug builds can need more than TIMEOUT to receive 16 MiB.
-    // Leave headroom, then require the budget stop well before this deadline.
-    let timeout = Duration::from_secs(30);
+    // No throughput claim: the sync must end unanswered at the timeout.
     let mut cfg = config(&dir);
-    cfg.timeout = timeout;
+    cfg.timeout = Duration::from_secs(10);
     let service = SignalService::start(
         cfg,
         LoadedIdentity::Local(owner),
@@ -1057,15 +1058,11 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
     .unwrap();
     let before = fs::read(dir.path()).unwrap();
     let messages = service.messages();
-    let started = std::time::Instant::now();
     let result = service.sync_inbox_at(now + 1000).await;
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < timeout / 2,
-        "expected a byte-budget stop before the {timeout:?} timeout; sync took {elapsed:?}"
-    );
     assert_eq!(result.unwrap_err().code, ErrorCode::RelayUnreachable);
-    assert!(proxy.delivered.load(Ordering::Relaxed) > 16 * 1024 * 1024 / event_bytes);
+    // One request of at most 16 MiB / 128 KiB events, below the byte budget.
+    let delivered = proxy.delivered.load(Ordering::Relaxed);
+    assert!((1..=127).contains(&delivered), "{delivered}");
     // Advancing by 1000 seconds would prune the invite and its replay keys
     // and advance highWaterNow if a delivery-only budget stop counted as EOSE.
     assert_eq!(fs::read(dir.path()).unwrap(), before);
@@ -1204,19 +1201,21 @@ async fn default_relay_cap_pages_past_600_stranger_wraps_to_contact_invite() {
             now - 600 + index,
         );
         expected_bytes += event.as_json().len();
-        // The inclusive second page repeats the first page's oldest wrap.
-        if index == 100 {
+        // The inclusive second page repeats the oldest wrap of the 127-event
+        // first page.
+        if index == 473 {
             expected_bytes += event.as_json().len();
         }
         relay.add(event).await;
     }
-    // The last inclusive page repeats the genuine invite, then adds no new id.
+    // The last inclusive page repeats only the genuine invite: smaller than
+    // the pages before it, so the scan is complete.
     expected_bytes += genuine_bytes;
     let service = relay.service(&dir, &owner, contacts(&sender)).await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
     assert_eq!(report.rejected.get("SIGNAL_SENDER_NOT_ALLOWED"), Some(&600));
-    assert!(report.truncated);
+    assert!(!report.truncated);
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.failed.is_empty());
     assert_eq!(report.relays.len(), 1);
@@ -1225,13 +1224,11 @@ async fn default_relay_cap_pages_past_600_stranger_wraps_to_contact_invite() {
     assert!(scan.answered);
     assert!(scan.eose);
     assert_eq!(scan.pages, 3);
-    assert_eq!(
-        serde_json::to_value(scan.stopped_by).unwrap(),
-        "stalledPage"
-    );
+    assert!(scan.complete);
+    assert_eq!(scan.stopped_by, None);
     assert_eq!(scan.events, 603);
     assert_eq!(scan.bytes, expected_bytes);
-    assert!(scan.error.is_some());
+    assert!(scan.error.is_none());
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
@@ -1273,12 +1270,14 @@ async fn same_timestamp_bucket_larger_than_default_relay_cap_stalls() {
     assert!(report.failed.is_empty());
     assert!(report.relays[0].answered);
     assert!(report.relays[0].eose);
-    assert_eq!(report.relays[0].pages, 2);
+    // 127 on the byte-bounded first page, then 500 twice: the full repeat stalls.
+    assert_eq!(report.relays[0].pages, 3);
     assert_eq!(
         serde_json::to_value(report.relays[0].stopped_by).unwrap(),
         "stalledPage"
     );
-    assert_eq!(report.relays[0].events, 1000);
+    assert_eq!(report.relays[0].events, 1127);
+    assert!(!report.relays[0].complete);
     assert!(report.relays[0].bytes > 0);
     assert!(report.relays[0].error.is_some());
     assert!(service.messages().is_empty());
@@ -1362,11 +1361,10 @@ async fn five_tag_wraps_are_counted_as_rejections_and_paging_reaches_older_invit
     assert_eq!(report.relays[0].events, 503);
     assert_eq!(report.relays[0].pages, 3);
     assert!(report.relays[0].eose);
-    assert!(report.truncated);
-    assert_eq!(
-        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
-        "stalledPage"
-    );
+    // The final repeat holds only the invite: the scan is complete.
+    assert!(!report.truncated);
+    assert!(report.relays[0].complete);
+    assert_eq!(report.relays[0].stopped_by, None);
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
@@ -1487,29 +1485,17 @@ async fn byte_budget_is_shared_across_relays_and_keeps_committed_state_valid() {
     let report = result.unwrap();
     assert_eq!(report.accepted, 1);
     assert!(report.truncated);
-    // Only the first relay is guaranteed to reach EOSE before the shared byte
-    // budget stops the second. EOSE scheduling must not determine this test.
-    assert!(report.relays[0].answered);
-    assert_eq!(
-        report.answered.len(),
-        report.relays.iter().filter(|scan| scan.eose).count()
-    );
-    assert_eq!(
-        report.failed.len(),
-        report.relays.iter().filter(|scan| !scan.eose).count()
-    );
+    // Each relay has half the budget (S8.1 F1). Its first page cannot reach
+    // that share, so both answer; each stops at its share on a later page.
+    assert_eq!(report.answered.len(), 2);
+    assert!(report.failed.is_empty());
     assert_eq!(report.relays.len(), 2);
-    assert!(report.relays[0].eose);
-    assert_eq!(
-        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
-        "stalledPage"
-    );
-    assert_eq!(
-        serde_json::to_value(report.relays[1].stopped_by).unwrap(),
-        "byteBudget"
-    );
-    assert_eq!(report.relays[1].answered, report.relays[1].eose);
-    assert!(report.relays[1].error.is_some());
+    for scan in &report.relays {
+        assert!(scan.answered && scan.eose && !scan.complete);
+        assert_eq!(serde_json::to_value(scan.stopped_by).unwrap(), "byteBudget");
+        assert!(scan.error.is_some());
+        assert!(scan.bytes >= 8 * 1024 * 1024 - 100_000);
+    }
     let received_bytes: usize = report.relays.iter().map(|scan| scan.bytes).sum();
     assert!(received_bytes >= 16 * 1024 * 1024);
     assert!(received_bytes < 16 * 1024 * 1024 + 100_000);
@@ -1579,11 +1565,8 @@ async fn later_sync_rescans_old_invite_after_relay_starts_answering() {
     assert_eq!(report.accepted, 1);
     assert_eq!(report.answered, vec![relay.url.clone()]);
     assert!(report.relays[0].eose);
-    assert_eq!(
-        serde_json::to_value(report.relays[0].stopped_by).unwrap(),
-        "stalledPage"
-    );
-    assert!(report.truncated);
+    assert_eq!(report.relays[0].stopped_by, None);
+    assert!(!report.truncated);
     assert_eq!(service.messages()[0].message, invite(now, 1));
     service.shutdown().await;
     relay.stop().await;
@@ -1672,13 +1655,14 @@ async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
     let service = relay.service(&dir, &owner, contacts(&sender)).await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 0);
-    // Four pages of 500 deliveries include three inclusive-boundary repeats.
-    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1997));
+    // Pages of 127, 500, 500, 500 and 373 deliveries include four
+    // inclusive-boundary repeats.
+    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1996));
     assert!(report.truncated);
     assert_eq!(report.relays[0].events, 2000);
     assert!(report.relays[0].answered);
     assert!(report.relays[0].eose);
-    assert_eq!(report.relays[0].pages, 4);
+    assert_eq!(report.relays[0].pages, 5);
     assert_eq!(
         serde_json::to_value(report.relays[0].stopped_by).unwrap(),
         "eventCap"
@@ -1696,7 +1680,7 @@ async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
         .await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
-    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1996));
+    assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1995));
     assert!(report.truncated);
     assert_eq!(report.relays[0].events, 2000);
     assert_eq!(service.messages().len(), 1);

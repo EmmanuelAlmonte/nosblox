@@ -190,6 +190,21 @@ impl Inbox {
         });
     }
 
+    /// Release an accepted message whose effect could not be applied for a
+    /// temporary reason, so the same wrap is accepted again later.
+    pub(super) fn forget(&mut self, sender: &PublicKey, message_id: &str) {
+        self.replay.retain(|entry| {
+            if entry.sender == *sender && entry.message_id == message_id {
+                self.message_ids
+                    .remove(&(entry.sender, entry.message_id.clone()));
+                self.wrap_ids.remove(&entry.wrap_id);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// `now` is Unix seconds (production callers use `crate::util::unix_now`).
     /// Rejected input never consumes replay capacity.
     pub fn accept(&mut self, wrap: &Event, now: u64) -> std::result::Result<Accepted, Rejection> {

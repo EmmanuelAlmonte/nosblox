@@ -485,11 +485,14 @@ impl InviteBook {
             &descriptor,
         )?;
         descriptor.session_id = new_id();
+        // The host can revoke only until the invite expires, so the session
+        // must not outlive it: the guest's joinable window ends no later.
+        let expires_at = expiration(now, MAX_SESSION_TTL_SECS)?.min(entry.expires_at);
         let message = validated(SignalMessage::Session {
             v: 1,
             id: new_id(),
             sent_at: now,
-            expires_at: expiration(now, MAX_SESSION_TTL_SECS)?,
+            expires_at,
             invite_id: invite_id.to_owned(),
             descriptor,
         })?;
@@ -707,9 +710,11 @@ impl InviteBook {
                     entry.package_sha256.as_deref(),
                     descriptor,
                 )?;
+                // A host's revoke ends with the invite. Cap sessions from
+                // hosts that do not cap them, so revocation covers joining.
                 entry.state = ReceivedInviteState::Joinable {
                     descriptor: descriptor.clone(),
-                    session_expires_at: *expires_at,
+                    session_expires_at: (*expires_at).min(entry.expires_at),
                 };
                 Ok(Transition::Received(entry.clone()))
             }
@@ -768,7 +773,8 @@ impl InviteBook {
     }
 
     /// Expiration is inclusive (`now >= expires_at`). Once Joinable, the
-    /// session's expiration replaces the invitation deadline. Joined is terminal.
+    /// session's expiration, never later than the invite's, replaces the
+    /// invitation deadline. Joined is terminal.
     pub fn expire(&mut self, now: u64) -> usize {
         let mut changed = 0;
         let before = self.pending_revocations.len();

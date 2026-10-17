@@ -65,6 +65,9 @@ pub enum ErrorCode {
     /// (not a relay the player added, or this identity cannot sign in) or that
     /// the relay did not accept. Other relays are unaffected.
     RelayAuthRequired,
+    /// The PC clock is more than the allowed skew behind the saved signaling
+    /// clock floor, so every recipient would refuse a message stamped now.
+    SignalClockBehind,
 }
 
 impl ErrorCode {
@@ -98,6 +101,7 @@ impl ErrorCode {
             Self::PrivateRelayMentioned => "PRIVATE_RELAY_MENTIONED",
             Self::SignalFlow => "SIGNAL_FLOW",
             Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
+            Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
         }
     }
 }
