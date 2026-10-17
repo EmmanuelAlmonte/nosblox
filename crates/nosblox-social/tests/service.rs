@@ -88,11 +88,15 @@ impl Fixture {
     }
 
     async fn publish(&self, event: &Event) {
+        self.publish_with_timeout(event, TIMEOUT).await;
+    }
+
+    async fn publish_with_timeout(&self, event: &Event, timeout: Duration) {
         let output = self
             .client
             .send_event(event)
             .to([self.url.as_str()])
-            .ok_timeout(TIMEOUT)
+            .ok_timeout(timeout)
             .await
             .unwrap();
         assert_eq!(output.success.len(), 1);
@@ -100,12 +104,21 @@ impl Fixture {
     }
 
     async fn newest(&self, owner: PublicKey, kind: Kind) -> Option<Event> {
+        self.newest_with_timeout(owner, kind, TIMEOUT).await
+    }
+
+    async fn newest_with_timeout(
+        &self,
+        owner: PublicKey,
+        kind: Kind,
+        timeout: Duration,
+    ) -> Option<Event> {
         self.client
             .fetch_events(ReqTarget::single(
                 self.url.as_str(),
                 [Filter::new().author(owner).kind(kind)],
             ))
-            .timeout(TIMEOUT)
+            .timeout(timeout)
             .await
             .unwrap()
             .into_iter()
@@ -2430,6 +2443,9 @@ async fn every_relay_answering_empty_allows_a_new_account_to_follow() {
 #[tokio::test]
 async fn newer_rejected_owner_events_block_cached_and_empty_bases() {
     let _guard = TEST_LOCK.lock().await;
+    // Each oversized contact list is over 1 MiB. Its rejection must come from
+    // the owner-event checks, not a throughput-dependent request timeout.
+    let timeout = Duration::from_secs(30);
     let fixture = Fixture::with_relay(
         LocalRelay::builder()
             .max_event_size(nosblox_social::MAX_CONTACTS_EVENT_BYTES * 2)
@@ -2452,10 +2468,15 @@ async fn newer_rejected_owner_events_block_cached_and_empty_bases() {
                 nosblox_social::MAX_METADATA_EVENT_BYTES
             };
             let rejected = event(&keys, kind, 2, &"x".repeat(limit), vec![]);
-            fixture.publish(&rejected).await;
-            let service = fixture.service(&dir, &keys).await;
+            fixture.publish_with_timeout(&rejected, timeout).await;
+            let mut cfg = fixture.config(&dir);
+            cfg.timeout = timeout;
+            let service = SocialService::start(cfg, LoadedIdentity::Local(keys.clone()))
+                .await
+                .unwrap();
             let before = service.snapshot().await;
             let saved = fs::read(dir.0.join(SNAPSHOT_FILE)).ok();
+            let started = Instant::now();
             let error = if kind == Kind::ContactList {
                 service
                     .follow(&Keys::generate().public_key().to_hex(), None)
@@ -2470,6 +2491,11 @@ async fn newer_rejected_owner_events_block_cached_and_empty_bases() {
                     .await
                     .unwrap_err()
             };
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < timeout / 2,
+                "expected owner-event rejection before the {timeout:?} timeout; operation took {elapsed:?}"
+            );
             assert_eq!(
                 error.code,
                 if kind == Kind::ContactList {
@@ -2481,7 +2507,11 @@ async fn newer_rejected_owner_events_block_cached_and_empty_bases() {
             assert_eq!(service.snapshot().await, before);
             assert_eq!(fs::read(dir.0.join(SNAPSHOT_FILE)).ok(), saved);
             assert_eq!(
-                fixture.newest(keys.public_key(), kind).await.unwrap().id,
+                fixture
+                    .newest_with_timeout(keys.public_key(), kind, timeout)
+                    .await
+                    .unwrap()
+                    .id,
                 rejected.id
             );
             service.shutdown().await;
