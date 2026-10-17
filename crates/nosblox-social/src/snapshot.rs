@@ -204,6 +204,21 @@ impl StoredSocial {
         config: &SocialConfig,
         privacy: &RelayPrivacy,
     ) -> Vec<RelayEntry> {
+        self.relays_in_use(config, privacy, true)
+    }
+
+    /// S7.2: the relays the player added themselves: the published or saved
+    /// list in use, plus private relays. Default relays are never included.
+    pub fn own_relays(&self, config: &SocialConfig, privacy: &RelayPrivacy) -> Vec<RelayEntry> {
+        self.relays_in_use(config, privacy, false)
+    }
+
+    fn relays_in_use(
+        &self,
+        config: &SocialConfig,
+        privacy: &RelayPrivacy,
+        defaults: bool,
+    ) -> Vec<RelayEntry> {
         let private = privacy
             .private_relays
             .iter()
@@ -218,10 +233,10 @@ impl StoredSocial {
             .map(|event| relays_from_event_with(event, config.allow_loopback_ws))
             .unwrap_or_default();
         let mut result = Vec::new();
-        for source in [
-            published.as_slice(),
-            self.local_relays.as_deref().unwrap_or_default(),
-            &config.default_relays,
+        for (source, default) in [
+            (published.as_slice(), false),
+            (self.local_relays.as_deref().unwrap_or_default(), false),
+            (config.default_relays.as_slice(), true),
         ] {
             result = source
                 .iter()
@@ -235,6 +250,9 @@ impl StoredSocial {
                 })
                 .collect();
             if !result.is_empty() {
+                if default && !defaults {
+                    result.clear();
+                }
                 break;
             }
         }

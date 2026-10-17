@@ -1,0 +1,211 @@
+//! NIP-42 AUTH (S7.2): answered with the owner's key only on relays the player
+//! added, and only when a request needs it. The transport records each
+//! connection's latest challenge and refuses every AUTH write that the policy
+//! did not arm for that exact connection, challenge and relay at that moment.
+//! Signing goes through [`sign_in_event`] only: kind 22242, this relay URL and
+//! this challenge. There is no generic signing path.
+
+use crate::transport::ConnectionPolicy;
+pub use crate::transport::wire::{
+    AuthOutcome, AuthRecord, MAX_AUTH_CHALLENGE_BYTES, MAX_AUTH_RECORDS, MAX_AUTH_RELAYS,
+    RelayAuthReport,
+};
+use crate::transport::wire::{AuthReply, Begin, report_key};
+use nostr::event::{Event, FinalizeEvent, IntoEventBuilder};
+use nostr::key::Keys;
+use nostr::message::ClientMessage;
+use nostr::nips::nip42::ClientAuthentication;
+use nostr::types::RelayUrl;
+use nostr_sdk::client::{Client, SendEventOutput};
+use nostr_sdk::relay::Relay;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+
+/// The only NIP-42 signing operation: kind 22242 for this relay and challenge.
+pub(crate) fn sign_in_event(keys: &Keys, relay: &RelayUrl, challenge: &str) -> Option<Event> {
+    ClientAuthentication::new(challenge, relay.clone())
+        .into_event_builder()
+        .finalize(keys)
+        .ok()
+}
+
+/// Publishes to one relay; signs in once if the relay requires it (S7.2).
+pub(crate) async fn send_with_sign_in(
+    client: &Client,
+    relay: &Relay,
+    auth: &RelayAuth,
+    event: &Event,
+    url: &str,
+    timeout: std::time::Duration,
+) -> std::result::Result<SendEventOutput, String> {
+    let send = || async {
+        client
+            .send_event(event)
+            .to([url])
+            .ok_timeout(timeout)
+            .authentication_timeout(timeout)
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let wants_sign_in = |output: &SendEventOutput| {
+        output.success.is_empty() && output.failed.values().any(|error| needs_sign_in(error))
+    };
+    let output = send().await?;
+    if !wants_sign_in(&output) {
+        return Ok(output);
+    }
+    auth.sign_in(relay).await?;
+    let output = send().await?;
+    if wants_sign_in(&output) {
+        return Err(SIGN_IN_REFUSED.into());
+    }
+    Ok(output)
+}
+
+/// Per-relay failure texts, in `SocialError`'s `CODE: message` form.
+pub(crate) const SIGN_IN_REQUIRED: &str = "RELAY_AUTH_REQUIRED: This relay requires sign-in.";
+pub(crate) const SIGN_IN_REFUSED: &str = "RELAY_AUTH_REQUIRED: This relay did not accept sign-in.";
+
+/// A CLOSED or OK reason with NIP-01's machine-readable `auth-required:` prefix.
+pub(crate) fn needs_sign_in(reason: &str) -> bool {
+    reason.trim_start().starts_with("auth-required:") || reason.contains(": auth-required:")
+}
+
+/// Answers sign-in requests for one client. Only local-key identities get keys;
+/// remote-signer and watch-only identities never answer.
+#[derive(Clone)]
+pub(crate) struct RelayAuth {
+    keys: Option<Keys>,
+    policy: ConnectionPolicy,
+    timeout: Duration,
+    locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+impl RelayAuth {
+    pub(crate) fn new(keys: Option<Keys>, policy: ConnectionPolicy, timeout: Duration) -> Self {
+        Self {
+            keys,
+            policy,
+            timeout,
+            locks: Arc::default(),
+        }
+    }
+
+    pub(crate) fn can_answer(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    /// Signs in on the relay's current connection if, and only if, the owner
+    /// may answer it now. Err is the per-relay failure text (RELAY_AUTH_REQUIRED).
+    pub(crate) async fn sign_in(&self, relay: &Relay) -> std::result::Result<(), &'static str> {
+        let url = relay.url();
+        let key = report_key(url.as_str());
+        let Some(keys) = &self.keys else {
+            self.policy.note(
+                &key,
+                AuthOutcome::NotAnswered,
+                "This identity cannot sign in to relays.",
+            );
+            return Err(SIGN_IN_REQUIRED);
+        };
+        if !self.policy.is_answerable(url.as_str()) {
+            self.policy
+                .note(&key, AuthOutcome::NotAnswered, "Not a relay you added.");
+            return Err(SIGN_IN_REQUIRED);
+        }
+        let lock = {
+            let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+            if locks.len() >= MAX_AUTH_RELAYS {
+                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            locks.entry(key.clone()).or_default().clone()
+        };
+        let _serialized = lock.lock().await;
+        let (connection, challenge) = match self.policy.begin_sign_in(url.as_str()) {
+            Begin::Answer {
+                connection,
+                challenge,
+            } => (connection, challenge),
+            Begin::SignedIn => return Ok(()),
+            Begin::Refused => return Err(SIGN_IN_REFUSED),
+            Begin::Declined => return Err(SIGN_IN_REQUIRED),
+        };
+        let event = sign_in_event(keys, url, &challenge).ok_or(SIGN_IN_REFUSED)?;
+        let (reply, answered) = oneshot::channel();
+        if !self
+            .policy
+            .arm_sign_in(url.as_str(), connection, &event, challenge, reply)
+        {
+            return Err(SIGN_IN_REQUIRED);
+        }
+        let id = event.id;
+        if relay
+            .send_msg(ClientMessage::Auth(Cow::Owned(event)))
+            .await
+            .is_err()
+        {
+            self.policy.abandon_sign_in(url.as_str(), connection, id);
+            return Err(SIGN_IN_REQUIRED);
+        }
+        match tokio::time::timeout(self.timeout, answered).await {
+            Ok(Ok(AuthReply::Accepted)) => Ok(()),
+            Ok(Ok(AuthReply::Refused)) => Err(SIGN_IN_REFUSED),
+            Ok(Ok(AuthReply::Withdrawn)) => Err(SIGN_IN_REQUIRED),
+            Ok(Err(_)) | Err(_) => {
+                self.policy.abandon_sign_in(url.as_str(), connection, id);
+                Err(SIGN_IN_REFUSED)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nostr::event::Kind;
+    use nostr::nips::nip42;
+
+    #[test]
+    fn sign_in_event_is_kind_22242_for_exactly_this_relay_and_challenge() {
+        let keys = Keys::generate();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let event = sign_in_event(&keys, &relay, "nonce").unwrap();
+        assert_eq!(event.kind, Kind::Authentication);
+        assert_eq!(event.pubkey, keys.public_key());
+        assert!(event.content.is_empty());
+        assert!(nip42::is_valid_auth_event(&event, &relay, "nonce"));
+        assert!(!nip42::is_valid_auth_event(&event, &relay, "other"));
+        let other = RelayUrl::parse("wss://other.example").unwrap();
+        assert!(!nip42::is_valid_auth_event(&event, &other, "nonce"));
+        event.verify().unwrap();
+    }
+
+    #[test]
+    fn failure_texts_use_the_error_code_display() {
+        use crate::{ErrorCode, SocialError};
+        for (text, message) in [
+            (SIGN_IN_REQUIRED, "This relay requires sign-in."),
+            (SIGN_IN_REFUSED, "This relay did not accept sign-in."),
+        ] {
+            assert_eq!(
+                text,
+                SocialError::new(ErrorCode::RelayAuthRequired, message).to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn needs_sign_in_matches_the_machine_readable_prefix() {
+        assert!(needs_sign_in("auth-required: you must auth"));
+        assert!(needs_sign_in(
+            "operation rejected: auth-required: you must auth"
+        ));
+        assert!(!needs_sign_in(
+            "blocked: auth-required is not a prefix here"
+        ));
+        assert!(!needs_sign_in("restricted: no"));
+    }
+}

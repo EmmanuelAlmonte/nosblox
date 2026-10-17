@@ -3,9 +3,13 @@
 // Copyright (c) 2022-2023 Yuki Kishimoto; (c) 2023-2025 Rust Nostr Developers.
 // Source provenance and the full permission notice are in ADR 0009.
 
+#[path = "auth_wire.rs"]
+pub(crate) mod wire;
+
 use async_wsocket::Message;
 use futures::stream::SplitSink;
 use futures::{Sink, Stream, StreamExt};
+use nostr::event::{Event, EventId};
 use nostr::types::Url;
 use nostr_sdk::error::Error;
 use nostr_sdk::transport::websocket::{WebSocketSink, WebSocketStream, WebSocketTransport};
@@ -18,12 +22,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::{Instant, Sleep};
 use tokio_tungstenite::tungstenite::{
     Message as NativeMessage,
     client::IntoClientRequest,
     http::HeaderValue,
     protocol::{CloseFrame, WebSocketConfig, frame::coding::CloseCode},
+};
+use wire::{
+    AuthBook, AuthOutcome, AuthReply, Begin, ConnectionAuth, RelayAuthReport, message_type,
+    report_key,
 };
 
 /// Receive limits are fixed per client; callers cannot opt out of the bounds.
@@ -173,9 +182,21 @@ struct SharedPolicy {
 #[derive(Default)]
 struct PolicyState {
     allowed: HashSet<Url>,
+    /// S7.2: relays the player added, on which the owner's key may answer
+    /// NIP-42 AUTH now. Never temporary, default or discovery relays.
+    answerable: HashSet<Url>,
     in_flight: HashMap<Url, Vec<Arc<dyn PendingConnect>>>,
     sockets: HashMap<Url, Vec<Arc<dyn RevocableSocket>>>,
+    connections: HashMap<Url, Vec<LiveConnection>>,
+    auth: AuthBook,
+    next_connection: u64,
     closed: bool,
+}
+
+/// One established connection: its NIP-42 record and both socket halves.
+struct LiveConnection {
+    auth: Arc<Mutex<ConnectionAuth>>,
+    halves: [Arc<dyn RevocableSocket>; 2],
 }
 
 // The policy can drop a pending delegate even if its caller stops polling.
@@ -247,6 +268,16 @@ impl PolicyState {
     /// established socket halves here, even if their callers never poll again.
     fn replace_allowed(&mut self, allowed: HashSet<Url>) {
         self.allowed = if self.closed { HashSet::new() } else { allowed };
+        let book = &mut self.auth;
+        self.connections.retain(|url, connections| {
+            if !self.allowed.contains(url) {
+                for connection in connections.iter() {
+                    lock(&connection.auth).close(book);
+                }
+                return false;
+            }
+            true
+        });
         self.in_flight.retain(|url, attempts| {
             if !self.allowed.contains(url) {
                 for attempt in attempts.iter() {
@@ -266,6 +297,56 @@ impl PolicyState {
             true
         });
     }
+
+    /// Called only with the policy lock held, so it is ordered with every AUTH
+    /// write. A relay that stops being answerable loses its armed answers, and
+    /// each of its connections that already carried AUTH is closed: no later
+    /// use in another role (default, discovery, temporary) shares that identity.
+    fn replace_answerable(&mut self, answerable: HashSet<Url>) -> Vec<Url> {
+        let answerable = if self.closed {
+            HashSet::new()
+        } else {
+            answerable
+        };
+        let book = &mut self.auth;
+        let mut closed = vec![];
+        for (url, connections) in self.connections.iter_mut() {
+            if answerable.contains(url) {
+                continue;
+            }
+            let before = connections.len();
+            connections.retain(|connection| {
+                {
+                    let mut auth = lock(&connection.auth);
+                    auth.withdraw(book);
+                    if !auth.revealed {
+                        return true;
+                    }
+                    auth.close(book);
+                }
+                // The record's lock is released first: halves lock after it elsewhere.
+                for half in &connection.halves {
+                    half.revoke();
+                }
+                false
+            });
+            if connections.len() != before {
+                closed.push(url.clone());
+            }
+        }
+        self.connections
+            .retain(|_, connections| !connections.is_empty());
+        self.answerable = answerable;
+        closed
+    }
+
+    fn connection(&self, url: &Url, id: u64) -> Option<&Arc<Mutex<ConnectionAuth>>> {
+        self.connections
+            .get(url)?
+            .iter()
+            .map(|connection| &connection.auth)
+            .find(|auth| lock(auth).id == id)
+    }
 }
 
 struct Registration {
@@ -278,6 +359,7 @@ struct SocketRegistration {
     policy: ConnectionPolicy,
     url: Url,
     half: Arc<dyn RevocableSocket>,
+    auth: Arc<Mutex<ConnectionAuth>>,
 }
 
 impl Drop for SocketRegistration {
@@ -288,6 +370,15 @@ impl Drop for SocketRegistration {
             halves.retain(|half| !Arc::ptr_eq(half, &self.half));
             if halves.is_empty() {
                 state.sockets.remove(&self.url);
+            }
+        }
+        // Either half ending ends the connection's NIP-42 record.
+        let state = &mut *state;
+        lock(&self.auth).close(&mut state.auth);
+        if let Some(connections) = state.connections.get_mut(&self.url) {
+            connections.retain(|connection| !Arc::ptr_eq(&connection.auth, &self.auth));
+            if connections.is_empty() {
+                state.connections.remove(&self.url);
             }
         }
     }
@@ -323,6 +414,30 @@ impl Sink<Message> for PolicySink {
     }
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Error> {
+        if let Message::Text(text) = &item
+            && message_type(text) == Some("AUTH")
+        {
+            // S7.2 gate: the policy lock orders this write with every change of
+            // the relay's role. Only the answer armed for this connection and its
+            // latest challenge passes; anything else is dropped unsent.
+            let registration = &self._registration;
+            let mut policy = lock(&registration.policy.shared.state);
+            let policy = &mut *policy;
+            let mut state = lock(&self.half.state);
+            let Some(inner) = state.inner.as_mut() else {
+                return Err(refused());
+            };
+            let answerable = policy.answerable.contains(&registration.url);
+            if !lock(&registration.auth).admit(
+                text,
+                registration.url.as_str(),
+                answerable,
+                &mut policy.auth,
+            ) {
+                return Ok(());
+            }
+            return inner.as_mut().start_send(item);
+        }
         match lock(&self.half.state).inner.as_mut() {
             Some(inner) => inner.as_mut().start_send(item),
             None => Err(refused()),
@@ -367,6 +482,15 @@ impl PolicyStream {
             && let Some(bucket) = self.incoming.as_mut()
         {
             bucket.credit -= IncomingBucket::TOKEN;
+        }
+        drop(state);
+        if let Poll::Ready(Some(Ok(Message::Text(text)))) = &result
+            && matches!(message_type(text), Some("AUTH" | "OK"))
+        {
+            // Lock order: policy, then the connection record (the half is released).
+            let registration = &self._registration;
+            let mut policy = lock(&registration.policy.shared.state);
+            lock(&registration.auth).observe(text, &mut policy.auth);
         }
         result
     }
@@ -436,7 +560,8 @@ impl IncomingBucket {
 /// completion still removes pool entries through the service helpers.
 pub(crate) struct PolicyScope {
     policy: ConnectionPolicy,
-    previous: Option<HashSet<Url>>,
+    /// Allowed and answerable relays before the scope.
+    previous: Option<(HashSet<Url>, HashSet<Url>)>,
 }
 
 impl PolicyScope {
@@ -451,7 +576,8 @@ impl Drop for PolicyScope {
             return;
         };
         let mut state = lock(&self.policy.shared.state);
-        state.replace_allowed(previous);
+        state.replace_allowed(previous.0);
+        state.replace_answerable(previous.1);
     }
 }
 
@@ -481,7 +607,114 @@ impl ConnectionPolicy {
     pub(crate) fn scope(&self) -> PolicyScope {
         PolicyScope {
             policy: self.clone(),
-            previous: Some(lock(&self.shared.state).allowed.clone()),
+            previous: Some({
+                let state = lock(&self.shared.state);
+                (state.allowed.clone(), state.answerable.clone())
+            }),
+        }
+    }
+
+    /// S7.2: exactly the relays the player added, for a local-key identity;
+    /// empty otherwise. Connections that carried AUTH for a relay leaving the
+    /// set are closed before this returns; their URLs are returned so the
+    /// service can reconnect them at once, without the identity.
+    pub(crate) fn set_answerable(
+        &self,
+        urls: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Vec<String> {
+        let answerable = parsed_urls(urls);
+        lock(&self.shared.state)
+            .replace_answerable(answerable)
+            .into_iter()
+            .map(|url| report_key(url.as_str()))
+            .collect()
+    }
+
+    /// Adds relays the player is saving explicitly; scopes restore the set.
+    pub(crate) fn extend_answerable(&self, urls: impl IntoIterator<Item = impl AsRef<str>>) {
+        let mut state = lock(&self.shared.state);
+        if !state.closed {
+            state.answerable.extend(parsed_urls(urls));
+        }
+    }
+
+    pub(crate) fn is_answerable(&self, url: &str) -> bool {
+        Url::parse(url).is_ok_and(|url| lock(&self.shared.state).answerable.contains(&url))
+    }
+
+    pub(crate) fn auth_report(&self) -> Vec<RelayAuthReport> {
+        let state = lock(&self.shared.state);
+        state
+            .auth
+            .report(|key| Url::parse(key).is_ok_and(|url| state.answerable.contains(&url)))
+    }
+
+    pub(crate) fn note(&self, key: &str, outcome: AuthOutcome, detail: &str) {
+        lock(&self.shared.state)
+            .auth
+            .record(key, outcome, Some(detail));
+    }
+
+    /// The newest live connection to `url` decides; an older one never answers.
+    pub(crate) fn begin_sign_in(&self, url: &str) -> Begin {
+        let Ok(url) = Url::parse(url) else {
+            return Begin::Declined;
+        };
+        let mut state = lock(&self.shared.state);
+        let state = &mut *state;
+        if !state.answerable.contains(&url) {
+            return Begin::Declined;
+        }
+        let newest = state.connections.get(&url).and_then(|connections| {
+            connections
+                .iter()
+                .map(|connection| connection.auth.clone())
+                .max_by_key(|auth| lock(auth).id)
+        });
+        match newest {
+            Some(auth) => lock(&auth).begin(&mut state.auth),
+            None => {
+                state.auth.record(
+                    &report_key(url.as_str()),
+                    AuthOutcome::NotAnswered,
+                    Some("The relay is not connected."),
+                );
+                Begin::Declined
+            }
+        }
+    }
+
+    pub(crate) fn arm_sign_in(
+        &self,
+        url: &str,
+        connection: u64,
+        event: &Event,
+        challenge: String,
+        reply: oneshot::Sender<AuthReply>,
+    ) -> bool {
+        let Ok(url) = Url::parse(url) else {
+            return false;
+        };
+        let mut state = lock(&self.shared.state);
+        let state = &mut *state;
+        let key = report_key(url.as_str());
+        match state.connection(&url, connection).cloned() {
+            Some(auth) if state.answerable.contains(&url) => {
+                lock(&auth).arm(event, challenge, reply, &mut state.auth)
+            }
+            _ => {
+                state.auth.record(&key, AuthOutcome::Withdrawn, None);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn abandon_sign_in(&self, url: &str, connection: u64, id: EventId) {
+        let Ok(url) = Url::parse(url) else { return };
+        let mut state = lock(&self.shared.state);
+        let state = &mut *state;
+        if let Some(auth) = state.connection(&url, connection).cloned() {
+            lock(&auth).abandon(id, &mut state.auth);
         }
     }
 
@@ -506,6 +739,7 @@ impl ConnectionPolicy {
         let mut state = lock(&self.shared.state);
         state.closed = true;
         state.replace_allowed(HashSet::new());
+        state.replace_answerable(HashSet::new());
     }
 
     // Generic output lets socket-free tests prove successful sockets are dropped.
@@ -597,6 +831,21 @@ impl ConnectionPolicy {
         let halves = state.sockets.entry(url.clone()).or_default();
         halves.push(sink.clone());
         halves.push(stream.clone());
+        state.next_connection += 1;
+        // A new connection starts with no challenge: nothing from an earlier
+        // connection to this relay can be answered on it.
+        let auth = Arc::new(Mutex::new(ConnectionAuth::new(
+            state.next_connection,
+            report_key(url.as_str()),
+        )));
+        state
+            .connections
+            .entry(url.clone())
+            .or_default()
+            .push(LiveConnection {
+                auth: auth.clone(),
+                halves: [sink.clone(), stream.clone()],
+            });
         (
             Box::pin(PolicySink {
                 half: sink.clone(),
@@ -604,6 +853,7 @@ impl ConnectionPolicy {
                     policy: self.clone(),
                     url: url.clone(),
                     half: sink,
+                    auth: auth.clone(),
                 },
             }),
             Box::pin(PolicyStream {
@@ -613,6 +863,7 @@ impl ConnectionPolicy {
                     policy: self.clone(),
                     url: url.clone(),
                     half: stream,
+                    auth,
                 },
             }),
         )
@@ -983,6 +1234,7 @@ mod tests {
                 policy,
                 url: url(),
                 half,
+                auth: Arc::new(Mutex::new(ConnectionAuth::new(0, url().to_string()))),
             },
             incoming: Some(IncomingBucket::new(IncomingLimit { rate, burst })),
         }
@@ -1523,5 +1775,214 @@ mod tests {
         assert!(transport.support_ping());
         assert_eq!(format!("{transport:?}"), "PolicyTransport");
         assert!(transport.connect(&url(), None).await.is_err());
+    }
+
+    // ---- S7.2: the AUTH write gate, without sockets ----
+
+    struct ChannelStream(tokio::sync::mpsc::UnboundedReceiver<Message>);
+
+    impl Stream for ChannelStream {
+        type Item = Result<Message, Error>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.0.poll_recv(cx).map(|message| message.map(Ok))
+        }
+    }
+
+    struct AuthSocket {
+        socket: (WebSocketSink, WebSocketStream),
+        relay: tokio::sync::mpsc::UnboundedSender<Message>,
+        sent: Arc<SocketObservation>,
+    }
+
+    impl AuthSocket {
+        async fn open(policy: &ConnectionPolicy, url: &Url) -> Self {
+            let sent = Arc::new(SocketObservation::default());
+            let (relay, incoming) = tokio::sync::mpsc::unbounded_channel();
+            let sink: WebSocketSink = Box::pin(MemorySink {
+                observation: sent.clone(),
+                pending: false,
+            });
+            let stream: WebSocketStream = Box::pin(ChannelStream(incoming));
+            let socket = policy
+                .connect_with(
+                    url,
+                    || Box::pin(async { Ok((sink, stream)) }),
+                    |socket, state| policy.wrap_socket(url, state, socket, None),
+                )
+                .await
+                .unwrap();
+            Self {
+                socket,
+                relay,
+                sent,
+            }
+        }
+
+        /// The relay sends `text`; the SDK side reads it through the policy.
+        fn relay_says(&mut self, text: String) {
+            self.relay.send(Message::Text(text.clone())).unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(
+                self.socket.1.as_mut().poll_next(&mut cx),
+                Poll::Ready(Some(Ok(Message::Text(read)))) if read == text
+            ));
+        }
+
+        /// The SDK writes `event` as AUTH; true if it reached the socket.
+        fn write(&mut self, event: &Event) -> bool {
+            let before = lock(&self.sent.sent).len();
+            let text =
+                nostr::message::ClientMessage::Auth(std::borrow::Cow::Borrowed(event)).as_json();
+            assert!(
+                self.socket
+                    .0
+                    .as_mut()
+                    .start_send(Message::Text(text))
+                    .is_ok()
+            );
+            lock(&self.sent.sent).len() > before
+        }
+    }
+
+    fn answer(keys: &nostr::key::Keys, url: &Url, challenge: &str) -> Event {
+        use nostr::event::{FinalizeEvent, IntoEventBuilder};
+        nostr::nips::nip42::ClientAuthentication::new(
+            challenge,
+            nostr::types::RelayUrl::parse(url.as_str()).unwrap(),
+        )
+        .into_event_builder()
+        .finalize(keys)
+        .unwrap()
+    }
+
+    /// Begins and arms one answer like `RelayAuth::sign_in`, without sending it.
+    fn armed(
+        policy: &ConnectionPolicy,
+        keys: &nostr::key::Keys,
+        url: &Url,
+        challenge: &str,
+    ) -> (Event, oneshot::Receiver<AuthReply>) {
+        let Begin::Answer {
+            connection,
+            challenge: current,
+        } = policy.begin_sign_in(url.as_str())
+        else {
+            panic!("expected an answerable challenge");
+        };
+        assert_eq!(current, challenge);
+        let event = answer(keys, url, challenge);
+        let (reply, replied) = oneshot::channel();
+        assert!(policy.arm_sign_in(url.as_str(), connection, &event, current, reply));
+        (event, replied)
+    }
+
+    fn withdrawn(replied: &mut oneshot::Receiver<AuthReply>) -> bool {
+        matches!(replied.try_recv(), Ok(AuthReply::Withdrawn))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn auth_write_needs_an_armed_answer_while_the_relay_is_answerable() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
+        // Nothing unarmed is written, even a valid answer to the current challenge.
+        assert!(!socket.write(&answer(&keys, &url, "c1")));
+        // The relay's role changes after signing and before the write.
+        let (event, mut replied) = armed(&policy, &keys, &url, "c1");
+        assert!(policy.set_answerable(std::iter::empty::<&str>()).is_empty());
+        assert!(withdrawn(&mut replied));
+        assert!(!socket.write(&event));
+        // Answerable again: exactly the armed answer passes, once.
+        policy.set_answerable([url.as_str()]);
+        let (event, mut replied) = armed(&policy, &keys, &url, "c1");
+        assert!(socket.write(&event));
+        assert!(!socket.write(&event));
+        socket.relay_says(format!(r#"["OK","{}",true,""]"#, event.id));
+        assert!(matches!(replied.try_recv(), Ok(AuthReply::Accepted)));
+        assert!(matches!(
+            policy.begin_sign_in(url.as_str()),
+            Begin::SignedIn
+        ));
+        let report = &policy.auth_report()[0];
+        assert_eq!((report.sent, report.accepted), (1, 1));
+        // Unarmed, withdrawn on reclassification, written after it, written twice.
+        assert_eq!(report.withdrawn, 4);
+        // Losing the role closes the connection that carried the identity.
+        assert_eq!(
+            policy.set_answerable(std::iter::empty::<&str>()),
+            ["wss://public.example"]
+        );
+        assert_revoked(&mut socket.socket);
+        assert_eq!(lock(&socket.sent.sent).len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn armed_answer_never_reaches_a_newer_connection_or_challenge() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut first = AuthSocket::open(&policy, &url).await;
+        first.relay_says(r#"["AUTH","c1"]"#.into());
+        let (event, mut replied) = armed(&policy, &keys, &url, "c1");
+        // The SDK reconnects and writes the queued answer on the new socket.
+        let mut second = AuthSocket::open(&policy, &url).await;
+        assert!(!second.write(&event));
+        // Only the newest connection may answer, and it has no challenge yet.
+        assert!(matches!(
+            policy.begin_sign_in(url.as_str()),
+            Begin::Declined
+        ));
+        // A newer challenge on the first socket supersedes the armed answer.
+        first.relay_says(r#"["AUTH","c2"]"#.into());
+        assert!(!first.write(&event));
+        assert!(withdrawn(&mut replied));
+        assert!(lock(&first.sent.sent).is_empty());
+        assert!(lock(&second.sent.sent).is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn removed_or_temporary_relays_never_get_an_answer_written() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
+        let (event, mut replied) = armed(&policy, &keys, &url, "c1");
+        // The relay is removed mid-challenge: the armed answer dies with it.
+        policy.set_allowed(std::iter::empty::<&str>()).await;
+        assert!(withdrawn(&mut replied));
+        let text =
+            nostr::message::ClientMessage::Auth(std::borrow::Cow::Borrowed(&event)).as_json();
+        assert!(
+            socket
+                .socket
+                .0
+                .as_mut()
+                .start_send(Message::Text(text))
+                .is_err()
+        );
+        // A temporary relay (allowed for one send, never answerable) records
+        // its challenge but never begins an answer.
+        let temporary = Url::parse("wss://inbox.example").unwrap();
+        let scope = policy.scope();
+        policy.extend_allowed([temporary.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &temporary).await;
+        socket.relay_says(r#"["AUTH","t1"]"#.into());
+        assert!(matches!(
+            policy.begin_sign_in(temporary.as_str()),
+            Begin::Declined
+        ));
+        assert!(!socket.write(&answer(&keys, &temporary, "t1")));
+        drop(scope);
+        assert!(lock(&socket.sent.sent).is_empty());
     }
 }

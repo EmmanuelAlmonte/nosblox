@@ -61,6 +61,10 @@ pub enum ErrorCode {
     PrivateRelayMentioned,
     /// An invite operation is refused by the consent/state rules.
     SignalFlow,
+    /// Per relay (S7.2): the relay requires NIP-42 sign-in that was not given
+    /// (not a relay the player added, or this identity cannot sign in) or that
+    /// the relay did not accept. Other relays are unaffected.
+    RelayAuthRequired,
 }
 
 impl ErrorCode {
@@ -93,6 +97,7 @@ impl ErrorCode {
             Self::SignalStateCorrupt => "SIGNAL_STATE_CORRUPT",
             Self::PrivateRelayMentioned => "PRIVATE_RELAY_MENTIONED",
             Self::SignalFlow => "SIGNAL_FLOW",
+            Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
         }
     }
 }

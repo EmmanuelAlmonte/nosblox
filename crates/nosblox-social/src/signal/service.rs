@@ -6,12 +6,13 @@ use super::{
     ReceivedInvite, SentRecord, SessionDescriptor, SignalMessage, StoredMessage, Transition,
     WRAP_EXPIRATION_SECS, open, seal,
 };
+use crate::auth::{RelayAuth, SIGN_IN_REFUSED, needs_sign_in, send_with_sign_in};
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
 use crate::{
-    ErrorCode, LoadedIdentity, MAX_CONTACTS, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, RelayEntry,
-    RelayFailure, Result, SocialError, npub,
+    ErrorCode, LoadedIdentity, MAX_CONTACTS, MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS,
+    RelayAuthReport, RelayEntry, RelayFailure, Result, SocialError, npub,
 };
 use futures::StreamExt;
 use nostr::event::{Event, EventId, Kind};
@@ -348,6 +349,8 @@ pub enum StopReason {
 struct Settings {
     relays: Vec<RelayEntry>,
     allowlist: HashSet<PublicKey>,
+    /// S7.2: public relays the caller declared as the player's own list.
+    own: BTreeSet<String>,
 }
 
 pub struct SignalService {
@@ -360,6 +363,8 @@ pub struct SignalService {
     operation: tokio::sync::Mutex<()>,
     client: Client,
     policy: ConnectionPolicy,
+    /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
+    auth: RelayAuth,
     presence_memory: Arc<Mutex<Option<PresenceMemory>>>,
     presence_subscription: Mutex<PresenceSubscription>,
 }
@@ -390,22 +395,29 @@ impl SignalService {
         }
         config.discovery_relays = discovery.into_iter().collect();
         let policy = ConnectionPolicy::new(config.timeout);
+        let auth = RelayAuth::new(identity.keys().cloned(), policy.clone(), config.timeout);
         let service = Self {
             config,
             identity,
             store,
             state: Mutex::new(state),
-            settings: Mutex::new(Settings { relays, allowlist }),
+            settings: Mutex::new(Settings {
+                relays,
+                allowlist,
+                own: BTreeSet::new(),
+            }),
             operation: tokio::sync::Mutex::new(()),
             // ClientBuilder applies these limits to every relay before it can
             // forward events into SDK notification and subscription buffers.
             client: signal_client_builder(policy.clone()).build(),
             policy,
+            auth,
             presence_memory: Arc::new(Mutex::new(None)),
             presence_subscription: Mutex::new(PresenceSubscription::default()),
         };
         let startup = service.policy.scope();
         let result = async {
+            service.policy.set_answerable(service.answerable_urls());
             service.add_urls(&service.base_urls()).await?;
             if needs_save {
                 service.store.save(&lock(&service.state))?;
@@ -434,20 +446,44 @@ impl SignalService {
     }
 
     /// Updates only this service's local relay choices; publishes no social event.
+    /// Public relays given here never answer NIP-42 AUTH (S7.2): they may be
+    /// default relays. `set_relays_with_own` names the player's own list.
     pub async fn set_relays(&self, relays: Vec<RelayEntry>) -> Result<()> {
+        self.set_relays_with_own(relays, vec![]).await
+    }
+
+    /// Like `set_relays`; `own` names the public relays from the player's own
+    /// list (`SocialService::own_relays`). AUTH is answered only on those and
+    /// on private relays, never on discovery or a recipient's inbox relays.
+    pub async fn set_relays_with_own(
+        &self,
+        relays: Vec<RelayEntry>,
+        own: Vec<String>,
+    ) -> Result<()> {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
+        let own: BTreeSet<_> = own
+            .iter()
+            .filter_map(|url| validate_relay_url(url, self.config.allow_loopback_ws).ok())
+            .collect();
         let _operation = self.operation.lock().await;
         self.close_presence_subscription().await;
         let urls = base_urls(&relays, &self.config.discovery_relays);
-        let previous = {
+        let (previous, previous_own) = {
             let mut settings = lock(&self.settings);
-            std::mem::replace(&mut settings.relays, relays)
+            (
+                std::mem::replace(&mut settings.relays, relays),
+                std::mem::replace(&mut settings.own, own),
+            )
         };
         // Install the new mode before the drain can yield. A cancelled switch
         // cannot let a later send grow admission using the old public settings.
         self.remove_relays_except(&urls).await;
         if let Err(error) = self.add_urls(&urls).await {
-            lock(&self.settings).relays = previous;
+            {
+                let mut settings = lock(&self.settings);
+                settings.relays = previous;
+                settings.own = previous_own;
+            }
             self.remove_relays_except(&self.base_urls()).await;
             let _ = self.add_urls(&self.base_urls()).await;
             let _ = self.subscribe_presence().await;
@@ -1045,6 +1081,26 @@ impl SignalService {
             .collect()
     }
 
+    /// S7.2: private relays and declared own relays, for a local key only.
+    /// Discovery and temporary (recipient inbox) relays are never included.
+    fn answerable_urls(&self) -> BTreeSet<String> {
+        if !self.auth.can_answer() {
+            return BTreeSet::new();
+        }
+        let settings = lock(&self.settings);
+        settings
+            .relays
+            .iter()
+            .filter(|r| r.private || settings.own.contains(&r.url))
+            .map(|r| r.url.clone())
+            .collect()
+    }
+
+    /// Bounded per-relay NIP-42 outcomes since start (S7.2). No network.
+    pub fn relay_auth(&self) -> Vec<RelayAuthReport> {
+        self.policy.auth_report()
+    }
+
     fn base_urls(&self) -> BTreeSet<String> {
         base_urls(&lock(&self.settings).relays, &self.config.discovery_relays)
     }
@@ -1093,6 +1149,15 @@ impl SignalService {
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
+        // Every base change passes here: the answerable set follows the settings.
+        // A relay that stopped being the player's lost its signed-in connection;
+        // it is removed below too, so the next add reconnects it at once.
+        let signed_out: BTreeSet<_> = self
+            .policy
+            .set_answerable(self.answerable_urls())
+            .iter()
+            .filter_map(|url| RelayUrl::parse(url).ok())
+            .collect();
         self.policy.set_allowed(urls).await;
         // Compare SDK URL identities, without reapplying the stricter public
         // URL rule to an already-admitted private plaintext LAN relay.
@@ -1101,7 +1166,7 @@ impl SignalService {
             .filter_map(|url| RelayUrl::parse(url).ok())
             .collect();
         for url in self.client.relays().all().await.keys() {
-            if !keep.contains(url) {
+            if !keep.contains(url) || signed_out.contains(url) {
                 let _ = self.client.remove_relay(url).force().await;
             }
         }
@@ -1193,6 +1258,7 @@ impl SignalService {
                     self.config.timeout,
                     fetch_relay(
                         &self.client,
+                        &self.auth,
                         filter.clone(),
                         window_start,
                         &mut scan,
@@ -1237,19 +1303,28 @@ impl SignalService {
             let event = event.clone();
             let timeout = self.config.timeout;
             let reported_url = url.clone();
+            let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
                 let result = tokio::time::timeout(timeout, async {
-                    let relay = client.relay(url.as_str()).await.ok().flatten().ok_or(())?;
-                    relay.try_connect().timeout(timeout).await.map_err(|_| ())?;
-                    let output = client
-                        .send_event(&event)
-                        .to([url.as_str()])
-                        .ok_timeout(timeout)
-                        .authentication_timeout(timeout)
+                    let relay = client
+                        .relay(url.as_str())
                         .await
-                        .map_err(|_| ())?;
+                        .ok()
+                        .flatten()
+                        .ok_or(None)?;
+                    relay
+                        .try_connect()
+                        .timeout(timeout)
+                        .await
+                        .map_err(|_| None)?;
+                    // Only a sign-in failure keeps its own text (S7.2).
+                    let output = send_with_sign_in(&client, &relay, &auth, &event, &url, timeout)
+                        .await
+                        .map_err(|error| {
+                            error.starts_with("RELAY_AUTH_REQUIRED:").then_some(error)
+                        })?;
                     if output.success.is_empty() {
-                        Err(())
+                        Err(None)
                     } else {
                         Ok(())
                     }
@@ -1265,13 +1340,13 @@ impl SignalService {
             match result {
                 Ok((id, (url, result))) => {
                     pending.remove(&id);
-                    if matches!(result, Ok(Ok(()))) {
-                        accepted.push(url);
-                    } else {
-                        rejected.push(failure(
+                    match result {
+                        Ok(Ok(())) => accepted.push(url),
+                        Ok(Err(Some(error))) => rejected.push(failure(url, String::as_str(&error))),
+                        _ => rejected.push(failure(
                             url,
                             "The relay did not accept the signaling message.",
-                        ));
+                        )),
                     }
                 }
                 Err(error) => {
@@ -1425,6 +1500,7 @@ fn record_inbox_delivery(
 
 async fn fetch_relay(
     client: &Client,
+    auth: &RelayAuth,
     mut filter: Filter,
     window_start: Option<u64>,
     scan: &mut RelayScan,
@@ -1442,6 +1518,8 @@ async fn fetch_relay(
         .await
         .map_err(|_| "The relay could not connect.")?;
     filter = filter.limit(INBOX_PAGE_SIZE);
+    // At most one NIP-42 sign-in per relay scan, then the page is retried (S7.2).
+    let mut signed_in = false;
     loop {
         let id = SubscriptionId::generate();
         let mut notifications = relay.notifications();
@@ -1454,6 +1532,7 @@ async fn fetch_relay(
         let mut page = Page::default();
         let mut done = false;
         let mut eose = false;
+        let mut sign_in = false;
         // nostr-sdk 0.45.4's subscription loop maps broadcast receiver errors
         // (including Lagged) to Completed. Its public notification streams also
         // discard lag errors (stream.rs); no raw receiver is publicly exposed.
@@ -1467,7 +1546,16 @@ async fn fetch_relay(
                         Some(Ok(event)) => {
                             record_inbox_delivery(event, &filter, window_start.is_some(), scan, events, budget, &mut page)?;
                         },
-                        Some(Err(_)) => return Err("The relay event stream failed."),
+                        Some(Err(error)) => {
+                            if !needs_sign_in(&error.to_string()) {
+                                return Err("The relay event stream failed.");
+                            }
+                            if signed_in {
+                                return Err(SIGN_IN_REFUSED);
+                            }
+                            sign_in = true;
+                            break;
+                        },
                         None => done = true,
                     }
                 }
@@ -1480,7 +1568,16 @@ async fn fetch_relay(
                                 scan.eose = true;
                                 scan.answered = true;
                             },
-                            RelayMessage::Closed { subscription_id, .. } if subscription_id.as_ref() == &id => return Err("The relay closed the inbox request."),
+                            RelayMessage::Closed { subscription_id, message } if subscription_id.as_ref() == &id => {
+                                if !needs_sign_in(message) {
+                                    return Err("The relay closed the inbox request.");
+                                }
+                                if signed_in {
+                                    return Err(SIGN_IN_REFUSED);
+                                }
+                                sign_in = true;
+                                break;
+                            },
                             _ => {},
                         },
                         Some(RelayNotification::RelayStatus { status: RelayStatus::Disconnected | RelayStatus::Terminated | RelayStatus::Banned | RelayStatus::Sleeping | RelayStatus::Shutdown }) | None => return Err("The relay disconnected during the inbox request."),
@@ -1488,6 +1585,11 @@ async fn fetch_relay(
                     }
                 }
             }
+        }
+        if sign_in {
+            signed_in = true;
+            auth.sign_in(&relay).await?;
+            continue;
         }
         if page.events.saturating_add(page.ignored) != page.observed_events {
             return Err(
