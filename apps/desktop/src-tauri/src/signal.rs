@@ -5,7 +5,9 @@ use nosblox_social::signal::{
     ReceivedInviteState, SessionDescriptor, MAX_INVITE_TTL_SECS,
 };
 use nosblox_social::{IdentityKind, InboxReport, SendReport};
-use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
+};
 use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 
 pub(crate) type Lookup<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
@@ -251,49 +253,83 @@ impl<T: IpcResponse> IpcResponse for SentInvite<T> {
     }
 }
 
+/// A pinned descriptor hash needs a pinned ledger hash; an unknown one is unproven.
+fn ledger_compat(descriptor: &SessionDescriptor, installed: Option<&InstalledPackage>) -> Compat {
+    match compat(descriptor, installed) {
+        Compat::Ready
+            if descriptor.package_sha256.is_some()
+                && installed.is_some_and(|package| package.sha256.is_none()) =>
+        {
+            Compat::HashMismatch
+        }
+        result => result,
+    }
+}
+
+fn install_required() -> String {
+    "INSTALL_REQUIRED: Install or update this game on this PC to the invited version first.".into()
+}
+
+/// Ledger facts for one command: at most one CLI status run per package id.
+/// A failed lookup is kept as unknown, so it is not retried within the call.
+#[derive(Default)]
+struct LedgerCache(BTreeMap<String, Option<Option<InstalledPackage>>>);
+
 impl SocialHub {
-    async fn received_view(&self, invite: ReceivedInvite) -> Result<ReceivedView, String> {
-        let compatibility = match &invite.state {
-            ReceivedInviteState::Joinable { descriptor, .. }
-            | ReceivedInviteState::Joined { descriptor } => {
-                let installed = self.packages.installed(&descriptor.package_id).await?;
-                Some(match compat(descriptor, installed.as_ref()) {
-                    Compat::Ready
-                        if descriptor.package_sha256.is_some()
-                            && installed
-                                .as_ref()
-                                .is_some_and(|package| package.sha256.is_none()) =>
-                    {
-                        Compat::HashMismatch
-                    }
-                    result => result,
-                })
-            }
-            _ => None,
-        };
-        Ok(ReceivedView {
-            invite,
-            compat: compatibility,
-        })
+    async fn ledger(&self, cache: &mut LedgerCache, id: &str) -> Option<Option<InstalledPackage>> {
+        if let Some(known) = cache.0.get(id) {
+            return known.clone();
+        }
+        let installed = self.packages.installed(id).await.ok();
+        cache.0.insert(id.to_owned(), installed.clone());
+        installed
     }
 
-    async fn invite_lists(&self, mut book: InviteBook) -> Result<InviteLists, String> {
+    /// Never fails: a failed lookup reads as unknown compatibility (null), so it
+    /// cannot hide other invites or report failure after a committed change.
+    /// Joined is terminal and the UI shows no compatibility for it: no lookup.
+    async fn received_view_with(
+        &self,
+        invite: ReceivedInvite,
+        cache: &mut LedgerCache,
+    ) -> ReceivedView {
+        let compatibility = match &invite.state {
+            ReceivedInviteState::Joinable { descriptor, .. } => self
+                .ledger(cache, &descriptor.package_id)
+                .await
+                .map(|installed| ledger_compat(descriptor, installed.as_ref())),
+            _ => None,
+        };
+        ReceivedView {
+            invite,
+            compat: compatibility,
+        }
+    }
+
+    async fn received_view(&self, invite: ReceivedInvite) -> ReceivedView {
+        self.received_view_with(invite, &mut LedgerCache::default())
+            .await
+    }
+
+    async fn invite_lists(&self, mut book: InviteBook) -> InviteLists {
         // Cached reads also honor wall-clock expiry, without an inbox sync or disk write.
         book.expire(nosblox_social::util::unix_now());
+        let mut cache = LedgerCache::default();
         let mut received = vec![];
         for invite in book.received {
-            received.push(self.received_view(invite).await?);
+            received.push(self.received_view_with(invite, &mut cache).await);
         }
-        Ok(InviteLists {
+        InviteLists {
             hosted: book.hosted.into_iter().map(HostedView).collect(),
             received,
-        })
+        }
     }
 
     pub(crate) async fn invites_get(self: &Arc<Self>) -> Result<InviteLists, String> {
         let _operation = self.identity_mutation.lock().await;
-        self.invite_lists(self.signal_locked().await?.invites())
-            .await
+        Ok(self
+            .invite_lists(self.signal_locked().await?.invites())
+            .await)
     }
 
     pub(crate) async fn invites_sync(self: &Arc<Self>) -> Result<InviteSyncReport, String> {
@@ -309,7 +345,7 @@ impl SocialHub {
         };
         Ok(InviteSyncReport {
             inbox,
-            invites: self.invite_lists(signal.invites()).await?,
+            invites: self.invite_lists(signal.invites()).await,
         })
     }
 
@@ -342,7 +378,14 @@ impl SocialHub {
                 "SIGNAL_NOT_CONTACT: The recipient is not on your current follow list.".into(),
             );
         }
-        let package = self.packages.package(&package_id).await?;
+        // The catalog lookup admits the package id; the invite carries the host's
+        // own ledger facts, which is what the host actually runs.
+        self.packages.package(&package_id).await?;
+        let package = self
+            .packages
+            .installed(&package_id)
+            .await?
+            .ok_or_else(install_required)?;
         let (invite, delivery) = self
             .signal_locked()
             .await?
@@ -376,7 +419,7 @@ impl SocialHub {
             .await
             .map_err(|e| e.to_string())?;
         Ok(SentInvite {
-            invite: self.received_view(invite).await?,
+            invite: self.received_view(invite).await,
             delivery,
         })
     }
@@ -396,6 +439,11 @@ impl SocialHub {
             .find(|entry| entry.invite_id == invite_id)
             .ok_or_else(|| "SIGNAL_FLOW: This hosted invite does not exist.".to_string())?;
         let descriptor = hosted_descriptor(entry, join)?;
+        // Join details only for the version the host has deployed right now.
+        let installed = self.packages.installed(&descriptor.package_id).await?;
+        if ledger_compat(&descriptor, installed.as_ref()) != Compat::Ready {
+            return Err(install_required());
+        }
         let (invite, delivery) = signal
             .send_session(&invite_id, descriptor)
             .await
@@ -436,7 +484,7 @@ impl SocialHub {
             .mark_joined(&invite_id)
             .await
             .map_err(|e| e.to_string())?;
-        self.received_view(invite).await
+        Ok(self.received_view(invite).await)
     }
 
     pub(crate) async fn connect_probe(

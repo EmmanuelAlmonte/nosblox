@@ -118,6 +118,8 @@ fn child_environment_strips_fixture_overrides_case_insensitively() {
         ("NOSBLOX_DATA_DIR", "C:\\fixture\\data"),
         ("nosblox_steam_root", "C:\\fixture\\steam"),
         ("Nosblox_Data_Dir", "C:\\fixture\\other"),
+        ("NOSBLOX_DOWNLOADS_DIR", "C:\\fixture\\downloads"),
+        ("nosblox_downloads_dir", "C:\\fixture\\other-downloads"),
         ("NOSBLOX_CLI", "C:\\nosblox.exe"),
         ("NOSBLOX_CATALOG_DIR", "C:\\catalog"),
         ("LOCALAPPDATA", "C:\\Users\\x\\AppData\\Local"),

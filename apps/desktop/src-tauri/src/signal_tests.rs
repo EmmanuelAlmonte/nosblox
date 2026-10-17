@@ -558,7 +558,7 @@ async fn signal_compat_reports_missing_old_and_mismatched_packages() {
             Arc::new(packages),
         );
         assert_eq!(
-            hub.received_view(entry.clone()).await.unwrap().compat,
+            hub.received_view(entry.clone()).await.compat,
             Some(expected)
         );
     }
@@ -627,7 +627,7 @@ async fn signal_compat_catalog_upgrade_preserves_installed_ledger_facts() {
         },
     );
     assert_eq!(
-        hub.received_view(joinable_package()).await.unwrap().compat,
+        hub.received_view(joinable_package()).await.compat,
         Some(Compat::Ready)
     );
     let mut newer = joinable_package();
@@ -637,7 +637,7 @@ async fn signal_compat_catalog_upgrade_preserves_installed_ledger_facts() {
     descriptor.package_version = "0.2.0".into();
     descriptor.package_sha256 = Some("b".repeat(64));
     assert_eq!(
-        hub.received_view(newer).await.unwrap().compat,
+        hub.received_view(newer).await.compat,
         Some(Compat::UpdateRequired {
             installed: "0.1.2".into(),
             wanted: "0.2.0".into(),
@@ -656,7 +656,7 @@ async fn signal_compat_same_version_catalog_hash_change_preserves_ledger_hash() 
         },
     );
     assert_eq!(
-        hub.received_view(joinable_package()).await.unwrap().compat,
+        hub.received_view(joinable_package()).await.compat,
         Some(Compat::Ready)
     );
     let mut changed = joinable_package();
@@ -665,7 +665,7 @@ async fn signal_compat_same_version_catalog_hash_change_preserves_ledger_hash() 
     };
     descriptor.package_sha256 = Some("b".repeat(64));
     assert_eq!(
-        hub.received_view(changed).await.unwrap().compat,
+        hub.received_view(changed).await.compat,
         Some(Compat::HashMismatch)
     );
 }
@@ -681,7 +681,7 @@ async fn signal_compat_unknown_ledger_hash_is_unproven() {
         },
     );
     assert_eq!(
-        hub.received_view(joinable_package()).await.unwrap().compat,
+        hub.received_view(joinable_package()).await.compat,
         Some(Compat::HashMismatch)
     );
     let mut unpinned = joinable_package();
@@ -690,7 +690,7 @@ async fn signal_compat_unknown_ledger_hash_is_unproven() {
     };
     descriptor.package_sha256 = None;
     assert_eq!(
-        hub.received_view(unpinned).await.unwrap().compat,
+        hub.received_view(unpinned).await.compat,
         Some(Compat::Ready)
     );
 }
@@ -700,7 +700,7 @@ async fn signal_compat_matching_ledger_hash_is_ready() {
     let dir = TestDir::new();
     let hub = compatibility_hub(&dir, Packages::default());
     assert_eq!(
-        hub.received_view(joinable_package()).await.unwrap().compat,
+        hub.received_view(joinable_package()).await.compat,
         Some(Compat::Ready)
     );
 }
@@ -960,4 +960,259 @@ async fn signal_survives_a_seventeen_relay_snapshot_through_sync_and_restart() {
     );
     assert!(restarted.invites_get().await.is_ok());
     restarted.shutdown().await;
+}
+
+/// The host's ledger as a test changes it between steps; lookups are counted.
+struct Ledger {
+    catalog: Packages,
+    deployed: std::sync::Mutex<Option<InstalledPackage>>,
+    calls: std::sync::atomic::AtomicUsize,
+    fail: std::sync::atomic::AtomicBool,
+}
+impl Ledger {
+    fn new(deployed: Option<(&str, &str)>) -> Arc<Self> {
+        let ledger = Arc::new(Self {
+            catalog: Packages::default(),
+            deployed: std::sync::Mutex::new(None),
+            calls: Default::default(),
+            fail: Default::default(),
+        });
+        ledger.deploy(deployed);
+        ledger
+    }
+    fn deploy(&self, deployed: Option<(&str, &str)>) {
+        *self.deployed.lock().unwrap() = deployed.map(|(version, hash)| InstalledPackage {
+            package_id: "skycraft".into(),
+            version: version.into(),
+            sha256: Some(hash.repeat(64)),
+        });
+    }
+    fn calls(&self) -> usize {
+        self.calls.swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl PackageLookup for Ledger {
+    fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
+        self.catalog.package(id)
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        let result = if self.fail.load(SeqCst) {
+            // What CliPackages::installed returns when `nosblox status --json` fails.
+            Err("CLI_START: The status command could not start.".into())
+        } else {
+            Ok(self.deployed.lock().unwrap().clone())
+        };
+        Box::pin(async move { result })
+    }
+}
+
+async fn relay_url(relay: &LocalRelay) -> String {
+    relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Two local hubs on one relay that follow each other: (host, guest, guest key).
+async fn mutual_hubs(
+    url: &str,
+    dirs: &(TestDir, TestDir),
+    host: Arc<dyn PackageLookup>,
+    guest: Arc<dyn PackageLookup>,
+) -> (Arc<SocialHub>, Arc<SocialHub>, String) {
+    let (a_keys, b_keys) = (Keys::generate(), Keys::generate());
+    let (a_pk, b_pk) = (a_keys.public_key().to_hex(), b_keys.public_key().to_hex());
+    let a = SocialHub::from_loaded(dirs.0.config(url), LoadedIdentity::Local(a_keys), host);
+    let b = SocialHub::from_loaded(dirs.1.config(url), LoadedIdentity::Local(b_keys), guest);
+    a.social_follow(b_pk.clone(), None).await.unwrap();
+    b.social_follow(a_pk, None).await.unwrap();
+    (a, b, b_pk)
+}
+
+fn game_link() -> Join {
+    Join::GameLink {
+        value: "game.example/join".into(),
+    }
+}
+
+#[tokio::test]
+async fn signal_host_invite_and_session_carry_the_host_ledger_not_the_catalog() {
+    let relay = local_relay();
+    relay.run().await.unwrap();
+    let url = relay_url(&relay).await;
+    let dirs = (TestDir::new(), TestDir::new());
+    // The catalog says 0.1.2 (hash a…); the host still runs 0.1.1 (hash b…).
+    let host = Ledger::new(None);
+    let (a, b, b_pk) = mutual_hubs(&url, &dirs, host.clone(), Arc::new(Packages::default())).await;
+    let refused = a
+        .invite_send(b_pk.clone(), "skycraft".into(), None)
+        .await
+        .err()
+        .expect("refused");
+    assert!(refused.starts_with("INSTALL_REQUIRED:"), "{refused}");
+    host.deploy(Some(("0.1.1", "b")));
+    let sent = a
+        .invite_send(b_pk, "skycraft".into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0;
+    assert_eq!(sent.package_version, "0.1.1");
+    assert_eq!(sent.package_sha256, Some("b".repeat(64)));
+    let id = sent.invite_id;
+    b.invites_sync().await.unwrap();
+    b.invite_respond(id.clone(), true).await.unwrap();
+    a.invites_sync().await.unwrap();
+    // The host's ledger no longer matches the invite, or has no install, or
+    // cannot be read: no join details are sent.
+    for deployed in [Some(("0.1.2", "a")), Some(("0.1.1", "a")), None] {
+        host.deploy(deployed);
+        let refused = a
+            .invite_send_session(id.clone(), game_link())
+            .await
+            .err()
+            .expect("refused");
+        assert!(refused.starts_with("INSTALL_REQUIRED:"), "{refused}");
+    }
+    host.deploy(Some(("0.1.1", "b")));
+    host.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(a
+        .invite_send_session(id.clone(), game_link())
+        .await
+        .err()
+        .expect("refused")
+        .starts_with("CLI_START:"));
+    host.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let session = a
+        .invite_send_session(id.clone(), game_link())
+        .await
+        .unwrap();
+    assert!(matches!(
+        session.invite.0.state,
+        HostedInviteState::SessionSent
+    ));
+    // The guest runs the catalog's 0.1.2, so it is told to change versions.
+    let view = b
+        .invites_sync()
+        .await
+        .unwrap()
+        .invites
+        .received
+        .into_iter()
+        .find(|view| view.invite.invite_id == id)
+        .unwrap();
+    assert_eq!(
+        view.compat,
+        Some(Compat::UpdateRequired {
+            installed: "0.1.2".into(),
+            wanted: "0.1.1".into(),
+        })
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn signal_ledger_lookup_once_per_call_and_failure_never_hides_or_fails_invites() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let relay = local_relay();
+    relay.run().await.unwrap();
+    let url = relay_url(&relay).await;
+    let dirs = (TestDir::new(), TestDir::new());
+    let guest = Ledger::new(Some(("0.1.2", "a")));
+    let (a, b, b_pk) = mutual_hubs(&url, &dirs, Arc::new(Packages::default()), guest.clone()).await;
+    let mut ids = vec![];
+    for _ in 0..3 {
+        let sent = a.invite_send(b_pk.clone(), "skycraft".into(), None).await;
+        ids.push(sent.unwrap().invite.0.invite_id);
+    }
+    b.invites_sync().await.unwrap();
+    for id in &ids {
+        b.invite_respond(id.clone(), true).await.unwrap();
+    }
+    a.invites_sync().await.unwrap();
+    for id in &ids {
+        a.invite_send_session(id.clone(), game_link())
+            .await
+            .unwrap();
+    }
+    b.invites_sync().await.unwrap();
+    b.invite_mark_joined(ids[0].clone()).await.unwrap();
+    let pending = a
+        .invite_send(b_pk.clone(), "skycraft".into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id;
+    b.invites_sync().await.unwrap();
+    let compat = |lists: &InviteLists, id: &str| {
+        lists
+            .received
+            .iter()
+            .find(|view| view.invite.invite_id == id)
+            .map(|view| view.compat.clone())
+    };
+
+    // Two joinable entries share one status run; Joined and Pending need none.
+    guest.calls();
+    let lists = b.invites_get().await.unwrap();
+    assert_eq!(guest.calls(), 1);
+    assert_eq!(lists.received.len(), 4);
+    assert_eq!(compat(&lists, &ids[0]), Some(None));
+    assert_eq!(compat(&lists, &ids[1]), Some(Some(Compat::Ready)));
+    assert_eq!(compat(&lists, &ids[2]), Some(Some(Compat::Ready)));
+
+    // A failing lookup reads as unknown and hides nothing.
+    guest.fail.store(true, SeqCst);
+    let lists = b.invites_get().await.unwrap();
+    assert_eq!(guest.calls(), 1);
+    assert_eq!(lists.received.len(), 4);
+    assert_eq!(compat(&lists, &ids[1]), Some(None));
+    assert_eq!(compat(&lists, &pending), Some(None));
+    // Commands that committed report success, not the lookup failure.
+    let joined = b.invite_mark_joined(ids[1].clone()).await.unwrap();
+    assert!(matches!(
+        joined.invite.state,
+        ReceivedInviteState::Joined { .. }
+    ));
+    let fifth = a
+        .invite_send(b_pk, "skycraft".into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id;
+    let synced = b.invites_sync().await.unwrap();
+    assert_eq!(compat(&synced.invites, &fifth), Some(None));
+    assert_eq!(compat(&synced.invites, &ids[2]), Some(None));
+    guest.fail.store(false, SeqCst);
+
+    b.invite_mark_joined(ids[2].clone()).await.unwrap();
+    guest.calls();
+    let lists = b.invites_get().await.unwrap();
+    assert_eq!(guest.calls(), 0, "only Joined and Pending entries remain");
+    assert_eq!(lists.received.len(), 5);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[test]
+fn signal_cli_environment_drops_the_downloads_fixture_override() {
+    use std::ffi::OsString;
+    let kept = crate::spawn::child_environment(vec![
+        (
+            OsString::from("NOSBLOX_DOWNLOADS_DIR"),
+            OsString::from(r"C:\fixture\downloads"),
+        ),
+        (OsString::from("PATH"), OsString::from(r"C:\Windows")),
+    ]);
+    assert_eq!(
+        kept,
+        vec![(OsString::from("PATH"), OsString::from(r"C:\Windows"))]
+    );
 }

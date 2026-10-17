@@ -1025,10 +1025,11 @@ fn main() {
         let names: &'static [&'static str] = &[
             "nosblox_data_dir",
             "NOSBLOX_STEAM_ROOT",
+            "Nosblox_Downloads_Dir",
             "NOSBLOX_BRIDGE_TEST_KEPT",
         ];
         let _restore = Restore(names);
-        for name in &names[..2] {
+        for name in &names[..3] {
             std::env::set_var(name, probe.root.join("must-not-be-read"));
         }
         std::env::set_var("NOSBLOX_BRIDGE_TEST_KEPT", "kept Zoë 日本");
@@ -1045,7 +1046,9 @@ fn main() {
         assert!(received.contains(&OsString::from("NOSBLOX_BRIDGE_TEST_KEPT=kept Zoë 日本")));
         assert!(!received.iter().any(|entry| {
             let entry = entry.to_string_lossy().to_ascii_uppercase();
-            entry.starts_with("NOSBLOX_DATA_DIR=") || entry.starts_with("NOSBLOX_STEAM_ROOT=")
+            entry.starts_with("NOSBLOX_DATA_DIR=")
+                || entry.starts_with("NOSBLOX_STEAM_ROOT=")
+                || entry.starts_with("NOSBLOX_DOWNLOADS_DIR=")
         }));
         assert_eq!(received, expected);
     }
