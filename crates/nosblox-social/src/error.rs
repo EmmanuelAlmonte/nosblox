@@ -61,6 +61,9 @@ pub enum ErrorCode {
     PrivateRelayMentioned,
     /// An invite operation is refused by the consent/state rules.
     SignalFlow,
+    /// The PC clock is more than the allowed skew behind the saved signaling
+    /// clock floor, so every recipient would refuse a message stamped now.
+    SignalClockBehind,
 }
 
 impl ErrorCode {
@@ -93,6 +96,7 @@ impl ErrorCode {
             Self::SignalStateCorrupt => "SIGNAL_STATE_CORRUPT",
             Self::PrivateRelayMentioned => "PRIVATE_RELAY_MENTIONED",
             Self::SignalFlow => "SIGNAL_FLOW",
+            Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
         }
     }
 }

@@ -2,9 +2,9 @@
 
 use super::store::{SignalStore, StoredSignal};
 use super::{
-    Accepted, FlowError, HostedInvite, Inbox, InviteBook, NOSBLOX_PRESENCE_KIND, PresenceState,
-    ReceivedInvite, SentRecord, SessionDescriptor, SignalMessage, StoredMessage, Transition,
-    WRAP_EXPIRATION_SECS, open, seal,
+    Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
+    NOSBLOX_PRESENCE_KIND, PresenceState, ReceivedInvite, SentRecord, SessionDescriptor,
+    SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
@@ -310,8 +310,10 @@ pub struct InboxReport {
     pub flow_refused: BTreeMap<String, usize>,
     pub answered: Vec<String>,
     pub failed: Vec<RelayFailure>,
+    /// Scan order: private relays first, then the others by URL.
     pub relays: Vec<RelayScan>,
-    /// At least one relay scan stopped for a reported reason.
+    /// At least one relay scan stopped for a reported reason. Every answered
+    /// relay that is not `complete` has a reason.
     pub truncated: bool,
 }
 
@@ -323,6 +325,9 @@ pub struct RelayScan {
     pub url: String,
     /// True only if at least one request in this scan received EOSE.
     pub answered: bool,
+    /// The scan reached the window start or a final page that was not full,
+    /// with no stop reason and no error.
+    pub complete: bool,
     pub eose: bool,
     /// Requests started, including a final partial request.
     pub pages: usize,
@@ -341,8 +346,13 @@ pub struct RelayScan {
 pub enum StopReason {
     ByteBudget,
     EventCap,
+    /// A full page brought no new event ids: one timestamp may hold more
+    /// events than the relay returns per request.
     StalledPage,
     WindowBoundary,
+    /// A request after the relay's first answer failed (closed, disconnected,
+    /// timed out or inconsistent), so older events were not scanned.
+    PageFailed,
 }
 
 struct Settings {
@@ -865,11 +875,24 @@ impl SignalService {
         self.signing_keys()?;
         let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
-        let now = unix_now().max(next.high_water_now);
+        let wall = unix_now();
+        let floor = next.high_water_now;
+        // Recipients refuse a sentAt more than the skew ahead of their clock,
+        // so never stamp outgoing messages with the floor. A floor further
+        // ahead than the skew means one of the two clocks was wrong, and the
+        // floor would treat fresh entries stamped now as already expired.
+        if floor.saturating_sub(wall) > MAX_FUTURE_SKEW_SECS {
+            return Err(clock_behind());
+        }
+        // The floor remains the expiry clock: entries it has expired stay
+        // expired for the builders, which then stamp with the wall clock.
+        next.invites.expire(floor);
         // InviteBook builders mutate their book. Only this staged clone changes
         // until the shared send path has a relay acceptance and a durable save.
-        let (message, to, entry) = build(&mut next.invites, now).map_err(flow_error)?;
-        let report = self.send_and_commit(next, &to, message, now).await?;
+        let (message, to, entry) = build(&mut next.invites, wall).map_err(flow_error)?;
+        let report = self
+            .send_and_commit(next, &to, message, wall.max(floor))
+            .await?;
         Ok((entry, report))
     }
 
@@ -972,7 +995,16 @@ impl SignalService {
                 }
             }
         }
-        apply_flow(&mut next.invites, newly_accepted, now, &mut report);
+        // A full invite or pending-revocation list is temporary. Like a full
+        // replay set, it must not consume the message: forget its replay key
+        // and stored copy so the next sync applies it once space is free.
+        for (sender, id) in apply_flow(&mut next.invites, newly_accepted, now, &mut report) {
+            inbox.forget(&sender, &id);
+            let sender = sender.to_hex();
+            next.received
+                .retain(|entry| entry.sender != sender || entry.message.id() != id);
+            report.accepted -= 1;
+        }
         next.set_replay(inbox.replay_entries());
         next.prune(now);
         self.commit(next)?;
@@ -1168,14 +1200,24 @@ impl SignalService {
         filter: Filter,
         window_start: Option<u64>,
     ) -> Fetched {
+        let private = lock(&self.settings)
+            .relays
+            .iter()
+            .filter(|r| r.private)
+            .map(|r| r.url.clone())
+            .collect();
+        let urls = scan_order(urls, &private);
         let mut fetched = Fetched::default();
-        let mut budget = FetchBudget::default();
-        // Scan one relay at a time so the shared budget stops every fetch at
-        // once, without other relays retaining independent multi-megabyte batches.
-        for url in urls {
+        let (mut used_events, mut used_bytes) = (0, 0);
+        // Scan one relay at a time, so other relays never retain independent
+        // multi-megabyte batches. Each relay gets an equal share of what is
+        // left of the sync budget, so a flooded relay cannot starve later ones.
+        let count = urls.len();
+        for (index, url) in urls.into_iter().enumerate() {
             let mut scan = RelayScan {
                 url: url.clone(),
                 answered: false,
+                complete: false,
                 eose: false,
                 pages: 0,
                 stopped_by: None,
@@ -1185,28 +1227,30 @@ impl SignalService {
                 error: None,
             };
             let mut events = EventBatch::new();
-            if let Some(reason) = budget.stopped_by {
-                scan.stopped_by = Some(reason);
-                scan.error = Some("The shared inbox fetch budget was exhausted.".into());
-            } else {
-                match tokio::time::timeout(
-                    self.config.timeout,
-                    fetch_relay(
-                        &self.client,
-                        filter.clone(),
-                        window_start,
-                        &mut scan,
-                        &mut events,
-                        &mut budget,
-                    ),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => scan.error = Some(error.into()),
-                    Err(_) => scan.error = Some("The relay request timed out.".into()),
-                }
+            let mut budget = FetchBudget::share(used_events, used_bytes, count - index);
+            match tokio::time::timeout(
+                self.config.timeout,
+                fetch_relay(
+                    &self.client,
+                    filter.clone(),
+                    window_start,
+                    &mut scan,
+                    &mut events,
+                    &mut budget,
+                ),
+            )
+            .await
+            {
+                Ok(Ok(())) => scan.complete = scan.answered && scan.stopped_by.is_none(),
+                Ok(Err(error)) => scan.error = Some(error.into()),
+                Err(_) => scan.error = Some("The relay request timed out.".into()),
             }
+            if scan.answered && !scan.complete && scan.stopped_by.is_none() {
+                // An answered relay that failed on a later page is incomplete.
+                scan.stopped_by = Some(StopReason::PageFailed);
+            }
+            used_events += budget.events;
+            used_bytes += budget.bytes;
             if scan.answered {
                 fetched.answered.push(url);
             } else {
@@ -1341,29 +1385,77 @@ fn signal_client_builder_with_rate(
         )
 }
 
-#[derive(Default)]
+/// Private relays first, so a flooded public relay never comes before them.
+fn scan_order(urls: BTreeSet<String>, private: &BTreeSet<String>) -> Vec<String> {
+    let (mut first, rest): (Vec<_>, Vec<_>) =
+        urls.into_iter().partition(|url| private.contains(url));
+    first.extend(rest);
+    first
+}
+
+/// Largest relay message the signaling transport accepts (S2.2a), and thus
+/// an upper bound for one delivered event's JSON.
+const MAX_RELAY_MESSAGE_BYTES: usize = 128 * 1024;
+
+/// One relay's share of the sync budget. The shares of one sync never sum
+/// to more than MAX_INBOX_EVENTS_PER_SYNC and MAX_INBOX_BYTES_PER_SYNC.
 struct FetchBudget {
+    max_events: usize,
+    max_bytes: usize,
     events: usize,
     bytes: usize,
     stopped_by: Option<StopReason>,
 }
 
+impl Default for FetchBudget {
+    /// The whole sync budget for a single relay.
+    fn default() -> Self {
+        Self::share(0, 0, 1)
+    }
+}
+
 impl FetchBudget {
+    /// An equal part of what earlier relays left. Each of `n` relays thus gets
+    /// at least 1/n of the sync budget, whatever the earlier relays sent.
+    fn share(used_events: usize, used_bytes: usize, remaining_relays: usize) -> Self {
+        let relays = remaining_relays.max(1);
+        Self {
+            max_events: MAX_INBOX_EVENTS_PER_SYNC.saturating_sub(used_events) / relays,
+            max_bytes: MAX_INBOX_BYTES_PER_SYNC.saturating_sub(used_bytes) / relays,
+            events: 0,
+            bytes: 0,
+            stopped_by: None,
+        }
+    }
+
+    fn page_limit(&self) -> usize {
+        INBOX_PAGE_SIZE.min(self.max_events).max(1)
+    }
+
+    /// Small enough that a page of maximum-size events cannot reach the byte
+    /// share, so a byte flood cannot keep a relay from its first EOSE. Later
+    /// pages may stop on the budget; the relay has answered by then.
+    fn first_page_limit(&self) -> usize {
+        self.page_limit()
+            .min(self.max_bytes.saturating_sub(1) / MAX_RELAY_MESSAGE_BYTES)
+            .max(1)
+    }
+
     /// Count every delivery, including duplicate ids across pages and relays.
     /// The crossing event is counted as received, but not retained if its JSON
-    /// would exceed the byte budget. Thus retained JSON stays within 16 MiB;
-    /// received bytes may exceed that by at most one SDK-limited event.
+    /// would exceed the byte share. Thus retained JSON stays within 16 MiB per
+    /// sync; received bytes may exceed a share by at most one SDK-limited event.
     fn record(&mut self, bytes: usize) -> bool {
         self.events = self.events.saturating_add(1);
         self.bytes = self.bytes.saturating_add(bytes);
-        self.stopped_by = if self.bytes >= MAX_INBOX_BYTES_PER_SYNC {
+        self.stopped_by = if self.bytes >= self.max_bytes {
             Some(StopReason::ByteBudget)
-        } else if self.events >= MAX_INBOX_EVENTS_PER_SYNC {
+        } else if self.events >= self.max_events {
             Some(StopReason::EventCap)
         } else {
             None
         };
-        self.bytes <= MAX_INBOX_BYTES_PER_SYNC && self.events <= MAX_INBOX_EVENTS_PER_SYNC
+        self.bytes <= self.max_bytes && self.events <= self.max_events
     }
 }
 
@@ -1384,10 +1476,21 @@ impl Page {
         self.oldest = Some(self.oldest.map_or(time, |oldest| oldest.min(time)));
     }
 
-    fn stalled(&self) -> bool {
-        // An inclusive boundary can repeat a page of any size. A relay's own
-        // result cap may be smaller than our requested page size.
+    /// The inclusive `until` repeats the previous page's oldest timestamp, so
+    /// every scan that does not reach the window start ends on a repeat.
+    fn repeated(&self) -> bool {
         self.events > 0 && self.new_ids == 0
+    }
+
+    /// A repeat page is full, and the timestamp may hold more events than the
+    /// relay returns, when it fills the request or, with more than one event,
+    /// matches the largest earlier page (a relay cap below our limit). A
+    /// smaller repeat holds that whole timestamp: the relay returned less than
+    /// it has shown it can. One repeated event is taken as complete; it would
+    /// be cut off only by a relay that returns one event per request.
+    fn full_repeat(&self, limit: usize, largest_earlier: usize) -> bool {
+        let returned = self.events + self.ignored;
+        returned >= limit || (returned > 1 && returned >= largest_earlier)
     }
 }
 
@@ -1418,7 +1521,7 @@ fn record_inbox_delivery(
     }
     if let Some(reason) = budget.stopped_by {
         scan.stopped_by = Some(reason);
-        return Err("The shared inbox event or byte budget was exhausted.");
+        return Err("This relay's share of the inbox event or byte budget was exhausted.");
     }
     Ok(())
 }
@@ -1441,8 +1544,10 @@ async fn fetch_relay(
         .try_connect()
         .await
         .map_err(|_| "The relay could not connect.")?;
-    filter = filter.limit(INBOX_PAGE_SIZE);
+    let mut limit = budget.first_page_limit();
+    let mut largest = 0;
     loop {
+        filter = filter.limit(limit);
         let id = SubscriptionId::generate();
         let mut notifications = relay.notifications();
         let mut stream = relay
@@ -1494,10 +1599,14 @@ async fn fetch_relay(
                 "The SDK event and notification streams disagreed; events may have been lost.",
             );
         }
-        if page.stalled() {
-            scan.stopped_by = Some(StopReason::StalledPage);
-            return Err("The relay page brought no new event ids.");
+        if page.repeated() {
+            if page.full_repeat(limit, largest) {
+                scan.stopped_by = Some(StopReason::StalledPage);
+                return Err("A full relay page brought no new event ids.");
+            }
+            return Ok(());
         }
+        largest = largest.max(page.events + page.ignored);
         if window_start.is_none()
             || page
                 .oldest
@@ -1505,7 +1614,7 @@ async fn fetch_relay(
         {
             // Record a full page at the inclusive boundary without making any
             // claim about omitted events in that timestamp bucket.
-            if window_start.is_some() && page.events >= INBOX_PAGE_SIZE {
+            if window_start.is_some() && page.events >= limit {
                 scan.stopped_by = Some(StopReason::WindowBoundary);
             }
             return Ok(());
@@ -1513,6 +1622,7 @@ async fn fetch_relay(
         if let Some(oldest) = page.oldest {
             filter = filter.until(Timestamp::from_secs(oldest));
         }
+        limit = budget.page_limit();
     }
 }
 
@@ -1614,6 +1724,15 @@ fn failure(url: String, message: &str) -> RelayFailure {
     }
 }
 
+fn clock_behind() -> SocialError {
+    SocialError::new(
+        ErrorCode::SignalClockBehind,
+        "Your PC clock is more than 5 minutes behind a time nosblox saw earlier, so invite \
+         times would be wrong. Check the clock; invites can be sent again once it passes \
+         that time. Nothing was sent.",
+    )
+}
+
 fn flow_error(error: FlowError) -> SocialError {
     let text = error.to_string();
     let message = text
@@ -1622,12 +1741,15 @@ fn flow_error(error: FlowError) -> SocialError {
     SocialError::new(ErrorCode::SignalFlow, message)
 }
 
+/// Returns the (sender, message id) of messages refused only for lack of
+/// space. Their replay keys must be released so the next sync retries them.
 fn apply_flow(
     book: &mut InviteBook,
     mut accepted: Vec<Accepted>,
     now: u64,
     report: &mut InboxReport,
-) {
+) -> Vec<(PublicKey, String)> {
+    let mut retry = vec![];
     // The wrap clock is deliberately randomized. State transitions use the
     // authenticated inner clock, then causal type order, then the message ID.
     accepted.sort_by(|a, b| {
@@ -1648,10 +1770,14 @@ fn apply_flow(
                 let text = error.to_string();
                 let code = text.split_once(':').map_or(text.as_str(), |(code, _)| code);
                 *report.flow_refused.entry(code.to_owned()).or_default() += 1;
+                if error == FlowError::TooMany {
+                    retry.push((entry.sender, entry.message.id().to_owned()));
+                }
             }
         }
     }
     book.expire(now);
+    retry
 }
 
 fn flow_rank(message: &SignalMessage) -> u8 {
@@ -1688,6 +1814,7 @@ mod tests {
         RelayScan {
             url: "wss://relay.example".into(),
             answered: false,
+            complete: false,
             eose: false,
             pages: 0,
             stopped_by: None,
@@ -1925,7 +2052,7 @@ mod tests {
         assert_eq!(page.events + page.ignored, 2);
         assert_eq!(events.len(), 1);
         assert_eq!(events.values().next().unwrap().id, invite.id);
-        assert!(!page.stalled());
+        assert!(!page.repeated());
         // Presence counts even at the event and byte budget boundaries.
         for byte_cap in [false, true] {
             let mut scan = empty_scan();
@@ -1940,7 +2067,7 @@ mod tests {
                 } else {
                     0
                 },
-                stopped_by: None,
+                ..FetchBudget::default()
             };
             let result = record_inbox_delivery(
                 presence.clone(),
@@ -1953,7 +2080,7 @@ mod tests {
             );
             assert_eq!(
                 result,
-                Err("The shared inbox event or byte budget was exhausted.")
+                Err("This relay's share of the inbox event or byte budget was exhausted.")
             );
             assert_eq!(scan.ignored, 1);
             assert_eq!(
@@ -2626,7 +2753,8 @@ mod tests {
         let service = offline_flow_service(&dir, &owner, peer).await;
         let mut state = lock(&service.state).clone();
         state.invites.hosted[0].state = HostedInviteState::Invited;
-        state.high_water_now = unix_now() + 1000;
+        // Ahead of the wall clock, but within the skew that sends tolerate.
+        state.high_water_now = unix_now() + 200;
         state.invites.received[1].state = ReceivedInviteState::Joinable {
             descriptor: flow_descriptor(),
             session_expires_at: state.high_water_now,
@@ -2646,6 +2774,23 @@ mod tests {
         let error = service.mark_joined(JOINABLE_ID).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::SignalFlow);
         assert_eq!(error.message, "The invite or message has expired.");
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        // Beyond the skew, every flow send refuses before the book or relays.
+        let mut state = lock(&service.state).clone();
+        state.invites.hosted[0].state = HostedInviteState::Accepted;
+        state.high_water_now = unix_now() + 1000;
+        service.commit(state).unwrap();
+        let before = flow_snapshot(&service, &dir);
+        for error in [
+            service
+                .send_session(HOSTED_ID, flow_descriptor())
+                .await
+                .unwrap_err(),
+            service.revoke(HOSTED_ID, None).await.unwrap_err(),
+            service.respond(RECEIVED_ID, true).await.unwrap_err(),
+        ] {
+            assert_eq!(error.code, ErrorCode::SignalClockBehind);
+        }
         assert_eq!(flow_snapshot(&service, &dir), before);
         service.shutdown().await;
     }
@@ -3313,16 +3458,87 @@ mod tests {
     }
 
     #[test]
-    fn nonempty_pages_without_new_ids_stall_at_any_size() {
+    fn only_full_repeat_pages_stall() {
         for size in [1, 100, 500] {
             let mut page = Page {
                 events: size,
                 ..Page::default()
             };
-            assert!(page.stalled());
+            assert!(page.repeated());
             page.new_ids = 1;
-            assert!(!page.stalled());
+            assert!(!page.repeated());
         }
-        assert!(!Page::default().stalled());
+        assert!(!Page::default().repeated());
+        let repeat = |events| Page {
+            events,
+            ..Page::default()
+        };
+        // Filling the request, or a relay cap below it, may hide events.
+        assert!(repeat(500).full_repeat(500, 500));
+        assert!(repeat(127).full_repeat(127, 1));
+        assert!(repeat(100).full_repeat(500, 100));
+        assert!(repeat(2).full_repeat(500, 2));
+        // Less than the relay has already returned is the whole timestamp.
+        assert!(!repeat(1).full_repeat(500, 500));
+        assert!(!repeat(99).full_repeat(500, 100));
+        // One repeated event after a one-event page: a single stored message.
+        assert!(!repeat(1).full_repeat(500, 1));
+        // Ignored presence counts toward what the relay returned.
+        let mixed = Page {
+            events: 1,
+            ignored: 99,
+            ..Page::default()
+        };
+        assert!(mixed.full_repeat(500, 100));
+    }
+
+    #[test]
+    fn relay_shares_split_what_is_left_and_bound_the_first_page_bytes() {
+        let whole = FetchBudget::default();
+        assert_eq!(whole.max_events, MAX_INBOX_EVENTS_PER_SYNC);
+        assert_eq!(whole.max_bytes, MAX_INBOX_BYTES_PER_SYNC);
+        assert_eq!(whole.page_limit(), INBOX_PAGE_SIZE);
+        assert_eq!(whole.first_page_limit(), 127);
+        let first = FetchBudget::share(0, 0, 2);
+        assert_eq!(first.max_events, 1000);
+        assert_eq!(first.max_bytes, 8 * 1024 * 1024);
+        assert_eq!(first.first_page_limit(), 63);
+        // A relay that used its full share leaves the next one the same.
+        let second = FetchBudget::share(1000, 8 * 1024 * 1024, 1);
+        assert_eq!(second.max_events, 1000);
+        assert_eq!(second.max_bytes, 8 * 1024 * 1024);
+        // Unused share passes on; 16 relays still get a page each.
+        assert_eq!(FetchBudget::share(10, 1000, 1).max_events, 1990);
+        let sixteen = FetchBudget::share(0, 0, 16);
+        assert_eq!(sixteen.max_events, 125);
+        assert_eq!(sixteen.page_limit(), 125);
+        assert_eq!(sixteen.first_page_limit(), 7);
+        // A maximum-size first page stays below the byte share.
+        for budget in [whole, first, second, sixteen] {
+            assert!(budget.first_page_limit() * MAX_RELAY_MESSAGE_BYTES < budget.max_bytes);
+        }
+        let mut share = FetchBudget::share(0, 0, 4);
+        for _ in 0..499 {
+            assert!(share.record(10));
+        }
+        assert!(share.stopped_by.is_none());
+        assert!(share.record(10));
+        assert_eq!(share.stopped_by, Some(StopReason::EventCap));
+    }
+
+    #[test]
+    fn private_relays_are_scanned_first() {
+        let urls: BTreeSet<String> = ["wss://a.example", "wss://b.example", "ws://192.168.1.2"]
+            .map(String::from)
+            .into();
+        let private = BTreeSet::from(["wss://b.example".to_owned()]);
+        assert_eq!(
+            scan_order(urls.clone(), &private),
+            ["wss://b.example", "ws://192.168.1.2", "wss://a.example"].map(String::from)
+        );
+        assert_eq!(
+            scan_order(urls, &BTreeSet::new()),
+            ["ws://192.168.1.2", "wss://a.example", "wss://b.example"].map(String::from)
+        );
     }
 }

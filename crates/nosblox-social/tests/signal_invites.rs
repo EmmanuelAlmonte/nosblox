@@ -759,6 +759,7 @@ async fn sync_expires_both_books_and_clock_rollback_cannot_restore_them() {
         guest.invites().received[0].state,
         ReceivedInviteState::Expired
     );
+    // The floor is 601 s ahead of the wall clock: sends refuse outright.
     let before = unchanged(&guest, &b_dir);
     assert_eq!(
         guest
@@ -766,7 +767,7 @@ async fn sync_expires_both_books_and_clock_rollback_cannot_restore_them() {
             .await
             .unwrap_err()
             .code,
-        ErrorCode::SignalFlow
+        ErrorCode::SignalClockBehind
     );
     assert_eq!(unchanged(&guest, &b_dir), before);
     host.shutdown().await;
