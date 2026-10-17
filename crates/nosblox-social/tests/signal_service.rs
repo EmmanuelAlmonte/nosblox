@@ -1042,8 +1042,13 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
             ))
             .await;
     }
+    // Windows debug builds can need more than TIMEOUT to receive 16 MiB.
+    // Leave headroom, then require the budget stop well before this deadline.
+    let timeout = Duration::from_secs(30);
+    let mut cfg = config(&dir);
+    cfg.timeout = timeout;
     let service = SignalService::start(
-        config(&dir),
+        cfg,
         LoadedIdentity::Local(owner),
         vec![entry(&proxy.url, true, true)],
         contacts(&sender),
@@ -1052,10 +1057,14 @@ async fn flood_without_eose_is_unanswered_and_preserves_state_bytes() {
     .unwrap();
     let before = fs::read(dir.path()).unwrap();
     let messages = service.messages();
-    assert_eq!(
-        service.sync_inbox_at(now + 1000).await.unwrap_err().code,
-        ErrorCode::RelayUnreachable
+    let started = std::time::Instant::now();
+    let result = service.sync_inbox_at(now + 1000).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < timeout / 2,
+        "expected a byte-budget stop before the {timeout:?} timeout; sync took {elapsed:?}"
     );
+    assert_eq!(result.unwrap_err().code, ErrorCode::RelayUnreachable);
     assert!(proxy.delivered.load(Ordering::Relaxed) > 16 * 1024 * 1024 / event_bytes);
     // Advancing by 1000 seconds would prune the invite and its replay keys
     // and advance highWaterNow if a delivery-only budget stop counted as EOSE.
