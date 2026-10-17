@@ -2,6 +2,8 @@
 //! Import the private module without adding a public transport API.
 
 #[path = "../src/transport.rs"]
+// The S7.2 AUTH policy items are used by the services, not by these tests.
+#[allow(dead_code)]
 mod transport;
 
 use async_wsocket::Message;

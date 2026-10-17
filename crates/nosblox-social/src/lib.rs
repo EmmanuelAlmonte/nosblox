@@ -4,6 +4,7 @@
 //! except as a NIP-49 `ncryptsec` backup the user asked for. Callers get typed
 //! operations only; there is no "sign arbitrary event" entry point.
 
+pub mod auth;
 pub mod error;
 pub mod identity;
 pub mod relays;
@@ -16,6 +17,7 @@ mod transport;
 pub mod types;
 pub mod util;
 
+pub use auth::{AuthOutcome, AuthRecord, RelayAuthReport};
 pub use error::{ErrorCode, SocialError};
 pub use identity::{IdentityStore, SecretProtector};
 pub use service::SocialService;

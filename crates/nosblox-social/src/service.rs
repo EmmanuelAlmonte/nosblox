@@ -1,5 +1,6 @@
 //! Relay I/O for identity and friends. The social relay client never holds a signer.
 
+use crate::auth::{RelayAuth, SIGN_IN_REFUSED, needs_sign_in, send_with_sign_in};
 use crate::relays::{
     mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
 };
@@ -12,8 +13,9 @@ use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
 use crate::{
     ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
-    MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayEntry, RelayFailure,
-    Result, SocialConfig, SocialError, SocialSnapshot, SyncReport, parse_public_key,
+    MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayAuthReport,
+    RelayEntry, RelayFailure, Result, SocialConfig, SocialError, SocialSnapshot, SyncReport,
+    parse_public_key,
 };
 use nostr::event::{Event, EventBuilder, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent};
 use nostr::filter::Filter;
@@ -21,7 +23,7 @@ use nostr::key::PublicKey;
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
-use nostr_sdk::relay::{RelayNotification, RelayStatus};
+use nostr_sdk::relay::{Relay, RelayNotification, RelayStatus};
 use std::collections::{BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -37,6 +39,8 @@ pub struct SocialService {
     state: Mutex<ServiceState>,
     client: nostr_sdk::client::Client,
     policy: ConnectionPolicy,
+    /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
+    auth: RelayAuth,
     signer: Mutex<SigningState>,
 }
 
@@ -96,6 +100,7 @@ impl SocialService {
             LoadedIdentity::Remote(remote) => Some(EventSigner::remote(remote, &config, auth)?),
             LoadedIdentity::ReadOnly(_) => None,
         };
+        let auth = RelayAuth::new(identity.keys().cloned(), policy.clone(), config.timeout);
         let service = Self {
             config,
             identity,
@@ -104,6 +109,7 @@ impl SocialService {
             state: Mutex::new(state),
             client,
             policy,
+            auth,
             signer: Mutex::new(SigningState {
                 signer,
                 confirmed: false,
@@ -129,6 +135,19 @@ impl SocialService {
     /// Cached state, no network.
     pub async fn snapshot(&self) -> SocialSnapshot {
         self.state.lock().await.to_snapshot(&self.config)
+    }
+
+    /// S7.2: normalized URLs of the relays the player added (their list in use
+    /// and private relays), never default or discovery relays. Only these may
+    /// receive NIP-42 AUTH; signaling needs them to tell its own relays apart.
+    pub async fn own_relays(&self) -> Vec<String> {
+        let state = self.state.lock().await;
+        self.own_urls(&state).into_iter().collect()
+    }
+
+    /// Bounded per-relay NIP-42 outcomes since start (S7.2). No network.
+    pub fn relay_auth(&self) -> Vec<RelayAuthReport> {
+        self.policy.auth_report()
     }
 
     /// Fetches the owner's kinds 0, 3, 10002, then kind 0 for every contact.
@@ -291,6 +310,9 @@ impl SocialService {
                 // An explicit public save may contact its submitted relays to leave
                 // the mode. Old URLs remain gated until the save succeeds.
                 let new_urls = relays.iter().map(|r| r.url.clone()).collect();
+                // The player is adding these relays now; the scope restores the
+                // committed answerable set if the save fails (S7.2).
+                self.policy.extend_answerable(self.answerable_urls(&next));
                 self.add_urls(&new_urls).await?;
                 let mut read_urls = self.urls(&state, true, false);
                 read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
@@ -412,6 +434,24 @@ impl SocialService {
             .collect()
     }
 
+    fn own_urls(&self, state: &ServiceState) -> BTreeSet<String> {
+        state
+            .social
+            .own_relays(&self.config, &state.privacy)
+            .iter()
+            .filter_map(|r| validate_relay_entry(r, self.config.allow_loopback_ws).ok())
+            .collect()
+    }
+
+    /// Remote-signer and watch-only identities never answer AUTH (S7.2).
+    fn answerable_urls(&self, state: &ServiceState) -> BTreeSet<String> {
+        if self.auth.can_answer() {
+            self.own_urls(state)
+        } else {
+            BTreeSet::new()
+        }
+    }
+
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
         // Only receives normalized URLs from validated entries (set_relays), or
         // the validated effective/discovery entries checked by reconcile.
@@ -433,6 +473,16 @@ impl SocialService {
         }
         let urls = self.urls(state, true, true);
         self.policy.set_allowed(&urls).await;
+        // A relay that stopped being the player's had its signed-in connection
+        // closed; drop it from the pool so add_urls reconnects it at once.
+        for url in self.policy.set_answerable(self.answerable_urls(state)) {
+            if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
+                self.client
+                    .remove_relay(relay.url())
+                    .await
+                    .map_err(|_| internal())?;
+            }
+        }
         if state.privacy.private_only {
             // add_urls connects the pool: remove public relays before that can
             // reconnect an old default, discovery or published-list relay.
@@ -500,6 +550,7 @@ impl SocialService {
             let filter = filter.clone();
             let timeout = self.config.timeout;
             let reported_url = url.clone();
+            let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
                 // Client::fetch_events hides stream errors; use each explicit relay instead.
                 let result = tokio::time::timeout(timeout, async {
@@ -513,60 +564,20 @@ impl SocialService {
                         .timeout(timeout)
                         .await
                         .map_err(|e| e.to_string())?;
-                    // SDK streams can end silently on timeout or disconnect. Require a
-                    // completion for this request, with only the outer deadline in force.
-                    let id = SubscriptionId::generate();
-                    let mut notifications = relay.notifications();
-                    let mut stream = relay
-                        .stream_events(filter)
-                        .with_id(id.clone())
-                        .await
-                        .map_err(|e| e.to_string())?;
                     let mut events = BTreeSet::new();
-                    while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-                        events.insert(event.map_err(|e| e.to_string())?);
-                        // Preserve nostr-sdk 0.45's fetch_events buffer limit.
-                        if events.len() > 10_000 {
-                            return Err("The relay sent too many events.".to_string());
-                        }
-                    }
-                    while let Some(notification) =
-                        poll_fn(|cx| notifications.as_mut().poll_next(cx)).await
-                    {
-                        match notification {
-                            RelayNotification::Message { message } => match message.as_ref() {
-                                RelayMessage::EndOfStoredEvents(subscription_id)
-                                    if subscription_id.as_ref() == &id =>
-                                {
-                                    return Ok(events);
-                                }
-                                RelayMessage::Closed {
-                                    subscription_id,
-                                    message,
-                                } if subscription_id.as_ref() == &id => {
-                                    // CLOSED before EOSE is never a complete answer.
-                                    return Err(if message.is_empty() {
-                                        "The relay closed the request.".to_string()
-                                    } else {
-                                        message.to_string()
-                                    });
-                                }
-                                _ => {}
-                            },
-                            RelayNotification::RelayStatus {
-                                status:
-                                    RelayStatus::Disconnected
-                                    | RelayStatus::Terminated
-                                    | RelayStatus::Banned
-                                    | RelayStatus::Sleeping
-                                    | RelayStatus::Shutdown,
-                            } => {
-                                break;
+                    // At most one sign-in per request (S7.2), then one retry.
+                    let mut signed_in = false;
+                    loop {
+                        match fetch_once(&relay, filter.clone(), &mut events).await {
+                            Ok(()) => return Ok(events),
+                            Err(None) if !signed_in => {
+                                signed_in = true;
+                                auth.sign_in(&relay).await.map_err(String::from)?;
                             }
-                            _ => {}
+                            Err(None) => return Err(SIGN_IN_REFUSED.into()),
+                            Err(Some(error)) => return Err(error),
                         }
                     }
-                    Err("The relay disconnected before answering.".to_string())
                 })
                 .await;
                 (url, result)
@@ -666,6 +677,7 @@ impl SocialService {
             let event = event.clone();
             let timeout = self.config.timeout;
             let reported_url = url.clone();
+            let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
                 let result = tokio::time::timeout(timeout, async {
                     let relay = client
@@ -678,13 +690,7 @@ impl SocialService {
                         .timeout(timeout)
                         .await
                         .map_err(|e| e.to_string())?;
-                    client
-                        .send_event(&event)
-                        .to([url.as_str()])
-                        .ok_timeout(timeout)
-                        .authentication_timeout(timeout)
-                        .await
-                        .map_err(|e| e.to_string())
+                    send_with_sign_in(&client, &relay, &auth, &event, &url, timeout).await
                 })
                 .await;
                 (url, result)
@@ -861,6 +867,73 @@ impl SocialService {
     }
 }
 
+/// One request to one relay. `Err(None)`: the relay requires sign-in (S7.2).
+async fn fetch_once(
+    relay: &Relay,
+    filter: Filter,
+    events: &mut BTreeSet<Event>,
+) -> std::result::Result<(), Option<String>> {
+    // SDK streams can end silently on timeout or disconnect. Require a
+    // completion for this request, with only the outer deadline in force.
+    let id = SubscriptionId::generate();
+    let mut notifications = relay.notifications();
+    let mut stream = relay
+        .stream_events(filter)
+        .with_id(id.clone())
+        .await
+        .map_err(|e| Some(e.to_string()))?;
+    while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+        // Without an SDK authenticator, CLOSED auth-required ends the stream
+        // with that reason as its error.
+        let event = event.map_err(|e| {
+            let text = e.to_string();
+            (!needs_sign_in(&text)).then_some(text)
+        })?;
+        events.insert(event);
+        // Preserve nostr-sdk 0.45's fetch_events buffer limit.
+        if events.len() > 10_000 {
+            return Err(Some("The relay sent too many events.".to_string()));
+        }
+    }
+    while let Some(notification) = poll_fn(|cx| notifications.as_mut().poll_next(cx)).await {
+        match notification {
+            RelayNotification::Message { message } => match message.as_ref() {
+                RelayMessage::EndOfStoredEvents(subscription_id)
+                    if subscription_id.as_ref() == &id =>
+                {
+                    return Ok(());
+                }
+                RelayMessage::Closed {
+                    subscription_id,
+                    message,
+                } if subscription_id.as_ref() == &id => {
+                    // CLOSED before EOSE is never a complete answer.
+                    return Err(if needs_sign_in(message) {
+                        None
+                    } else if message.is_empty() {
+                        Some("The relay closed the request.".to_string())
+                    } else {
+                        Some(message.to_string())
+                    });
+                }
+                _ => {}
+            },
+            RelayNotification::RelayStatus {
+                status:
+                    RelayStatus::Disconnected
+                    | RelayStatus::Terminated
+                    | RelayStatus::Banned
+                    | RelayStatus::Sleeping
+                    | RelayStatus::Shutdown,
+            } => {
+                break;
+            }
+            _ => {}
+        }
+    }
+    Err(Some("The relay disconnected before answering.".to_string()))
+}
+
 fn validate_owner_publication(
     event: &Event,
     urls: &BTreeSet<String>,
@@ -958,6 +1031,7 @@ mod tests {
     use super::*;
     use nostr::event::FinalizeEvent;
     use nostr::key::Keys;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn every_owner_kind_checks_content_and_every_tag_value_before_publication() {
@@ -991,6 +1065,7 @@ mod tests {
                     TransportLimits::Social,
                 ))
                 .build(),
+            auth: RelayAuth::new(Some(keys.clone()), policy.clone(), Duration::from_secs(1)),
             policy,
             signer: Mutex::new(SigningState {
                 signer: Some(EventSigner::Local(keys.clone())),
@@ -1123,6 +1198,7 @@ mod tests {
                     TransportLimits::Social,
                 ))
                 .build(),
+            auth: RelayAuth::new(Some(keys.clone()), policy.clone(), Duration::from_secs(1)),
             policy,
             signer: Mutex::new(SigningState {
                 signer: Some(EventSigner::Local(keys.clone())),
