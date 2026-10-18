@@ -5,7 +5,7 @@
   "kind": "port",
   "creator": "Emma / MarniBands (local source project)",
   "repo": "https://github.com/MarniBands/BO2Rust.git",
-  "license": "Local private validation only; upstream redistribution license not established",
+  "license": "Private local-only use on Emma's PCs (ports-m4.md E1); no licence grant, no redistribution",
   "notices": [
     "No retail data redistributed. No port execution in Milestone 1."
   ],
@@ -27,12 +27,21 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
       "checked_on": "2026-10-05",
       "note": "Runtime recipe remains at the previously observed source pin. Pinned run-raid-slice.ps1 and client launch shape read without execution; NOTICE exists at this commit and assigns no project code licence. No runtime-download, build or gameplay claim."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "26e88487dbca1979eca1ad046da839a07d8988ef",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/26e88487dbca1979eca1ad046da839a07d8988ef",
+      "checked_on": "2026-10-17",
+      "note": "Runtime pin named by Emma (ports-m4.md E2). This commit passed BO2Rust's own gate raid-full-play-67 and is on BO2Rust main and origin/main. Launch contract read with git show at this commit, without checkout, build or execution. NOTICE exists and assigns no project code licence; README has no licence grant."
     }
   ],
   "status": {
     "works": [],
     "missing": [
-      "Validation-only contract; no build, server/client execution, gameplay or visual fidelity claim."
+      "Local-dev contract only; nosblox has not built or run this port, and makes no gameplay or visual fidelity claim."
     ]
   },
   "requires": {
@@ -56,9 +65,14 @@
           }
         ],
         "verify_files": [
+          "zone/all/common_mp.ff",
           "zone/all/mp_raid.ff"
         ],
         "inputs": [
+          {
+            "root": "game",
+            "path": "zone/all/common_mp.ff"
+          },
           {
             "root": "game",
             "path": "zone/all/mp_raid.ff"
@@ -72,7 +86,7 @@
             "path": "transform.json"
           }
         ],
-        "notes": "Observed --bo2-root mode reads owned FastFiles. Source determines support; this manifest does not claim complete rendering or parity."
+        "notes": "Direct --bo2-root mode (run-raid-slice.ps1 -DirectFastfile) reads zone/all/common_mp.ff, then zone/all/mp_raid.ff, from the owned install; server and client both read them. Source determines support; this manifest does not claim complete rendering or parity."
       },
       {
         "id": "prepared-content",
@@ -97,6 +111,10 @@
           },
           {
             "root": "assets",
+            "path": "collision-source.json"
+          },
+          {
+            "root": "assets",
             "path": "profile.json"
           },
           {
@@ -104,13 +122,13 @@
             "path": "transform.json"
           }
         ],
-        "notes": "Observed cached --scene/--render-scene mode uses separately prepared owned content and explicit collision provenance; preparing content is outside Milestone 1. collision_source_sha256 is computed from the declared owned source before execution; a generator binding, not a fabricated artifact pin. Generated launch fields select the matching render input. This source recipe is validation only."
+        "notes": "Cached --scene/--render-scene mode uses separately prepared owned content. --collision-source is the prepared JSON world source (t6-world-collision load_source), not the FastFile. collision_source_sha256 is computed from that declared source before execution; a generator binding, not a fabricated artifact pin. Generated launch fields select the matching render input. Out of scope for milestone 4 (ports-m4.md E4)."
       }
     ],
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
+      "rev": "26e88487dbca1979eca1ad046da839a07d8988ef",
       "build": {
         "tool": "cargo",
         "args": [
@@ -151,6 +169,10 @@
           "{assets_dir}/transform.json",
           "--bo2-root",
           "{game_dir}",
+          "--brush-mask",
+          "8454161",
+          "--triangles",
+          "true",
           "--ready",
           "{session_dir}/server-ready.json",
           "--wait-clients",
@@ -170,6 +192,10 @@
             "{assets_dir}/transform.json",
             "--bo2-root",
             "{game_dir}",
+            "--brush-mask",
+            "8454161",
+            "--triangles",
+            "true",
             "--ready",
             "{session_dir}/server-ready.json",
             "--wait-clients",
@@ -186,9 +212,13 @@
             "--render-scene",
             "{assets_dir}/render-scene.json",
             "--collision-source",
-            "{game_dir}/zone/all/mp_raid.ff",
+            "{assets_dir}/collision-source.json",
             "--collision-sha256",
             "{collision_source_sha256}",
+            "--brush-mask",
+            "8454161",
+            "--triangles",
+            "true",
             "--ready",
             "{session_dir}/server-ready.json",
             "--wait-clients",
@@ -224,8 +254,9 @@
           "launcher"
         ],
         "fields": {
-          "address": "server-selected loopback address",
-          "baseline": "server-validated scene/world/profile identities and tick duration"
+          "address": "server-selected loopback address (default bind 127.0.0.1:0)",
+          "baseline": "server-validated scene_sha256, world_sha256, profile_sha256 and tick_duration_us; optional game_mode, weapon, secondary and held",
+          "world": "authoritative world descriptor: schema, scene/collision scene/collision source/transform SHA-256, brush_contents_mask, include_unclassified_triangles and world_kind"
         }
       },
       {
@@ -266,7 +297,7 @@
       "path": "bo2rust"
     },
     "contract": "none",
-    "execution": "validate-only"
+    "execution": "local-dev"
   },
   "tipRecipients": [],
   "runtimeDownloads": false

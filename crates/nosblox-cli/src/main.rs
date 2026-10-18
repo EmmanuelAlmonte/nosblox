@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use nosblox_core::{
     Error, Result,
     cache::{ArtifactPin, Cache, Provenance},
-    catalog::{Artifact, Kind, Operation, Package, Registry},
+    catalog::{Artifact, Operation, Package, Registry},
     components::{self, ArchiveFormat, ArchiveMember, ManualCheck, ManualSpec},
     deploy::{self, Change, Engine, Plan, PlanRequest, State},
     detect, supervisor, util,
@@ -234,7 +234,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Validate { file } => {
             let package = Package::load(file)?;
             return print_json(
-                json!({"valid":true,"package":package.id,"kind":package.kind,"execution":if package.kind==Kind::Port{"validate-only"}else{"not launched"}}),
+                json!({"valid":true,"package":package.id,"kind":package.kind,"execution":package.port.as_ref().map_or("not launched",|port|port.execution.as_str())}),
             );
         }
         Action::Components {

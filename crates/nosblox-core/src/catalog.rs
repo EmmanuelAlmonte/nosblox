@@ -671,7 +671,9 @@ impl Package {
                     .port
                     .as_ref()
                     .ok_or_else(|| Error::new("INVALID_MANIFEST", "Missing port specification"))?;
-                if spec.execution != "validate-only"
+                // ports-m4.md: only `local-dev` ports may run, and only under the P4.5
+                // supervisor. Validation does not start anything.
+                if !matches!(spec.execution.as_str(), "validate-only" | "local-dev")
                     || spec.contract != "none"
                     || spec.runtime.kind != "source"
                     || spec.runtime.build.tool != "cargo"
@@ -681,7 +683,7 @@ impl Package {
                 {
                     return Err(Error::new(
                         "INVALID_MANIFEST",
-                        "Invalid source-build or validation-only port contract",
+                        "Invalid source-build port contract or execution value",
                     ));
                 }
                 for value in &spec.runtime.build.args {
@@ -969,11 +971,16 @@ mod tests {
             "e2761bd9edd7ed4c399d6176106b977803686e89"
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
-        assert_eq!(runtime.rev, "9efac0eb75c7b02ce249cb9d2d39b895bab581a6");
+        // Emma's pin (ports-m4.md E2): passed BO2Rust gate raid-full-play-67.
+        assert_eq!(runtime.rev, "26e88487dbca1979eca1ad046da839a07d8988ef");
+        assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
+            && p.source_repo == runtime.git
+            && p.checked_on == "2026-10-17"));
+        // Earlier observations stay on record.
         assert!(
             port.provenance
                 .iter()
-                .any(|p| p.commit == runtime.rev && p.source_repo == runtime.git)
+                .any(|p| p.commit == "9efac0eb75c7b02ce249cb9d2d39b895bab581a6")
         );
         assert!(
             port.provenance
@@ -1284,7 +1291,94 @@ mod tests {
         assert_eq!(port.content_modes.len(), 2);
         assert_eq!(port.generated_files.len(), 2);
         assert_eq!(port.runtime.build.tool, "cargo");
-        assert_eq!(port.execution, "validate-only");
+        assert_eq!(port.execution, "local-dev");
+    }
+    #[test]
+    fn execution_accepts_exactly_validate_only_and_local_dev() {
+        for accepted in ["validate-only", "local-dev"] {
+            let mut value = port_manifest();
+            value["port"]["execution"] = accepted.into();
+            let package = Package::from_value(value).unwrap();
+            assert_eq!(package.port.unwrap().execution, accepted);
+        }
+        for refused in [
+            "",
+            "run",
+            "local",
+            "native",
+            "Local-Dev",
+            "local-dev ",
+            " validate-only",
+            "local_dev",
+            "validate_only",
+            "UNRESOLVED",
+        ] {
+            let mut value = port_manifest();
+            value["port"]["execution"] = refused.into();
+            let error = Package::from_value(value).unwrap_err();
+            assert!(
+                matches!(error.code, "INVALID_MANIFEST" | "UNRESOLVED"),
+                "{refused:?}: {}",
+                error.code
+            );
+        }
+        for refused in [serde_json::Value::Null, true.into(), 1.into()] {
+            let mut value = port_manifest();
+            value["port"]["execution"] = refused;
+            assert!(Package::from_value(value).is_err());
+        }
+        let mut value = port_manifest();
+        value["port"].as_object_mut().unwrap().remove("execution");
+        assert!(Package::from_value(value).is_err());
+    }
+    #[test]
+    fn a_port_without_local_dev_stays_validate_only() {
+        let mut value = port_manifest();
+        value["id"] = "fixture-port".into();
+        value["port"]["execution"] = "validate-only".into();
+        let package = Package::from_value(value).unwrap();
+        assert_eq!(package.port.unwrap().execution, "validate-only");
+        // Accepting local-dev keeps every other port check.
+        let mut value = port_manifest();
+        value["port"]["contract"] = "port-sdk".into();
+        assert_eq!(
+            Package::from_value(value).unwrap_err().code,
+            "INVALID_MANIFEST"
+        );
+        let mut value = port_manifest();
+        value["port"]["roles"][0]["exe"]["root"] = "game".into();
+        assert_eq!(Package::from_value(value).unwrap_err().code, "PATH_ESCAPE");
+    }
+    #[test]
+    fn bo2rust_owned_fastfiles_matches_the_pinned_direct_mode_contract() {
+        let port = Package::from_value(port_manifest()).unwrap().port.unwrap();
+        let mode = port
+            .content_modes
+            .iter()
+            .find(|mode| mode.id == "owned-fastfiles")
+            .unwrap();
+        assert_eq!(
+            mode.verify_files,
+            ["zone/all/common_mp.ff", "zone/all/mp_raid.ff"]
+        );
+        let server = &port.roles[0];
+        let args = &server.args_by_content_mode["owned-fastfiles"];
+        assert_eq!(&server.args, args);
+        for pair in [
+            ["--bo2-root", "{game_dir}"],
+            ["--brush-mask", "8454161"],
+            ["--triangles", "true"],
+            ["--ready", "{session_dir}/server-ready.json"],
+            ["--wait-clients", "2"],
+        ] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
+        }
+        let prepared = &server.args_by_content_mode["prepared-content"];
+        assert!(
+            prepared
+                .windows(2)
+                .any(|w| w == ["--collision-source", "{assets_dir}/collision-source.json"])
+        );
     }
     #[test]
     fn port_escape_and_missing_generated_references_are_rejected() {

@@ -354,18 +354,57 @@ fn port_manifest_validates_but_cannot_launch() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["execution"], "local-dev");
+    // Port execution is ports-m4.md P4.5; until then every port command is refused.
+    for command in [
+        &["launch", "bo2rust", "--yes"][..],
+        &["plan", "bo2rust"],
+        &["install", "bo2rust", "--yes"],
+    ] {
+        let result = f.run(command);
+        assert!(!result.status.success(), "{command:?}");
+        assert!(
+            String::from_utf8(result.stderr)
+                .unwrap()
+                .contains("UNSUPPORTED_PACKAGE"),
+            "{command:?}"
+        );
+    }
+    assert_untouched(&f);
+}
+#[test]
+fn port_without_local_dev_reports_validate_only() {
+    let f = Fixture::new();
+    let mut value: Value =
+        serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
+    value["id"] = "fixture-port".into();
+    value["port"]["execution"] = "validate-only".into();
+    let path = f.root.join("fixture-port.json");
+    fs::write(&path, value.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .env("NOSBLOX_DATA_DIR", &f.data)
+        .arg("validate")
+        .arg(&path)
+        .output()
+        .unwrap();
     assert!(
-        String::from_utf8(result.stdout)
-            .unwrap()
-            .contains("validate-only")
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
     );
-    let result = f.run(&["launch", "bo2rust", "--yes"]);
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["execution"], "validate-only");
+    value["port"]["execution"] = "run".into();
+    fs::write(&path, value.to_string()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .env("NOSBLOX_DATA_DIR", &f.data)
+        .arg("validate")
+        .arg(&path)
+        .output()
+        .unwrap();
     assert!(!result.status.success());
-    assert!(
-        String::from_utf8(result.stderr)
-            .unwrap()
-            .contains("UNSUPPORTED_PACKAGE")
-    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("INVALID_MANIFEST"));
 }
 #[test]
 fn uninstall_without_confirmation_leaves_fixture_deployed() {

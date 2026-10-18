@@ -861,7 +861,10 @@
           "const": "none"
         },
         "execution": {
-          "const": "validate-only"
+          "enum": [
+            "validate-only",
+            "local-dev"
+          ]
         }
       },
       "required": [
