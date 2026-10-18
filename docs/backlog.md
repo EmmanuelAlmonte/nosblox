@@ -57,6 +57,20 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 | P4 | Sidebar (friends, invites) reachable at the window minimum width | S4b | done | styles.css hid `.rail` below 1100 px since 5c94c7d while tauri.conf.json minWidth is 1024; now a 240 px rail at 900–1099 px and hidden only below 900 px; tests/layout-css.test.mjs ties the rule to minWidth; visual check at 1024 px (no horizontal scroll) |
 
+### Milestone 4: native port execution (`docs/design/ports-m4.md`, approved 2026-10-17)
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| P4.0 | Spec, BO2Rust pin and provenance; AGENTS.md and ADR 0001 amended | — | in-progress | spec approved with defaults E1–E7; commit pin pending Emma |
+| P4.1 | Black Ops 2 as a read-only content source | P4.0 | todo | |
+| P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | todo | |
+| P4.3 | Runtime build and native-hash approval | P4.2 | todo | |
+| P4.4 | Assets and saves | P4.3 | todo | |
+| P4.5 | Supervised multi-role sessions | P4.2 | todo | |
+| P4.6 | CLI and desktop | P4.3–P4.5 | todo | |
+| P4.7 | LAN host and join through M3 invites | P4.6, M3 S6.4 | todo | |
+| P4.8 | Acceptance: fixtures, then Emma's one-PC and two-PC playtests | P4.7 | needs-emma | |
+
 ## Decisions
 
 - D4 (Emma, 2026-10-09): no nosblox tunnel helper now; revisit only after S6.5.
