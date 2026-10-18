@@ -615,6 +615,130 @@ pub fn fingerprint(path: &Path) -> Result<Fingerprint> {
     })
 }
 
+/// One read-only content file inside a content-source root.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContentFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+/// Result of checking a content-source root: present files (hashed only where the
+/// registry asks for it) and the relative paths that are missing.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContentCheck {
+    pub root: PathBuf,
+    pub present: Vec<ContentFile>,
+    pub missing: Vec<String>,
+}
+
+impl ContentCheck {
+    pub fn complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
+/// Check each `verify_files` path inside `root` without writing anything. Escapes
+/// (traversal, links, reparse points, canonical paths outside the root) are errors,
+/// not missing files.
+pub fn content_check(root: &Path, spec: &crate::catalog::ContentSource) -> Result<ContentCheck> {
+    spec.validate()?;
+    let canonical_root = checked_path(root)?;
+    if !fs::metadata(&canonical_root)?.is_dir() {
+        return Err(Error::new(
+            "GAME_MISSING",
+            "Content source root is not a directory",
+        ));
+    }
+    let mut check = ContentCheck {
+        root: canonical_root.clone(),
+        present: Vec::new(),
+        missing: Vec::new(),
+    };
+    for relative in &spec.verify_files {
+        let joined = crate::util::safe_join(&canonical_root, relative)?;
+        let canonical = match checked_path(&joined) {
+            Err(error) if is_missing(&error) => {
+                check.missing.push(relative.clone());
+                continue;
+            }
+            other => other?,
+        };
+        if !canonical.starts_with(&canonical_root) {
+            return Err(Error::new(
+                "PATH_ESCAPE",
+                format!("{relative} leaves the content source root"),
+            ));
+        }
+        let metadata = fs::symlink_metadata(&canonical)?;
+        regular(&metadata)?;
+        let sha256 = if spec.hash_files.contains(relative) {
+            Some(fingerprint(&canonical)?.sha256)
+        } else {
+            None
+        };
+        check.present.push(ContentFile {
+            path: relative.clone(),
+            size: metadata.len(),
+            sha256,
+        });
+    }
+    Ok(check)
+}
+
+/// Steam installations of a content source: matching app id and install folder,
+/// one entry per distinct folder (BO2's apps share one folder).
+pub fn content_candidates(
+    discovery: &Discovery,
+    spec: &crate::catalog::ContentSource,
+) -> Vec<SteamInstallation> {
+    let mut found: Vec<SteamInstallation> = Vec::new();
+    for installation in &discovery.installations {
+        let id_matches = spec
+            .steam_app_ids
+            .iter()
+            .any(|id| id.to_string() == installation.app_id);
+        let dir_matches = installation.install_path.file_name().is_some_and(|name| {
+            name.to_string_lossy()
+                .eq_ignore_ascii_case(&spec.install_dir)
+        });
+        if id_matches
+            && dir_matches
+            && !found
+                .iter()
+                .any(|seen| seen.install_path == installation.install_path)
+        {
+            found.push(installation.clone());
+        }
+    }
+    found
+}
+
+/// The first Steam folder of `game_id` that holds every `verify_files` path, or
+/// None. Read-only: nothing is deployed to or launched from the folder.
+pub fn content_source(roots: &[PathBuf], game_id: &str) -> Result<Option<PathBuf>> {
+    let registry = crate::catalog::Registry::bundled()?;
+    let spec = registry
+        .game(game_id)?
+        .content_source
+        .as_ref()
+        .ok_or_else(|| {
+            Error::new(
+                "NOT_CONTENT_SOURCE",
+                format!("{game_id} is not a content source"),
+            )
+        })?;
+    spec.validate()?;
+    let discovery = discover_steam(roots)?;
+    for installation in content_candidates(&discovery, spec) {
+        let check = content_check(&installation.install_path, spec)?;
+        if check.complete() {
+            return Ok(Some(check.root));
+        }
+    }
+    Ok(None)
+}
+
 pub fn executable_version(path: &Path) -> Result<Option<String>> {
     let (canonical, file, before) = open_regular(path)?;
     let version = platform_version(&canonical)?;

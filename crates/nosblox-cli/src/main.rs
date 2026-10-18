@@ -5,7 +5,9 @@ use nosblox_core::{
     catalog::{Artifact, Operation, Package, Registry},
     components::{self, ArchiveFormat, ArchiveMember, ManualCheck, ManualSpec},
     deploy::{self, Change, Engine, Plan, PlanRequest, State},
-    detect, supervisor, util,
+    detect,
+    ports::runtime,
+    supervisor, util,
 };
 use serde_json::{Value, json};
 mod bridge;
@@ -111,6 +113,20 @@ enum Action {
         confirm_closed: bool,
     },
     Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Builds a local-dev port's pinned runtime from a git checkout and approves
+    /// its native outputs (ports-m4.md P4.3).
+    Prepare {
+        package: String,
+        /// The port's local git checkout; only read (`git archive`).
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        approve_native: bool,
         #[arg(long)]
         json: bool,
     },
@@ -246,6 +262,24 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => path,
         None => util::data_dir()?,
     };
+    if let Action::Prepare {
+        package,
+        source,
+        yes,
+        approve_native,
+        json,
+    } = &cli.command
+    {
+        return prepare_port(
+            &catalog,
+            &data,
+            package,
+            source,
+            *yes,
+            *approve_native,
+            *json,
+        );
+    }
     let roots = if cli.steam_root.is_empty() {
         detect::default_steam_roots()
     } else {
@@ -686,6 +720,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Games
         | Action::Catalog { .. }
         | Action::Validate { .. }
+        | Action::Prepare { .. }
         | Action::Components {
             command: ComponentAction::List { json: false },
         } => unreachable!(),
@@ -761,6 +796,107 @@ fn approve_native_hashes_output(
     }
     engine.check_execution_approval(plan)
 }
+/// `prepare <port> --source <checkout>`: build the pinned runtime once, then ask for
+/// native approval of its outputs. A kept build is only re-verified and approved.
+fn prepare_port(
+    catalog: &Path,
+    data: &Path,
+    id: &str,
+    source: &Path,
+    yes: bool,
+    approve_native: bool,
+    json: bool,
+) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(Error::new("UNKNOWN_PACKAGE", format!("{id:?}")));
+    }
+    let manifest = catalog.join("manifests").join(format!("{id}.json"));
+    if !manifest.is_file() {
+        return Err(Error::new("UNKNOWN_PACKAGE", id.to_owned()));
+    }
+    let package = Package::load(&manifest)?;
+    let recipe = runtime::recipe(&package)?;
+    let runtime_dir = runtime::runtime_dir(data, &package)?;
+    let mut progress = |line: &str| eprintln!("prepare: {line}");
+    let record = match runtime::verify_record(data, &package) {
+        Ok(record) => {
+            // The source is still checked, so the command means the same thing each time.
+            let work = runtime::WorkDir::new(data, &package)?;
+            runtime::check_source(
+                &runtime::find_on_path("git.exe")?,
+                source,
+                &recipe.rev,
+                work.path(),
+            )?;
+            work.remove()?;
+            progress("Runtime already built; outputs match runtime.json, no rebuild");
+            record
+        }
+        Err(error) if matches!(error.code, "RUNTIME_MISSING" | "RUNTIME_DRIFT") => {
+            if error.code == "RUNTIME_DRIFT" {
+                progress(&error.message);
+            }
+            let work = runtime::WorkDir::new(data, &package)?;
+            let tools = runtime::BuildTools::discover(work.path())?;
+            let checkout = runtime::check_source(&tools.git, source, &recipe.rev, work.path())?;
+            work.remove()?;
+            let command = runtime::build_command(data, &package)?
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("Package: {} ({})", recipe.package, recipe.git);
+            eprintln!(
+                "Source checkout (read-only, git archive): {}",
+                checkout.display()
+            );
+            eprintln!("Rev: {}", recipe.rev);
+            eprintln!("Runtime folder: {}", runtime_dir.display());
+            eprintln!("Command: cargo {command}");
+            eprintln!("Visual Studio: {}", tools.vs_install.display());
+            eprintln!("LIBCLANG_PATH: {}", tools.libclang.display());
+            eprintln!(
+                "The build runs the port's build scripts and proc macros as your user. This is consent, not a sandbox."
+            );
+            confirm_output(yes, "Export and build exactly this commit?", !json)?;
+            runtime::build(data, &package, &checkout, &tools, &mut progress)?
+        }
+        Err(error) => return Err(error),
+    };
+    let missing = runtime::missing_approvals(data, &package, &record)?;
+    if !missing.is_empty() {
+        for artifact in &missing {
+            eprintln!(
+                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
+                artifact.name, artifact.size, artifact.sha256, artifact.source
+            );
+        }
+        confirm_output(
+            approve_native,
+            "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
+            !json,
+        )
+        .map_err(|_| {
+            Error::new(
+                "NATIVE_APPROVAL_REQUIRED",
+                format!(
+                    "{}. The build is kept; run again with --approve-native to approve these hashes. Approval is consent, not a safety claim.",
+                    runtime::describe(&missing)
+                ),
+            )
+        })?;
+        runtime::approve(data, &package, &record, true)?;
+    }
+    let record = runtime::check_launch(data, &package)?;
+    print_json(
+        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true}),
+    )
+}
 fn require_skycraft(id: &str) -> Result<()> {
     if id != "skycraft" {
         return Err(Error::new(
@@ -779,11 +915,12 @@ fn games(roots: &[PathBuf]) -> Result<()> {
     let report = detect::discover_steam(&roots)?;
     let registry = Registry::bundled()?;
     let mut games = Vec::new();
-    for installation in report.installations {
+    for installation in &report.installations {
         let entry = registry.games.iter().find(|g| {
             g.steam_app_id.map(|id| id.to_string()).as_deref() == Some(installation.app_id.as_str())
         });
-        let Some(entry) = entry else {
+        // Content sources are listed separately and never fingerprinted or admitted.
+        let Some(entry) = entry.filter(|entry| entry.content_source.is_none()) else {
             continue;
         };
         let mut item = json!({"game_id":entry.id,"store":"steam","path":installation.install_path,"build_hint":installation.build_id,"policy":entry.policy,"ownership_evidence":"store-manifest; not proof"});
@@ -799,8 +936,33 @@ fn games(roots: &[PathBuf]) -> Result<()> {
         }
         games.push(item);
     }
+    let mut content_sources = Vec::new();
+    for (entry, spec) in registry
+        .games
+        .iter()
+        .filter_map(|game| game.content_source.as_ref().map(|spec| (game, spec)))
+    {
+        for installation in detect::content_candidates(&report, spec) {
+            let app_ids: Vec<_> = report
+                .installations
+                .iter()
+                .filter(|other| other.install_path == installation.install_path)
+                .map(|other| other.app_id.clone())
+                .collect();
+            let mut item = json!({"game_id":entry.id,"role":spec.role,"store":"steam","app_ids":app_ids,"path":installation.install_path,"build_hint":installation.build_id,"policy":entry.policy,"deploy":false,"launch_retail":false,"ownership_evidence":"store-manifest; not proof"});
+            match detect::content_check(&installation.install_path, spec) {
+                Ok(check) => {
+                    item["content_complete"] = check.complete().into();
+                    item["present"] = serde_json::to_value(&check.present)?;
+                    item["missing"] = serde_json::to_value(&check.missing)?;
+                }
+                Err(error) => item["error"] = error.to_string().into(),
+            }
+            content_sources.push(item);
+        }
+    }
     print_json(
-        json!({"games":games,"minecraft_java":detect::detect_minecraft()?,"diagnostics":report.diagnostics,"inspected_roots":report.inspected_roots}),
+        json!({"games":games,"content_sources":content_sources,"minecraft_java":detect::detect_minecraft()?,"diagnostics":report.diagnostics,"inspected_roots":report.inspected_roots}),
     )
 }
 fn component_records(catalog: &Path) -> Result<Value> {
