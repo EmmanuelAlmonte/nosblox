@@ -65,16 +65,17 @@ Create one original painterly game-cover environment illustration, 2:1 landscape
 ## bo2
 
 - File: `public/art/bo2.webp`
-- Bytes: 196580
-- SHA-256: `79044414e8e3785f0d3e594415eba2545e9d0b15c8c43947dbdcef0136713810`
+- Bytes: 163676
+- SHA-256: `a87ac73ce542fe2babab7d393434f03d8ab8ee771f031c8e1e2e5f99d8f533cc`
 - Generator: Codex `image_gen.imagegen` (underlying model not reported)
-- Date: 2026-10-06
-- WebP quality: 0.84
-- Original art with no logos or recognizable game characters; individually reviewed by Codex. No text, emblems, game-specific creatures, weapons or vehicles found.
+- Date: 2026-10-18 (replaces the 2026-10-06 neon city cover)
+- WebP quality: 0.84 (headless Edge canvas `toDataURL("image/webp")`, resized from 1774×887)
+- Original PNG: 2244058 bytes, SHA-256 `e823b0c9496d21ef14fdab912e1d5aa8ed8a7b599513c363da7509841830239c`; kept outside Git
+- Emma asked for military combat and picked this variant (v1 of 3). It shows anonymous soldiers and rifles by her request; individually reviewed by Codex and the coordinator: no text, logos, emblems, patches, flags, insignia, gore or recognizable characters, and no copy of existing game art.
 
 Exact prompt:
 
-Create one original painterly game-cover environment illustration, 2:1 landscape approximately 1920x960. Neon near-future city at night, small generic civilian drones, cold blue with red warning lights. Rainy rooftops and illuminated windows; no signage. Calmer darker space bottom-left for a UI title. No text, letters, logos, logo look-alikes, emblems, symbols, recognizable characters, creatures, weapons, branded or game-specific vehicles. Setting and mood only; do not copy any existing game key art, composition or screenshot.
+Create one original painterly, grounded near-future military game-cover illustration, cinematic 2:1 landscape, 1920x960. A squad of anonymous masked, helmeted soldiers advances through a smoky ruined city street at dusk. Off-center low-angle composition: lead rifleman on the right, teammates deeper in the street, orange muzzle flash, restrained tracers, airborne dust and masonry, cool blue-gray smoke. Bottom-left quarter is calm, dark, low-detail negative space for a later UI title. All gear and architecture are unmarked. No text, letters, numbers, logos, logo-like symbols, emblems, patches, flags, insignia or signage. No gore, casualties or civilians. Invent every design and composition; no recognizable people, game characters, existing game art, screenshots or map layouts. Save the finished PNG as v1.png.
 
 ## ror2
 
