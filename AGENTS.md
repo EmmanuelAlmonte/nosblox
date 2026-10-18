@@ -97,15 +97,19 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
 
 ## Checkouts, worktrees and cleanup
 
-- This checkout (`nosblox`, branch `main`) is the base. One coordinator owns it at
-  a time; other agents never edit it directly.
-- Every other task gets its own sibling worktree and new branch:
-  `git -C nosblox worktree add ..\nosblox-<task> -b <area>/<task> <base-branch>`.
-  A branch can be checked out in only one worktree. The desktop UI (mock data)
-  lives in `apps/desktop` on `main`; branch new UI work from `main`.
-- Reviewed branches merge into `main` through the coordinator, who pushes `main`
-  to the private `origin`. Agents never push; no other remote without Emma.
-- Remove worktrees with `git worktree remove`, never by deleting the folder.
+- Work on `main` in this checkout (`nosblox`) by default. That applies to the
+  coordinator and to delegated agents alike. Stage and commit only your own
+  files, by path.
+- Worktrees are rare exceptions. Create one only for a concrete concurrency or
+  isolation need that cannot reasonably be handled on `main`, for example two
+  agents running in parallel whose changes would otherwise interfere.
+  Spawning an agent, running several agents, or a task's size, file count,
+  language or deploy involvement does not by itself justify a worktree.
+- When a worktree is needed: `git -C nosblox worktree add ..\nosblox-<task> -b
+  <area>/<task> main`. The coordinator merges it into `main` after review, then
+  removes it with `git worktree remove`, never by deleting the folder.
+- Only the coordinator pushes, and only reviewed `main` to the private `origin`.
+  Agents never push; no other remote without Emma.
 - Tests and probes write only inside their own temporary directories and delete
   them when they finish. Report any leftover path you could not remove.
 - Do not keep files because they already exist. Build output, caches and scratch
