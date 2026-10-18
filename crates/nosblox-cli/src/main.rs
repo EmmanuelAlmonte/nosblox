@@ -436,6 +436,7 @@ fn run(cli: Cli) -> Result<()> {
             json,
         } => {
             if package == ports::PORT_PACKAGE {
+                let game_dir = port_game_dir(game_dir, engine.steam_roots())?;
                 return ports::launch(&catalog, &engine.data_dir, game_dir.as_deref(), yes, json);
             }
             require_skycraft(&package)?;
@@ -748,13 +749,20 @@ fn run(cli: Cli) -> Result<()> {
             package,
             game_dir,
             json,
-        } => ports::status(
-            &catalog,
-            &engine.data_dir,
-            &package,
-            game_dir.as_deref(),
-            json,
-        ),
+        } => {
+            let game_dir = if package == ports::PORT_PACKAGE {
+                port_game_dir(game_dir, engine.steam_roots())?
+            } else {
+                game_dir
+            };
+            ports::status(
+                &catalog,
+                &engine.data_dir,
+                &package,
+                game_dir.as_deref(),
+                json,
+            )
+        }
         Action::PortHost { session_dir } => ports::host(&engine.data_dir, &session_dir),
         Action::SessionKeeper { session_dir } => {
             let expected = engine.data_dir.join("sessions").canonicalize()?;
@@ -2187,5 +2195,14 @@ mod tests {
         assert_eq!(listing(), names);
         drop(reset);
         fs::remove_dir_all(&fixture).unwrap();
+    }
+}
+
+/// The BO2 folder for a port: an explicit --game-dir wins; otherwise the
+/// read-only Steam content-source scan (ports-m4.md P4.1).
+fn port_game_dir(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Result<Option<PathBuf>> {
+    match explicit {
+        Some(path) => Ok(Some(path)),
+        None => detect::content_source(roots, "black-ops-2"),
     }
 }
