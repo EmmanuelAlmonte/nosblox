@@ -32,7 +32,10 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
 ## Scope and specification
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
-  restoration for SkyCraft on Windows. Rust ports are manifest validation only.
+  restoration for SkyCraft on Windows. Native port execution follows
+  docs/design/ports-m4.md (Emma approved 2026-10-17): only manifests with
+  `execution: local-dev` may run, and only through that spec's supervisor.
+  Every other port stays manifest validation only.
 - docs/design/architecture.md is the canonical design (moved from Bridgeworks),
   especially sections 3, 4.2-4.4, 5 and 7. Report contradictory evidence; never
   silently change the specification.
@@ -42,15 +45,18 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   restore, clean, commit, tag or modify it.
 - BO2Rust is read-only reference material. Inspect private/environment/paths.json
   and scripts/mp/run-raid-slice.ps1 for shape only. Never copy private paths into
-  this repository and never execute a BO2Rust port from nosblox in this milestone.
+  this repository. BO2Rust is pinned at 26e88487 (Emma, 2026-10-17); nosblox
+  builds and runs it only as ports-m4.md specifies, never from the BO2Rust
+  checkout's own scripts, and never writes to that checkout.
 - The game or port owns its simulation and networking. The launcher never steps
   simulation, relays gameplay traffic, or owns game authority.
 - Keep identity/social, signaling, optional connectivity and game data separate.
   Multiplayer support is limited to docs/design/multiplayer-m3.md (Emma,
   2026-10-09): private presence, invites and session signaling over Nostr, and
   connectivity that reaches the game's own networking. Never forward game bytes.
-  Do not implement a catalog or publishing service, port execution, additional
-  stores/titles, or a virtual file system.
+  Do not implement a catalog or publishing service, port execution beyond
+  ports-m4.md, additional stores/titles beyond Black Ops 2 as a read-only content
+  source, or a virtual file system.
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification. Presence, invites and private
@@ -178,7 +184,7 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   inherited handles. Keeper/helper spawns also inherit no handles. Refuse elevated
   launch/deployment. Report unwritable installations and never elevate.
 - Port BO2Rust manifest: actual server/readiness/client launch contract and game,
-  content and saves roots, no private paths, schema validation only; no execution.
+  content and saves roots, no private paths. Execution only per ports-m4.md.
 
 ## Approval gates
 
