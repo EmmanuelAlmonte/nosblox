@@ -1830,6 +1830,15 @@ fn install_with_rollback(
     }
 }
 
+/// The BO2 folder for a port: an explicit --game-dir wins; otherwise the
+/// read-only Steam content-source scan (ports-m4.md P4.1).
+fn port_game_dir(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Result<Option<PathBuf>> {
+    match explicit {
+        Some(path) => Ok(Some(path)),
+        None => detect::content_source(roots, "black-ops-2"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2195,14 +2204,5 @@ mod tests {
         assert_eq!(listing(), names);
         drop(reset);
         fs::remove_dir_all(&fixture).unwrap();
-    }
-}
-
-/// The BO2 folder for a port: an explicit --game-dir wins; otherwise the
-/// read-only Steam content-source scan (ports-m4.md P4.1).
-fn port_game_dir(explicit: Option<PathBuf>, roots: &[PathBuf]) -> Result<Option<PathBuf>> {
-    match explicit {
-        Some(path) => Ok(Some(path)),
-        None => detect::content_source(roots, "black-ops-2"),
     }
 }

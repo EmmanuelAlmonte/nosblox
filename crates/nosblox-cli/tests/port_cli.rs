@@ -8,9 +8,15 @@ use serde_json::Value;
 use std::{fs, path::Path, process::Output};
 
 fn run(setup: &Setup, args: &[&str]) -> Output {
+    // An empty Steam root keeps the BO2 auto-detect away from this PC's real
+    // Steam library, so "no game folder" stays a fixture fact.
+    let steam = setup.data.join("empty-steam");
+    fs::create_dir_all(&steam).unwrap();
     std::process::Command::new(env!("CARGO_BIN_EXE_nosblox"))
         .arg("--data-dir")
         .arg(&setup.data)
+        .arg("--steam-root")
+        .arg(&steam)
         .args(args)
         .output()
         .unwrap()
