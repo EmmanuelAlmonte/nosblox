@@ -260,14 +260,18 @@ fn run(cli: Cli) -> Result<()> {
     match &cli.command {
         Action::Games => return games(&cli.steam_root),
         Action::Catalog { package } => {
-            if let Some(id) = package {
-                require_skycraft(id)?;
-            }
-            let value: Value = util::read_json(&catalog.join("manifests/skycraft.json"))?;
-            return print_json(if package.is_some() {
-                value
-            } else {
-                json!([value])
+            // SkyCraft plus the one runnable port (ports-m4.md slice 1). The
+            // desktop library is built from this listing.
+            let read = |id: &str| -> Result<Value> {
+                util::read_json(&catalog.join(format!("manifests/{id}.json")))
+            };
+            return print_json(match package.as_deref() {
+                Some(ports::PORT_PACKAGE) => read(ports::PORT_PACKAGE)?,
+                Some(id) => {
+                    require_skycraft(id)?;
+                    read("skycraft")?
+                }
+                None => json!([read("skycraft")?, read(ports::PORT_PACKAGE)?]),
             });
         }
         Action::Validate { file } => {
