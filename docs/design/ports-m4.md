@@ -150,6 +150,27 @@ Each decision has a recommended default. **Emma accepted every recommended defau
   2. Phase B, two PCs: invite, accept, join, play, stop.
 - The README and report record exact tested commits and versions and what stays untested.
 
+## Slice 1: BO2Rust on one PC (Emma, 2026-10-17)
+
+The first deliverable is a one-PC session: nosblox builds the pinned runtime, starts
+the server and two clients on loopback, and stops them cleanly. LAN and invites
+(P4.7) come after it. Slice 1 covers the minimum of P4.1, P4.2, P4.3, P4.5 and P4.6.
+
+P4.0 findings that shape it (`%LOCALAPPDATA%\codex-bg\reviews\p40-pin.md`):
+- `profile.json` and `transform.json` are hand-kept private files with no BO2Rust
+  command that produces them. Emma copies both into
+  `LOCALAPPDATA/nosblox/ports/bo2rust/assets/`. nosblox never reads BO2Rust `private/`.
+- The server's direct mode needs `--brush-mask 8454161 --triangles true`. The value
+  comes from BO2Rust's tracked docs; Emma confirms it at the playtest.
+- E6's "join automatically" is BO2Rust's `-NoFrontend` flow: `--wait-clients 2` and
+  clients with `--launch`. `-Play` alone now opens BO2's menus.
+- `t6-client` at 26e88487 refuses a non-loopback server in `client-launch.json`, so
+  P4.7's LAN join must use BO2Rust's frontend join. P4.7 needs a spec update first.
+- The build needs MSVC, `LIBCLANG_PATH` and `third_party/` in the export (G8).
+- Manifest gaps for later (G1–G7): per-client paths, token files, LAN and identity-only
+  flags, preparation products and private shadow inputs. Slice 1 needs only the
+  shutdown token (G2).
+
 ## Risks
 
 - **BO2Rust moves fast** (about 2,000 commits since the last pin). Every repin can change

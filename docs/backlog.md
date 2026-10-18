@@ -61,7 +61,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
-| P4.0 | Spec, BO2Rust pin and provenance; AGENTS.md and ADR 0001 amended | — | in-progress | spec approved with defaults E1–E7; commit pin pending Emma |
+| P4.0 | Spec, BO2Rust pin and provenance; AGENTS.md and ADR 0001 amended | — | done | spec 4f3eebe (E1–E7 defaults); rules 3ef1963; pin 26e88487 and `execution: local-dev` de43f18 (Claude session p40-pin; coordinator re-run: 251 core/CLI tests, clippy, fmt); findings in the spec's "Slice 1" section |
 | P4.1 | Black Ops 2 as a read-only content source | P4.0 | todo | |
 | P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | todo | |
 | P4.3 | Runtime build and native-hash approval | P4.2 | todo | |
