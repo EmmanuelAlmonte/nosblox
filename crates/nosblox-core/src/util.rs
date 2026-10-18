@@ -630,7 +630,7 @@ impl NoHandleChild {
     }
 }
 #[cfg(windows)]
-fn quote_windows(value: &std::ffi::OsStr) -> Result<Vec<u16>> {
+pub fn quote_windows(value: &std::ffi::OsStr) -> Result<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let input: Vec<u16> = value.encode_wide().collect();
     if input.contains(&0) {

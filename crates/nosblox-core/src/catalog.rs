@@ -828,6 +828,50 @@ pub struct Game {
     pub executable: Option<String>,
     pub versions: Vec<Version>,
     pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_source: Option<ContentSource>,
+}
+/// A game nosblox only reads files from for ports (ports-m4.md P4.1). It is never
+/// a deployment target and its retail executables are never launched.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentSource {
+    pub role: String,
+    pub deploy: bool,
+    pub launch_retail: bool,
+    pub steam_app_ids: Vec<u64>,
+    pub install_dir: String,
+    pub verify_files: Vec<String>,
+    pub hash_files: Vec<String>,
+    pub retail_executables: Vec<String>,
+    pub source: String,
+    pub checked_on: String,
+}
+impl ContentSource {
+    pub fn validate(&self) -> Result<()> {
+        if self.role != "content-source"
+            || self.deploy
+            || self.launch_retail
+            || self.steam_app_ids.is_empty()
+            || self.verify_files.is_empty()
+            || self.install_dir.is_empty()
+            || self.install_dir.contains(['/', '\\', ':'])
+            || self
+                .hash_files
+                .iter()
+                .any(|file| !self.verify_files.contains(file))
+        {
+            return Err(Error::new(
+                "INVALID_REGISTRY",
+                "Content sources are read-only: role content-source, no deploy, no retail launch",
+            ));
+        }
+        util::validate_rel(&self.install_dir)?;
+        for file in self.verify_files.iter().chain(&self.retail_executables) {
+            util::validate_rel(file)?;
+        }
+        strings_resolved(&serde_json::to_value(self)?)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -848,7 +892,14 @@ impl Registry {
             .ok_or_else(|| Error::new("UNKNOWN_GAME", id))
     }
     pub fn admit(&self, id: &str) -> Result<()> {
-        let policy = &self.game(id)?.policy;
+        let game = self.game(id)?;
+        if game.content_source.is_some() {
+            return Err(Error::new(
+                "POLICY_REFUSED",
+                format!("Deployment refused for {id}: read-only content source"),
+            ));
+        }
+        let policy = &game.policy;
         if policy.online_anti_cheat || !policy.offline_modding_allowed {
             return Err(Error::new(
                 "POLICY_REFUSED",
