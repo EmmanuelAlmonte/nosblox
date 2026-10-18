@@ -712,8 +712,9 @@
                   "items": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
-                  }
+                    "pattern": "^(?!.*UNRESOLVED)(?:\\{runtime_dir\\}(?:/[^{}\\u0000-\\u001f\\\\:*?\"<>|]+)?|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
+                  },
+                  "description": "Build arguments may use only {runtime_dir}."
                 },
                 "outputs": {
                   "type": "array",
@@ -748,20 +749,23 @@
                 "pattern": "^[a-z0-9-]{1,80}$"
               },
               "exe": {
-                "$ref": "#/$defs/rootPath"
+                "$ref": "#/$defs/rootPath",
+                "description": "Must be one of runtime.build.outputs."
               },
               "args": {
                 "type": "array",
                 "items": {
                   "type": "string",
                   "minLength": 1,
-                  "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
-                }
+                  "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/[^{}\\u0000-\\u001f\\\\:*?\"<>|]+)?|\\{(?:collision_source_sha256|shutdown_token)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
+                },
+                "description": "P4.2 closed placeholder vocabulary: a path placeholder starts the argument, a value placeholder is the whole argument; {shutdown_token} is a fresh 32-hex secret per session, at most once per role. Traversal is refused by the validator."
               },
               "count": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 2
+                "maximum": 4,
+                "description": "Bounded instance count: 1 for a role that produces a generated file, otherwise 1-4."
               },
               "produces": {
                 "type": "array",
@@ -787,7 +791,7 @@
                   "items": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+                    "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/[^{}\\u0000-\\u001f\\\\:*?\"<>|]+)?|\\{(?:collision_source_sha256|shutdown_token)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
                   }
                 }
               }
@@ -823,9 +827,11 @@
                 "pattern": "^(?!/|.*\\\\|.*:|.*[\\u0000-\\u001f\\u007f*?\"<>|]|(?:.*\\/)?\\.{1,2}(?:\\/|$)|.*\\/{2}|.*[. ](?:\\/|$)|.*\\/$).+$"
               },
               "schema": {
-                "type": "string",
-                "minLength": 1,
-                "pattern": "^(?!.*UNRESOLVED)[^\\u0000]*$"
+                "enum": [
+                  "t6-session/ready-v1",
+                  "t6-mp-client-launch/v1"
+                ],
+                "description": "Readiness is produced by a role and read only by nosblox; the launch configuration is written by nosblox. Each schema appears at most once and its fields are a closed mapping."
               },
               "producer": {
                 "type": "string",
