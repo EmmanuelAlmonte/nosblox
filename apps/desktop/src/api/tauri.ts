@@ -2,6 +2,8 @@ import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinA
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
+import type { PortFolderKind, PortFolders, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
+import { PORT_ID, PortTasks } from './ports';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
 interface ProgressEvent { event: 'start' | 'finished' | 'failed' }
@@ -21,6 +23,7 @@ interface Manifest {
     runtimeDownloads: boolean; runtimeDownloadDescription?: string;
     artifacts: { id: string; sha256: string; checked_on?: string }[];
     passthrough: { launch: { exe: string } } | null;
+    provenance?: { checked_on?: string }[];
 }
 /** `nosblox status --json` item. */
 export interface CliStatus {
@@ -98,6 +101,20 @@ const messages: Record<string, { start: string; end: string }> = {
     uninstall: { start: 'Restoring the original files through the nosblox CLI.', end: 'Uninstalled. Original files restored and verified.' },
     repair: { start: 'Repairing the interrupted transaction through the nosblox CLI.', end: 'Repair finished.' },
 };
+/** BO2Rust's card from its manifest. Its checklist (files, build, approval, assets) comes from port-status on its page. */
+function portPackage(m: Manifest): LauncherPackage {
+    const repo = m.repo.split('/').filter(Boolean).at(-1)?.replace(/\.git$/, '') ?? null;
+    return {
+        id: m.id, title: repo ?? m.id, displayTitle: 'Black Ops II · Rust port', kind: 'port', repo, author: m.creator,
+        maturity: 'Prototype', featured: false, addedAt: m.provenance?.at(-1)?.checked_on ?? '', lastPlayedAt: null,
+        version: m.version, licence: m.license, sha256: null,
+        description: 'Builds BO2Rust on this PC and runs 1 server and 2 game windows with your own Black Ops II files.',
+        games: ['bo2'], ownedGameIds: [], missingGameIds: [], readiness: 'Set up on its page',
+        // Approval and readiness live on the port page; the card only opens it.
+        trustApprovalPending: true, ready: false, gamePresent: true, multiplayer: true, trust: 'Unverified', example: false,
+        isLocal: true, state: 'fresh', components: [], runtimeDownloads: m.runtimeDownloads ?? false, recipients: [],
+    };
+}
 export class TauriApi implements LauncherApi {
     private core(): TauriCore {
         const core = typeof window === 'undefined' ? undefined : window.__TAURI__?.core;
@@ -149,9 +166,18 @@ export class TauriApi implements LauncherApi {
     }
     async listCatalog(): Promise<LauncherPackage[]> {
         const manifests = await this.invoke<Manifest[]>('catalog_list');
-        return Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
+        const skycraft = await Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
+        return [...skycraft, ...manifests.filter(m => m.id === PORT_ID).map(portPackage)];
     }
-    async getPackage(id: string): Promise<LauncherPackage> { return this.mapPackage(await this.invoke<Manifest>('package_get', { package: id })); }
+    async getPackage(id: string): Promise<LauncherPackage> {
+        // The host admits BO2Rust only for its four port commands, so its card comes from the catalog listing.
+        if (id === PORT_ID) {
+            const manifest = (await this.invoke<Manifest[]>('catalog_list')).find(m => m.id === PORT_ID);
+            if (!manifest) throw new Error('BO2Rust is not in the catalog.');
+            return portPackage(manifest);
+        }
+        return this.mapPackage(await this.invoke<Manifest>('package_get', { package: id }));
+    }
     private async mapPackage(m: Manifest): Promise<LauncherPackage> {
         const [inventory, records, statuses] = await Promise.all([this.invoke<CliGames>('games_detect'), this.invoke<CliComponents>('components_list'), this.status()]);
         const game = inventory.games.find(g => g.game_id === 'skyrim-se');
@@ -309,6 +335,28 @@ export class TauriApi implements LauncherApi {
         await result;
         if (failure) throw failure.error;
     }
+    // ---- BO2Rust (ports-m4.md slice 1). The host runs the CLI with the folders saved in its own settings. ----
+    private portTasks = new PortTasks();
+    getPortStatus(id: string): Promise<PortStatus> { return this.invoke('port_status', { package: id }); }
+    getPortFolders(id: string): Promise<PortFolders> { return this.invoke('port_folders_get', { package: id }); }
+    setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
+        return this.invoke('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' });
+    }
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
+        if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the build first.'));
+        const approve = options.approve;
+        // Only the checked files' path, size and hash leave the window; the host compares them with the CLI's.
+        const args = approve ? { package: id, confirmed: true, approveNative: true, approved: approve.map(o => [o.path, o.size, o.sha256]) }
+            : { package: id, confirmed: true, approveNative: false };
+        return this.portTasks.run(id, approve ? 'approving' : 'building', () => this.invoke<PortPrepareResult>('port_prepare', args));
+    }
+    launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
+        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm Play first.'));
+        return this.portTasks.run(id, 'starting', () => this.invoke<PortLaunchResult>('port_launch', { package: id, confirmed: true }));
+    }
+    stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', () => this.invoke<PortStopResult>('port_stop', { package: id })); }
+    portTask(id: string): PortTask | null { return this.portTasks.current(id); }
+    clearPortTask(id: string): void { this.portTasks.clear(id); }
     async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
     getInvites(): Promise<InviteLists> { return this.invoke('invites_get'); }
     syncInvites(): Promise<InviteSyncReport> { return this.invoke('invites_sync'); }

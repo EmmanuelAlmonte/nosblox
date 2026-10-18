@@ -4,7 +4,7 @@ import html from '../index.html?raw';
 const render = vi.hoisted(() => vi.fn());
 vi.mock('react-dom/client', () => ({ createRoot: () => ({ render }) }));
 vi.mock('../src/App', () => ({ App: () => null }));
-vi.mock('../src/api/mock', () => ({ MockApi: class { setScenario() {} } }));
+vi.mock('../src/api/mock', () => ({ MockApi: class { setScenario() {} setPortScenario() {} } }));
 vi.mock('../src/api/tauri', () => ({ TauriApi: class {} }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); vi.clearAllMocks(); });

@@ -65,6 +65,14 @@ impl CliBridge {
         })
     }
     pub fn run(&self, args: Vec<OsString>) -> Result<String, String> {
+        self.run_bounded(args, None)
+    }
+    /// `run` with an upper bound on the CLI's run time (see `spawn::Bound`).
+    pub fn run_bounded(
+        &self,
+        args: Vec<OsString>,
+        bound: Option<spawn::Bound>,
+    ) -> Result<String, String> {
         refuse_elevated()?;
         for path in [&self.binary, &self.catalog]
             .into_iter()
@@ -93,7 +101,7 @@ impl CliBridge {
         argv.extend(args);
         // Explicit argv, no shell, NUL stdin, no window; on Windows the child
         // inherits only its stdio handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
-        let output = spawn::run_captured(&self.binary, &argv)?;
+        let output = spawn::run_bounded(&self.binary, &argv, bound)?;
         if output.code != Some(0) {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
@@ -176,7 +184,7 @@ fn refuse_elevated() -> Result<(), String> {
     Ok(())
 }
 
-fn package_args(command: &str, package: String) -> Result<Vec<OsString>, String> {
+pub(crate) fn package_args(command: &str, package: String) -> Result<Vec<OsString>, String> {
     if package != "skycraft" {
         return Err("UNSUPPORTED_PACKAGE: Milestone 1 executes only skycraft".into());
     }

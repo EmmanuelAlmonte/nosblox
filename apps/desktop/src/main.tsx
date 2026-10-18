@@ -3,7 +3,7 @@ import { App, type InitialReview, type Page } from './App';
 import { MockApi } from './api/mock';
 import { TauriApi } from './api/tauri';
 import { mockMode, windowTitle } from './features';
-import type { Scenario, ReviewState } from './api/types';
+import type { PortScenario, Scenario, ReviewState } from './api/types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import './styles.css';
 document.title = windowTitle();
@@ -17,13 +17,16 @@ if (import.meta.env.DEV && api instanceof MockApi) {
     const scenario = params.get('review-scenario');
     const review = params.get('review-state');
     const modal = params.get('review-modal');
+    const port = params.get('review-port');
     initial = {
         page: (['discover', 'library', 'create', 'settings', 'package'].includes(page ?? '') ? page : 'discover') as Page,
         packageId: params.get('review-package') ?? 'skycraft',
         scenario: (['fresh', 'manual-needed', 'in-place', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
         review: (['normal', 'loading', 'empty', 'error'].includes(review ?? '') ? review : 'normal') as ReviewState,
         modal: modal === 'tip' || modal === 'invite' ? modal : null,
+        portScenario: (['missing-files', 'not-built', 'building', 'approval', 'assets-missing', 'ready', 'running', 'error'].includes(port ?? '') ? port : 'missing-files') as PortScenario,
     };
     api.setScenario(initial.scenario, initial.review);
+    api.setPortScenario(initial.portScenario!);
 }
 createRoot(document.getElementById('root')!).render(<ErrorBoundary scope="window"><App api={api} scenarios={api instanceof MockApi ? api : { setScenario() { throw new Error('Mock scenarios are unavailable in the desktop app.'); } }} initial={initial}/></ErrorBoundary>);
