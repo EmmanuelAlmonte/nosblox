@@ -175,6 +175,10 @@
           "true",
           "--ready",
           "{session_dir}/server-ready.json",
+          "--shutdown",
+          "{session_dir}/shutdown.json",
+          "--shutdown-token",
+          "{shutdown_token}",
           "--wait-clients",
           "2"
         ],
@@ -198,6 +202,10 @@
             "true",
             "--ready",
             "{session_dir}/server-ready.json",
+            "--shutdown",
+            "{session_dir}/shutdown.json",
+            "--shutdown-token",
+            "{shutdown_token}",
             "--wait-clients",
             "2"
           ],
@@ -221,6 +229,10 @@
             "true",
             "--ready",
             "{session_dir}/server-ready.json",
+            "--shutdown",
+            "{session_dir}/shutdown.json",
+            "--shutdown-token",
+            "{shutdown_token}",
             "--wait-clients",
             "2"
           ]

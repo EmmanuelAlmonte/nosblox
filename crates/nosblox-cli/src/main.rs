@@ -9,6 +9,7 @@ use nosblox_core::{
 };
 use serde_json::{Value, json};
 mod bridge;
+mod ports;
 mod setup;
 use bridge::{cached_pin, check_digest, plan_digest, preview};
 #[cfg(not(windows))]
@@ -80,6 +81,23 @@ enum Action {
         package: String,
         #[arg(long)]
         yes: bool,
+        /// Black Ops 2 folder for `launch bo2rust` (until detection is wired in).
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Orderly stop of a running port session (`stop bo2rust`).
+    Stop {
+        package: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Content, runtime, approval, assets and session state of a port.
+    PortStatus {
+        package: String,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -123,6 +141,11 @@ enum Action {
     },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
+        #[arg(long)]
+        session_dir: PathBuf,
+    },
+    #[command(name = "__port-host", hide = true)]
+    PortHost {
         #[arg(long)]
         session_dir: PathBuf,
     },
@@ -372,8 +395,22 @@ fn run(cli: Cli) -> Result<()> {
                 json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"kept_in_place":ledger.plan.verified_present.len(),"data_dir":engine.data_dir}),
             )
         }
-        Action::Launch { package, yes, json } => {
+        Action::Launch {
+            package,
+            yes,
+            game_dir,
+            json,
+        } => {
+            if package == ports::PORT_PACKAGE {
+                return ports::launch(&catalog, &engine.data_dir, game_dir.as_deref(), yes, json);
+            }
             require_skycraft(&package)?;
+            if game_dir.is_some() {
+                return Err(Error::new(
+                    "UNSUPPORTED_OPTION",
+                    "--game-dir applies only to launch bo2rust; skycraft launches its deployed installation",
+                ));
+            }
             let _lock = engine.lock()?;
             let ledger = engine.load(&package)?;
             engine.require_installation_authority(&ledger)?;
@@ -672,6 +709,19 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
+        Action::PortStatus {
+            package,
+            game_dir,
+            json,
+        } => ports::status(
+            &catalog,
+            &engine.data_dir,
+            &package,
+            game_dir.as_deref(),
+            json,
+        ),
+        Action::PortHost { session_dir } => ports::host(&engine.data_dir, &session_dir),
         Action::SessionKeeper { session_dir } => {
             let expected = engine.data_dir.join("sessions").canonicalize()?;
             let actual = session_dir.canonicalize()?;

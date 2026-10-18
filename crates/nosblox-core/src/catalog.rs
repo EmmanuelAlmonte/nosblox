@@ -396,42 +396,231 @@ fn provenance_metadata(provenance: &Provenance) -> Result<()> {
     }
     util::validate_rel(&provenance.notices_path)
 }
-fn templates(value: &str) -> Result<()> {
-    if value.len() > 4096 || value.contains('\0') {
+/// Closed P4.2 vocabulary. A path placeholder starts its argument and may be
+/// followed only by `/` and a safe relative path inside that root.
+pub const PATH_PLACEHOLDERS: [&str; 5] = [
+    "game_dir",
+    "assets_dir",
+    "session_dir",
+    "save_dir",
+    "runtime_dir",
+];
+/// Value placeholders are always a whole argument. `shutdown_token` is a fresh
+/// per-session secret (32 lowercase hex) and is never part of a build.
+pub const VALUE_PLACEHOLDERS: [&str; 2] = ["collision_source_sha256", "shutdown_token"];
+/// The only generated-file schemas nosblox reads (readiness) or writes (launch).
+pub const READY_SCHEMA: &str = "t6-session/ready-v1";
+pub const LAUNCH_SCHEMA: &str = "t6-mp-client-launch/v1";
+/// Upper bound for a role that does not produce a generated file (P4.2).
+pub const MAX_ROLE_COUNT: u32 = 4;
+/// Readiness fields a launch-configuration mapping may copy, keyed by the
+/// launch field that receives them.
+pub const LAUNCH_READINESS_FIELDS: [(&str, &str); 5] = [
+    ("server", "readiness.address"),
+    ("scene_sha256", "readiness.baseline.scene_sha256"),
+    ("world_sha256", "readiness.baseline.world_sha256"),
+    ("profile_sha256", "readiness.baseline.profile_sha256"),
+    ("tick_duration_us", "readiness.baseline.tick_duration_us"),
+];
+pub const LAUNCH_PATH_FIELDS: [&str; 3] = [
+    "render_scene_path",
+    "coordinate_transform_path",
+    "authority_profile_path",
+];
+pub const RENDER_SCENE_FORMATS: [&str; 2] = ["fastfile-collision", "gfx-textured"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArgContext {
+    Build,
+    Role,
+}
+
+fn templates(value: &str, context: ArgContext) -> Result<()> {
+    if value.is_empty() || value.len() > 4096 || value.contains('\0') {
         return Err(Error::new("INVALID_MANIFEST", "Invalid launch value"));
     }
-    let mut rest = value;
-    while let Some((_, suffix)) = rest.split_once('{') {
+    if let Some(suffix) = value.strip_prefix('{') {
         let (name, tail) = suffix
             .split_once('}')
-            .ok_or_else(|| Error::new("INVALID_MANIFEST", "Unclosed root template"))?;
-        if !matches!(
-            name,
-            "game_dir"
-                | "assets_dir"
-                | "save_dir"
-                | "session_dir"
-                | "runtime_dir"
-                | "source_dir"
-                | "collision_source_sha256"
-        ) {
-            return Err(Error::new("PATH_ESCAPE", "Unknown root template"));
+            .ok_or_else(|| Error::new("INVALID_MANIFEST", "Unclosed placeholder"))?;
+        if PATH_PLACEHOLDERS.contains(&name) {
+            if context == ArgContext::Build && name != "runtime_dir" {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "Build arguments may only use {runtime_dir}",
+                ));
+            }
+            if tail.is_empty() {
+                return Ok(());
+            }
+            let rel = tail.strip_prefix('/').ok_or_else(|| {
+                Error::new(
+                    "PATH_ESCAPE",
+                    "A path placeholder needs '/' before its path",
+                )
+            })?;
+            if rel.contains(['{', '}']) {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "One placeholder per path argument",
+                ));
+            }
+            return util::validate_rel(rel);
         }
-        if let Some(rel) = tail.strip_prefix('/') {
-            let piece = rel.split_whitespace().next().unwrap_or("");
-            util::validate_rel(piece)?;
+        if VALUE_PLACEHOLDERS.contains(&name) {
+            if !tail.is_empty() {
+                return Err(Error::new(
+                    "INVALID_MANIFEST",
+                    "A value placeholder must be the whole argument",
+                ));
+            }
+            if context == ArgContext::Build {
+                return Err(Error::new(
+                    "INVALID_MANIFEST",
+                    "Build arguments may only use {runtime_dir}",
+                ));
+            }
+            return Ok(());
         }
-        rest = tail;
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            format!("Unknown placeholder {{{name}}}"),
+        ));
     }
-    if rest.contains('}')
+    if value.contains(['{', '}'])
         || value.starts_with('/')
         || value.contains('\\')
         || (value.len() >= 2 && value.as_bytes()[1] == b':')
     {
         return Err(Error::new(
             "PATH_ESCAPE",
-            "Absolute or escaping launch path",
+            "Placeholders must start an argument; absolute or escaping paths are refused",
         ));
+    }
+    Ok(())
+}
+
+fn role_args(args: &[String]) -> Result<()> {
+    for arg in args {
+        templates(arg, ArgContext::Role)?;
+    }
+    if args.iter().filter(|arg| *arg == "{shutdown_token}").count() > 1 {
+        return Err(Error::new(
+            "INVALID_MANIFEST",
+            "A role may pass {shutdown_token} at most once",
+        ));
+    }
+    Ok(())
+}
+
+fn readiness_fields(fields: &serde_json::Value) -> Result<()> {
+    let object = fields
+        .as_object()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Readiness fields must be an object"))?;
+    for (key, value) in object {
+        if !matches!(key.as_str(), "address" | "baseline" | "world")
+            || !value.as_str().is_some_and(|text| bounded_text(text, 1024))
+        {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("Unknown readiness field {key:?}"),
+            ));
+        }
+    }
+    if !["address", "baseline", "world"]
+        .iter()
+        .all(|key| object.contains_key(*key))
+    {
+        return Err(Error::new(
+            "INVALID_MANIFEST",
+            "Readiness fields need address, baseline and world",
+        ));
+    }
+    Ok(())
+}
+
+fn launch_field(key: &str, value: &serde_json::Value) -> Result<()> {
+    let refuse = || {
+        Error::new(
+            "INVALID_MANIFEST",
+            format!("Launch field {key:?} has an unknown mapping"),
+        )
+    };
+    let text = value.as_str().ok_or_else(refuse)?;
+    if key == "schema" {
+        return (text == LAUNCH_SCHEMA).then_some(()).ok_or_else(refuse);
+    }
+    if let Some((_, source)) = LAUNCH_READINESS_FIELDS
+        .iter()
+        .find(|(field, _)| *field == key)
+    {
+        return (text == *source).then_some(()).ok_or_else(refuse);
+    }
+    if LAUNCH_PATH_FIELDS.contains(&key) {
+        if !(text.starts_with("{game_dir}") || text.starts_with("{assets_dir}")) {
+            return Err(Error::new(
+                "PATH_ESCAPE",
+                format!("Launch path {key:?} must be inside the game or assets root"),
+            ));
+        }
+        return templates(text, ArgContext::Role);
+    }
+    if key == "render_scene_format" {
+        return RENDER_SCENE_FORMATS
+            .contains(&text)
+            .then_some(())
+            .ok_or_else(refuse);
+    }
+    Err(Error::new(
+        "INVALID_MANIFEST",
+        format!("Unknown launch field {key:?}"),
+    ))
+}
+
+fn launch_fields(fields: &serde_json::Value, modes: &BTreeSet<&str>) -> Result<()> {
+    let object = fields
+        .as_object()
+        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Launch fields must be an object"))?;
+    for (key, value) in object {
+        if key == "content_mode_overrides" {
+            let overrides = value.as_object().ok_or_else(|| {
+                Error::new("INVALID_MANIFEST", "Launch overrides must be an object")
+            })?;
+            for (mode, fields) in overrides {
+                if !modes.contains(mode.as_str()) {
+                    return Err(Error::new(
+                        "INVALID_MANIFEST",
+                        "Launch override names an unknown content mode",
+                    ));
+                }
+                let fields = fields.as_object().ok_or_else(|| {
+                    Error::new("INVALID_MANIFEST", "Launch override must be an object")
+                })?;
+                for (key, value) in fields {
+                    if !matches!(key.as_str(), "render_scene_path" | "render_scene_format") {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            format!("Launch override field {key:?} is not overridable"),
+                        ));
+                    }
+                    launch_field(key, value)?;
+                }
+            }
+            continue;
+        }
+        launch_field(key, value)?;
+    }
+    let required = ["schema", "render_scene_format"]
+        .into_iter()
+        .chain(LAUNCH_PATH_FIELDS)
+        .chain(LAUNCH_READINESS_FIELDS.iter().map(|(key, _)| *key));
+    for key in required {
+        if !object.contains_key(key) {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("Launch fields miss {key:?}"),
+            ));
+        }
     }
     Ok(())
 }
@@ -687,14 +876,15 @@ impl Package {
                     ));
                 }
                 for value in &spec.runtime.build.args {
-                    templates(value)?;
+                    templates(value, ArgContext::Build)?;
                 }
+                let mut outputs = BTreeSet::new();
                 for output in &spec.runtime.build.outputs {
                     root_path(output)?;
-                    if output.root != "runtime" {
+                    if output.root != "runtime" || !outputs.insert(output.path.as_str()) {
                         return Err(Error::new(
                             "PATH_ESCAPE",
-                            "Build outputs must use the runtime root",
+                            "Build outputs must be distinct paths in the runtime root",
                         ));
                     }
                 }
@@ -703,67 +893,6 @@ impl Package {
                         "INVALID_MANIFEST",
                         "Port needs content modes and process roles",
                     ));
-                }
-                let mut roles = BTreeSet::new();
-                for role in &spec.roles {
-                    identifier(&role.id)?;
-                    if !roles.insert(role.id.as_str()) || role.count == 0 || role.count > 2 {
-                        return Err(Error::new(
-                            "INVALID_MANIFEST",
-                            "Duplicate role or invalid process count",
-                        ));
-                    }
-                    root_path(&role.exe)?;
-                    if role.exe.root != "runtime" {
-                        return Err(Error::new(
-                            "PATH_ESCAPE",
-                            "Port executable must use runtime root",
-                        ));
-                    }
-                    for arg in &role.args {
-                        templates(arg)?;
-                    }
-                    for (mode, args) in &role.args_by_content_mode {
-                        identifier(mode)?;
-                        for arg in args {
-                            templates(arg)?;
-                        }
-                    }
-                }
-                let mut generated = BTreeSet::new();
-                for file in &spec.generated_files {
-                    identifier(&file.id)?;
-                    root_path(&RootPath {
-                        root: file.root.clone(),
-                        path: file.path.clone(),
-                    })?;
-                    if file.root != "session"
-                        || !generated.insert(file.id.as_str())
-                        || (!roles.contains(file.producer.as_str()) && file.producer != "launcher")
-                        || file
-                            .consumers
-                            .iter()
-                            .any(|c| !roles.contains(c.as_str()) && c != "launcher")
-                    {
-                        return Err(Error::new(
-                            "INVALID_MANIFEST",
-                            "Invalid generated-file contract",
-                        ));
-                    }
-                    strings_resolved(&file.fields)?;
-                }
-                for role in &spec.roles {
-                    if role
-                        .produces
-                        .iter()
-                        .chain(&role.consumes)
-                        .any(|file| !generated.contains(file.as_str()))
-                    {
-                        return Err(Error::new(
-                            "INVALID_MANIFEST",
-                            "Unknown generated-file dependency",
-                        ));
-                    }
                 }
                 let mut modes = BTreeSet::new();
                 for mode in &spec.content_modes {
@@ -778,15 +907,116 @@ impl Package {
                         root_path(input)?;
                     }
                 }
+                let mut roles = BTreeSet::new();
                 for role in &spec.roles {
-                    if role
-                        .args_by_content_mode
-                        .keys()
-                        .any(|mode| !modes.contains(mode.as_str()))
+                    identifier(&role.id)?;
+                    // A role that produces a generated file is unique (the server);
+                    // other roles have bounded instance counts (clients, P4.2).
+                    let limit = if role.produces.is_empty() {
+                        MAX_ROLE_COUNT
+                    } else {
+                        1
+                    };
+                    if role.id == "launcher"
+                        || !roles.insert(role.id.as_str())
+                        || role.count == 0
+                        || role.count > limit
                     {
                         return Err(Error::new(
                             "INVALID_MANIFEST",
-                            "Role references an unknown content mode",
+                            "Duplicate role or invalid process count",
+                        ));
+                    }
+                    root_path(&role.exe)?;
+                    if role.exe.root != "runtime" {
+                        return Err(Error::new(
+                            "PATH_ESCAPE",
+                            "Port executable must use runtime root",
+                        ));
+                    }
+                    if !outputs.contains(role.exe.path.as_str()) {
+                        return Err(Error::new(
+                            "PATH_ESCAPE",
+                            "Port executable must be a declared build output",
+                        ));
+                    }
+                    role_args(&role.args)?;
+                    for (mode, args) in &role.args_by_content_mode {
+                        identifier(mode)?;
+                        if !modes.contains(mode.as_str()) {
+                            return Err(Error::new(
+                                "INVALID_MANIFEST",
+                                "Role references an unknown content mode",
+                            ));
+                        }
+                        role_args(args)?;
+                    }
+                }
+                let mut generated = BTreeSet::new();
+                let mut schemas = BTreeSet::new();
+                for file in &spec.generated_files {
+                    identifier(&file.id)?;
+                    root_path(&RootPath {
+                        root: file.root.clone(),
+                        path: file.path.clone(),
+                    })?;
+                    if file.root != "session"
+                        || !generated.insert(file.id.as_str())
+                        || !schemas.insert(file.schema.as_str())
+                    {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            "Invalid generated-file contract",
+                        ));
+                    }
+                    strings_resolved(&file.fields)?;
+                    // Readiness is produced by one role and read only by nosblox; the
+                    // launch configuration is written by nosblox for roles to read.
+                    let shape = match file.schema.as_str() {
+                        READY_SCHEMA => {
+                            readiness_fields(&file.fields)?;
+                            roles.contains(file.producer.as_str()) && file.consumers == ["launcher"]
+                        }
+                        LAUNCH_SCHEMA => {
+                            launch_fields(&file.fields, &modes)?;
+                            file.producer == "launcher"
+                                && !file.consumers.is_empty()
+                                && file.consumers.iter().all(|c| roles.contains(c.as_str()))
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                "INVALID_MANIFEST",
+                                format!("Unknown generated-file schema {:?}", file.schema),
+                            ));
+                        }
+                    };
+                    let producer_declares = file.producer == "launcher"
+                        || spec.roles.iter().any(|role| {
+                            role.id == file.producer && role.produces.contains(&file.id)
+                        });
+                    let consumers_declare = file.consumers.iter().all(|consumer| {
+                        consumer == "launcher"
+                            || spec.roles.iter().any(|role| {
+                                &role.id == consumer && role.consumes.contains(&file.id)
+                            })
+                    });
+                    if !shape || !producer_declares || !consumers_declare {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            "Invalid generated-file contract",
+                        ));
+                    }
+                }
+                for role in &spec.roles {
+                    if role
+                        .produces
+                        .iter()
+                        .chain(&role.consumes)
+                        .any(|file| !generated.contains(file.as_str()))
+                    {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            "Unknown generated-file dependency",
                         ));
                     }
                 }
@@ -1215,8 +1445,10 @@ mod tests {
     fn direct_validation_checks_arbitrary_generated_objects_and_arrays() {
         let value = port_manifest();
         let mut package = Package::from_value(value).unwrap();
-        package.port.as_mut().unwrap().generated_files[0].fields = serde_json::json!({"options": [{"label": "safe", "enabled": true}], "nested": {"values": [1, null]}});
         package.validate().unwrap();
+        // P4.2: generated-file fields are a closed mapping, so arbitrary objects are refused.
+        package.port.as_mut().unwrap().generated_files[0].fields = serde_json::json!({"options": [{"label": "safe", "enabled": true}], "nested": {"values": [1, null]}});
+        assert_eq!(package.validate().unwrap_err().code, "INVALID_MANIFEST");
         for &(key, code) in FORBIDDEN {
             package.port.as_mut().unwrap().generated_files[0].fields =
                 serde_json::json!({"options": [{"nested": {key: null}}]});
@@ -1390,5 +1622,224 @@ mod tests {
             serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
         value["port"]["roles"][1]["consumes"][0] = "missing-file".into();
         assert!(Package::from_value(value).is_err());
+    }
+    fn refused(edit: impl FnOnce(&mut serde_json::Value)) -> &'static str {
+        let mut value = port_manifest();
+        edit(&mut value);
+        Package::from_value(value).unwrap_err().code
+    }
+    #[test]
+    fn server_passes_the_pinned_shutdown_file_and_per_session_token() {
+        let port = Package::from_value(port_manifest()).unwrap().port.unwrap();
+        for args in [
+            &port.roles[0].args,
+            &port.roles[0].args_by_content_mode["owned-fastfiles"],
+            &port.roles[0].args_by_content_mode["prepared-content"],
+        ] {
+            assert!(args.windows(4).any(|w| w
+                == [
+                    "--shutdown",
+                    "{session_dir}/shutdown.json",
+                    "--shutdown-token",
+                    "{shutdown_token}"
+                ]));
+        }
+    }
+    #[test]
+    fn placeholders_are_a_closed_vocabulary() {
+        for arg in [
+            "{source_dir}/x",
+            "{home}",
+            "{GAME_DIR}",
+            "{game_dir",
+            "x{game_dir}",
+            "--root={game_dir}",
+            "{game_dir}{assets_dir}",
+            "{game_dir}/{assets_dir}",
+            "{game_dir}x",
+            "{game_dir}/../x",
+            "{game_dir}/a/../../x",
+            "{game_dir}/C:/x",
+            "{shutdown_token}x",
+            "x{shutdown_token}",
+            "{collision_source_sha256}/x",
+            "}",
+            "/abs",
+            "C:/abs",
+            "a\\b",
+        ] {
+            let code = refused(|value| value["port"]["roles"][0]["args"][2] = arg.into());
+            assert!(matches!(code, "PATH_ESCAPE" | "INVALID_MANIFEST"), "{arg}");
+        }
+        for arg in [
+            "{game_dir}",
+            "{save_dir}/x.json",
+            "{runtime_dir}/release",
+            "{shutdown_token}",
+            "{collision_source_sha256}",
+            "plain-text",
+        ] {
+            let mut value = port_manifest();
+            value["port"]["roles"][1]["args"][1] = arg.into();
+            Package::from_value(value).unwrap();
+        }
+    }
+    #[test]
+    fn build_arguments_may_use_only_the_runtime_root() {
+        for arg in [
+            "{game_dir}",
+            "{session_dir}/x",
+            "{shutdown_token}",
+            "{collision_source_sha256}",
+        ] {
+            let code = refused(|value| value["port"]["runtime"]["build"]["args"][4] = arg.into());
+            assert!(matches!(code, "PATH_ESCAPE" | "INVALID_MANIFEST"), "{arg}");
+        }
+    }
+    #[test]
+    fn shutdown_token_is_passed_at_most_once_per_role() {
+        let code = refused(|value| {
+            let args = value["port"]["roles"][0]["args"].as_array_mut().unwrap();
+            args.push("--again".into());
+            args.push("{shutdown_token}".into());
+        });
+        assert_eq!(code, "INVALID_MANIFEST");
+    }
+    #[test]
+    fn role_executables_must_be_declared_build_outputs() {
+        assert_eq!(
+            refused(|value| value["port"]["roles"][1]["exe"]["path"] = "release/other.exe".into()),
+            "PATH_ESCAPE"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["roles"][0]["exe"]["root"] = "assets".into()),
+            "PATH_ESCAPE"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["roles"][0]["exe"]["path"] = "../t6-session.exe".into()),
+            "PATH_ESCAPE"
+        );
+        assert_eq!(
+            refused(
+                |value| value["port"]["runtime"]["build"]["outputs"][1]["root"] = "game".into()
+            ),
+            "PATH_ESCAPE"
+        );
+    }
+    #[test]
+    fn role_counts_are_bounded() {
+        for count in [0, 5, 100] {
+            assert_eq!(
+                refused(|value| value["port"]["roles"][1]["count"] = count.into()),
+                "INVALID_MANIFEST",
+                "client {count}"
+            );
+        }
+        for count in [1, 4] {
+            let mut value = port_manifest();
+            value["port"]["roles"][1]["count"] = count.into();
+            Package::from_value(value).unwrap();
+        }
+        assert_eq!(
+            refused(|value| value["port"]["roles"][0]["count"] = 2.into()),
+            "INVALID_MANIFEST"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["roles"][1]["id"] = "launcher".into()),
+            "INVALID_MANIFEST"
+        );
+    }
+    #[test]
+    fn generated_file_schemas_and_mappings_are_closed() {
+        for schema in ["t6-session/ready-v2", "t6-session/shutdown-v1", "", "other"] {
+            assert_eq!(
+                refused(|value| value["port"]["generated_files"][0]["schema"] = schema.into()),
+                "INVALID_MANIFEST",
+                "{schema}"
+            );
+        }
+        // Readiness: produced by its role, read only by nosblox.
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][0]["producer"] = "launcher".into()),
+            "INVALID_MANIFEST"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][0]["consumers"] =
+                serde_json::json!(["client"])),
+            "INVALID_MANIFEST"
+        );
+        // Two files with one schema.
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][1]["schema"] = READY_SCHEMA.into()),
+            "INVALID_MANIFEST"
+        );
+        // Launch configuration: written by nosblox, every field a known mapping.
+        let fields = "/port/generated_files/1/fields";
+        for (pointer, replacement) in [
+            ("/server", serde_json::json!("readiness.world.address")),
+            ("/server", serde_json::json!("127.0.0.1:1")),
+            (
+                "/scene_sha256",
+                serde_json::json!("readiness.baseline.world_sha256"),
+            ),
+            ("/tick_duration_us", serde_json::json!(20000)),
+            ("/schema", serde_json::json!("t6-mp-client-launch/v2")),
+            ("/render_scene_format", serde_json::json!("dll")),
+            (
+                "/render_scene_path",
+                serde_json::json!("{session_dir}/scene.json"),
+            ),
+            ("/render_scene_path", serde_json::json!("{game_dir}/../x")),
+            (
+                "/authority_profile_path",
+                serde_json::json!("C:/profile.json"),
+            ),
+            (
+                "/content_mode_overrides/owned-fastfiles/server",
+                serde_json::json!("readiness.address"),
+            ),
+            (
+                "/content_mode_overrides/unknown-mode",
+                serde_json::json!({"render_scene_format": "fastfile-collision"}),
+            ),
+        ] {
+            let code = refused(|value| {
+                let (parent, key) = pointer.rsplit_once('/').unwrap();
+                let parent = value
+                    .pointer_mut(&format!("{fields}{parent}"))
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap();
+                parent.insert(key.into(), replacement.clone());
+            });
+            assert!(
+                matches!(code, "INVALID_MANIFEST" | "PATH_ESCAPE"),
+                "{pointer} {replacement}"
+            );
+        }
+        for extra in ["weapon", "fov", "command"] {
+            assert_eq!(
+                refused(|value| value["port"]["generated_files"][1]["fields"][extra] = "x".into()),
+                "INVALID_MANIFEST",
+                "{extra}"
+            );
+        }
+        assert_eq!(
+            refused(|value| {
+                value["port"]["generated_files"][1]["fields"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("profile_sha256");
+            }),
+            "INVALID_MANIFEST"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][0]["fields"]["extra"] = "x".into()),
+            "INVALID_MANIFEST"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][1]["producer"] = "server".into()),
+            "INVALID_MANIFEST"
+        );
     }
 }

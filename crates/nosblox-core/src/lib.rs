@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod components;
 pub mod deploy;
 pub mod detect;
+pub mod ports;
 pub mod setup;
 pub mod supervisor;
 pub mod trust;

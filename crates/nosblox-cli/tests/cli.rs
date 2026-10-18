@@ -356,12 +356,16 @@ fn port_manifest_validates_but_cannot_launch() {
     );
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["execution"], "local-dev");
-    // Port execution is ports-m4.md P4.5; until then every port command is refused.
-    for command in [
-        &["launch", "bo2rust", "--yes"][..],
-        &["plan", "bo2rust"],
-        &["install", "bo2rust", "--yes"],
-    ] {
+    // Ports never deploy. `launch bo2rust` runs only through the P4.5 supervisor
+    // and refuses without a Black Ops 2 folder (port_cli.rs covers the session).
+    let result = f.run(&["launch", "bo2rust", "--yes"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .starts_with("GAME_MISSING:")
+    );
+    for command in [&["plan", "bo2rust"][..], &["install", "bo2rust", "--yes"]] {
         let result = f.run(command);
         assert!(!result.status.success(), "{command:?}");
         assert!(
