@@ -26,6 +26,73 @@ pub(crate) struct Captured {
     pub stderr: Vec<u8>,
 }
 
+/// Upper bound for one CLI run. On timeout the CLI is stopped and the run fails with
+/// CLI_TIMEOUT. `kill_tree` (Windows) starts the CLI inside a Job Object so a timeout
+/// also ends the processes it started, such as a cargo build. Never set it for
+/// `launch`: its session keeper must outlive the CLI.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bound {
+    pub timeout: std::time::Duration,
+    pub kill_tree: bool,
+}
+
+/// After a bounded CLI exits, how long its output pipes may stay open. A process the
+/// CLI started that kept them open must not hold the bridge forever.
+const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Plain refusal for a run that hit its bound.
+pub(crate) fn timeout_message(timeout: std::time::Duration) -> String {
+    let seconds = timeout.as_secs();
+    let span = if seconds >= 120 {
+        format!("{} minutes", seconds / 60)
+    } else {
+        format!("{seconds} seconds")
+    };
+    format!("CLI_TIMEOUT: this step took longer than {span}, so nosblox stopped it")
+}
+
+/// Unbounded run; the bridge passes `None` for every SkyCraft command.
+#[cfg(test)]
+pub(crate) fn run_captured(
+    program: &std::path::Path,
+    args: &[OsString],
+) -> Result<Captured, String> {
+    run_bounded(program, args, None)
+}
+
+type Drained = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
+
+/// Reads one pipe to its end on its own thread, so the caller can wait with a bound.
+fn drain(name: &str, mut pipe: impl std::io::Read + Send + 'static) -> Result<Drained, String> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            // std maps the pipe's ERROR_BROKEN_PIPE (writer closed) to end of file.
+            let result = pipe
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+                .map_err(|e| format!("CLI_OUTPUT: {e}"));
+            let _ = sender.send(result);
+        })
+        .map_err(|e| format!("CLI_OUTPUT: {e}"))?;
+    Ok(receiver)
+}
+
+/// One pipe's bytes once the CLI has exited. A bounded run waits at most OUTPUT_GRACE.
+fn collect(reader: Drained, bounded: bool) -> Result<Vec<u8>, String> {
+    let open = || {
+        "CLI_OUTPUT: the CLI exited, but a process it started still holds its output open"
+            .to_string()
+    };
+    if bounded {
+        reader.recv_timeout(OUTPUT_GRACE).map_err(|_| open())?
+    } else {
+        reader.recv().map_err(|_| open())?
+    }
+}
+
 /// Windows environment names are case-insensitive, so `nosblox_data_dir` is stripped too.
 pub(crate) fn is_stripped(key: &OsStr) -> bool {
     STRIPPED_ENV
@@ -135,37 +202,66 @@ pub(crate) fn environment_block(vars: Vec<(Vec<u16>, Vec<u16>)>) -> Result<Vec<u
 }
 
 #[cfg(not(windows))]
-pub(crate) fn run_captured(
+pub(crate) fn run_bounded(
     program: &std::path::Path,
     args: &[OsString],
+    bound: Option<Bound>,
 ) -> Result<Captured, String> {
     use std::process::{Command, Stdio};
-    let output = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .env_clear()
         .envs(child_environment(std::env::vars_os()))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("CLI_START: {}: {e}", program.display()))?;
+    let stdout = drain(
+        "nosblox-cli-stdout",
+        child.stdout.take().expect("piped stdout"),
+    )?;
+    let stderr = drain(
+        "nosblox-cli-stderr",
+        child.stderr.take().expect("piped stderr"),
+    )?;
+    let status = match bound {
+        None => child.wait().map_err(|e| format!("CLI_WAIT: {e}"))?,
+        Some(bound) => {
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(status) = child.try_wait().map_err(|e| format!("CLI_WAIT: {e}"))? {
+                    break status;
+                }
+                if start.elapsed() >= bound.timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(timeout_message(bound.timeout));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    };
     Ok(Captured {
-        code: output.status.code(),
-        stdout: output.stdout,
-        stderr: output.stderr,
+        code: status.code(),
+        stdout: collect(stdout, bound.is_some())?,
+        stderr: collect(stderr, bound.is_some())?,
     })
 }
 
 #[cfg(windows)]
-pub(crate) use windows_transport::run_captured;
+pub(crate) use windows_transport::run_bounded;
 
 #[cfg(windows)]
 mod windows_transport {
-    use super::{child_environment, command_line, environment_block, Captured};
+    use super::{
+        child_environment, collect, command_line, drain, environment_block, timeout_message, Bound,
+        Captured,
+    };
     use std::{
         ffi::OsString,
         fs::File,
-        io::{self, Read},
+        io,
         os::windows::{
             ffi::OsStrExt,
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -174,14 +270,22 @@ mod windows_transport {
         ptr::{null, null_mut},
     };
     use windows_sys::Win32::{
-        Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0},
+        Foundation::{
+            SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        },
         System::{
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            },
             Pipes::CreatePipe,
             Threading::{
                 CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-                InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
-                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-                INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+                InitializeProcThreadAttributeList, ResumeThread, TerminateProcess,
+                UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+                CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+                LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
                 STARTUPINFOW,
             },
@@ -273,16 +377,39 @@ mod windows_transport {
         Ok(())
     }
 
-    fn read_all(handle: OwnedHandle) -> Result<Vec<u8>, String> {
-        let mut bytes = Vec::new();
-        // std maps the pipe's ERROR_BROKEN_PIPE (writer closed) to end of file.
-        File::from(handle)
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("CLI_OUTPUT: {e}"))?;
-        Ok(bytes)
+    /// A Job Object for a `kill_tree` run. Children may break away only if they ask;
+    /// closing the handle ends nothing (no KILL_ON_JOB_CLOSE).
+    fn job() -> Result<OwnedHandle, String> {
+        let raw = unsafe { CreateJobObjectW(null(), null()) };
+        if raw.is_null() {
+            return Err(os_error("CLI_START", "job object"));
+        }
+        // SAFETY: CreateJobObjectW succeeded and returned a new handle we now own.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let ok = unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(os_error("CLI_START", "job limits"));
+        }
+        Ok(job)
     }
 
-    pub(crate) fn run_captured(program: &Path, args: &[OsString]) -> Result<Captured, String> {
+    pub(crate) fn run_bounded(
+        program: &Path,
+        args: &[OsString],
+        bound: Option<Bound>,
+    ) -> Result<Captured, String> {
+        let kill_tree = bound.is_some_and(|bound| bound.kill_tree);
+        // Created before the child, so a failure here starts nothing.
+        let job = kill_tree.then(job).transpose()?;
         let application: Vec<u16> = program.as_os_str().encode_wide().collect();
         let wide_args: Vec<Vec<u16>> = args.iter().map(|arg| arg.encode_wide().collect()).collect();
         let mut line = command_line(&application, &wide_args)?;
@@ -330,7 +457,10 @@ mod windows_transport {
                     null(),
                     null(),
                     1,
-                    EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                    EXTENDED_STARTUPINFO_PRESENT
+                        | CREATE_NO_WINDOW
+                        | CREATE_UNICODE_ENVIRONMENT
+                        | if kill_tree { CREATE_SUSPENDED } else { 0 },
                     environment.as_ptr().cast(),
                     null(),
                     // Derive the pointer from the whole STARTUPINFOEXW, as std does:
@@ -354,6 +484,22 @@ mod windows_transport {
                     OwnedHandle::from_raw_handle(info.hThread),
                 )
             };
+            // A kill_tree child starts suspended and joins the job before it can run,
+            // so every process it creates is in the job too.
+            if let Some(job) = &job {
+                if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) }
+                    == 0
+                {
+                    let error = os_error("CLI_START", "job assignment");
+                    unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+                    return Err(error);
+                }
+                if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                    let error = os_error("CLI_START", "resume");
+                    unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+                    return Err(error);
+                }
+            }
             drop(thread);
             process
             // The attribute list is deleted here; it is no longer needed.
@@ -361,22 +507,28 @@ mod windows_transport {
         // Close the parent's copies of the child's ends so EOF arrives when the child exits.
         drop((stdin, stdout_write, stderr_write));
 
-        // Drain both pipes concurrently so a full stderr pipe cannot stall stdout.
-        let (stdout, stderr) = std::thread::scope(|scope| {
-            let stderr = std::thread::Builder::new()
-                .name("nosblox-cli-stderr".into())
-                .spawn_scoped(scope, move || read_all(stderr_read))
-                .map_err(|e| format!("CLI_OUTPUT: {e}"))?;
-            let stdout = read_all(stdout_read);
-            let stderr = stderr
-                .join()
-                .map_err(|_| "CLI_OUTPUT: stderr reader failed".to_string())?;
-            Ok::<_, String>((stdout?, stderr?))
-        })?;
+        // Drain both pipes concurrently so a full stderr pipe cannot stall stdout,
+        // while this thread waits for the process within the run's bound.
+        let stdout = drain("nosblox-cli-stdout", File::from(stdout_read))?;
+        let stderr = drain("nosblox-cli-stderr", File::from(stderr_read))?;
 
         let raw = process.as_raw_handle();
-        if unsafe { WaitForSingleObject(raw, INFINITE) } != WAIT_OBJECT_0 {
-            return Err(os_error("CLI_WAIT", "process"));
+        let wait = bound.map_or(INFINITE, |bound| {
+            u32::try_from(bound.timeout.as_millis()).map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1))
+        });
+        match unsafe { WaitForSingleObject(raw, wait) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => {
+                match &job {
+                    Some(job) => unsafe { TerminateJobObject(job.as_raw_handle(), 1) },
+                    None => unsafe { TerminateProcess(raw, 1) },
+                };
+                unsafe { WaitForSingleObject(raw, 10_000) };
+                return Err(timeout_message(
+                    bound.map(|b| b.timeout).unwrap_or_default(),
+                ));
+            }
+            _ => return Err(os_error("CLI_WAIT", "process")),
         }
         let mut code = 0u32;
         if unsafe { GetExitCodeProcess(raw, &mut code) } == 0 {
@@ -385,8 +537,8 @@ mod windows_transport {
         Ok(Captured {
             // Same reinterpretation as std's ExitStatus::code on Windows.
             code: Some(code as i32),
-            stdout,
-            stderr,
+            stdout: collect(stdout, bound.is_some())?,
+            stderr: collect(stderr, bound.is_some())?,
         })
     }
 }

@@ -1,0 +1,53 @@
+.port-page {
+  display:grid;
+  gap:16px
+}
+.port-steps {
+  list-style:none;
+  margin:8px 0 0;
+  padding:0
+}
+.port-steps .req:first-child {
+  border:0
+}
+.port-steps .btn {
+  margin-top:8px
+}
+.port-files code,.port-path {
+  word-break:break-all
+}
+.port-path {
+  display:block;
+  margin-top:6px
+}
+.port-folder {
+  margin-top:8px
+}
+.port-folder-row {
+  display:flex;
+  gap:8px;
+  margin-top:4px
+}
+.port-folder-row input {
+  background:var(--bg);
+  border:1px solid var(--line);
+  padding:10px 12px;
+  font-size:14px;
+  border-radius:10px;
+  flex:1;
+  min-width:0
+}
+.port-folder-row .btn {
+  margin-top:0
+}
+.port-notice {
+  font-size:13px;
+  margin:12px 0 0
+}
+.port-actions {
+  margin-top:16px;
+  align-items:center
+}
+.port-actions p {
+  margin:0
+}

@@ -3,6 +3,8 @@ import { identityProfile, inviteCard } from './socialMapping';
 import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, skycraftFiles } from './fixtures';
 import { MockInvites } from './mockInvites';
 import type { InviteLists, Join } from './types';
+import type { ActionConfirmation, PortFolderKind, PortFolders, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
+import { PORT_ID, PortTasks, emptyPortStatus, examplePortFolders, exampleGameDir, exampleOutputs, exampleSource } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -29,6 +31,12 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     /** When the player pressed Get for each component (simulated download start). */
     private opened = new Map<string, number>();
     private found = new Map<string, FoundComponentFile>();
+    private port: PortStatus = emptyPortStatus();
+    private portFolders: PortFolders = copy(examplePortFolders);
+    private portScenario: PortScenario = 'missing-files';
+    private portTasks = new PortTasks();
+    /** Simulated hand copy: the asset files "appear" on the next check after approval. */
+    private assetChecks = 0;
     constructor(private latency = 300, options?: { invites?: InviteLists; now?: () => number }) {
         super();
         if (options?.now) this.presenceNow = options.now;
@@ -81,7 +89,98 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             pkg.readiness = 'Needs Skyrim Special Edition';
         }
         pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
+        this.setPortScenario('missing-files');
     }
+    /** Mock only: puts the BO2Rust page in one state. Saved folders follow the state. */
+    setPortScenario(scenario: PortScenario): void {
+        this.portScenario = scenario;
+        this.portTasks = new PortTasks();
+        this.assetChecks = 0;
+        const port = emptyPortStatus();
+        const folders = copy(examplePortFolders);
+        const step = (['missing-files', 'not-built', 'building', 'approval', 'assets-missing', 'ready', 'running', 'error'] as PortScenario[]).indexOf(scenario);
+        if (step >= 1) { port.content = { gameDir: exampleGameDir, missing: [] }; folders.gameDir = exampleGameDir; }
+        if (step >= 2) folders.source = exampleSource;
+        if (step >= 3) { port.runtime.built = true; port.runtime.outputs = copy(exampleOutputs); }
+        if (step >= 4) port.runtime.approved = true;
+        if (step >= 5) port.assets = { profile: true, transform: true, bound: true };
+        if (scenario === 'running') port.session = { running: true, id: 'example-session-1' };
+        this.port = port;
+        this.portFolders = folders;
+        if (scenario === 'building') void this.preparePort(PORT_ID, { confirmed: true }).catch(() => undefined);
+    }
+    private checkPort(id: string) {
+        if (id !== PORT_ID) throw new Error('UNSUPPORTED_PACKAGE: only BO2Rust can be built and run here');
+    }
+    async getPortStatus(id: string): Promise<PortStatus> {
+        await this.read();
+        this.checkPort(id);
+        const port = this.port;
+        if (port.runtime.approved && !port.assets.profile && ++this.assetChecks > 1) port.assets = { profile: true, transform: true, bound: true };
+        return copy(port);
+    }
+    async getPortFolders(id: string): Promise<PortFolders> { await this.read(); this.checkPort(id); return copy(this.portFolders); }
+    /** Mock mode reads no folder; it only requires an absolute drive path without "..", like the host's first check. */
+    async setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
+        await this.read();
+        this.checkPort(id);
+        const folder = typeof path === 'string' ? path.trim() : '';
+        if (!/^[a-z]:[\\/]/i.test(folder) || /(^|[\\/])\.\.([\\/]|$)/.test(folder))
+            throw new Error('PATH_REQUIRED: use the full path of the folder on this PC, starting with a drive letter such as C:\\');
+        if (kind === 'gameDir') {
+            this.portFolders.gameDir = folder;
+            this.port.content = { gameDir: folder, missing: [] };
+        }
+        else this.portFolders.source = folder;
+        return copy(this.portFolders);
+    }
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
+        const approve = options?.approve;
+        return this.portTasks.run(id, approve ? 'approving' : 'building', async () => {
+            this.checkPort(id);
+            if (!options?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the build first');
+            if (!this.portFolders.source) throw new Error('SOURCE_REQUIRED: choose your BO2Rust folder before building');
+            const port = this.port;
+            // A simulated build: about 6 s at the default latency, at once in tests.
+            await new Promise(resolve => setTimeout(resolve, approve ? this.latency : this.latency * 20));
+            if (port !== this.port) throw new Error('The review scenario changed. Start this action again.');
+            port.runtime.built = true;
+            port.runtime.outputs = copy(exampleOutputs);
+            if (approve) {
+                const same = approve.length === port.runtime.outputs.length && approve.every(o => port.runtime.outputs.some(p => p.path === o.path && p.size === o.size && p.sha256 === o.sha256));
+                if (!same) throw new Error('APPROVAL_CHANGED: the built files are not the ones you checked. Check the files again before approving');
+                port.runtime.approved = true;
+            }
+            else if (!port.runtime.approved) {
+                throw new Error('NATIVE_APPROVAL_REQUIRED: approve these new files before they can run: release/t6-session.exe, release/t6-client.exe (CLI exit 1)');
+            }
+            return { package: PORT_ID, rev: port.runtime.rev, runtimeDir: `C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\runtime\\${port.runtime.rev}`, outputs: copy(port.runtime.outputs), approved: port.runtime.approved };
+        });
+    }
+    launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
+        return this.portTasks.run(id, 'starting', async () => {
+            this.checkPort(id);
+            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm Play first');
+            await this.wait();
+            const port = this.port;
+            if (!port.content.gameDir) throw new Error('GAME_MISSING: choose the Black Ops 2 folder first (CLI exit 1)');
+            if (!port.runtime.built || !port.runtime.approved) throw new Error('NATIVE_APPROVAL_REQUIRED: build and approve the runtime first (CLI exit 1)');
+            if (!port.assets.bound) throw new Error('ASSETS_MISSING: copy profile.json and transform.json into the assets folder (CLI exit 1)');
+            if (this.portScenario === 'error') throw new Error('SERVER_NOT_READY: the server did not say it was ready within 60 seconds. Its log is in the session folder (CLI exit 1)');
+            port.session = { running: true, id: 'example-session-1' };
+            return { package: PORT_ID, sessionId: 'example-session-1', server: '127.0.0.1:28960', clients: 2 };
+        });
+    }
+    stopPort(id: string): Promise<PortStopResult> {
+        return this.portTasks.run(id, 'stopping', async () => {
+            this.checkPort(id);
+            await this.wait();
+            this.port.session = { running: false, id: null };
+            return { package: PORT_ID, stopped: true, exits: [{ role: 'server', code: 0 }, { role: 'client', code: 0 }, { role: 'client', code: 0 }] };
+        });
+    }
+    portTask(id: string): PortTask | null { return this.portTasks.current(id); }
+    clearPortTask(id: string): void { this.portTasks.clear(id); }
     async getProfile() { await this.read(); return identityProfile(await this.getIdentity(), await this.getSocial()); }
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
     async getPackage(id: string) { await this.read(); if (this.review === 'empty')

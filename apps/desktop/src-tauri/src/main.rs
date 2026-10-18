@@ -2,6 +2,7 @@
 
 mod admit;
 mod bridge;
+mod ports;
 mod presence;
 mod signal;
 mod social;
@@ -30,6 +31,12 @@ fn main() {
             bridge::status,
             bridge::repair,
             bridge::verify,
+            ports::port_status,
+            ports::port_folders_get,
+            ports::port_folder_set,
+            ports::port_prepare,
+            ports::port_launch,
+            ports::port_stop,
             social::identity_get,
             social::identity_create,
             social::identity_connect_remote,

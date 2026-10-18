@@ -226,7 +226,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi, InviteApi, SignerApi {
+export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
@@ -261,7 +261,54 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi {
 }
 export interface ScenarioControl {
     setScenario(scenario: Scenario, review: ReviewState): void;
+    /** Mock only: the BO2Rust page's state. */
+    setPortScenario?(scenario: PortScenario): void;
 }
+
+// ---- Native ports (docs/design/ports-m4.md, slice 1: BO2Rust on one PC) ----------
+// Mirrors the CLI JSON of the slice 1 contract. Change both together.
+/** One built runtime file, as `port-status` and `prepare` list it. */
+export interface PortOutput { path: string; size: number; sha256: string; }
+/** `nosblox port-status <id> [--game-dir <p>] --json`. */
+export interface PortStatus {
+    package: string;
+    content: { gameDir: string | null; missing: string[] };
+    runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[] };
+    /** `bound`: the profile names this transform file's SHA-256. */
+    assets: { profile: boolean; transform: boolean; bound: boolean };
+    session: { running: boolean; id: string | null };
+}
+/** Folders saved in the desktop's own settings (never in a repository), and where the player copies the asset files. */
+export interface PortFolders { source: string | null; gameDir: string | null; assetsDir: string; }
+export type PortFolderKind = 'source' | 'gameDir';
+/** `nosblox prepare <id> --source <p> --yes [--approve-native] --json`. */
+export interface PortPrepareResult { package: string; rev: string; runtimeDir: string; outputs: PortOutput[]; approved: boolean; }
+/** `nosblox launch <id> --yes [--game-dir <p>] --json`. */
+export interface PortLaunchResult { package: string; sessionId: string; server: string; clients: number; }
+/** `nosblox stop <id> --json`. */
+export interface PortStopResult { package: string; stopped: boolean; exits: { role: string; code: number | null }[]; }
+/** A long port action still running, or the last one's failure, kept while the page is closed. */
+export type PortTaskKind = 'building' | 'approving' | 'starting' | 'stopping';
+export interface PortTask { kind: PortTaskKind; running: boolean; error: string | null; done: Promise<void>; }
+export interface PortApi {
+    getPortStatus(id: string): Promise<PortStatus>;
+    getPortFolders(id: string): Promise<PortFolders>;
+    /** Saves an absolute, existing local folder; the host refuses anything else. */
+    setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders>;
+    /**
+     * Builds the runtime from the saved BO2Rust folder. New files fail with NATIVE_APPROVAL_REQUIRED
+     * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).
+     */
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult>;
+    /** Starts 1 server and 2 game windows; resolves once they are up. */
+    launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult>;
+    stopPort(id: string): Promise<PortStopResult>;
+    /** The running or last finished long action for this port, if any. */
+    portTask(id: string): PortTask | null;
+    /** Forgets a finished action's result once the page has shown it. */
+    clearPortTask(id: string): void;
+}
+export type PortScenario = 'missing-files' | 'not-built' | 'building' | 'approval' | 'assets-missing' | 'ready' | 'running' | 'error';
 
 // ---- Nostr identity and friends (docs/design/social-m2.md) ----------------
 // Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
