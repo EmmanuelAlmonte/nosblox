@@ -62,12 +62,12 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
 | P4.0 | Spec, BO2Rust pin and provenance; AGENTS.md and ADR 0001 amended | — | done | spec 4f3eebe (E1–E7 defaults); rules 3ef1963; pin 26e88487 and `execution: local-dev` de43f18 (Claude session p40-pin; coordinator re-run: 251 core/CLI tests, clippy, fmt); findings in the spec's "Slice 1" section |
-| P4.1 | Black Ops 2 as a read-only content source | P4.0 | todo | |
-| P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | todo | |
-| P4.3 | Runtime build and native-hash approval | P4.2 | todo | |
+| P4.1 | Black Ops 2 as a read-only content source | P4.0 | in-progress | slice 1 done (fixtures): BO2 Steam 202970/202990/212910 as read-only content source, auto-detect wired (38b7df6, d1657e0) |
+| P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | in-progress | slice 1 minimum done: closed placeholders incl. {shutdown_token}, roles from build outputs, two generated-file schemas (5729388) |
+| P4.3 | Runtime build and native-hash approval | P4.2 | in-progress | slice 1 done (fixtures): `nosblox prepare bo2rust --source` exports the pin, builds under MSVC, records and approves hashes (38b7df6); real build not run |
 | P4.4 | Assets and saves | P4.3 | todo | |
-| P4.5 | Supervised multi-role sessions | P4.2 | todo | |
-| P4.6 | CLI and desktop | P4.3–P4.5 | todo | |
+| P4.5 | Supervised multi-role sessions | P4.2 | in-progress | slice 1 done (fixtures): server + 2 loopback clients under a Job Object, strict readiness, token stop (5729388) |
+| P4.6 | CLI and desktop | P4.3–P4.5 | in-progress | slice 1 done (fixtures): CLI launch/stop/port-status; desktop BO2Rust page with Build, Approve, Play, Stop (06cba51); native window untested |
 | P4.7 | LAN host and join through M3 invites | P4.6, M3 S6.4 | todo | |
 | P4.8 | Acceptance: fixtures, then Emma's one-PC and two-PC playtests | P4.7 | needs-emma | |
 
