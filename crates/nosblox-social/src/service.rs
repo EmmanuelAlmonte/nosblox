@@ -1,6 +1,8 @@
 //! Relay I/O for identity and friends. The social relay client never holds a signer.
 
-use crate::auth::{RelayAuth, SIGN_IN_REFUSED, needs_sign_in, send_with_sign_in};
+use crate::auth::{
+    RelayAuth, SIGN_IN_REFUSED, every_relay_needs_sign_in, needs_sign_in, send_with_sign_in,
+};
 use crate::relays::{
     mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
 };
@@ -168,7 +170,10 @@ impl SocialService {
             )
             .await;
         if answered.is_empty() {
-            return Err(unreachable(ErrorCode::RelayUnreachable));
+            return Err(
+                every_relay_needs_sign_in(failed.iter().map(|f| f.error.as_str()))
+                    .unwrap_or_else(|| unreachable(ErrorCode::RelayUnreachable)),
+            );
         }
         let mut next = state.clone();
         // Contacts must be offered before their profiles.
@@ -309,10 +314,15 @@ impl SocialService {
                 }
                 // An explicit public save may contact its submitted relays to leave
                 // the mode. Old URLs remain gated until the save succeeds.
-                let new_urls = relays.iter().map(|r| r.url.clone()).collect();
-                // The player is adding these relays now; the scope restores the
-                // committed answerable set if the save fails (S7.2).
-                self.policy.extend_answerable(self.answerable_urls(&next));
+                let new_urls: BTreeSet<String> = relays.iter().map(|r| r.url.clone()).collect();
+                // The player is adding these relays now, so they are theirs during
+                // this save too (`next` still holds the old list; S8.1 wave 2). The
+                // scope restores the committed answerable set if the save fails (S7.2).
+                let mut answerable = self.answerable_urls(&next);
+                if self.auth.can_answer() {
+                    answerable.extend(new_urls.iter().cloned());
+                }
+                self.policy.extend_answerable(answerable);
                 self.add_urls(&new_urls).await?;
                 let mut read_urls = self.urls(&state, true, false);
                 read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
@@ -732,10 +742,15 @@ impl SocialService {
             }
         }
         if accepted.is_empty() {
-            return Err(SocialError::new(
-                ErrorCode::PublishFailed,
-                "No relay accepted the update. Your saved information has not changed.",
-            ));
+            return Err(
+                every_relay_needs_sign_in(rejected.iter().map(|f| f.error.as_str()))
+                    .unwrap_or_else(|| {
+                        SocialError::new(
+                            ErrorCode::PublishFailed,
+                            "No relay accepted the update. Your saved information has not changed.",
+                        )
+                    }),
+            );
         }
         accepted.sort();
         rejected.sort_by(|a, b| a.url.cmp(&b.url));

@@ -62,9 +62,13 @@ pub enum ErrorCode {
     /// An invite operation is refused by the consent/state rules.
     SignalFlow,
     /// Per relay (S7.2): the relay requires NIP-42 sign-in that was not given
-    /// (not a relay the player added, or this identity cannot sign in) or that
-    /// the relay did not accept. Other relays are unaffected.
+    /// (not a relay the player added, or this identity cannot sign in). Other
+    /// relays are unaffected. Also the whole operation's code when every relay
+    /// failed on sign-in (S8.1 wave 2).
     RelayAuthRequired,
+    /// Per relay (S8.1 wave 2): nosblox signed in with the player's key, so the
+    /// relay saw the identity, but it refused the sign-in or never confirmed it.
+    RelayAuthRefused,
     /// The PC clock is more than the allowed skew behind the saved signaling
     /// clock floor, so every recipient would refuse a message stamped now.
     SignalClockBehind,
@@ -101,6 +105,7 @@ impl ErrorCode {
             Self::PrivateRelayMentioned => "PRIVATE_RELAY_MENTIONED",
             Self::SignalFlow => "SIGNAL_FLOW",
             Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
+            Self::RelayAuthRefused => "RELAY_AUTH_REFUSED",
             Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
         }
     }

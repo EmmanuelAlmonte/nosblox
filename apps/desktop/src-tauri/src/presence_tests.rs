@@ -430,6 +430,37 @@ async fn presence_refresh_uses_one_relay_client_for_every_friend() {
     assert_eq!(writers, 1, "one sender connection published all 8 statuses");
 }
 
+/// S8.1 wave 2 (P2): when friends' status cannot be received (here no read relay,
+/// so no presence subscription), the player's own status is still sent, and the
+/// refresh still reports the failure.
+#[tokio::test]
+async fn presence_status_is_sent_when_no_relay_takes_the_subscription() {
+    let peers = ConnectionPeers::default();
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .write_policy(peers.clone())
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    let dir = TestDir::new();
+    let mut config = dir.config(relay.url().await.as_str());
+    config.default_relays = vec![RelayEntry::public(relay.url().await.as_str(), false, true)];
+    let hub = SocialHub::from_loaded(
+        config,
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    let friend = Keys::generate().public_key().to_hex();
+    hub.social_follow(friend.clone(), None).await.unwrap();
+    let result = hub.presence_set(true, vec![friend]).await.unwrap();
+    let writers = peers.presence_writers.lock().unwrap().len();
+    hub.shutdown().await;
+    assert!(result.status_error.is_some(), "the subscription failure is reported");
+    assert_eq!(writers, 1, "the status was sent anyway");
+}
+
 #[tokio::test]
 async fn presence_injected_save_failure_revokes_all_stale_picks_and_retries() {
     let dir = TestDir::new();

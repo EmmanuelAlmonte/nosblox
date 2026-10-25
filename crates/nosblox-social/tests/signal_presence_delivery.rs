@@ -1,16 +1,21 @@
 //! S8.1 presence delivery regressions (P1, P2): a hanging relay must not stop
 //! a presence send, and a failed presence re-subscription must not stop sends.
+//! Wave 2 (N1, N2): a fast relay must not cut off a slower relay the recipient
+//! depends on.
 //! In-process relays only; every socket is a loopback listener.
 
 use futures::StreamExt as _;
 use nosblox_social::signal::{PresenceReport, PresenceState};
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService};
 use nostr::event::{EventBuilder, FinalizeEvent, Kind, Tag};
+use nostr::filter::Filter;
 use nostr::key::{Keys, PublicKey};
 use nostr_sdk::client::Client;
-use nostr_sdk::local_relay::LocalRelay;
+use nostr_sdk::local_relay::{LocalRelay, QueryPolicy, QueryPolicyResult};
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 /// The per-request timeout, sized well above a shared PC's scheduling noise.
@@ -147,6 +152,125 @@ async fn hanging_private_read_relay_does_not_stop_a_bounded_presence_send() {
     assert!(elapsed < TIMEOUT, "{elapsed:?}");
     relay.shutdown();
     drop(hanging);
+}
+
+/// Forwards each connection to `upstream` after `delay`, like a relay whose
+/// handshake is slow (a reconnected inbox relay far away).
+async fn delayed_relay(upstream: &str, delay: Duration) -> (tokio::task::JoinHandle<()>, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let target = upstream
+        .trim_start_matches("ws://")
+        .trim_end_matches('/')
+        .to_owned();
+    let task = tokio::spawn(async move {
+        while let Ok((mut inbound, _)) = listener.accept().await {
+            let target = target.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                if let Ok(mut outbound) = tokio::net::TcpStream::connect(&target).await {
+                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                }
+            });
+        }
+    });
+    (task, url)
+}
+
+/// S8.1 wave 2 (N1): a fast private LAN relay that accepts first must not end the
+/// wait before the friend's own (slower) inbox relay accepts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_private_relay_does_not_cut_off_the_friends_inbox_relay() {
+    let (lan, lan_url) = local_relay().await;
+    let (lookup, lookup_url) = local_relay().await;
+    let (inbox, inbox_upstream) = local_relay().await;
+    // Slower than the 1 s settle, well inside the 6 s timeout.
+    let (proxy, inbox_url) = delayed_relay(&inbox_upstream, Duration::from_millis(2500)).await;
+    let owner = Keys::generate();
+    let friend = Keys::generate();
+    publish_inbox_relays(&lookup_url, &friend, &inbox_url).await;
+    let (report, elapsed) = bounded_presence_send(
+        vec![
+            private(&lan_url),
+            RelayEntry::public(&lookup_url, true, true),
+        ],
+        &owner,
+        friend.public_key(),
+    )
+    .await;
+    let report = report.unwrap_or_else(|| panic!("presence send exceeded {TIMEOUT:?}"));
+    let recipient = &report.recipients[0];
+    assert_eq!(recipient.inbox_source, "nip17");
+    assert!(
+        recipient.accepted_by.contains(&inbox_url),
+        "the friend's inbox relay was cut off: {recipient:?}"
+    );
+    assert!(recipient.accepted_by.contains(&lan_url), "{recipient:?}");
+    assert!(elapsed < TIMEOUT, "{elapsed:?}");
+    proxy.abort();
+    for relay in [lan, lookup, inbox] {
+        relay.shutdown();
+    }
+}
+
+/// Answers inbox-list lookups late (a slow relay holding the friend's list) and
+/// every other query at once.
+#[derive(Debug)]
+struct SlowLookups(Duration);
+impl QueryPolicy for SlowLookups {
+    fn admit_query<'a>(
+        &'a self,
+        query: &'a mut Filter,
+        _: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        let lookup = query
+            .kinds
+            .as_ref()
+            .is_some_and(|kinds| kinds.contains(&Kind::InboxRelays));
+        Box::pin(async move {
+            if lookup {
+                tokio::time::sleep(self.0).await;
+            }
+            QueryPolicyResult::Accept
+        })
+    }
+}
+
+/// S8.1 wave 2 (N2): a relay that answers fast with no list must not end the
+/// lookup before a slower relay returns the friend's list.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_fast_answer_does_not_cut_off_a_slower_list() {
+    let (fast, fast_url) = local_relay().await;
+    // Slower than the 1 s settle, inside half the 6 s timeout.
+    let slow = LocalRelay::builder()
+        .query_policy(SlowLookups(Duration::from_millis(1500)))
+        .build();
+    slow.run().await.unwrap();
+    let slow_url = slow
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    let owner = Keys::generate();
+    let friend = Keys::generate();
+    publish_inbox_relays(&slow_url, &friend, &fast_url).await;
+    let (report, elapsed) = bounded_presence_send(
+        vec![
+            RelayEntry::public(&fast_url, true, true),
+            RelayEntry::public(&slow_url, true, true),
+        ],
+        &owner,
+        friend.public_key(),
+    )
+    .await;
+    let report = report.unwrap_or_else(|| panic!("presence send exceeded {TIMEOUT:?}"));
+    let recipient = &report.recipients[0];
+    assert_eq!(recipient.inbox_source, "nip17", "{recipient:?}");
+    assert_eq!(recipient.accepted_by, vec![fast_url.clone()]);
+    assert!(elapsed < TIMEOUT, "{elapsed:?}");
+    fast.shutdown();
+    slow.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

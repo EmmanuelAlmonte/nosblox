@@ -817,7 +817,10 @@ impl SignalService {
         let wrap = seal(keys, to, message)?;
         let report = self.send_wrap(to, message, &wrap).await?;
         if report.accepted_by.is_empty() {
-            return Err(publish_failed());
+            return Err(crate::auth::every_relay_needs_sign_in(
+                report.rejected_by.iter().map(|f| f.error.as_str()),
+            )
+            .unwrap_or_else(publish_failed));
         }
         Ok(report)
     }
@@ -833,11 +836,19 @@ impl SignalService {
         // shortly after one relay answers (lookup) or accepts (publish).
         let settle = matches!(message, SignalMessage::Presence { .. })
             .then(|| presence_settle(self.config.timeout));
-        let (urls, source) = self.inbox_relays(to, settle).await;
+        let (selected, source) = self.inbox_relays(to, settle).await;
+        // Private write relays ride along; only a relay the recipient reads may end
+        // the presence wait early (S8.1 wave 2, N1).
+        let urls = if source == "private" {
+            selected.clone()
+        } else {
+            self.with_private_writes(selected.clone())
+        };
         let _temporary_policy = self.policy.scope();
         let published = async {
             self.add_urls(&urls).await?;
-            self.publish(wrap, urls, settle).await
+            self.publish(wrap, urls, settle.map(|settle| (settle, &selected)))
+                .await
         }
         .await;
         self.remove_temporary_relays().await;
@@ -994,10 +1005,15 @@ impl SignalService {
             .fetch(self.owner_urls(true), filter, Some(window_start))
             .await;
         if fetched.answered.is_empty() {
-            return Err(SocialError::new(
-                ErrorCode::RelayUnreachable,
-                "No inbox relay answered in time. Your saved messages have not changed.",
-            ));
+            return Err(crate::auth::every_relay_needs_sign_in(
+                fetched.failed.iter().map(|f| f.error.as_str()),
+            )
+            .unwrap_or_else(|| {
+                SocialError::new(
+                    ErrorCode::RelayUnreachable,
+                    "No inbox relay answered in time. Your saved messages have not changed.",
+                )
+            }));
         }
         // Conservatively process partial deliveries only once at least one
         // relay has answered with EOSE. All deliveries still pass the Inbox's
@@ -1228,7 +1244,9 @@ impl SignalService {
 
     /// Asks every read and discovery relay at once, all within one timeout, so
     /// a hanging relay cannot delay the others. With `settle`, the lookup stops
-    /// at most that long after the first relay answers.
+    /// at most that long after a relay returns a list, and at most half the
+    /// timeout after relays answered with none (S8.1 wave 2, N2). Returns the
+    /// recipient's selection; the caller adds the player's private write relays.
     async fn inbox_relays(
         &self,
         recipient: &PublicKey,
@@ -1257,7 +1275,12 @@ impl SignalService {
                 keep_newest_relay_list(&mut found, event);
             }
             if answered && let Some(settle) = settle {
-                deadline = deadline.min(tokio::time::Instant::now() + settle);
+                let wait = if found.is_empty() {
+                    self.config.timeout / 2
+                } else {
+                    settle
+                };
+                deadline = deadline.min(tokio::time::Instant::now() + wait);
             }
         }
         drop(lookups);
@@ -1265,22 +1288,20 @@ impl SignalService {
         if let Some(event) = newest(Kind::InboxRelays) {
             let urls = inbox_urls(event, self.config.allow_loopback_ws);
             if !urls.is_empty() {
-                return (self.with_private_writes(urls), "nip17");
+                return (urls, "nip17");
             }
         }
         if let Some(event) = newest(Kind::RelayList) {
             let urls = inbox_urls(event, self.config.allow_loopback_ws);
             if !urls.is_empty() {
-                return (self.with_private_writes(urls), "nip65");
+                return (urls, "nip65");
             }
         }
         (
-            self.with_private_writes(
-                self.owner_urls(false)
-                    .into_iter()
-                    .take(MAX_INBOX_RELAYS)
-                    .collect(),
-            ),
+            self.owner_urls(false)
+                .into_iter()
+                .take(MAX_INBOX_RELAYS)
+                .collect(),
             "fallback",
         )
     }
@@ -1363,11 +1384,13 @@ impl SignalService {
 
     /// With `settle`, returns at most that long after the first relay accepts;
     /// relays still pending then are reported as not having answered.
+    /// With `settle`, stops waiting that long after one of the given relays (the
+    /// recipient's selection) accepts.
     async fn publish(
         &self,
         event: &Event,
         urls: BTreeSet<String>,
-        settle: Option<Duration>,
+        settle: Option<(Duration, &BTreeSet<String>)>,
     ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
@@ -1394,7 +1417,7 @@ impl SignalService {
                     let output = send_with_sign_in(&client, &relay, &auth, &event, &url, timeout)
                         .await
                         .map_err(|error| {
-                            error.starts_with("RELAY_AUTH_REQUIRED:").then_some(error)
+                            crate::auth::is_sign_in_failure(&error).then_some(error)
                         })?;
                     if output.success.is_empty() {
                         Err(None)
@@ -1428,10 +1451,12 @@ impl SignalService {
                     pending.remove(&id);
                     match result {
                         Ok(Ok(())) => {
-                            accepted.push(url);
-                            if let Some(settle) = settle {
+                            if let Some((settle, selected)) = settle
+                                && selected.contains(&url)
+                            {
                                 deadline.get_or_insert(tokio::time::Instant::now() + settle);
                             }
+                            accepted.push(url);
                         }
                         Ok(Err(Some(error))) => rejected.push(failure(url, String::as_str(&error))),
                         _ => rejected.push(failure(

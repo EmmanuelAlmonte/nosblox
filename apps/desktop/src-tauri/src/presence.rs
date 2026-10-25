@@ -496,13 +496,16 @@ impl SocialHub {
         }
         let packages = Arc::clone(&self.packages);
         let timeout = self.social_config()?.timeout;
-        bounded(timeout, async move {
+        // Receiving friends' status can fail (no relay takes the subscription)
+        // while sending ours still works, so the batch runs either way and the
+        // failure is reported after it (S8.1 wave 2, P2).
+        let started = bounded(timeout, async move {
             signal
                 .start_presence()
                 .await
                 .map_err(|error| error.to_string())
         })
-        .await?;
+        .await;
         // A failed, stalled or unverified lookup shares no game title.
         let playing = bounded(timeout, async move { packages.playing().await })
             .await
@@ -514,6 +517,7 @@ impl SocialHub {
         let failed = self
             .send_presence_batch(settings.shared, &snapshot, state, id, title)
             .await;
+        started?;
         if failed.is_empty() {
             Ok(())
         } else {

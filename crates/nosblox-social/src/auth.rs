@@ -65,9 +65,30 @@ pub(crate) async fn send_with_sign_in(
     Ok(output)
 }
 
-/// Per-relay failure texts, in `SocialError`'s `CODE: message` form.
+/// Per-relay failure texts, in `SocialError`'s `CODE: message` form. REQUIRED means
+/// no sign-in was sent; REFUSED means the player's key was sent (S8.1 wave 2).
 pub(crate) const SIGN_IN_REQUIRED: &str = "RELAY_AUTH_REQUIRED: This relay requires sign-in.";
-pub(crate) const SIGN_IN_REFUSED: &str = "RELAY_AUTH_REQUIRED: This relay did not accept sign-in.";
+pub(crate) const SIGN_IN_REFUSED: &str =
+    "RELAY_AUTH_REFUSED: nosblox signed in to this relay; it did not accept the sign-in.";
+
+/// A per-relay failure text from a sign-in, either kind.
+pub(crate) fn is_sign_in_failure(error: &str) -> bool {
+    error.starts_with("RELAY_AUTH_REQUIRED:") || error.starts_with("RELAY_AUTH_REFUSED:")
+}
+
+/// The operation's error when every relay failed on sign-in, so the player is not
+/// told that no relay answered (S8.1 wave 2). None when any failure had another cause.
+pub(crate) fn every_relay_needs_sign_in<'a>(
+    errors: impl Iterator<Item = &'a str>,
+) -> Option<crate::SocialError> {
+    let errors: Vec<&str> = errors.collect();
+    (!errors.is_empty() && errors.iter().all(|error| is_sign_in_failure(error))).then(|| {
+        crate::SocialError::new(
+            crate::ErrorCode::RelayAuthRequired,
+            "Every relay needs a sign-in that did not succeed. Settings shows each relay's reason.",
+        )
+    })
+}
 
 /// A CLOSED or OK reason with NIP-01's machine-readable `auth-required:` prefix.
 pub(crate) fn needs_sign_in(reason: &str) -> bool {
@@ -133,7 +154,8 @@ impl RelayAuth {
             Begin::Refused => return Err(SIGN_IN_REFUSED),
             Begin::Declined => return Err(SIGN_IN_REQUIRED),
         };
-        let event = sign_in_event(keys, url, &challenge).ok_or(SIGN_IN_REFUSED)?;
+        // Nothing was sent yet, so the relay has not seen the key.
+        let event = sign_in_event(keys, url, &challenge).ok_or(SIGN_IN_REQUIRED)?;
         let (reply, answered) = oneshot::channel();
         if !self
             .policy
@@ -186,15 +208,35 @@ mod tests {
     #[test]
     fn failure_texts_use_the_error_code_display() {
         use crate::{ErrorCode, SocialError};
-        for (text, message) in [
-            (SIGN_IN_REQUIRED, "This relay requires sign-in."),
-            (SIGN_IN_REFUSED, "This relay did not accept sign-in."),
+        for (text, code, message) in [
+            (
+                SIGN_IN_REQUIRED,
+                ErrorCode::RelayAuthRequired,
+                "This relay requires sign-in.",
+            ),
+            (
+                SIGN_IN_REFUSED,
+                ErrorCode::RelayAuthRefused,
+                "nosblox signed in to this relay; it did not accept the sign-in.",
+            ),
         ] {
-            assert_eq!(
-                text,
-                SocialError::new(ErrorCode::RelayAuthRequired, message).to_string()
-            );
+            assert_eq!(text, SocialError::new(code, message).to_string());
+            assert!(is_sign_in_failure(text));
         }
+        assert!(!is_sign_in_failure("RELAY_UNREACHABLE: x"));
+    }
+
+    #[test]
+    fn the_operation_reports_sign_in_only_when_every_relay_failed_on_it() {
+        use crate::ErrorCode;
+        let all = [SIGN_IN_REQUIRED, SIGN_IN_REFUSED];
+        assert_eq!(
+            every_relay_needs_sign_in(all.into_iter()).unwrap().code,
+            ErrorCode::RelayAuthRequired
+        );
+        let mixed = [SIGN_IN_REQUIRED, "The relay did not answer in time."];
+        assert!(every_relay_needs_sign_in(mixed.into_iter()).is_none());
+        assert!(every_relay_needs_sign_in(std::iter::empty()).is_none());
     }
 
     #[test]

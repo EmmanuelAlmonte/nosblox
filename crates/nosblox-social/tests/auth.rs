@@ -451,6 +451,31 @@ async fn social_publish_signs_in_to_own_write_relays_only() {
     only_owner(&private.log, &owner);
 }
 
+/// A relay the player adds in a save is theirs during that save: a new relay that
+/// requires sign-in to write accepts the save's relay list (S8.1 wave 2).
+#[tokio::test]
+async fn a_relay_added_in_a_save_is_signed_in_during_that_save() {
+    let owner = Keys::generate();
+    let kept = AuthRelay::eager().await;
+    let added = AuthRelay::writes_only().await;
+    let dir = TempDir::new();
+    save_own_list(&dir, &owner.public_key(), vec![kept.entry(true, true)]);
+    let service = SocialService::start(
+        social_config(&dir, vec![], vec![]),
+        LoadedIdentity::Local(owner.clone()),
+    )
+    .await
+    .unwrap();
+    let saved = service
+        .set_relays(vec![kept.entry(true, true), added.entry(true, true)])
+        .await
+        .unwrap();
+    assert!(saved.accepted_by.contains(&added.url), "{saved:?}");
+    service.shutdown().await;
+    only_owner(&added.log, &owner);
+    assert!(!added.log.answer_keys().is_empty());
+}
+
 /// Watch-only identities cannot answer and remote-signer identities do not,
 /// even on their own and private relays.
 #[tokio::test]
@@ -478,8 +503,9 @@ async fn remote_and_watch_only_identities_never_answer() {
         let service = SocialService::start(social_config(&dir, vec![], vec![]), identity.clone())
             .await
             .unwrap();
+        // Every relay failed on sign-in, so that is the operation's error (S8.1).
         let error = service.sync().await.unwrap_err();
-        assert_eq!(error.code, nosblox_social::ErrorCode::RelayUnreachable);
+        assert_eq!(error.code, nosblox_social::ErrorCode::RelayAuthRequired);
         let reports = service.relay_auth();
         for relay in [&own, &private] {
             assert!(!report(&reports, relay).answerable);
@@ -504,6 +530,7 @@ async fn remote_and_watch_only_identities_never_answer() {
             )
             .await
             .unwrap();
+        // Neither identity can read an inbox, so this fails before any relay.
         assert!(signal.sync_inbox().await.is_err());
         assert!(signal.relay_auth().iter().all(|report| !report.answerable));
         signal.shutdown().await;
@@ -598,6 +625,17 @@ async fn signaling_answers_private_and_own_relays_never_temporary_ones() {
     );
     assert_eq!(own.log.answer_keys().len(), answers);
     assert!(!report(&signal.relay_auth(), &own).answerable);
+
+    // No relay left that nosblox signs in to: the sync says sign-in, not that
+    // no inbox relay answered (S8.1 wave 2).
+    signal
+        .set_relays(vec![own.entry(true, true), undeclared.entry(true, true)])
+        .await
+        .unwrap();
+    assert_eq!(
+        signal.sync_inbox().await.unwrap_err().code,
+        nosblox_social::ErrorCode::RelayAuthRequired
+    );
     signal.shutdown().await;
 
     for relay in [&undeclared, &discovery, &recipient] {

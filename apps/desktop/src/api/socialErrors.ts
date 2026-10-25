@@ -24,6 +24,7 @@ const messages: Record<SocialErrorCode, string> = {
     SIGNAL_FLOW: 'This invite cannot take that action now. Refresh your invites.',
     SIGNAL_CLOCK_BEHIND: 'Your PC clock is behind the time nosblox last saw. Correct the clock, then try again.',
     RELAY_AUTH_REQUIRED: 'This relay requires sign-in, which nosblox does not give it.',
+    RELAY_AUTH_REFUSED: 'nosblox signed in to this relay with your identity, and the relay refused it.',
     INSTALL_REQUIRED: 'Install or update this game on this PC to the invited version first.',
     SIGNAL_NOT_CONTACT: 'Only people on your current friends list can exchange invites with you.',
     SIGNAL_INVALID: 'Check the invite text or join details. They contain an invalid value.',

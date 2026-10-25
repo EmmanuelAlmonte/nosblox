@@ -12,8 +12,8 @@ The next unfinished criterion is the first `todo` row whose dependencies are
 
 | Lane | Worktree / branch | Codex session | Started | State |
 |---|---|---|---|---|
-| S7.2 independent review (high risk: AUTH tells a relay who the player is) | — | — | — | todo: S7.2 was implemented and merged without an independent review; S8.1 wave 2 covers it |
-| S8.1 wave 2 and the Codex reviewer half | — | — | — | todo: re-check wave 1 fixes and S7.2 |
+| S7.2 independent review (high risk: AUTH tells a relay who the player is) | main | — (Claude only) | 2026-10-25 | done: S8.1 wave 2, two reviewers; no identity leak found; fixes below |
+| S8.1 wave 2 | main | — (Claude only) | 2026-10-25 | done: three reviews, fixes merged; open findings listed under "S8.1 open findings". The Codex reviewer half was not run (Claude-only instruction) |
 
 Windows verification (2026-10-17, this PC, Rust 1.99.0): main 00741ed passed 834 desktop tests, typecheck, lint, build and 86 Tauri tests; it failed Tauri clippy (2 needless borrows) and the flood test (2 s timeout too short for Windows debug throughput). Merge of `fix/win-checks` (47957b7, 22df3c8; Codex 01a1488c) fixed both and gave throughput-bound tests a 30 s limit with a "finish within 15 s" guard. Coordinator re-run: 657 root tests, 86 Tauri tests, clippy and fmt for both, the flood and shared-budget tests 5 of 5 each.
 
@@ -48,14 +48,29 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | S6.5 | Manual WAN matrix with the game's own link; revisit D4 | S6.4 | needs-emma | |
 | S7.1a + S7.3 | Private relay entries (never published), private-only mode, LAN `ws://` per D5, crate + desktop UI | M2 | done (not a review pass) | merge 6d7e77a; reviews 01a120af FAIL (fixed 43b90a5) and 01a120c9 FAIL → cap reached; mention guard de2ae41 (Codex 01a120d6 + coordinator shared-host rule, spec updated); coordinator-verified on main: 235 social, 594 desktop, 5 Tauri social tests, clippy, fmt, typecheck, lint; S8.1 re-checks |
 | S7.1b | Signaling in private-only mode uses only private relays; private write relays added to sends (spec ac4d436); connection policy transport for both clients (ADR 0009) | S3b, S7.1a | done (not a clean review pass) | merge 1a343d4; reviews 01a1212a FAIL (SDK removal race → transport guard 720b3f9) and 01a1214d FAIL (established sockets, cancellation → a85acf8, Codex 01a12155/01a12160); cap reached; coordinator-verified: 319 social tests, clippy, fmt, mutation checks on race and socket tests; S8.1 re-checks |
-| S7.2 | NIP-42 AUTH for user-added relays only (spec 0dbe6d1) | S2 | done (not yet independently reviewed) | redone from spec on 2026-10-17 by a Claude session (the Mac attempt was lost); commits ea2503f, d096955, merged via integrate/s81-wave1; both clients answer AUTH only for the player's own relays, local keys only; tests/auth.rs; open questions in `%LOCALAPPDATA%\codex-bg\reviews\s72-impl.md` (shared-URL overlap, presence subscription sign-in, all-relay sign-in error code) |
-| S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | in-progress | wave 1 (Claude, 3 sessions, 2026-10-17): 1 high, 10 medium, 9 low, reports `s81-signal.md`, `s81-presence.md`, `s81-desktop.md`; all fixed in 4 Claude lanes (c8f1716 F1–F5, f30b9df P1–P6, ecbff72 desktop 1/2/3/6/7/8/9, c41f06c desktop 4/5) plus integration glue c619044; coordinator-verified on Windows: 701 root, 91 Tauri, 851 desktop tests, clippy, fmt, typecheck, lint, build; open design questions: F3 far-ahead clock recovery, P1 settle window, P5 short-form false positives, one presence sender holding the hub lock; wave 2 and the Codex reviewer still to run |
+| S7.2 | NIP-42 AUTH for user-added relays only (spec 0dbe6d1) | S2 | done (reviewed in S8.1 wave 2) | redone from spec on 2026-10-17 by a Claude session (the Mac attempt was lost); commits ea2503f, d096955, merged via integrate/s81-wave1; both clients answer AUTH only for the player's own relays, local keys only; tests/auth.rs; open questions in `%LOCALAPPDATA%\codex-bg\reviews\s72-impl.md` (shared-URL overlap, presence subscription sign-in, all-relay sign-in error code) |
+| S8.1 | Independent review of S1–S7 (2 waves max) | S1–S7 | done (cap reached; open findings recorded) | wave 1 (Claude, 3 sessions, 2026-10-17): 1 high, 10 medium, 9 low, reports `s81-signal.md`, `s81-presence.md`, `s81-desktop.md`; all fixed in 4 Claude lanes (c8f1716 F1–F5, f30b9df P1–P6, ecbff72 desktop 1/2/3/6/7/8/9, c41f06c desktop 4/5) plus integration glue c619044; coordinator-verified on Windows: 701 root, 91 Tauri, 851 desktop tests, clippy, fmt, typecheck, lint, build; open design questions: F3 far-ahead clock recovery, P1 settle window, P5 short-form false positives, one presence sender holding the hub lock; wave 2 (Claude, 3 sessions, 2026-10-25, reviewed HEAD 049bb68): S7.2 review `s81-w2-auth.md` and adversarial pass `s81-w2-auth-adversarial.md` (both PASS WITH FIXES, no identity leak), re-check `s81-w2-recheck.md` (PASS WITH FIXES; wave 1 fixed except the desktop half of P2); fixed: refused sign-in has its own code `RELAY_AUTH_REFUSED` and text (A2/B1), a relay added in a save is signed in during that save (A3/B3), every-relay sign-in failure reports `RELAY_AUTH_REQUIRED` (A4/B6), presence settle starts only on the recipient's relay (N1) and after a list (N2), own presence is sent when friends' presence cannot be received (P2 desktop); tests with negative controls; open: "S8.1 open findings" |
 | H1 | Bounded WebSocket transport (frame/message/write limits) for social and signaling clients (residual risk R1) | S2 | done | merge cf87d4c; ADR 0009 accepted; Codex 01a121c0 + coordinator (signaling 1 MiB, R4 recorded, socket tests repaired); review 01a121d9 (unbounded write buffer → cap 8f0caed; scenario not reproducible, documented); 386 social tests, 34 transport-limit tests (limits removed → 7 fail); S8.1 re-checks |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
 | P2 | Refresh desktop screenshots | S4 | done | 2026-10-25: 32/32 mock-data web captures (26 refreshed, 6 new BO2Rust page states at 1280 x 1300); stale `review-port` list fixed; `apps/desktop/docs/report.md` "Screenshot refresh". Native-window screenshots not captured by the script. |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 | P4 | Sidebar (friends, invites) reachable at the window minimum width | S4b | done | styles.css hid `.rail` below 1100 px since 5c94c7d while tauri.conf.json minWidth is 1024; now a 240 px rail at 900–1099 px and hidden only below 900 px; tests/layout-css.test.mjs ties the rule to minWidth; visual check at 1024 px (no horizontal scroll) |
+
+### S8.1 open findings (after wave 2; not fixed)
+
+Reports in `%LOCALAPPDATA%\codex-bg\reviews\s81-w2-*.md`. None leaks the identity today.
+
+| ID | Finding | Why open |
+|---|---|---|
+| A1/B2 | The desktop never names the player's public relays to signaling, so signaling signs in only to private relays; wiring them would also sign in to a friend's inbox relay that is the same URL | needs a per-URL "may sign in" rule first (spec change) |
+| A5 | A cancelled sign-in can block later sign-ins on that connection | needs a drop guard; Plausible, not reproduced |
+| A6/B4 | Presence never signs in; a relay that requires it drops presence without a per-relay report | spec gap: one sign-in and resubscribe |
+| B5 | A relay that becomes the player's keeps its old, not-signed-in connection until it reconnects | fails closed |
+| B7 | No test for the 4-answers-per-connection cap or an independent write-time role check | test gap |
+| F3 | A far-ahead clock floor has no recovery action | design question |
+| P5 | Short-form match can be a false positive (host position only) | narrow |
+| Hub lock | A presence batch holds the hub lock and delays invite sync and port commands | Plausible; no live timing |
 
 ### Milestone 4: native port execution (`docs/design/ports-m4.md`, approved 2026-10-17)
 

@@ -755,3 +755,31 @@ passed. Checks: fmt, clippy `-D warnings`, port_runtime 6 passed, nosblox-cli 56
 Live: on this PC (no Visual Studio LLVM, no `C:\Program Files\LLVM`), `nosblox prepare
 bo2rust` with a fresh data folder and no `LIBCLANG_PATH` printed the new remedy.
 
+## 2026-10-25 - S8.1 wave 2: S7.2 review and wave 1 re-check
+
+Three fresh Claude reviewers (Claude-only instruction; no Codex) reviewed S7.2 and
+re-checked the wave 1 fixes at 049bb68. Verdicts: PASS WITH FIXES, all three; no path
+sent the player's key to a relay the player did not add.
+
+Fixed:
+- A refused sign-in now has its own code, `RELAY_AUTH_REFUSED`, and desktop text that
+  says nosblox signed in and the relay refused. A sign-in that was never sent stays
+  `RELAY_AUTH_REQUIRED`.
+- A public relay added in a save is signed in to during that save.
+- When every relay failed on sign-in, social sync, social publish, signal send and
+  inbox sync report `RELAY_AUTH_REQUIRED` instead of "no relay answered".
+- Presence: the 1 s settle starts only when one of the recipient's relays accepts (a
+  fast private relay no longer cuts off the friend's inbox relay, N1), and the lookup
+  waits up to half the timeout after relays answer with no list (N2).
+- The desktop sends the player's own presence even when friends' presence cannot be
+  received, and still reports that failure (P2 desktop half).
+
+Tests: new `a_relay_added_in_a_save_is_signed_in_during_that_save`,
+`a_fast_private_relay_does_not_cut_off_the_friends_inbox_relay`,
+`an_empty_fast_answer_does_not_cut_off_a_slower_list`,
+`presence_status_is_sent_when_no_relay_takes_the_subscription`, and sign-in code
+assertions in the auth tests. Negative controls: undoing each of the five fixes fails
+its test. Runs: nosblox-social all suites passed (auth 7, presence delivery 5), Tauri
+crate 120 passed (1 ignored), npm 887 passed, typecheck; fmt and clippy `-D warnings`
+for the workspace and the Tauri crate. Open findings: backlog "S8.1 open findings".
+
