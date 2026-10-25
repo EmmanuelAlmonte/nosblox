@@ -226,6 +226,9 @@ fn received_entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ReceivedInvit
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// PortLobby enlarges ReceivedInvite. Keep this short-lived result inline to
+// preserve the existing public transition API instead of boxing its payload.
+#[allow(clippy::large_enum_variant)]
 pub enum Transition {
     Hosted(HostedInvite),
     Received(ReceivedInvite),

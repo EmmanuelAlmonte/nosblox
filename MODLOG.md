@@ -177,3 +177,77 @@ with no concrete defect found.
 - Checks (coordinator rerun): cargo test 240 passed, 0 failed, 8 ignored
   (415 crash points); clippy and fmt clean; src-tauri 29 passed; npm 383 passed.
   Not tested live.
+
+## 2026-10-25 - Slice 2 lane B: port-lobby and dev relay
+
+Work Mode: standard. Minimum Win: JA12 and JA16 bind-parser refusal fixtures,
+requested offline Cargo checks, local commit. Stop After: lane B; no live relay
+exchange or game operations. Two focused self-review passes; no independent
+review claimed.
+
+Changed files:
+
+- `crates/nosblox-social/src/signal/message.rs`: `Join::PortLobby`, all D8
+  validation and redacting `Debug`; parent descriptor/message Debug delegates to it.
+- `crates/nosblox-social/src/signal/envelope.rs`: exact seven-key pre-check,
+  preserving typed `UnknownField` versus `InvalidMessage` rejections.
+- `crates/nosblox-social/src/signal/store.rs`: regression coverage of existing
+  validate-before-prune loading, for inbox, sent history and joinable/joined
+  invite descriptors. All 42 corruptions return `SIGNAL_STATE_CORRUPT`, preserve
+  bytes and create no extra file. Valid descriptors round-trip unchanged.
+- `crates/nosblox-social/src/signal/flow.rs`: targeted `large_enum_variant`
+  allowance after the larger Join triggered clippy. Keeps the public Transition
+  payloads unchanged instead of introducing a breaking Box type.
+- `crates/nosblox-social/tests/signal_port_lobby.rs`: eight integration tests
+  covering encrypted round-trip, field/boundary/type/missing/unknown/duplicate
+  refusals, Debug redaction and unchanged existing join kinds.
+- `crates/nosblox-social/examples/dev_relay.rs`: temporary in-memory LAN relay;
+  required `--bind`, RFC1918 IPv4 only, nonzero port, one flushed READY URL line.
+  Four unit tests cover the parser without opening a listener.
+- `crates/nosblox-social/Cargo.toml`: names the example `dev-relay`, enables its
+  unit-test harness. `.gitignore`: narrowly allows that authored example.
+- `docs/backlog.md`: JF4 records fixture completion and leaves live JA16 open.
+  `MODLOG.md`: this evidence record.
+
+Dependency finding resolved: the standalone `nostr-relay-builder` package is not
+in this lockfile. The locked `nostr-sdk` already includes Nostr Relay Builder
+as `nostr_sdk::local_relay` (the module's own description), enabled by the existing
+dev dependency. The example uses that builder. No dependency or lockfile changed.
+
+Checks (Windows, offline; pass/fail counts refer to Rust tests):
+
+| Command | Result |
+|---|---|
+| `cargo test --locked --offline -p nosblox-social --test signal_port_lobby` | 8 passed, 0 failed |
+| `cargo test --locked --offline -p nosblox-social` | 445 passed, 0 failed, 0 ignored; ran before the example target was added |
+| `cargo test --locked --offline -p nosblox-social --example dev-relay` | 4 passed, 0 failed |
+| `cargo test --locked --offline` | 766 passed, 0 failed, 8 ignored; includes all 449 social/example tests on the final source |
+| `cargo clippy --locked --offline --all-targets -- -D warnings` | First run failed on Transition size; targeted allowance added; rerun passed, 0 warnings |
+| `cargo fmt --check` | Passed |
+| Tauri: `cargo test --locked --offline` | 99 passed, 0 failed, 1 ignored |
+| Tauri: `cargo clippy --locked --offline --all-targets -- -D warnings` | Passed, 0 warnings |
+| Tauri: `cargo fmt --check` | Passed |
+| `cargo run --locked --offline -p nosblox-social --example dev-relay -- --bind 127.0.0.1:7777` | Expected refusal: exit 1, no READY line |
+| `git diff --check`; lockfile diffs | Passed; both Cargo.lock files unchanged |
+
+JA12 negative control actually run:
+
+1. Removed only the `Some("port-lobby")` envelope key-list match arm temporarily.
+2. Ran `cargo test --locked --offline -p nosblox-social --test signal_port_lobby port_lobby_unknown_key_is_unknown_field -- --exact`.
+3. Expected failure: 0 passed, 1 failed; exit 101. Actual `InvalidMessage` versus
+   required `UnknownField` at `signal_port_lobby.rs:227`.
+4. Restored the original envelope bytes in `finally`; ran the same command.
+   Result: 1 passed, 0 failed; exit 0. The mutation is absent from this commit.
+
+Skipped: live JA16 invite exchange on this PC's RFC1918 address (coordinator),
+all real game writes/launches, downloads, installations, system settings, UI
+checks and remote/push operations. Tauri's ignored real-file probe requires
+`NOSBLOX_DESKTOP_PROBE` with real archives and a disposable game copy. No changes
+to core, CLI, desktop, presence or either specification. Desktop IPC handling
+remains lane C1. Open questions for lane B: none.
+
+The workspace's eight ignored entries comprise five opt-in real-artifact checks
+(requiring a local SKSE/Address Library artifact folder) and three child-harness entrypoints
+that their parent fixture tests exercise. No ignored real-artifact probe was run.
+The run-owned temporary check-log folder was removed; no new fixture/evidence
+leftovers were reported by these checks.

@@ -48,6 +48,8 @@
 !crates/nosblox-social/tests/*.rs
 !crates/nosblox-social/tests/data/
 !crates/nosblox-social/tests/data/*.json
+!crates/nosblox-social/examples/
+!crates/nosblox-social/examples/dev_relay.rs
 !crates/nosblox-connect/
 !crates/nosblox-connect/Cargo.toml
 !crates/nosblox-connect/src/

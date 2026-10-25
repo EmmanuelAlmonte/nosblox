@@ -4,7 +4,8 @@ use super::{
 };
 use crate::{ErrorCode, Result, SocialError};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::net::IpAddr;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr};
 
 /// Schema v1. Common fields are repeated to keep serde's unknown-field checks
 /// strict without combining `flatten` with `deny_unknown_fields`.
@@ -95,11 +96,55 @@ pub struct SessionDescriptor {
     pub join: Join,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Join {
-    GameLink { value: String },
-    Address { host: String, port: u16 },
+    GameLink {
+        value: String,
+    },
+    Address {
+        host: String,
+        port: u16,
+    },
+    PortLobby {
+        host: String,
+        port: u16,
+        code: String,
+        protocol: u16,
+        rev: String,
+        prepared: String,
+    },
+}
+
+// Derived Debug on SessionDescriptor and SignalMessage delegates here, so the
+// session's admission secret stays redacted even in nested diagnostic output.
+impl fmt::Debug for Join {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GameLink { value } => f.debug_struct("GameLink").field("value", value).finish(),
+            Self::Address { host, port } => f
+                .debug_struct("Address")
+                .field("host", host)
+                .field("port", port)
+                .finish(),
+            Self::PortLobby {
+                host,
+                port,
+                protocol,
+                rev,
+                prepared,
+                ..
+            } => f
+                .debug_struct("PortLobby")
+                .field("host", host)
+                .field("port", port)
+                .field("code", &"[REDACTED]")
+                .field("protocol", protocol)
+                .field("rev", rev)
+                .field("prepared", prepared)
+                .finish(),
+        }
+    }
 }
 
 fn version_one<'de, D: Deserializer<'de>>(deserializer: D) -> std::result::Result<u8, D::Error> {
@@ -278,8 +323,57 @@ impl Join {
                 }
                 Ok(())
             }
+            Self::PortLobby {
+                host,
+                port,
+                code,
+                protocol,
+                rev,
+                prepared,
+            } => {
+                if !host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private()) {
+                    return Err(invalid(
+                        "The port lobby host must be an RFC1918 IPv4 literal.",
+                    ));
+                }
+                if *port == 0 {
+                    return Err(invalid("The join port must be between 1 and 65535."));
+                }
+                if code.len() != 20
+                    || !code
+                        .bytes()
+                        .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
+                {
+                    return Err(invalid(
+                        "The port lobby code must be 20 canonical Crockford characters.",
+                    ));
+                }
+                if *protocol == 0 {
+                    return Err(invalid(
+                        "The port lobby protocol must be between 1 and 65535.",
+                    ));
+                }
+                if !lower_hex(rev, 40) {
+                    return Err(invalid(
+                        "The port lobby rev must be 40 lowercase hexadecimal characters.",
+                    ));
+                }
+                if !lower_hex(prepared, 64) {
+                    return Err(invalid(
+                        "The port lobby prepared digest must be 64 lowercase hexadecimal characters.",
+                    ));
+                }
+                Ok(())
+            }
         }
     }
+}
+
+fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn validate_id(value: &str) -> Result<()> {

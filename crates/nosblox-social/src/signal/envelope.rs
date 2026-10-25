@@ -230,6 +230,9 @@ fn parse_message(content: &str) -> std::result::Result<SignalMessage, Rejection>
         let allowed: &[&str] = match join.get("kind").and_then(Value::as_str) {
             Some("game-link") => &["kind", "value"],
             Some("address") => &["kind", "host", "port"],
+            Some("port-lobby") => &[
+                "kind", "host", "port", "code", "protocol", "rev", "prepared",
+            ],
             _ => return Err(Rejection::InvalidMessage),
         };
         if join.keys().any(|key| !allowed.contains(&key.as_str())) {

@@ -73,7 +73,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 
 ### Slice 2: join a friend in BO2Rust (Emma, 2026-10-25; `docs/design/ports-m4.md` "Slice 2")
 
-Planned 2026-10-25; no code. Lanes and waves are in the spec ("Lanes"). Rows that touch BO2Rust's contract wait for `<PIN>`: BO2Rust `main` with `launcher-join` and `launcher-prepare` P1 and P2 merged and gated.
+Lane B implemented 2026-10-25 (fixture scope); other lanes remain planned. Lanes and waves are in the spec ("Lanes"). Rows that touch BO2Rust's contract wait for `<PIN>`: BO2Rust `main` with `launcher-join` and `launcher-prepare` P1 and P2 merged and gated.
 
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ Planned 2026-10-25; no code. Lanes and waves are in the spec ("Lanes"). Rows tha
 | JF1 | Prepared folder: import by copy, verify before every launch, digest, world splice and drift check; Play moves to the prepared folder (lane A1; JA2–JA6, JA17) | JF0 (fixture work may start after BO2Rust launcher-join and P1 merge) | todo | |
 | JF2 | Lobby host session: LAN bind, user-only secret files, protocol probe, invite, `port-invite`, cleanup and code scan (lane A2; JA7, JA10, JA11) | JF1 | todo | |
 | JF3 | Joiner session: stdin invite, rev/digest/verify/protocol checks, identity-only, outcome parsing (lane A2; JA8–JA11) | JF1 | todo | |
-| JF4 | M3 `port-lobby` join kind (multiplayer-m3.md D8) and the dev relay example (lane B; JA12, JA16) | — | todo | |
+| JF4 | M3 `port-lobby` join kind (multiplayer-m3.md D8) and the dev relay example (lane B; JA12, JA16) | — | in-progress | Lane B fixtures done: JA12 (8 integration tests; 42 stored-corruption cases), JA16 refusal (4 unit tests; executable refusal). Negative control failed with key list removed, passed restored. Locked SDK relay builder; no dependency/lock changes. See MODLOG.md (2026-10-25). Coordinator's live JA16 remains. |
 | JF5 | Desktop backend: host and join commands, stdin transport (ADR 0008 paragraph), automatic session send, revoke on stop, port compatibility, presence "Playing BO2Rust" (lane C1; JA13) | JF2, JF3, JF4 | todo | |
 | JF6 | Desktop UI: Import prepared folder, Host for friends, Join from invite, plain-text failures (Claude session, lane C2; JA14) | JF4 (mock first), JF5 for the real app | todo | |
 | JF7 | One-PC live journey: two debug desktops, two data folders and identities, LAN relay (JA18; gate 3) | JF0–JF6 | needs-emma | |

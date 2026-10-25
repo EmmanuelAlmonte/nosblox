@@ -383,6 +383,102 @@ mod tests {
     }
 
     #[test]
+    fn port_lobby_descriptors_load_and_corruption_leaves_bytes_untouched() {
+        let dir = TempState::new();
+        let store = SignalStore::new(&dir.0);
+        let owner = Keys::generate().public_key();
+        let peer = Keys::generate().public_key();
+        let now = 200_000;
+        let mut state = StoredSignal::empty(&owner, now);
+        state.invites = valid_book(peer, now);
+        let ReceivedInviteState::Joinable { descriptor, .. } = &mut state.invites.received[0].state
+        else {
+            unreachable!()
+        };
+        descriptor.join = Join::PortLobby {
+            host: "192.168.1.20".into(),
+            port: 7777,
+            code: "0123456789ABCDEFGHJK".into(),
+            protocol: 1,
+            rev: "a".repeat(40),
+            prepared: "b".repeat(64),
+        };
+        let descriptor = descriptor.clone();
+        let message = SignalMessage::Session {
+            v: 1,
+            id: "5".repeat(32),
+            sent_at: now,
+            expires_at: now + 43200,
+            invite_id: state.invites.received[0].invite_id.clone(),
+            descriptor,
+        };
+        state.received.push(StoredMessage {
+            sender: peer.to_hex(),
+            wrap_id: "6".repeat(64),
+            message: message.clone(),
+        });
+        state.replay.push(SavedReplay {
+            sender: peer.to_hex(),
+            message_id: message.id().into(),
+            wrap_id: "6".repeat(64),
+            expires_at: message.expires_at(),
+        });
+        state.sent.push(SentRecord {
+            message,
+            report: SendReport {
+                message_id: "5".repeat(32),
+                recipient_npub: crate::npub(&peer),
+                accepted_by: vec!["ws://192.168.1.20:7777".into()],
+                rejected_by: vec![],
+                inbox_source: "private".into(),
+            },
+        });
+        for joined in [false, true] {
+            if joined {
+                state
+                    .invites
+                    .mark_joined("22222222222222222222222222222222", now)
+                    .unwrap();
+            }
+            store.save(&state).unwrap();
+            let original = fs::read(&store.path).unwrap();
+            let (loaded, changed) = store.load(&owner, now).unwrap();
+            assert!(!changed);
+            assert_eq!(loaded.invites, state.invites);
+            assert_eq!(loaded.received, state.received);
+            assert_eq!(loaded.sent, state.sent);
+            assert_eq!(fs::read(&store.path).unwrap(), original);
+            for path in [
+                "/invites/received/0/state/descriptor/join",
+                "/received/0/message/descriptor/join",
+                "/sent/0/message/descriptor/join",
+            ] {
+                for (field, bad) in [
+                    ("host", json!("127.0.0.1")),
+                    ("port", json!(0)),
+                    ("code", json!("bad")),
+                    ("protocol", json!(0)),
+                    ("rev", json!("A".repeat(40))),
+                    ("prepared", json!("g".repeat(64))),
+                    ("extra", json!("unexpected")),
+                ] {
+                    let mut value: Value = serde_json::from_slice(&original).unwrap();
+                    value.pointer_mut(path).unwrap()[field] = bad;
+                    let bytes = serde_json::to_vec(&value).unwrap();
+                    fs::write(&store.path, &bytes).unwrap();
+                    // Even expired corrupt descriptors must fail before pruning.
+                    assert_eq!(
+                        store.load(&owner, now + 100_000).err().unwrap().code,
+                        ErrorCode::SignalStateCorrupt
+                    );
+                    assert_eq!(fs::read(&store.path).unwrap(), bytes);
+                    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn load_refuses_foreign_descriptor_package_version_and_hash() {
         for (field, value) in [
             ("packageId", "foreign"),
