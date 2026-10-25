@@ -98,6 +98,7 @@ Saved for later; not started. Each overturns a current rule, so each needs Emma'
 |---|---|---|---|
 | V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | Overturns "avatars out of scope" (AGENTS.md) and "launcher never steps simulation" (architecture §3); needs new engine dependencies (download approval, gate 1); much larger |
 | V2 | Your identity in games: your nosblox name shows inside each game | todo (needs-emma) | Needs game-side changes: BO2Rust at 26e88487 has no player-name option; SkyCraft uses the Minecraft account |
+| M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | todo (starts after slice 2 merges) | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof; Emma reviews the vision wording before merge. Not started. |
 
 ## Decisions
 
