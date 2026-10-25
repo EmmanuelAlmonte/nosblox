@@ -565,6 +565,74 @@ passed, 0 failed, 8 ignored; workspace clippy `-D warnings` and fmt clean; Tauri
 1 ignored, clippy and fmt clean; npm 881 passed, typecheck and lint clean. The two npm
 tests that pin the shown rev failed before their update (they show the pin).
 
-Findings: the BO2 path shows with its `\?\` prefix on the setup page; "Not yet:
+Findings: the BO2 path shows with its `\\?\` prefix on the setup page; "Not yet:
 Playing with friends on other PCs comes later" is stale next to Host for friends; the
 build needs a libclang that Emma's second PC must also have (JF8).
+
+## 2026-10-25 - JF7 one-PC join, live: the friend joins the host's lobby with no typing
+
+Coordinator (Claude), Emma's 2026-10-25 approval (AGENTS.md "Approved so far"); Emma
+away, PC locked. nosblox `slice2/join-a-friend` at 9af8bd3 plus the two fixes below;
+BO2Rust `d60deaa7`. Real debug desktops driven over the WebView2 DevTools port; the
+game windows driven with posted window messages (the locked screen blocks real input)
+and captured with `PrintWindow`.
+
+Setup (ports-m4.md one-PC journey): `dev-relay --bind 10.0.0.197:7777` (READY); two
+`nosblox-desktop.exe` with their own `NOSBLOX_DATA_DIR` and WebView2 folders under
+`%LOCALAPPDATA%\nosblox-dev`. Each: Create new identity (backup skipped); the three
+default public relays removed and `ws://10.0.0.197:7777` added as private with the
+plaintext confirmation before anything else, so nothing went to public relays; follow
+the other; presence on, shared with the other. BO2Rust page in each: BO2Rust folder,
+Build (2 and 2.5 min, concurrent), Approve, Import (same digest `1167dc4b…` in both).
+Q2 evidence: three builds of `d60deaa7` on this PC (CLI, host, friend) gave three
+different hash sets with identical sizes, so output hashes cannot be a lock (SD7 holds).
+
+Results:
+- Step 7 first run FAILED: Host for friends refused with `READINESS_UNSUPPORTED`. The
+  real lobby server reports `held: [death_machine, war_machine]` in its ready baseline
+  (t6-session main.rs:1093-1101 at d60deaa7), and nosblox refused any `held`. BO2Rust's
+  frontend clients set the same kinds themselves (t6-client launch.rs:169-172), and its
+  own recipe passes only the five baseline members. Fix: `session::LOBBY_HELD` is
+  accepted for a lobby plan only; everything else still refuses. The fixture lobby
+  server now reports `held` like the real one; without the fix 7 lobby tests fail
+  (negative control); with it `port_session` 42 passed (twice), plus a unit test for
+  the rule (lobby only, exact order, no other kinds, game mode still refused).
+- Step 7 after the fix: lobby on 10.0.0.197:49152, one host window; B sees A "Playing
+  BO2Rust".
+- Step 8: A invites, B accepts; A's desktop sent the join details by itself about 85 s
+  later (its invite sync cadence); B reads "Ready to join 10.0.0.197:49152". A typed
+  nothing.
+- Step 9: B Join → window 69 s, connected 87 s; B in CUSTOM GAMES, "1 Player (2 Max)",
+  Guest, "Waiting for host". A: ONLINE → CUSTOM GAMES → roster 2 (Guest, Host; B
+  non-host). A: START MATCH → both CHOOSE CLASS → both in one TDM match on Raid (same
+  tick, HUD, screenshots). One kill each: not tested (needs a player).
+- Step 10: B Stop (1 s); A keeps playing; A invites again; B accepts; ready about 90 s
+  later; Join → window 63 s → CHOOSE CLASS directly.
+- Step 11: A Stop → every process exits 0; A's invites read Revoked; B's open invite
+  reads Revoked and its Join button is gone. The `HOST_NOT_RUNNING` path: not tested.
+- Step 12: no `*.token` or `join-invite.json` under `nosblox-dev`; both session logs
+  `codeScan: clean`; while hosting, the three secret files had one ACE (the user, full
+  control). Presence FAILED: A still showed B "Playing BO2Rust" over 2 min after B's game
+  ended by itself (the host stopped), until B's desktop next asked for port status (page
+  open). Presence refreshes only every 4 min, and a session that ends by itself also
+  revoked nothing until the next Stop (C1's open note).
+  Fix: the desktop backend now watches a session it started (`ports::watch`, every 5 s,
+  gives up after 12 failed looks); `port_status` revokes the sent invites and refreshes
+  presence when a session ends. New test `watch_follows_a_session_that_ends_by_itself`
+  (two hubs, local relay, stand-in CLI): the invite is revoked and presence returns to
+  Online; negative controls (no revoke on end; watcher that never looks) fail. Tauri
+  118 passed, 1 ignored; clippy and fmt clean. Not yet rechecked live.
+
+Other findings (not fixed): the BO2Rust page did not refresh after Join from the Invites
+panel (stale "Play / Host for friends" until reopened); saving all-private relays says
+"Not saved: no relay accepted it" although the list was saved; accept → join details
+takes about 90 s; one `port_session` run failed
+`session_verifies_then_starts_server_then_clients_and_stops_in_order` (reads
+`.userinfo.txt` after waiting only for `.seen.json`; passed alone and in two full reruns);
+no firewall prompt was answered (same-PC traffic needed none; whether a prompt is waiting
+on the locked screen is unknown).
+
+Cleanup: relay, UI server and both desktops stopped; `%LOCALAPPDATA%\nosblox-dev` (5.8 GB,
+test identities, runtimes, copies) removed after copying the session logs (236 KB) to
+the coordinator's scratch folder. Emma's own data folder keeps the approved `d60deaa7`
+runtime and the imported seeded folder from JF1P.

@@ -974,6 +974,17 @@ fn the_runtime_tracks_the_join_and_running_changes() {
     assert_eq!(runtime.admitted(&facts("join-session", true)), Some(invite));
     runtime.forget_join();
     assert_eq!(runtime.admitted(&facts("join-session", true)), None);
+    // One watcher at a time; it looks again only while the last look saw a session.
+    let runtime = PortRuntime::default();
+    assert!(runtime.start_watch());
+    assert!(!runtime.start_watch());
+    assert!(!runtime.keep_watching(false));
+    assert!(runtime.start_watch());
+    runtime.set_running(true);
+    assert!(runtime.keep_watching(false));
+    assert!(!runtime.start_watch());
+    assert!(!runtime.keep_watching(true));
+    assert!(runtime.start_watch());
 }
 
 #[test]
@@ -1612,5 +1623,100 @@ async fn ja13_presence_reads_playing_bo2rust_while_a_session_runs() {
         .unwrap();
     // After Stop it returns to Online at once (P4.7).
     sees(b, &a_npub, ContactPresenceState::Online, None).await;
+    friends.shutdown().await;
+}
+
+/// JF7: a lobby that ends by itself (the stand-in stops reporting it, as when the
+/// host window closes) is noticed by `watch` with no page asking: the sent invite is
+/// revoked and presence returns to Online. Failed looks end the watcher.
+#[tokio::test]
+async fn watch_follows_a_session_that_ends_by_itself() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("watch-host"), Fake::port("watch-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let runtime = PortRuntime::default();
+    let a_npub = nosblox_social::npub(&nosblox_social::parse_public_key(&friends.a_pk).unwrap());
+    b.presence_set(true, vec![]).await.unwrap();
+    a.presence_set(true, vec![friends.b_pk.clone()])
+        .await
+        .unwrap();
+    sees(b, &a_npub, ContactPresenceState::Online, None).await;
+    let id = a
+        .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id
+        .clone();
+    b.invites_sync().await.unwrap();
+    b.invite_respond(id, true).await.unwrap();
+    a.invites_sync().await.unwrap();
+    // The receiving side keeps at most one status per sender every 10 s.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    host(
+        a,
+        &runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(sessions_sent(a).await, 1);
+    sees(
+        b,
+        &a_npub,
+        ContactPresenceState::Playing,
+        Some(("bo2rust", "BO2Rust")),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(runtime.start_watch());
+    host_cli.unset("hosting");
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        watch(
+            a,
+            &runtime,
+            || {
+                looks.fetch_add(1, Ordering::Relaxed);
+                Ok(host_cli.ports.clone())
+            },
+            Duration::from_millis(50),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(looks.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        a.invites_get().await.unwrap().hosted[0].0.state,
+        HostedInviteState::Revoked
+    );
+    sees(b, &a_npub, ContactPresenceState::Online, None).await;
+
+    // A watcher whose looks keep failing gives up after WATCH_FAILURES of them.
+    assert!(runtime.start_watch());
+    runtime.set_running(true);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        watch(
+            a,
+            &runtime,
+            || {
+                looks.fetch_add(1, Ordering::Relaxed);
+                Err("CLI_MISSING: stand-in".into())
+            },
+            Duration::from_millis(1),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(looks.load(Ordering::Relaxed), WATCH_FAILURES as usize);
+    assert!(runtime.start_watch());
     friends.shutdown().await;
 }

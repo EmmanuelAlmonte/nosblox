@@ -156,6 +156,8 @@ fn server(args: &[String]) {
             bound.to_string()
         };
         doc = doc.replace("\"address\":\"127.0.0.1:47123\"", &format!("\"address\":\"{reported}\""));
+        // A real lobby server with class weapons reports these held kinds (BO2Rust d60deaa7).
+        doc = doc.replace("\"baseline\":{", "\"baseline\":{\"held\":[\"death_machine\",\"war_machine\"],");
         lobby = Some((listener, code.trim().to_owned()));
     }
     let doc = doc.into_bytes();

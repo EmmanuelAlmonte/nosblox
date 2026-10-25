@@ -32,6 +32,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse, Response};
+use tauri::Manager;
 
 /// The only package these commands run.
 pub(crate) const PORT_PACKAGES: [&str; 1] = ["bo2rust"];
@@ -1060,6 +1061,8 @@ struct RuntimeState {
     join: Option<(String, String)>,
     /// `session.running` at the last look, so a change refreshes presence once.
     running: Option<bool>,
+    /// A [`watch`] task runs.
+    watching: bool,
 }
 impl PortRuntime {
     fn with<T>(&self, task: impl FnOnce(&mut RuntimeState) -> T) -> T {
@@ -1082,6 +1085,20 @@ impl PortRuntime {
     }
     pub(crate) fn set_running(&self, running: bool) {
         self.with(|state| state.running = Some(running));
+    }
+    /// True for the one caller that should start a [`watch`] task.
+    fn start_watch(&self) -> bool {
+        self.with(|state| !std::mem::replace(&mut state.watching, true))
+    }
+    /// Whether a [`watch`] task should look again: only while the last look saw a
+    /// running session. Otherwise (or when `give_up`) the task ends here, under the
+    /// same lock that a new session's [`Self::start_watch`] takes.
+    fn keep_watching(&self, give_up: bool) -> bool {
+        self.with(|state| {
+            let keep = !give_up && state.running == Some(true);
+            state.watching = keep;
+            keep
+        })
     }
     /// Records `running`; true when it changed since the last look, or on the first
     /// look at a running session.
@@ -1190,6 +1207,8 @@ pub(crate) async fn stop(
 
 /// `port_status` (P4.6): the desktop's `PortStatus`; a change of `session.running`
 /// refreshes presence, and the tracked joiner's admission marks its invite joined.
+/// A session that ended by itself (its window closed, the host stopped) revokes the
+/// sent BO2Rust invites as Stop does: that lobby is gone (JF7).
 pub(crate) async fn status(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
@@ -1208,9 +1227,59 @@ pub(crate) async fn status(
         }
     }
     if runtime.running_changed(facts.running) {
+        if !facts.running {
+            hub.revoke_port_sessions().await;
+        }
         let _ = hub.refresh_presence_now().await;
     }
     Ok(view)
+}
+
+/// How often [`watch`] looks at a running session.
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+/// Failed looks in a row after which [`watch`] leaves it to the next page look.
+const WATCH_FAILURES: u32 = 12;
+
+/// Looks at the running session every `every` until it ends (JF7): presence and the
+/// sent invites follow a session that ends by itself even when no page asks for its
+/// status, where the presence refresh alone would take up to four minutes.
+pub(crate) async fn watch(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: impl Fn() -> Result<Ports, String>,
+    every: Duration,
+) {
+    let mut failures = 0;
+    while runtime.keep_watching(failures >= WATCH_FAILURES) {
+        let _ = off_runtime(move || {
+            std::thread::sleep(every);
+            Ok(())
+        })
+        .await;
+        let looked = match ports() {
+            Ok(ports) => status(hub, runtime, ports, PORT_PACKAGE.into()).await,
+            Err(error) => Err(error),
+        };
+        failures = if looked.is_ok() { 0 } else { failures + 1 };
+    }
+}
+
+/// Starts [`watch`] for a session this desktop just started, unless one runs.
+fn spawn_watch(app: &tauri::AppHandle) {
+    if !app.state::<PortRuntime>().start_watch() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let hub = app.state::<Arc<SocialHub>>().inner().clone();
+        watch(
+            &hub,
+            app.state::<PortRuntime>().inner(),
+            Ports::locate,
+            WATCH_EVERY,
+        )
+        .await;
+    });
 }
 
 #[tauri::command]
@@ -1250,6 +1319,7 @@ pub(crate) async fn port_prepare(
 }
 #[tauri::command]
 pub(crate) async fn port_launch(
+    app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<SocialHub>>,
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
@@ -1263,6 +1333,7 @@ pub(crate) async fn port_launch(
     // Play is a running session too: "Playing BO2Rust" (S5.3).
     runtime.set_running(true);
     let _ = hub.refresh_presence_now().await;
+    spawn_watch(&app);
     Ok(Response::new(result))
 }
 #[tauri::command]
@@ -1288,6 +1359,7 @@ pub(crate) async fn port_assets_import(
 }
 #[tauri::command]
 pub(crate) async fn port_host(
+    app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<SocialHub>>,
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
@@ -1297,7 +1369,7 @@ pub(crate) async fn port_host(
     let ports = Ports::locate()?;
     // A routing lookup only: UDP connect selects a route and sends no packets.
     let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
-    host(
+    let result = host(
         hub.inner(),
         runtime.inner(),
         ports,
@@ -1305,26 +1377,29 @@ pub(crate) async fn port_host(
         confirmed,
         candidates,
     )
-    .await
-    .map(Response::new)
+    .await?;
+    spawn_watch(&app);
+    Ok(Response::new(result))
 }
 #[tauri::command]
 pub(crate) async fn port_join(
+    app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<SocialHub>>,
     runtime: tauri::State<'_, PortRuntime>,
     invite_id: String,
     confirmed: bool,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
-    join(
+    let result = join(
         hub.inner(),
         runtime.inner(),
         Ports::locate()?,
         invite_id,
         confirmed,
     )
-    .await
-    .map(Response::new)
+    .await?;
+    spawn_watch(&app);
+    Ok(Response::new(result))
 }
 
 #[cfg(test)]

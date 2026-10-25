@@ -397,6 +397,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
 fn expectation() -> ReadinessExpectation {
     ReadinessExpectation {
         address: AddressRule::Loopback,
+        lobby: false,
         world_schema: "t6-session/world-v4".into(),
         world_kind: "owned_fastfile_clipmap".into(),
         profile_sha256: util::sha256(&port_fixture::profile_bytes()),
@@ -513,6 +514,46 @@ fn readiness_is_strict_bounded_and_loopback_only() {
         document["baseline"][key] = value;
         assert_eq!(code(check(&document)), "READINESS_UNSUPPORTED", "{key}");
     }
+}
+
+/// A lobby server reports BO2Rust's fixed held kinds; nothing else may hold any (JF7).
+#[test]
+fn only_a_lobby_server_may_report_the_default_held_kinds() {
+    let ready = |held: serde_json::Value| {
+        let mut document = ready_doc();
+        document["baseline"]["held"] = held;
+        serde_json::from_value::<session::Readiness>(document).unwrap()
+    };
+    let lobby = ReadinessExpectation {
+        lobby: true,
+        ..expectation()
+    };
+    let default = serde_json::json!(session::LOBBY_HELD);
+    session::check_readiness(&ready(default.clone()), &lobby).unwrap();
+    assert_eq!(
+        code(session::check_readiness(&ready(default), &expectation())),
+        "READINESS_UNSUPPORTED"
+    );
+    for held in [
+        serde_json::json!(["war_machine", "death_machine"]),
+        serde_json::json!(["death_machine"]),
+        serde_json::json!(["uav"]),
+        serde_json::json!([]),
+    ] {
+        assert_eq!(
+            code(session::check_readiness(&ready(held.clone()), &lobby)),
+            "READINESS_UNSUPPORTED",
+            "{held}"
+        );
+    }
+    let mut document = ready_doc();
+    document["baseline"]["held"] = serde_json::json!(session::LOBBY_HELD);
+    document["baseline"]["game_mode"] = "dom".into();
+    let readiness = serde_json::from_value::<session::Readiness>(document).unwrap();
+    assert_eq!(
+        code(session::check_readiness(&readiness, &lobby)),
+        "READINESS_UNSUPPORTED"
+    );
 }
 
 #[test]

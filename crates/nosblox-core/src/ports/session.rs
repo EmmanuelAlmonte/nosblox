@@ -1525,6 +1525,11 @@ pub fn random_token() -> Result<String> {
 // ---------------------------------------------------------------------------
 // Readiness (t6-session/ready-v1, BO2Rust t6-session main.rs:27-34 at 26e88487)
 
+/// The held scorestreak kinds a BO2Rust lobby server with class weapons always
+/// reports (t6-session main.rs:1093-1101 at d60deaa7); its frontend clients set the
+/// same kinds after admitting class weapons (t6-client launch.rs:169-172).
+pub const LOBBY_HELD: [&str; 2] = ["death_machine", "war_machine"];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReadyBaseline {
@@ -1635,6 +1640,8 @@ pub enum AddressRule {
 #[derive(Clone, Debug)]
 pub struct ReadinessExpectation {
     pub address: AddressRule,
+    /// A lobby host server (`server-lobby-host`); it reports [`LOBBY_HELD`].
+    pub lobby: bool,
     pub world_schema: String,
     pub world_kind: String,
     pub profile_sha256: String,
@@ -1647,6 +1654,7 @@ impl ReadinessExpectation {
                 Some(lobby) => AddressRule::Exact(IpAddr::V4(lobby.bind)),
                 None => AddressRule::Loopback,
             },
+            lobby: plan.lobby.is_some(),
             world_schema: catalog::WORLD_SCHEMA.into(),
             world_kind: plan.world_kind.clone(),
             profile_sha256: plan.profile_sha256.clone(),
@@ -1833,11 +1841,17 @@ fn check_world(
         ));
     }
     // nosblox hosts use default options (launcher-join D9): only a secondary
-    // weapon may reach the clients, through the manifest's launch mapping.
+    // weapon may reach the clients, through the manifest's launch mapping. A lobby
+    // server's held kinds are the fixed default below; frontend clients set the
+    // same kinds themselves, so they never pass through the mapping.
     let b = baseline;
+    let held_ok = b
+        .held
+        .as_ref()
+        .is_none_or(|held| expect.lobby && *held == serde_json::json!(LOBBY_HELD));
     if b.game_mode.is_some()
         || b.weapon.is_some()
-        || b.held.is_some()
+        || !held_ok
         || b.secondary
             .as_ref()
             .is_some_and(|value| !weapon_name(value))
