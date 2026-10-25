@@ -808,3 +808,28 @@ check. The old cli test that expected `plan bo2rust` to fail now expects a read-
 success. Live: `plan bo2rust` on this PC's real data folder (next "launch"; removal would
 delete 3,073 runtime and 10,370 asset files). `remove` was not run on real data.
 
+## 2026-10-25 - Live: join details 6 s after an accept (was about 90 s)
+
+Coordinator, live on this PC at 710337c, with Emma's slice 2 testing approval. Setup as
+JF7, smaller: `dev-relay --bind 10.0.0.197:7777`, two debug desktops with their own data
+and WebView2 folders, two new test identities on the private LAN relay only (the three
+default public relays removed first), following each other, presence shared. A's data
+folder got a copy of the approved d60deaa7 runtime, its three approval records and the
+prepared folder (no rebuild); B had no runtime (B's invite therefore reads "Install
+required" with the address instead of "Ready to join"; JF7 already covered Join).
+
+- A: Host for friends, lobby open in 63 s (10.0.0.197:49626); Invite; B saw it within 3 s.
+- Cycle 1: B Accept at 19:04:07.35; the next look at B's Invites panel, 12 s later,
+  already showed "Ace is hosting a lobby, 10.0.0.197:49626". So under 12 s.
+- A Stop: all processes ended; B's invite read Revoked. A hosted again (58 s, port 56099).
+- Cycle 2, B's Invites panel watched every 250 ms: Accept at 23:08:53.6 UTC, "Waiting for
+  Ace to send join details" at 53.9, B's 5 s check at 58.9, details shown at 59.7. So
+  6.1 s from Accept to join details (JF7: about 90 s).
+- After Stop: no `*.token` or `join-invite.json` in the test folders; both session logs
+  `codeScan: clean`.
+
+Not tested here: Join (JF7 covered it). Cleanup: desktops, relay and UI server stopped;
+`%LOCALAPPDATA%\nosblox-dev` (3.1 GB) removed after the session logs (300 KB) were copied
+to the coordinator's scratch folder; an empty `nosblox-dev$n` folder from the JF7 recheck
+was removed too.
+
