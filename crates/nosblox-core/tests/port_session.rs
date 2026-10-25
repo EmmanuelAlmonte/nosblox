@@ -1,31 +1,39 @@
 //! P4.5 session supervisor on fixture executables (ports-m4.md slice 1's Play
-//! session, run from the prepared folder since slice 2, JF1; JA6).
+//! session, run from the prepared folder since slice 2, JF1; JA6) and the lobby
+//! host session (JF2; JA7).
 mod port_fixture;
 
 use nosblox_core::{
     Result,
     ports::{
-        prepared,
+        prepared, secret,
         session::{
-            self, LaunchReport, Phase, ReadinessExpectation, ReadyRead, SessionPlan, SessionState,
-            Timeouts,
+            self, AddressRule, LaunchReport, Phase, ReadinessExpectation, ReadyRead, SessionKind,
+            SessionPlan, SessionRequest, SessionState, Timeouts,
         },
     },
     util,
 };
 use port_fixture::{Setup, ready_doc, wait_until};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, net::Ipv4Addr, path::Path, time::Duration};
 
 fn quick() -> Timeouts {
     Timeouts {
         verify: Duration::from_secs(20),
+        probe: Duration::from_secs(10),
         ready: Duration::from_secs(20),
         stop_grace: Duration::from_secs(5),
     }
 }
 
 fn plan(setup: &Setup, timeouts: Timeouts) -> Result<SessionPlan> {
-    session::plan_launch(&setup.package, &setup.data, Some(&setup.game), timeouts)
+    session::plan_session(
+        &setup.package,
+        &setup.data,
+        Some(&setup.game),
+        &SessionRequest::Play,
+        timeouts,
+    )
 }
 
 /// The host runs in a thread here; the CLI runs it as its own process.
@@ -70,20 +78,22 @@ fn roles(state: &SessionState) -> Vec<(&str, Option<u32>)> {
 fn missing_game_folder_or_verify_file_is_refused_before_anything_starts() {
     let setup = Setup::ready_to_launch("port-content");
     assert_eq!(
-        code(session::plan_launch(
+        code(session::plan_session(
             &setup.package,
             &setup.data,
             None,
+            &SessionRequest::Play,
             quick()
         )),
         "GAME_MISSING"
     );
     let absent = setup.root.join("absent");
     assert_eq!(
-        code(session::plan_launch(
+        code(session::plan_session(
             &setup.package,
             &setup.data,
             Some(&absent),
+            &SessionRequest::Play,
             quick()
         )),
         "GAME_MISSING"
@@ -246,8 +256,14 @@ fn plan_is_exact_redacts_the_token_and_writes_nothing() {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
-    let other =
-        session::plan_launch(&setup.package, &setup.data, Some(&setup.game), quick()).unwrap();
+    let other = session::plan_session(
+        &setup.package,
+        &setup.data,
+        Some(&setup.game),
+        &SessionRequest::Play,
+        quick(),
+    )
+    .unwrap();
     assert_ne!(plan.shutdown_token, other.shutdown_token);
     let text = plan.describe().join("\n");
     assert!(!text.contains(&plan.shutdown_token));
@@ -346,7 +362,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
     );
     assert_eq!(
         value["session"],
-        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "join": null})
+        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null})
     );
     assert!(value.get("assets").is_none());
     assert!(!setup.data.join("ports").exists());
@@ -380,6 +396,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
 
 fn expectation() -> ReadinessExpectation {
     ReadinessExpectation {
+        address: AddressRule::Loopback,
         world_schema: "t6-session/world-v4".into(),
         world_kind: "owned_fastfile_clipmap".into(),
         profile_sha256: util::sha256(&port_fixture::profile_bytes()),
@@ -634,7 +651,7 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(status.session.id.as_deref(), Some(plan.session_id.as_str()));
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "join": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null})
     );
     assert_eq!(
         code(start(&setup, &plan)),
@@ -703,7 +720,10 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
             .contains("Finished")
     );
     let after = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
-    assert!(!after.session.running && after.session.kind.is_none());
+    // The ended session stays visible (A2: a joiner's outcome and code scan need it).
+    assert!(!after.session.running);
+    assert_eq!(after.session.kind, Some(SessionKind::Play));
+    assert_eq!(after.session.id.as_deref(), Some(plan.session_id.as_str()));
     assert_eq!(
         code(session::stop(&setup.package, &setup.data)),
         "SESSION_NOT_RUNNING"
@@ -1057,4 +1077,516 @@ fn outputs_changed_after_planning_are_refused_by_the_host() {
     assert_eq!(code(start(&setup, &plan)), "RUNTIME_CHANGED");
     let state = final_state(&plan);
     assert!(state.processes.is_empty(), "nothing started");
+}
+
+// --- lobby host (JF2; JA7) ---------------------------------------------------
+
+fn plan_host(setup: &Setup, lan: Ipv4Addr) -> Result<SessionPlan> {
+    session::plan_session(
+        &setup.package,
+        &setup.data,
+        Some(&setup.game),
+        &SessionRequest::LobbyHost { lan },
+        quick(),
+    )
+}
+
+#[test]
+fn the_lobby_host_plan_binds_the_lan_address_and_holds_no_secret() {
+    let setup = Setup::ready_to_launch("host-plan");
+    let lan: Ipv4Addr = "192.168.1.10".parse().unwrap();
+    let plan = plan_host(&setup, lan).unwrap();
+    assert_eq!(plan.kind, SessionKind::LobbyHost);
+    assert!(
+        plan.server
+            .args
+            .windows(2)
+            .any(|w| w == ["--bind", "192.168.1.10:0"])
+    );
+    assert!(
+        plan.server
+            .args
+            .windows(2)
+            .any(|w| w == ["--wait-clients", "0"])
+    );
+    let lobby = plan.lobby.as_ref().unwrap();
+    assert_eq!(lobby.bind, lan);
+    for (file, name) in [
+        (&lobby.host_token_file, "lobby-host.token"),
+        (&lobby.join_code_file, "join-code.token"),
+        (&lobby.invite_file, "join-invite.json"),
+        (&lobby.connected_file, "client-a-connected.json"),
+    ] {
+        assert_eq!(*file, plan.session_dir.join(name));
+    }
+    let server = |flag: &str| {
+        plan.server
+            .args
+            .windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| w[1].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        Path::new(&server("--join-token-file")),
+        lobby.join_code_file
+    );
+    assert_eq!(
+        Path::new(&server("--lobby-host-token-file")),
+        lobby.host_token_file
+    );
+    assert_eq!(plan.clients.len(), 1, "one window");
+    assert!(plan.clients[0].args.contains(&"--frontend".to_owned()));
+    assert!(!plan.clients[0].args.contains(&"--join-only".to_owned()));
+    assert_eq!(plan.userinfo.len(), 1);
+    assert_eq!(plan.userinfo[0].name, "Host");
+    assert_eq!(
+        plan.probe.as_ref().unwrap().args,
+        ["--protocol-version"],
+        "the probe runs before the server"
+    );
+    let text = plan.describe().join("\n");
+    assert!(text.contains("192.168.1.10"), "{text}");
+    assert!(!text.contains(&plan.shutdown_token));
+    // A Play plan still carries no lobby, probe or secret file.
+    let play = session::plan_session(
+        &setup.package,
+        &setup.data,
+        Some(&setup.game),
+        &SessionRequest::Play,
+        quick(),
+    )
+    .unwrap();
+    assert!(play.lobby.is_none() && play.probe.is_none() && play.join.is_none());
+    for bad in ["8.8.8.8", "169.254.1.1", "100.64.0.1", "0.0.0.0"] {
+        assert_eq!(
+            plan_host(&setup, bad.parse().unwrap()).unwrap_err().code,
+            "LAN_ADDRESS",
+            "{bad}"
+        );
+    }
+    assert!(!setup.layout().sessions_dir().exists());
+}
+
+#[test]
+fn a_receipt_whose_lobby_recipe_differs_is_drift() {
+    let setup = Setup::ready_to_launch("host-drift");
+    let mut receipt = port_fixture::receipt();
+    let argv = receipt["launch"]["roles"]["server_lobby_host"]["argv"]
+        .as_array_mut()
+        .unwrap();
+    let bind = argv.iter().position(|arg| arg == "{bind}").unwrap();
+    argv[bind] = "0.0.0.0:28960".into();
+    port_fixture::write_receipt(&setup.layout().assets_dir(), &receipt);
+    assert_eq!(
+        plan_host(&setup, Ipv4Addr::LOCALHOST).unwrap_err().code,
+        "PORT_CONTRACT_DRIFT"
+    );
+    let mut receipt = port_fixture::receipt();
+    receipt["launch"]["roles"]["joiner_preflight"]["argv"] =
+        serde_json::json!(["--protocol-version", "--verbose"]);
+    port_fixture::write_receipt(&setup.layout().assets_dir(), &receipt);
+    assert_eq!(
+        plan_host(&setup, Ipv4Addr::LOCALHOST).unwrap_err().code,
+        "PORT_CONTRACT_DRIFT"
+    );
+}
+
+/// The lobby host's session as a thread; returns the plan and its launch report.
+#[cfg(windows)]
+fn start_host(setup: &Setup) -> (SessionPlan, LaunchReport) {
+    let plan = plan_host(setup, Ipv4Addr::LOCALHOST).unwrap();
+    let report = start(setup, &plan).unwrap();
+    (plan, report)
+}
+
+#[cfg(windows)]
+fn no_secret_files(dir: &Path) {
+    for name in secret::SECRET_FILES {
+        assert!(!dir.join(name).exists(), "{name} left in {}", dir.display());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
+    let setup = Setup::ready_to_launch("host-run");
+    let (plan, report) = start_host(&setup);
+    let lobby = plan.lobby.clone().unwrap();
+    assert!(report.server.starts_with("127.0.0.1:"), "{}", report.server);
+    assert!(!report.server.ends_with(":0"));
+    let state = session::read_state(&plan.session_dir).unwrap().unwrap();
+    assert_eq!(
+        state
+            .processes
+            .iter()
+            .map(|process| process.role.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "prepare-verify",
+            "protocol-probe",
+            "server-lobby-host",
+            "client-lobby-host"
+        ]
+    );
+    // The server found both secret files when it started, and bound <ip>:0.
+    assert!(plan.session_dir.join("server-tokens-ok").exists());
+    let args = fs::read_to_string(plan.session_dir.join("server-args.txt")).unwrap();
+    assert!(args.contains("--bind\n127.0.0.1:0\n"), "{args}");
+    for file in [
+        &lobby.host_token_file,
+        &lobby.join_code_file,
+        &lobby.invite_file,
+        &plan.userinfo[0].path,
+    ] {
+        secret::check_user_only(file).unwrap();
+    }
+    let join_code = fs::read_to_string(&lobby.join_code_file).unwrap();
+    assert!(secret::valid_join_code(&join_code));
+    let token = fs::read_to_string(&lobby.host_token_file).unwrap();
+    assert!(
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    // port-invite while the server runs.
+    let invite = session::port_invite(&setup.package, &setup.data).unwrap();
+    let value = serde_json::to_value(&invite).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "schema": "nosblox-port-invite/v1",
+            "sessionId": plan.session_id,
+            "rev": setup.rev(),
+            "prepared": plan.prepared_digest,
+            "invite": {"schema": "t6-join-invite/v1", "address": report.server, "code": join_code, "protocol": 43}
+        })
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&lobby.invite_file).unwrap())
+            .unwrap(),
+        value["invite"]
+    );
+    // The window's marker opens the lobby.
+    wait_until("lobby open", 10_000, || {
+        session::port_status(&setup.package, &setup.data, None)
+            .unwrap()
+            .session
+            .host
+            .is_some_and(|host| host.lobby_open)
+    });
+    let status = session::port_status(&setup.package, &setup.data, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(&status.session).unwrap(),
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "host", "address": report.server, "host": {"lobbyOpen": true}, "join": null, "codeScan": null})
+    );
+    // The code is nowhere but the three secret files: not in the plan, state, logs,
+    // launch file, describe() or the launch report.
+    for path in port_fixture::all_files(&plan.session_dir) {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if secret::SECRET_FILES.contains(&name) && path.parent() == Some(plan.session_dir.as_path())
+        {
+            continue;
+        }
+        assert!(
+            !port_fixture::holds_code(&fs::read(&path).unwrap(), &join_code),
+            "{} holds the code",
+            path.display()
+        );
+    }
+    assert!(!port_fixture::holds_code(
+        plan.describe().join("\n").as_bytes(),
+        &join_code
+    ));
+    assert!(!port_fixture::holds_code(
+        format!("{report:?}").as_bytes(),
+        &join_code
+    ));
+    assert!(
+        !format!("{invite:?}").contains(&join_code),
+        "Debug redacts the code"
+    );
+
+    let stopped = session::stop(&setup.package, &setup.data).unwrap();
+    let exits: Vec<_> = stopped
+        .exits
+        .iter()
+        .map(|exit| (exit.role.as_str(), exit.code))
+        .collect();
+    assert_eq!(
+        exits,
+        [
+            ("prepare-verify", Some(0)),
+            ("protocol-probe", Some(0)),
+            ("server-lobby-host", Some(0)),
+            ("client-lobby-host", Some(0))
+        ]
+    );
+    let state = final_state(&plan);
+    assert_eq!(state.phase, Phase::Finished);
+    assert!(state.lobby_open);
+    assert_eq!(state.code_scan.as_deref(), Some("clean"));
+    no_secret_files(&plan.session_dir);
+    let after = session::port_status(&setup.package, &setup.data, None).unwrap();
+    assert!(!after.session.running);
+    assert_eq!(after.session.code_scan.as_deref(), Some("clean"));
+    assert_eq!(
+        code(session::port_invite(&setup.package, &setup.data)),
+        "SESSION_NOT_RUNNING"
+    );
+    assert!(
+        fs::read_to_string(plan.session_dir.join("session.log"))
+            .unwrap()
+            .contains("codeScan: clean")
+    );
+}
+
+/// JA7 negative control: a window that prints the code is found by the scan.
+#[cfg(windows)]
+#[test]
+fn a_host_window_that_prints_the_code_is_found_by_the_scan() {
+    let setup = Setup::ready_to_launch("host-leak");
+    setup.behave("client-leak-code");
+    let (plan, _) = start_host(&setup);
+    session::stop(&setup.package, &setup.data).unwrap();
+    let state = final_state(&plan);
+    assert_eq!(
+        state.code_scan.as_deref(),
+        Some("found: logs/client-lobby-host-1.stdout.log")
+    );
+    no_secret_files(&plan.session_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn lobby_readiness_on_another_ip_or_port_0_is_refused() {
+    for behavior in ["ready-wrong-ip", "ready-port-0"] {
+        let setup = Setup::ready_to_launch("host-ready-address");
+        setup.behave(behavior);
+        let plan = plan_host(&setup, Ipv4Addr::LOCALHOST).unwrap();
+        let error = start(&setup, &plan).unwrap_err();
+        assert_eq!(
+            error.code, "READINESS_ADDRESS",
+            "{behavior}: {}",
+            error.message
+        );
+        let state = final_state(&plan);
+        assert_eq!(
+            roles(&state),
+            [
+                ("prepare-verify", Some(0)),
+                ("protocol-probe", Some(0)),
+                ("server-lobby-host", Some(0))
+            ],
+            "{behavior}: no window; the server stopped in order"
+        );
+        assert!(!plan.launch_file.exists());
+        assert!(!plan.lobby.as_ref().unwrap().invite_file.exists());
+        assert_eq!(state.code_scan.as_deref(), Some("clean"));
+        no_secret_files(&plan.session_dir);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_bad_protocol_probe_stops_the_host_before_the_server() {
+    let setup = Setup::ready_to_launch("host-probe");
+    setup.behave("probe-garbage");
+    let plan = plan_host(&setup, Ipv4Addr::LOCALHOST).unwrap();
+    assert_eq!(code(start(&setup, &plan)), "PROTOCOL_PROBE_FAILED");
+    let state = final_state(&plan);
+    assert_eq!(
+        roles(&state),
+        [("prepare-verify", Some(0)), ("protocol-probe", Some(0))]
+    );
+    no_secret_files(&plan.session_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_the_host_window_ends_the_session() {
+    let setup = Setup::ready_to_launch("host-close");
+    setup.behave("host-window-close");
+    let (plan, _) = start_host(&setup);
+    let state = final_state(&plan);
+    assert_eq!(state.phase, Phase::Finished, "{:?}", state.error);
+    assert!(
+        state
+            .notes
+            .iter()
+            .any(|note| note.contains("host window closed"))
+    );
+    assert_eq!(
+        fs::read(plan.session_dir.join("server-stopped")).unwrap(),
+        b"orderly",
+        "nosblox wrote the shutdown file"
+    );
+    assert!(plan.shutdown_file.is_file());
+    assert!(!state.stop_requested);
+    assert_eq!(state.code_scan.as_deref(), Some("clean"));
+    no_secret_files(&plan.session_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn port_invite_needs_a_running_lobby_host() {
+    let setup = Setup::ready_to_launch("host-invite-refuse");
+    assert_eq!(
+        code(session::port_invite(&setup.package, &setup.data)),
+        "SESSION_NOT_RUNNING"
+    );
+    let play = plan(&setup, quick()).unwrap();
+    start(&setup, &play).unwrap();
+    assert_eq!(
+        code(session::port_invite(&setup.package, &setup.data)),
+        "SESSION_NOT_RUNNING",
+        "a Play session has no invite"
+    );
+    session::stop(&setup.package, &setup.data).unwrap();
+}
+
+/// "The next launch or stop deletes these files in any ended session a crash left
+/// behind"; a session folder that is still starting (no state) is left alone.
+#[cfg(windows)]
+#[test]
+fn the_next_launch_or_stop_deletes_secrets_a_crash_left_behind() {
+    let setup = Setup::ready_to_launch("host-stale");
+    let (ended, _) = start_host(&setup);
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&ended);
+    let starting = setup.layout().sessions_dir().join("1-1-1");
+    fs::create_dir_all(&starting).unwrap();
+    for dir in [&ended.session_dir, &starting] {
+        for name in secret::SECRET_FILES {
+            fs::write(dir.join(name), b"left by a crash").unwrap();
+        }
+    }
+    assert_eq!(
+        code(session::stop(&setup.package, &setup.data)),
+        "SESSION_NOT_RUNNING"
+    );
+    no_secret_files(&ended.session_dir);
+    for name in secret::SECRET_FILES {
+        assert!(
+            starting.join(name).exists(),
+            "a starting folder keeps {name}"
+        );
+    }
+    for name in secret::SECRET_FILES {
+        fs::write(ended.session_dir.join(name), b"left by a crash").unwrap();
+    }
+    let play = plan(&setup, quick()).unwrap();
+    start(&setup, &play).unwrap();
+    no_secret_files(&ended.session_dir);
+    session::stop(&setup.package, &setup.data).unwrap();
+}
+
+#[test]
+fn secret_files_have_fixed_names_in_the_session_folder() {
+    let mut setup = Setup::ready_to_launch("host-fixed-names");
+    let roles = &mut setup.package.port.as_mut().unwrap().roles;
+    let server = roles
+        .iter_mut()
+        .find(|role| role.id == "server-lobby-host")
+        .unwrap();
+    let at = server
+        .args
+        .iter()
+        .position(|arg| arg == "--join-token-file")
+        .unwrap();
+    server.args[at + 1] = "{session_dir}/other.token".into();
+    let error = plan_host(&setup, Ipv4Addr::LOCALHOST).unwrap_err();
+    assert_eq!(error.code, "PORT_CONTRACT", "{}", error.message);
+    assert!(
+        error.message.contains("join-code.token"),
+        "{}",
+        error.message
+    );
+}
+
+/// `port-invite` answers only while the lobby server runs, not while its window
+/// outlives it.
+#[cfg(windows)]
+#[test]
+fn port_invite_refuses_once_the_lobby_server_exited() {
+    let setup = Setup::ready_to_launch("host-server-gone");
+    setup.behave("crash-after-ready");
+    let (plan, _) = start_host(&setup);
+    wait_until("lobby server exited", 10_000, || {
+        session::read_state(&plan.session_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.processes[2].exit_code.is_some())
+    });
+    assert!(
+        session::port_status(&setup.package, &setup.data, None)
+            .unwrap()
+            .session
+            .running,
+        "the window still runs"
+    );
+    assert_eq!(
+        code(session::port_invite(&setup.package, &setup.data)),
+        "SESSION_NOT_RUNNING"
+    );
+    let state = final_state(&plan);
+    assert_eq!(state.error.unwrap().code, "SERVER_EXITED");
+    no_secret_files(&plan.session_dir);
+}
+
+/// The lobby opens only on a connected marker that names this session's server.
+#[cfg(windows)]
+#[test]
+fn a_host_window_marker_for_another_server_does_not_open_the_lobby() {
+    let setup = Setup::ready_to_launch("host-marker-other");
+    setup.behave("host-marker-other");
+    let (plan, _) = start_host(&setup);
+    let marker = plan.lobby.as_ref().unwrap().connected_file.clone();
+    wait_until("host window marker", 10_000, || marker.is_file());
+    // Several supervisor polls after the marker appeared.
+    std::thread::sleep(Duration::from_millis(1500));
+    let status = session::port_status(&setup.package, &setup.data, None).unwrap();
+    assert!(
+        !status.session.host.unwrap().lobby_open,
+        "a marker naming another server opened the lobby"
+    );
+    session::stop(&setup.package, &setup.data).unwrap();
+    let state = final_state(&plan);
+    assert!(!state.lobby_open);
+    assert!(
+        state
+            .notes
+            .iter()
+            .any(|note| note.contains("names another server")),
+        "{:?}",
+        state.notes
+    );
+    no_secret_files(&plan.session_dir);
+}
+
+/// `port-invite` returns the invite file only when it names the running server.
+#[cfg(windows)]
+#[test]
+fn port_invite_refuses_an_invite_file_that_names_another_server() {
+    let setup = Setup::ready_to_launch("host-invite-other");
+    let (plan, report) = start_host(&setup);
+    let invite = session::port_invite(&setup.package, &setup.data).unwrap();
+    assert_eq!(
+        invite.invite.address().to_string(),
+        report.server,
+        "control: the written invite matches"
+    );
+    let file = plan.lobby.as_ref().unwrap().invite_file.clone();
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let port = invite.invite.address().port();
+    doc["address"] = format!("127.0.0.2:{port}").into();
+    fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert_eq!(
+        code(session::port_invite(&setup.package, &setup.data)),
+        "SESSION_RECORD"
+    );
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&plan);
+    no_secret_files(&plan.session_dir);
 }

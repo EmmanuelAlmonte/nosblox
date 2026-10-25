@@ -325,3 +325,98 @@ social and desktop UI changes; real BO2 access, BO2Rust build, game launch,
 downloads and push. `%LOCALAPPDATA%\nosblox` was not written. No new temp
 leftovers; 41 older `nosblox-*` temp folders (2026-10-07 to 2026-10-14) predate
 this run and were left untouched.
+
+## 2026-10-25 - Slice 2 lane A2: lobby host (JF2) and joiner (JF3)
+
+Work Mode: standard. Minimum Win: JA5 and JA7-JA11 fixture acceptance with the
+negative controls those rows name, a control for every other new check, required
+Cargo checks, local commit on `slice2/join-a-friend`. Stop After: lane A2.
+Implemented by a Claude session (no Codex). Focused self-review only; no
+independent review claimed. All evidence is fixture-level (a fake BO2Rust program
+compiled at test time, loopback TCP, synthetic bytes); nothing was checked against
+a real BO2Rust build, a real LAN address or a firewall.
+
+Changed files:
+
+- `crates/nosblox-core/src/ports/secret.rs` (new): `new_join_code` (100 bits of OS
+  randomness, Crockford base32), `create_user_only` / `check_user_only` (create-new,
+  protected DACL, one full-access entry for the token user), `scan_for_code`
+  (canonical, grouped and lower-case forms; bounded; no links), `remove_secrets`.
+- `crates/nosblox-core/src/ports/join.rs` (new): `JoinInvite` and `JoinRequest`
+  (strict, bounded, redacting `Debug`), LAN address rule, protocol probe parsing,
+  `parse_client_line` / `FailureId`, `JoinTracker` / `JoinOutcome`, connected marker.
+- `crates/nosblox-core/src/ports/session.rs`: `SessionKind {Play, LobbyHost,
+  Joiner}`, `plan_session` (replaces `plan_launch`), `AddressRule` readiness,
+  `read_identity`, `Host::run` per kind, `start_joiner`, `port_invite`,
+  `remove_ended_secrets`, end-of-session code scan and secret removal, `port_status`
+  `host` and `codeScan`.
+- `crates/nosblox-core/src/ports/{mod.rs,prepared.rs}`: new modules; the invite file
+  is a nosblox session name.
+- `crates/nosblox-cli`: `launch --host --lan-address`, `launch --join-stdin` (stdin
+  read capped at 4 KiB + 1), `port-invite --json`, status text.
+- Tests: `port_join.rs` (new), `port_session.rs`, `port_fixture.rs` (fake probe,
+  identity, lobby server, host window, joiner), `port_prepared.rs`, CLI `port_cli.rs`.
+- Docs: `ports-m4.md` (four implementation notes), `backlog.md` JF2/JF3.
+
+Deviations and interpretations (each marked "Implementation note (A2,
+unreviewed)" in `ports-m4.md`):
+
+- `SessionKind` serializes as `play`, `host`, `join` (the desktop's
+  `PortSession.kind`). `port-status` keeps showing the latest session after it ends
+  (`running: false`), so a joiner's outcome stays readable.
+- `launch --host/--join-stdin --json` print `{package, sessionId, address}`; the
+  desktop's `inviteId` is not known to the CLI (lane C1). `--join-stdin` never
+  prompts: without `--yes` it is `CONFIRMATION_REQUIRED`.
+- The protocol refusal reads `DIFFERENT_BUILD: protocol host=<n> local=<m>` on
+  stderr (the CLI's `CODE: message` form), not `DIFFERENT_BUILD:protocol`.
+- The joiner's `stop` writes nosblox's own `shutdown.json` flag (no port reads it)
+  and ends the Job without a grace period.
+- Crash cleanup treats a session as ended when its state is terminal or its Job is
+  empty; a folder without `state.json` may be starting and is skipped.
+- A failure `arg` that holds the join code is dropped with a note.
+- BO2Rust's `join_error.rs` also emits `ADDR_FORMAT`, `GAME_ENDED` and
+  `RULES_REJECTED`; per the spec's closed set they read as `OTHER`. BO2Rust accepts
+  Tailscale 100.64/10 invite addresses; nosblox narrows to RFC 1918 and loopback as
+  the spec says. Both reported as open questions, not decided here.
+- No `windows` feature was added; two winnt.h constants are local.
+
+Checks (Windows, offline, `CARGO_BUILD_JOBS=3`, below-normal priority):
+
+| Command | Result |
+|---|---|
+| `cargo test --workspace --locked --offline` | Exit 0: 838 passed, 0 failed, 8 ignored (core 315, CLI 56, connect 18, social 449); `port_join` 28, `port_session` 41, `port_prepared` 18, `port_cli` 9 |
+| `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` | Exit 0 |
+| `cargo fmt --all -- --check` | Exit 0 |
+| Tauri: `cargo test --locked --offline` | Exit 0: 99 passed, 0 failed, 1 ignored (crate not edited) |
+| Tauri: `cargo clippy --all-targets --locked --offline -- -D warnings` | Exit 0 |
+| `git diff --check`; new files scanned for trailing whitespace/CR | Passed |
+
+Negative controls actually run (script mutates one check, runs the guarding test
+with `--exact`, requires a test failure rather than a build error, restores the
+original bytes; SHA-256 of every source rechecked after each control and after the
+run). 43 controls, all restored byte-for-byte; 41 failed their test on the first
+run and two needed a new test:
+
+| Check broken | Guarding test | Result |
+|---|---|---|
+| JA5: DACL not protected on create; 4 bits per code symbol | `user_only_files_are_created_new_with_one_protected_entry_for_this_user`; `codes_are_twenty_canonical_crockford_characters_and_distinct` | Failed each time |
+| JA5: `check_user_only` ignores the protected flag; ignores the entry count | first `user_only_files_are_created_new_…` | First run NOT caught (the `fs::write` control fails other rules too); `user_only_check_refuses_an_unprotected_or_shared_dacl` added (one-entry unprotected DACL; protected DACL with an Everyone entry); rerun failed each time |
+| JA5: scan without read overlap, without the grouped form, skipping secret names at any depth; `remove_secrets` keeps the invite; secret names not fixed | `the_code_scan_finds_every_form_and_skips_only_the_secret_files` (3); `remove_secrets_deletes_exactly_the_three_secret_files`; `secret_files_have_fixed_names_in_the_session_folder` | Failed each time |
+| JA7: LAN address not checked; readiness IP not compared; port 0 accepted; lobby never opens; secrets kept at end; no code scan; window close ignored | `the_lobby_host_plan_binds_…`; `lobby_readiness_on_another_ip_or_port_0_is_refused` (2); `the_lobby_host_runs_verify_tokens_probe_server_window_then_invite` (2); `a_host_window_that_prints_the_code_is_found_by_the_scan`; `closing_the_host_window_ends_the_session` | Failed each time |
+| JA7: `port-invite` after the server exited; invite naming another server; any host-window marker opens the lobby | `port_invite_refuses_once_the_lobby_server_exited`; `port_invite_refuses_an_invite_file_that_names_another_server`; `a_host_window_marker_for_another_server_does_not_open_the_lobby` | Failed each time |
+| Crash cleanup: `stop` leaves ended secrets; a starting folder counts as ended | `the_next_launch_or_stop_deletes_secrets_a_crash_left_behind` (2) | Failed each time |
+| JA8: invite address not narrowed, protocol 0, code unchecked, `Debug` shows the code; request unknown keys, bound doubled; no `REV_MISMATCH`, no `PREPARED_MISMATCH`; `start_joiner` accepts another invite | `invites_follow_launcher_join_and_nosblox_narrows_the_address` (4); `join_requests_are_strict_bounded_and_redacted` (2); `joiner_rev_and_digest_must_match_before_anything_starts` (3) | Failed each time |
+| JA8: probe output not canonical; probe exit ignored; protocol not compared; identity exit ignored | `protocol_probe_output_is_exactly_one_line`; `a_probe_that_hangs_or_prints_anything_else_fails_the_joiner`; `a_protocol_mismatch_stops_the_joiner_before_the_identity_build`; `an_identity_timeout_failure_or_malformed_file_fails_the_joiner` | Failed each time |
+| JA9: arg bound x100; unknown ID keeps its arg; a later failure undoes admission; any marker admits; marker schema unchecked; arg holding the code kept; joiner stop waits the grace; code file kept when the host cannot start | `client_lines_map_to_the_closed_set_…` (2); `the_tracker_keeps_admission_and_the_latest_failure`; `an_exit_with_nothing_is_cancelled`; `connected_markers_read_player_and_server_only`; `a_window_that_prints_the_code_is_found_by_the_scan_and_kept_out_of_state`; `a_marker_admits_and_stop_ends_the_joiner_at_once`; `a_joiner_whose_host_cannot_start_leaves_no_code_file` | Failed each time |
+| JA11: CLI stdin read without the +1 byte | `join_stdin_refuses_over_4_kib_non_json_and_bad_invites_before_anything` | Failed |
+
+The negative cases the spec rows name are themselves tests: `fs::write` file
+refused (JA5), code-printing client → `codeScan: found` (JA7), wrong code →
+`BAD_CODE:19` and host stopped → `HOST_NOT_RUNNING` over loopback (JA10).
+
+Skipped: real BO2Rust contract at `<PIN>` (JF0 repin is the coordinator's), real
+LAN bind and firewall, desktop wiring (lane C1), live JA18/JA19, `npm test` (no
+`apps/desktop` change); real BO2 access, BO2Rust build, game launch, downloads and
+push. `%LOCALAPPDATA%\nosblox` was not written. Seven temp folders left by
+deliberately failing negative-control runs were removed; the older `nosblox-*`
+temp folders (2026-10-07 to 2026-10-14) predate this run and were left untouched.

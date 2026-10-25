@@ -1,16 +1,17 @@
-//! `launch`, `stop`, `port-status` and `port-assets` for local-dev ports
-//! (ports-m4.md slice 1 and slice 2, JF1).
+//! `launch`, `stop`, `port-status`, `port-assets` and `port-invite` for local-dev
+//! ports (ports-m4.md slice 1 and slice 2, JF1-JF3).
 
 use crate::{confirm_output, print_json};
 use nosblox_core::{
     Error, Result,
     catalog::Package,
     ports::{
+        join::{self, JoinRequest},
         prepared,
-        session::{self, HostProbe, Layout, Timeouts},
+        session::{self, HostProbe, Layout, SessionKind, SessionRequest, Timeouts},
     },
 };
-use std::path::Path;
+use std::{io::Read, net::Ipv4Addr, path::Path};
 
 /// The only port with `execution: local-dev`.
 pub const PORT_PACKAGE: &str = "bo2rust";
@@ -66,10 +67,31 @@ pub fn status(
             "Prepared folder: not imported (nosblox port-assets {package} --import <folder>)"
         ),
     }
-    match (&status.session.id, &status.session.address) {
-        (Some(id), Some(address)) => println!("Session running: {id} at {address}"),
-        (Some(id), None) => println!("Session running: {id}"),
-        _ => println!("Session running: no"),
+    let session = &status.session;
+    let kind = match session.kind {
+        Some(SessionKind::Play) => "Play",
+        Some(SessionKind::LobbyHost) => "lobby host",
+        Some(SessionKind::Joiner) => "joiner",
+        None => "",
+    };
+    let at = session
+        .address
+        .as_deref()
+        .map(|address| format!(" at {address}"))
+        .unwrap_or_default();
+    match (&session.id, session.running) {
+        (Some(id), true) => println!("Session running: {id} ({kind}){at}"),
+        (Some(id), false) => println!("Session running: no (last: {id}, {kind}{at}, ended)"),
+        (None, _) => println!("Session running: no"),
+    }
+    if let Some(host) = &session.host {
+        println!("  lobby open: {}", yes_no(host.lobby_open));
+    }
+    if let Some(outcome) = &session.join {
+        println!("  join: {}", serde_json::json!(outcome));
+    }
+    if let Some(scan) = &session.code_scan {
+        println!("  codeScan: {scan}");
     }
     Ok(())
 }
@@ -133,38 +155,129 @@ pub fn import(
     Ok(())
 }
 
+/// What `launch bo2rust` starts (ports-m4.md slice 1, JF2, JF3).
+pub enum LaunchMode {
+    Play,
+    Host(Ipv4Addr),
+    /// The friend's request from stdin; its code stays in memory.
+    Join(Box<JoinRequest>),
+}
+
+/// Checks the launch options and, for `--join-stdin`, reads and checks the
+/// request (at most 4 KiB) before anything else happens.
+pub fn launch_mode(host: bool, lan_address: Option<&str>, join_stdin: bool) -> Result<LaunchMode> {
+    match (host, lan_address, join_stdin) {
+        (false, None, false) => Ok(LaunchMode::Play),
+        (true, Some(address), false) => Ok(LaunchMode::Host(join::lan_address(address)?)),
+        (true, None, false) => Err(Error::new(
+            "LAN_ADDRESS",
+            "--host needs --lan-address <this PC's private IPv4>",
+        )),
+        (false, None, true) => {
+            let mut bytes = Vec::with_capacity(join::MAX_REQUEST_BYTES + 1);
+            std::io::stdin()
+                .lock()
+                .take(join::MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| {
+                    Error::new(
+                        "INVITE_INVALID",
+                        "The join request could not be read from stdin",
+                    )
+                })?;
+            Ok(LaunchMode::Join(Box::new(JoinRequest::parse(&bytes)?)))
+        }
+        _ => Err(Error::new(
+            "UNSUPPORTED_OPTION",
+            "Use --host with --lan-address, or --join-stdin, or neither (Play)",
+        )),
+    }
+}
+
 pub fn launch(
     catalog: &Path,
     data: &Path,
     game_dir: Option<&Path>,
+    mode: LaunchMode,
     yes: bool,
     json: bool,
 ) -> Result<()> {
     let package = load(catalog, PORT_PACKAGE)?;
-    let plan = session::plan_launch(&package, data, game_dir, Timeouts::default())?;
+    let request = match &mode {
+        LaunchMode::Play => SessionRequest::Play,
+        LaunchMode::Host(lan) => SessionRequest::LobbyHost { lan: *lan },
+        LaunchMode::Join(request) => SessionRequest::Joiner { request },
+    };
+    let plan = session::plan_session(&package, data, game_dir, &request, Timeouts::default())?;
     if !json {
         for line in plan.describe() {
             println!("{line}");
         }
     }
-    confirm_output(
-        yes,
-        &format!(
+    let question = match (&plan.lobby, &plan.join) {
+        (Some(lobby), _) => format!(
+            "Host {} for friends on {}: 1 lobby server and 1 window? Black Ops 2 is only read.",
+            plan.package, lobby.bind
+        ),
+        (_, Some(join)) => format!(
+            "Join the {} host at {}: verify, protocol check, world build (about 1-2 minutes), 1 window? Black Ops 2 is only read.",
+            plan.package, join.address
+        ),
+        _ => format!(
             "Start this {} session: 1 server and {} clients on loopback? Black Ops 2 is only read.",
             plan.package,
             plan.clients.len()
         ),
-        !json,
-    )?;
-    let report = session::start(&plan, data, |session_dir| spawn_host(data, session_dir))?;
-    if json {
-        return print_json(&report);
+    };
+    // The joiner's stdin is the request, so it never answers a prompt.
+    let interactive = !json && !matches!(mode, LaunchMode::Join(_));
+    confirm_output(yes, &question, interactive)?;
+    let spawn = |session_dir: &Path| spawn_host(data, session_dir);
+    let report = match &mode {
+        LaunchMode::Join(request) => session::start_joiner(&plan, data, request.invite(), spawn)?,
+        _ => session::start(&plan, data, spawn)?,
+    };
+    let joined = |what: &str| -> Result<()> {
+        if json {
+            return print_json(serde_json::json!({
+                "package": report.package,
+                "sessionId": report.session_id,
+                "address": report.server,
+            }));
+        }
+        println!(
+            "Session {} {what} {}. Stop it with `nosblox stop {}`.",
+            report.session_id, report.server, report.package
+        );
+        Ok(())
+    };
+    match report.kind {
+        Some(SessionKind::LobbyHost) => joined("hosting on"),
+        Some(SessionKind::Joiner) => joined("joining the host at"),
+        _ => {
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "Session {} running: server {}, {} clients. Stop it with `nosblox stop {}`.",
+                report.session_id, report.server, report.clients, report.package
+            );
+            Ok(())
+        }
     }
-    println!(
-        "Session {} running: server {}, {} clients. Stop it with `nosblox stop {}`.",
-        report.session_id, report.server, report.clients, report.package
-    );
-    Ok(())
+}
+
+/// `port-invite <package> --json`: only while a lobby host's server runs. It is
+/// the only command that prints the join code (ports-m4.md SD8).
+pub fn invite(catalog: &Path, data: &Path, package: &str, json: bool) -> Result<()> {
+    let package = load(catalog, package)?;
+    if !json {
+        return Err(Error::new(
+            "UNSUPPORTED_OPTION",
+            "port-invite prints only JSON for the desktop backend; pass --json",
+        ));
+    }
+    print_json(session::port_invite(&package, data)?)
 }
 
 pub fn stop(catalog: &Path, data: &Path, package: &str, json: bool) -> Result<()> {

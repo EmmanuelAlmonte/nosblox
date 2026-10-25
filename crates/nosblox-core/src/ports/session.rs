@@ -1,21 +1,34 @@
 //! P4.5 supervised multi-role port sessions (docs/design/ports-m4.md: slice 1's
-//! one-PC session, run from the prepared folder since slice 2, JF1).
+//! one-PC session, run from the prepared folder since slice 2, JF1; the lobby
+//! host and the joiner of slice 2, JF2 and JF3).
 //!
 //! A session has three parts:
-//! - `plan_launch` checks everything before anything starts (runtime outputs on
+//! - `plan_session` checks everything before anything starts (runtime outputs on
 //!   disk, native approval, blocklist, content files, the imported prepared folder,
-//!   its world arguments and the receipt's cross-check) and builds the exact
-//!   processes, arguments and files. It writes nothing.
-//! - `start` creates the session folder, writes `plan.json`, starts a separate
-//!   session host process (through the caller) and returns once the host reports
-//!   the server ready and every client started. The CLI may then exit.
-//! - `host_session` runs in that host. It owns one named Job Object, runs
-//!   `t6-prepare verify` (exit 0 required), writes the userinfo files, starts the
-//!   server, reads its readiness file, writes the client launch file, starts the
-//!   clients and records every exit until the Job is empty.
+//!   its world arguments and the receipt's cross-check; for a joiner also the
+//!   invite's rev and prepared digest) and builds the exact processes, arguments
+//!   and files. It writes nothing.
+//! - `start` (or `start_joiner`, which first writes the invite's code into a new,
+//!   user-only `join-code.token`) creates the session folder, writes `plan.json`,
+//!   starts a separate session host process (through the caller) and returns once
+//!   the host reports the session up. The CLI may then exit.
+//! - `host_session` runs in that host. It owns one named Job Object and runs
+//!   `t6-prepare verify` (exit 0 required) first. Then, per kind:
+//!   - Play: userinfo files, the server, readiness, the launch file, two clients;
+//!   - lobby host: user-only token, code and userinfo files, the protocol probe,
+//!     the server on `<lan ip>:0`, readiness on that IP, the launch file, one host
+//!     window, then the user-only invite (`join-invite.json`);
+//!   - joiner: the protocol probe (equal to the invite's), the identity-only
+//!     server, userinfo and launch file (server = the invite address), one joiner
+//!     window whose outcome it reads from its stdout lines and connected marker.
+//!
+//!   It records every exit until the Job is empty. At the end of a lobby host or
+//!   joiner session it scans the session folder for the code (`codeScan`), then
+//!   deletes the secret files.
 //!
 //! `stop` (any later process) writes the port's own shutdown file with the
-//! per-session token, waits a bounded time, then ends the Job Object.
+//! per-session token, waits a bounded time, then ends the Job Object. A joiner has
+//! no stop file (`t6-client`), so its Job is ended at once.
 //!
 //! The port owns simulation and networking; nosblox only starts and stops
 //! processes and reads or writes the declared files. The Job has no
@@ -24,7 +37,10 @@
 use crate::{
     Error, Result,
     catalog::{self, GeneratedFile, Package, Port, Role},
-    ports::prepared,
+    ports::{
+        join::{self, JoinInvite, JoinOutcome, JoinRequest},
+        prepared, secret,
+    },
     trust::{NativeArtifact, TrustStore},
     util,
 };
@@ -33,7 +49,7 @@ use std::{
     collections::BTreeSet,
     fs,
     io::Read,
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -56,10 +72,24 @@ pub const SEAT_NAMES: [&str; 2] = ["Host", "Guest"];
 pub const MIN_TICK_DURATION_US: u32 = 1_000;
 pub const MAX_TICK_DURATION_US: u32 = 1_000_000;
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(180);
+/// `t6-client --protocol-version` must answer within 10 s (JF2 step 3).
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(15);
+/// `t6-client/connected-v1` markers are at most 64 KiB.
+pub const MAX_CONNECTED_BYTES: u64 = 64 * 1024;
+/// The joiner's client stdout is read line by line; longer lines are skipped.
+const MAX_CLIENT_LINE: usize = 16 * 1024;
+/// At most this much new client stdout is read per poll.
+const MAX_STDOUT_READ: usize = 1024 * 1024;
+/// The probe prints one short line.
+const MAX_PROBE_STDOUT: u64 = 1024;
+/// A joiner's stop request: nosblox's own flag in the session folder (no port reads it).
+const JOINER_STOP_FILE: &str = "shutdown.json";
 /// Exit code given to processes still running when nosblox ends the Job.
 pub const TERMINATED_EXIT_CODE: u32 = 1;
-pub const OWNERSHIP: &str = "t6-prepare verify, the server and clients started by nosblox, and their Job-inherited descendants; nothing else";
+/// The manifest role that runs `t6-client --protocol-version`.
+pub const PROBE_ROLE: &str = "protocol-probe";
+pub const OWNERSHIP: &str = "t6-prepare verify, the protocol probe, the server and clients started by nosblox, and their Job-inherited descendants; nothing else";
 /// How long `start` waits for the host beyond the verify and readiness bounds.
 const HOST_MARGIN: Duration = Duration::from_secs(60);
 /// How long the host and `stop` wait for a terminated Job to empty.
@@ -73,6 +103,9 @@ const JOB_ENDED_MARKER: &str = "job-ended";
 pub struct Timeouts {
     /// `t6-prepare verify` before anything else starts (JF1: 300 s).
     pub verify: Duration,
+    /// `t6-client --protocol-version` (lobby host and joiner: 10 s).
+    pub probe: Duration,
+    /// The server's readiness file, or the joiner's identity-only run (180 s).
     pub ready: Duration,
     pub stop_grace: Duration,
 }
@@ -80,6 +113,7 @@ impl Default for Timeouts {
     fn default() -> Self {
         Self {
             verify: prepared::DEFAULT_VERIFY_TIMEOUT,
+            probe: DEFAULT_PROBE_TIMEOUT,
             ready: DEFAULT_READY_TIMEOUT,
             stop_grace: DEFAULT_STOP_GRACE,
         }
@@ -392,17 +426,31 @@ pub struct RuntimeStatus {
     pub approved: bool,
     pub outputs: Vec<RuntimeOutput>,
 }
-/// The running session, if any (`apps/desktop/src/api/types.ts` `PortSession`).
-#[derive(Clone, Debug, Serialize)]
+/// A lobby host's state (JF2 step 6): the host window's connected marker appeared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostStatus {
+    pub lobby_open: bool,
+}
+
+/// The latest session (`apps/desktop/src/api/types.ts` `PortSession`): the running
+/// one, or the last one that ended (`running: false`), so a joiner's final outcome
+/// and a session's code scan stay visible. All null before any session.
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPresence {
     pub running: bool,
     pub id: Option<String>,
     pub kind: Option<SessionKind>,
-    /// Play: the server's loopback address once it is ready.
+    /// Play and lobby host: the server's address once it is ready; joiner: the
+    /// invite's address once the window started.
     pub address: Option<String>,
-    /// A joiner's outcome (JF3, lane A2); always null for Play.
-    pub join: Option<serde_json::Value>,
+    /// Lobby host only.
+    pub host: Option<HostStatus>,
+    /// Joiner only, once its window started (JF3).
+    pub join: Option<JoinOutcome>,
+    /// Lobby host and joiner, once the session ended: `clean` or `found: <files>`.
+    pub code_scan: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -460,22 +508,7 @@ pub fn port_status(
                 .collect();
             check_approved(data_dir, &artifacts).is_ok()
         });
-    let session = match running(&layout)? {
-        Some(running) => SessionPresence {
-            running: true,
-            id: Some(running.id),
-            kind: Some(running.plan.kind),
-            address: running.state.and_then(|state| state.server),
-            join: None,
-        },
-        None => SessionPresence {
-            running: false,
-            id: None,
-            kind: None,
-            address: None,
-            join: None,
-        },
-    };
+    let session = presence(&layout)?;
     Ok(PortStatus {
         package: package.id.clone(),
         content,
@@ -490,15 +523,87 @@ pub fn port_status(
     })
 }
 
+/// The latest session as `port-status` shows it; read-only.
+fn presence(layout: &Layout) -> Result<SessionPresence> {
+    let Some((id, dir)) = latest_session(layout)? else {
+        return Ok(SessionPresence::default());
+    };
+    let Ok(plan) = load_plan(&layout.data_dir, &dir) else {
+        return Ok(SessionPresence::default());
+    };
+    let state = read_state(&dir).ok().flatten();
+    let running = !state.as_ref().is_some_and(SessionState::terminal)
+        && active_processes(&plan.job_name)?.unwrap_or(0) > 0;
+    let state = state.unwrap_or_else(|| SessionState::starting(&plan));
+    Ok(SessionPresence {
+        running,
+        id: Some(id),
+        kind: Some(plan.kind),
+        address: state.server,
+        host: (plan.kind == SessionKind::LobbyHost).then_some(HostStatus {
+            lobby_open: state.lobby_open,
+        }),
+        join: state.join,
+        code_scan: state.code_scan,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Session plan
 
-/// What a session runs (ports-m4.md SD5 and JF2/JF3 add the lobby host and joiner).
+/// What a session runs (ports-m4.md SD5, JF2 and JF3). Serialized as the desktop's
+/// `PortSession.kind`: `play`, `host` or `join`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
     /// One PC: a server and two loopback clients (slice 1's barrier).
     Play,
+    /// Host for friends: a lobby server on this PC's LAN address and one window.
+    #[serde(rename = "host")]
+    LobbyHost,
+    /// Join a friend's lobby from an invite: an identity build and one window.
+    #[serde(rename = "join")]
+    Joiner,
+}
+
+/// What `plan_session` plans.
+#[derive(Clone, Copy, Debug)]
+pub enum SessionRequest<'a> {
+    Play,
+    /// `--lan-address`: RFC1918, or loopback for the CLI and fixtures (SD5).
+    LobbyHost {
+        lan: Ipv4Addr,
+    },
+    /// The friend's `nosblox-port-join/v1` (stdin); its code never enters the plan.
+    Joiner {
+        request: &'a JoinRequest,
+    },
+}
+
+/// Lobby host files (JF2). The secret files' contents never enter the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LobbyPlan {
+    /// The server binds `<bind>:0` and must report this IP.
+    pub bind: Ipv4Addr,
+    pub host_token_file: PathBuf,
+    pub join_code_file: PathBuf,
+    pub invite_file: PathBuf,
+    /// The host window's `t6-client/connected-v1` marker ("lobby open").
+    pub connected_file: PathBuf,
+}
+
+/// Joiner data from the invite, without its code (JF3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinPlan {
+    /// The host's address: the launch file's `server` and the marker's expected server.
+    pub address: SocketAddrV4,
+    /// The host's protocol; the local probe must print the same number.
+    pub protocol: u16,
+    /// Written new and user-only by `start_joiner` before the session host starts.
+    pub join_code_file: PathBuf,
+    pub connected_file: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,15 +660,25 @@ pub struct SessionPlan {
     pub runtime_dir: PathBuf,
     pub save_dir: PathBuf,
     pub session_dir: PathBuf,
+    /// The server's readiness file; a joiner's `identity.json`.
     pub ready_file: PathBuf,
     pub launch_file: PathBuf,
+    /// The port's shutdown file; a joiner's is nosblox's own stop flag.
     pub shutdown_file: PathBuf,
     /// 32 lowercase hex, fresh per session. Only in the session's plan.json.
     pub shutdown_token: String,
     /// `t6-prepare verify`, the host's first step.
     pub verify: ProcessSpec,
+    /// `t6-client --protocol-version` (lobby host and joiner).
+    #[serde(default)]
+    pub probe: Option<ProcessSpec>,
+    /// Play: `server`; lobby host: `server-lobby-host`; joiner: `server-identity-only`.
     pub server: ProcessSpec,
     pub clients: Vec<ProcessSpec>,
+    #[serde(default)]
+    pub lobby: Option<LobbyPlan>,
+    #[serde(default)]
+    pub join: Option<JoinPlan>,
     pub userinfo: Vec<UserinfoFile>,
     pub launch_fields: Vec<LaunchField>,
     pub outputs: Vec<RuntimeOutput>,
@@ -576,6 +691,8 @@ pub struct SessionPlan {
     pub transform_sha256: String,
     pub world_kind: String,
     pub verify_timeout_ms: u64,
+    #[serde(default)]
+    pub probe_timeout_ms: u64,
     pub ready_timeout_ms: u64,
     pub stop_grace_ms: u64,
 }
@@ -583,10 +700,21 @@ pub struct SessionPlan {
 impl SessionPlan {
     /// Exactly what `start` runs, with the token redacted.
     pub fn describe(&self) -> Vec<String> {
+        let what = match (&self.kind, &self.lobby, &self.join) {
+            (SessionKind::LobbyHost, Some(lobby), _) => format!(
+                "host for friends from the {} folder on {}, one window, two seats; Windows may ask to allow t6-session",
+                self.content_mode, lobby.bind
+            ),
+            (SessionKind::Joiner, _, Some(join)) => format!(
+                "join the host at {} from the {} folder, one window",
+                join.address, self.content_mode
+            ),
+            _ => format!("Play from the {} folder, loopback only", self.content_mode),
+        };
         let mut lines = vec![
             format!(
-                "Session {} for {} at {} (Play from the {} folder), loopback only",
-                self.session_id, self.package, self.rev, self.content_mode
+                "Session {} for {} at {} ({what})",
+                self.session_id, self.package, self.rev
             ),
             format!(
                 "Black Ops 2 folder (read only): {}",
@@ -621,19 +749,88 @@ impl SessionPlan {
             show(&self.verify),
             self.verify_timeout_ms / 1000
         ));
-        for spec in std::iter::once(&self.server).chain(&self.clients) {
-            lines.push(format!("Start {}", show(spec)));
+        let userinfo = self
+            .userinfo
+            .iter()
+            .map(|file| format!("{} ({})", file.path.display(), file.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Some(lobby) = &self.lobby {
+            lines.push(format!(
+                "Then create new, readable only by you: {}, {} (a fresh join code) and {}; their contents are never shown",
+                lobby.host_token_file.display(),
+                lobby.join_code_file.display(),
+                userinfo
+            ));
         }
-        lines.push(format!(
-            "Clients start after {} reports a loopback address; nosblox writes {} and {}",
-            self.ready_file.display(),
-            self.launch_file.display(),
-            self.userinfo
-                .iter()
-                .map(|file| format!("{} ({})", file.path.display(), file.name))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        if let Some(probe) = &self.probe {
+            lines.push(format!(
+                "Then run {}; it must print T6_PROTOCOL <n> within {} s{}",
+                show(probe),
+                self.probe_timeout_ms / 1000,
+                match &self.join {
+                    Some(join) => format!(" and n must equal the host's {}", join.protocol),
+                    None => String::new(),
+                }
+            ));
+        }
+        match (&self.kind, &self.join) {
+            (SessionKind::Joiner, Some(join)) => {
+                lines.push(format!(
+                    "Build this PC's world identity (about 1-2 minutes, at most {} s): {}",
+                    self.ready_timeout_ms / 1000,
+                    show(&self.server)
+                ));
+                for spec in &self.clients {
+                    lines.push(format!("Start {}", show(spec)));
+                }
+                lines.push(format!(
+                    "The window starts after {} is valid; nosblox writes {} (server {}) and {}. The join code is only in {}, written new and readable only by you before the session starts",
+                    self.ready_file.display(),
+                    self.launch_file.display(),
+                    join.address,
+                    userinfo,
+                    join.join_code_file.display()
+                ));
+                lines.push(format!(
+                    "Outcome: {} naming {} (admitted) or the window's CLIENT_JOIN FAILED lines",
+                    join.connected_file.display(),
+                    join.address
+                ));
+            }
+            _ => {
+                for spec in std::iter::once(&self.server).chain(&self.clients) {
+                    lines.push(format!("Start {}", show(spec)));
+                }
+                match &self.lobby {
+                    Some(lobby) => {
+                        lines.push(format!(
+                            "The window starts after {} reports {} with a port; nosblox writes {}",
+                            self.ready_file.display(),
+                            lobby.bind,
+                            self.launch_file.display()
+                        ));
+                        lines.push(format!(
+                            "Then nosblox writes the invite {} (readable only by you; only `port-invite` prints it). The lobby is open once {} appears",
+                            lobby.invite_file.display(),
+                            lobby.connected_file.display()
+                        ));
+                    }
+                    None => lines.push(format!(
+                        "Clients start after {} reports a loopback address; nosblox writes {} and {}",
+                        self.ready_file.display(),
+                        self.launch_file.display(),
+                        userinfo
+                    )),
+                }
+            }
+        }
+        if self.kind != SessionKind::Play {
+            lines.push(
+                "At the end nosblox scans the session folder for the join code and deletes the secret files"
+                    .into(),
+            );
+        }
         lines.push(format!(
             "Working directory: {}; logs: {}",
             self.session_dir.display(),
@@ -688,6 +885,8 @@ struct Roots {
     runtime: PathBuf,
     /// The receipt's world, spliced and checked (prepared::expand_world).
     world: Vec<String>,
+    /// `{bind}` of the lobby host server: `<lan ip>:0`.
+    bind: Option<String>,
 }
 impl Roots {
     fn get(&self, name: &str) -> Option<&Path> {
@@ -714,6 +913,13 @@ impl Roots {
         for arg in args {
             if arg == "{world}" {
                 out.extend(self.world.iter().cloned());
+            } else if arg == "{bind}" {
+                out.push(self.bind.clone().ok_or_else(|| {
+                    Error::new(
+                        "PORT_CONTRACT",
+                        "{bind} is only available to the lobby host",
+                    )
+                })?);
             } else {
                 out.push(self.expand(arg, slot)?);
             }
@@ -733,7 +939,7 @@ impl Roots {
         let root = self.get(name).ok_or_else(|| {
             Error::new(
                 "PORT_CONTRACT",
-                format!("{{{name}}} is not available in Play sessions"),
+                format!("{{{name}}} is not available in port sessions"),
             )
         })?;
         let tail = match slot {
@@ -844,13 +1050,55 @@ fn launch_fields(
         .collect()
 }
 
-/// Checks everything and builds the exact Play session; writes nothing.
-pub fn plan_launch(
+/// The single `<flag> <value>` pair in `args`; none or several give `None`.
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut values = args
+        .windows(2)
+        .filter(|pair| pair[0] == flag)
+        .map(|pair| pair[1].as_str());
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+/// Secret files have fixed names in the session folder (ports-m4.md JF0).
+fn require_session_file(role: &Role, args: &[String], flag: &str, name: &str) -> Result<()> {
+    if flag_value(args, flag) != Some(format!("{{session_dir}}/{name}").as_str()) {
+        return Err(Error::new(
+            "PORT_CONTRACT",
+            format!(
+                "Role {} must pass {flag} {{session_dir}}/{name} exactly once",
+                role.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Flags that carry a secret file's path.
+const SECRET_FLAGS: [&str; 3] = [
+    "--lobby-host-token-file",
+    "--join-token-file",
+    "--join-code-file",
+];
+
+/// Checks everything and builds the exact session; writes nothing. A joiner's
+/// request must name this PC's runtime rev (`REV_MISMATCH`) and prepared digest
+/// (`PREPARED_MISMATCH`); its code never enters the plan.
+pub fn plan_session(
     package: &Package,
     data_dir: &Path,
     game_dir: Option<&Path>,
+    request: &SessionRequest,
     timeouts: Timeouts,
 ) -> Result<SessionPlan> {
+    let kind = match request {
+        SessionRequest::Play => SessionKind::Play,
+        SessionRequest::LobbyHost { lan } => {
+            join::lan_address(&lan.to_string())?;
+            SessionKind::LobbyHost
+        }
+        SessionRequest::Joiner { .. } => SessionKind::Joiner,
+    };
     let port = port_of(package)?;
     let layout = Layout::new(data_dir, &package.id)?;
     let mode = port
@@ -876,6 +1124,18 @@ pub fn plan_launch(
         ));
     }
     let record = read_runtime(&layout, port)?;
+    if let SessionRequest::Joiner { request } = request
+        && request.rev() != record.rev
+    {
+        return Err(Error::new(
+            "REV_MISMATCH",
+            format!(
+                "The host runs BO2Rust {}; this PC has {}. Use the same BO2Rust version.",
+                request.rev(),
+                record.rev
+            ),
+        ));
+    }
     let runtime = verify_outputs(&layout, &record)?;
     let artifacts: Vec<_> = record
         .outputs
@@ -884,6 +1144,19 @@ pub fn plan_launch(
         .collect();
     check_approved(data_dir, &artifacts)?;
     let folder = prepared::read_imported(&layout)?;
+    let receipt = &folder.receipt;
+    let digest = prepared::prepared_digest(receipt);
+    if let SessionRequest::Joiner { request } = request
+        && request.prepared() != digest
+    {
+        return Err(Error::new(
+            "PREPARED_MISMATCH",
+            format!(
+                "The host's prepared folder has digest {}; this PC's has {digest}. Import the same folder.",
+                request.prepared()
+            ),
+        ));
+    }
     let data = data_dir.canonicalize()?;
     if game.starts_with(&data) || data.starts_with(&game) {
         return Err(Error::new(
@@ -892,12 +1165,34 @@ pub fn plan_launch(
         ));
     }
 
+    let (server_id, client_id) = match kind {
+        SessionKind::Play => ("server", catalog::SLOT_ROLE),
+        SessionKind::LobbyHost => ("server-lobby-host", "client-lobby-host"),
+        SessionKind::Joiner => ("server-identity-only", "client-joiner"),
+    };
     let verify = prepared::verify_role(port)?;
-    let server = port_role(port, "server")?;
-    let client = port_role(port, catalog::SLOT_ROLE)?;
-    let ready = generated(port, catalog::READY_SCHEMA, &server.id, true)?;
+    let server = port_role(port, server_id)?;
+    let client = port_role(port, client_id)?;
+    let probe = match kind {
+        SessionKind::Play => None,
+        _ => Some(port_role(port, PROBE_ROLE)?),
+    };
+    let ready_schema = match kind {
+        SessionKind::Joiner => catalog::IDENTITY_SCHEMA,
+        _ => catalog::READY_SCHEMA,
+    };
+    let ready = generated(port, ready_schema, &server.id, true)?;
     let launch = generated(port, catalog::LAUNCH_SCHEMA, &client.id, false)?;
     let userinfo = generated(port, catalog::USERINFO_SCHEMA, &client.id, false)?;
+    let connected = match kind {
+        SessionKind::Play => None,
+        _ => Some(generated(
+            port,
+            catalog::CONNECTED_SCHEMA,
+            &client.id,
+            true,
+        )?),
+    };
     let server_args = role_args(server, &mode.id);
     let client_args = role_args(client, &mode.id);
     let ready_arg = format!("{{session_dir}}/{}", ready.path);
@@ -908,34 +1203,137 @@ pub fn plan_launch(
             "The server must write the declared readiness file and clients must read the declared launch file",
         ));
     }
-    if [&ready.path, &launch.path]
-        .iter()
-        .any(|path| path.contains(['/', '{']))
+    if let Some(connected) = connected
+        && flag_value(client_args, "--connected")
+            != Some(format!("{{session_dir}}/{}", connected.path).as_str())
     {
         return Err(Error::new(
             "PORT_CONTRACT",
-            "The readiness and launch files are fixed names in the session folder",
+            "The window must write the declared connected marker",
         ));
     }
-    let shutdown = shutdown_rel(server_args)?;
+    let mut names: Vec<&str> = vec![&ready.path, &launch.path];
+    names.extend(connected.map(|file| file.path.as_str()));
+    if names.iter().any(|path| path.contains(['/', '{'])) {
+        return Err(Error::new(
+            "PORT_CONTRACT",
+            "The readiness, launch and connected files are fixed names in the session folder",
+        ));
+    }
+    let shutdown = match kind {
+        SessionKind::Joiner => {
+            if server_args.iter().any(|arg| arg == "{shutdown_token}")
+                || flag_value(server_args, "--shutdown").is_some()
+            {
+                return Err(Error::new(
+                    "PORT_CONTRACT",
+                    "The identity-only server takes no shutdown file or token",
+                ));
+            }
+            JOINER_STOP_FILE.to_owned()
+        }
+        _ => shutdown_rel(server_args)?,
+    };
     if client_args.iter().any(|arg| arg == "{shutdown_token}") {
         return Err(Error::new(
             "PORT_CONTRACT",
             "Only the server receives the shutdown token",
         ));
     }
-    if [&ready.path, &launch.path]
+    match kind {
+        SessionKind::LobbyHost => {
+            require_session_file(
+                server,
+                server_args,
+                "--lobby-host-token-file",
+                secret::LOBBY_TOKEN_FILE,
+            )?;
+            require_session_file(
+                server,
+                server_args,
+                "--join-token-file",
+                secret::JOIN_CODE_FILE,
+            )?;
+            require_session_file(
+                client,
+                client_args,
+                "--join-code-file",
+                secret::JOIN_CODE_FILE,
+            )?;
+            require_session_file(
+                client,
+                client_args,
+                "--lobby-host-token-file",
+                secret::LOBBY_TOKEN_FILE,
+            )?;
+        }
+        SessionKind::Joiner => {
+            require_session_file(
+                client,
+                client_args,
+                "--join-code-file",
+                secret::JOIN_CODE_FILE,
+            )?;
+            if server_args
+                .iter()
+                .chain(client_args)
+                .any(|arg| arg == "--lobby-host-token-file" || arg == "--join-token-file")
+            {
+                return Err(Error::new(
+                    "PORT_CONTRACT",
+                    "A joiner never holds the lobby host token or serves a join code",
+                ));
+            }
+        }
+        SessionKind::Play => {
+            if server_args
+                .iter()
+                .chain(client_args)
+                .any(|arg| SECRET_FLAGS.contains(&arg.as_str()))
+            {
+                return Err(Error::new(
+                    "PORT_CONTRACT",
+                    "Play sessions have no join code or lobby host token",
+                ));
+            }
+        }
+    }
+    let mut session_names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    session_names.push(shutdown.clone());
+    let distinct: BTreeSet<String> = session_names
         .iter()
-        .any(|path| **path == shutdown || *path == "plan.json" || *path == "state.json")
-        || ready.path == launch.path
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    if distinct.len() != session_names.len()
+        || session_names.iter().any(|name| {
+            [
+                "plan.json",
+                "state.json",
+                "session.log",
+                "logs",
+                JOB_ENDED_MARKER,
+            ]
+            .iter()
+            .chain(secret::SECRET_FILES.iter())
+            .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        })
     {
         return Err(Error::new(
             "PORT_CONTRACT",
             "Session files must have distinct names",
         ));
     }
-    if client.count as usize > catalog::SLOTS.len() {
-        return Err(Error::new("PORT_CONTRACT", "Play has two client seats"));
+    match kind {
+        SessionKind::Play if client.count as usize > catalog::SLOTS.len() => {
+            return Err(Error::new("PORT_CONTRACT", "Play has two client seats"));
+        }
+        SessionKind::LobbyHost | SessionKind::Joiner if client.count != 1 => {
+            return Err(Error::new(
+                "PORT_CONTRACT",
+                "The lobby host and the joiner open one window",
+            ));
+        }
+        _ => {}
     }
 
     let session_id = util::unique_id();
@@ -944,6 +1342,10 @@ pub fn plan_launch(
         .join(&package.id)
         .join("sessions")
         .join(&session_id);
+    let bind = match request {
+        SessionRequest::LobbyHost { lan } => Some(format!("{lan}:0")),
+        _ => None,
+    };
     let mut roots = Roots {
         game: child_path(&game)?,
         assets: child_path(&folder.dir)?,
@@ -954,8 +1356,8 @@ pub fn plan_launch(
         runtime: child_path(&runtime)?,
         session,
         world: vec![],
+        bind: bind.clone(),
     };
-    let receipt = &folder.receipt;
     roots.world = prepared::expand_world(
         &receipt.launch.world,
         &roots.tokens(),
@@ -972,7 +1374,20 @@ pub fn plan_launch(
     let values = |slot: Option<&'static str>| prepared::RoleValues {
         tokens: roots.tokens(),
         slot,
-        bind: None,
+        bind: bind.as_deref(),
+    };
+    let probe_spec = match probe {
+        Some(role) => {
+            let spec = ProcessSpec {
+                role: role.id.clone(),
+                instance: 1,
+                exe: exe(role)?,
+                args: roots.args(role_args(role, &mode.id), None)?,
+            };
+            prepared::check_drift(receipt, role, &spec.args, &values(None))?;
+            Some(spec)
+        }
+        None => None,
     };
     let server_spec = ProcessSpec {
         role: server.id.clone(),
@@ -981,38 +1396,72 @@ pub fn plan_launch(
         args: roots.args(server_args, None)?,
     };
     prepared::check_drift(receipt, server, &server_spec.args, &values(None))?;
+    // Seat a and b for Play; the lobby host is Host and a joiner Guest (SD12).
+    let seats: Vec<(Option<&'static str>, &str)> = match kind {
+        SessionKind::Play => catalog::SLOTS
+            .iter()
+            .take(client.count as usize)
+            .zip(SEAT_NAMES)
+            .map(|(slot, name)| (Some(*slot), name))
+            .collect(),
+        SessionKind::LobbyHost => vec![(None, SEAT_NAMES[0])],
+        SessionKind::Joiner => vec![(None, SEAT_NAMES[1])],
+    };
     let mut client_specs = vec![];
     let mut userinfo_files = vec![];
-    for (index, slot) in catalog::SLOTS
-        .iter()
-        .take(client.count as usize)
-        .enumerate()
-    {
+    for (index, (slot, name)) in seats.into_iter().enumerate() {
         let spec = ProcessSpec {
             role: client.id.clone(),
             instance: index as u32 + 1,
             exe: exe(client)?,
-            args: roots.args(client_args, Some(*slot))?,
+            args: roots.args(client_args, slot)?,
         };
-        prepared::check_drift(receipt, client, &spec.args, &values(Some(*slot)))?;
+        prepared::check_drift(receipt, client, &spec.args, &values(slot))?;
         client_specs.push(spec);
+        let rel = match slot {
+            Some(slot) => userinfo.path.replace(catalog::SLOT_PLACEHOLDER, slot),
+            None if userinfo.path.contains(['/', '{']) => {
+                return Err(Error::new(
+                    "PORT_CONTRACT",
+                    "The window's userinfo file is a fixed name in the session folder",
+                ));
+            }
+            None => userinfo.path.clone(),
+        };
         userinfo_files.push(UserinfoFile {
-            path: Roots::join(
-                &roots.session,
-                &userinfo.path.replace(catalog::SLOT_PLACEHOLDER, slot),
-            )?,
-            name: SEAT_NAMES[index].to_owned(),
+            path: Roots::join(&roots.session, &rel)?,
+            name: name.to_owned(),
         });
     }
     let launch_fields = launch_fields(launch, receipt, &roots.tokens())?;
     let profile_sha256 = receipt.world_product_sha256("--profile")?;
     let transform_sha256 = receipt.world_product_sha256("--transform")?;
+    let connected_file = connected.map(|file| roots.session.join(&file.path));
+    let lobby = match (request, &connected_file) {
+        (SessionRequest::LobbyHost { lan }, Some(connected)) => Some(LobbyPlan {
+            bind: *lan,
+            host_token_file: roots.session.join(secret::LOBBY_TOKEN_FILE),
+            join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
+            invite_file: roots.session.join(secret::INVITE_FILE),
+            connected_file: connected.clone(),
+        }),
+        _ => None,
+    };
+    let join = match (request, &connected_file) {
+        (SessionRequest::Joiner { request }, Some(connected)) => Some(JoinPlan {
+            address: request.invite().address(),
+            protocol: request.invite().protocol(),
+            join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
+            connected_file: connected.clone(),
+        }),
+        _ => None,
+    };
 
     Ok(SessionPlan {
         schema: PLAN_SCHEMA.into(),
         package: package.id.clone(),
         rev: record.rev.clone(),
-        kind: SessionKind::Play,
+        kind,
         content_mode: mode.id.clone(),
         job_name: job_name(&package.id, &session_id),
         session_id,
@@ -1021,13 +1470,16 @@ pub fn plan_launch(
         shutdown_file: roots.session.join(&shutdown),
         shutdown_token: random_token()?,
         verify: verify_spec,
+        probe: probe_spec,
         server: server_spec,
         clients: client_specs,
+        lobby,
+        join,
         userinfo: userinfo_files,
         launch_fields,
         outputs: record.outputs,
         artifacts,
-        prepared_digest: prepared::prepared_digest(receipt),
+        prepared_digest: digest,
         receipt_sha256: folder.receipt_sha256.clone(),
         profile_sha256,
         transform_sha256,
@@ -1038,6 +1490,7 @@ pub fn plan_launch(
         save_dir: roots.save,
         session_dir: roots.session,
         verify_timeout_ms: duration_ms(timeouts.verify),
+        probe_timeout_ms: duration_ms(timeouts.probe),
         ready_timeout_ms: duration_ms(timeouts.ready),
         stop_grace_ms: duration_ms(timeouts.stop_grace),
     })
@@ -1065,20 +1518,7 @@ fn valid_token(token: &str) -> bool {
 /// 128 bits from the OS generator, as 32 lowercase hex characters.
 pub fn random_token() -> Result<String> {
     let mut bytes = [0u8; 16];
-    #[cfg(windows)]
-    {
-        #[link(name = "bcryptprimitives", kind = "raw-dylib")]
-        unsafe extern "system" {
-            fn ProcessPrng(data: *mut u8, len: usize) -> i32;
-        }
-        if unsafe { ProcessPrng(bytes.as_mut_ptr(), bytes.len()) } == 0 {
-            return Err(Error::new("TOKEN", "OS random generator failed"));
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    }
+    secret::random_bytes(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1183,8 +1623,18 @@ pub fn read_readiness(path: &Path) -> Result<ReadyRead> {
     }
 }
 
+/// Which server address a readiness file may report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressRule {
+    /// Play: any loopback address with a port.
+    Loopback,
+    /// The lobby host: exactly the `--lan-address` IP with a nonzero port (JF2 step 4).
+    Exact(IpAddr),
+}
+
 #[derive(Clone, Debug)]
 pub struct ReadinessExpectation {
+    pub address: AddressRule,
     pub world_schema: String,
     pub world_kind: String,
     pub profile_sha256: String,
@@ -1193,6 +1643,10 @@ pub struct ReadinessExpectation {
 impl ReadinessExpectation {
     pub fn of(plan: &SessionPlan) -> Self {
         Self {
+            address: match &plan.lobby {
+                Some(lobby) => AddressRule::Exact(IpAddr::V4(lobby.bind)),
+                None => AddressRule::Loopback,
+            },
             world_schema: catalog::WORLD_SCHEMA.into(),
             world_kind: plan.world_kind.clone(),
             profile_sha256: plan.profile_sha256.clone(),
@@ -1211,7 +1665,8 @@ fn weapon_name(value: &serde_json::Value) -> bool {
     })
 }
 
-/// Returns the loopback server address the clients will use.
+/// Returns the server address the clients will use: loopback for Play, exactly
+/// the LAN IP with a nonzero port for the lobby host.
 pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Result<SocketAddr> {
     if ready.schema != catalog::READY_SCHEMA {
         return Err(Error::new(
@@ -1223,26 +1678,123 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
             ),
         ));
     }
-    if !ready.address.ip().is_loopback() || ready.address.port() == 0 {
+    match expect.address {
+        AddressRule::Loopback if !ready.address.ip().is_loopback() || ready.address.port() == 0 => {
+            return Err(Error::new(
+                "READINESS_ADDRESS",
+                format!(
+                    "The server reported {}; Play accepts only a loopback address with a port",
+                    ready.address
+                ),
+            ));
+        }
+        AddressRule::Exact(ip) if ready.address.ip() != ip || ready.address.port() == 0 => {
+            return Err(Error::new(
+                "READINESS_ADDRESS",
+                format!(
+                    "The server reported {}; the lobby host must report {ip} with a nonzero port",
+                    ready.address
+                ),
+            ));
+        }
+        _ => {}
+    }
+    check_world(&ready.baseline, &ready.world, expect)?;
+    Ok(ready.address)
+}
+
+/// `t6-session/identity-v1` (`--identity-only true`): the joiner's own baseline and
+/// world, the same members a readiness file carries (launcher-prepare §5).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub schema: String,
+    pub baseline: ReadyBaseline,
+    pub world: ReadyWorld,
+}
+
+/// Reads the identity file after its process exited: bounded, strict, complete.
+pub fn read_identity(path: &Path) -> Result<Identity> {
+    let malformed = |why: String| Error::new("IDENTITY_MALFORMED", why);
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|_| malformed("The identity-only server wrote no identity file".into()))?;
+    if util::reject_link(path).is_err() || !metadata.is_file() {
+        return Err(malformed("The identity file is not a regular file".into()));
+    }
+    let mut bytes = vec![];
+    fs::File::open(path)?
+        .take(MAX_READY_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_READY_BYTES {
+        return Err(malformed(format!(
+            "The identity file exceeds {MAX_READY_BYTES} bytes"
+        )));
+    }
+    let identity: Identity = serde_json::from_slice(&bytes).map_err(|error| {
+        malformed(format!(
+            "identity.json is not {}: {error}",
+            catalog::IDENTITY_SCHEMA
+        ))
+    })?;
+    if identity.schema != catalog::IDENTITY_SCHEMA {
+        return Err(malformed(format!(
+            "Identity schema {:?} is not {}",
+            identity.schema,
+            catalog::IDENTITY_SCHEMA
+        )));
+    }
+    Ok(identity)
+}
+
+/// A window's `t6-client/connected-v1` marker: `None` while absent or still being
+/// written; bounded to 64 KiB, never a link.
+pub fn read_connected(path: &Path) -> Result<Option<join::ConnectedMarker>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if util::reject_link(path).is_err() || !metadata.is_file() {
         return Err(Error::new(
-            "READINESS_ADDRESS",
-            format!(
-                "The server reported {}; Play accepts only a loopback address with a port",
-                ready.address
-            ),
+            "CONNECTED_MALFORMED",
+            "The connected marker is not a regular file",
         ));
     }
-    if ready.world.world_kind != expect.world_kind
-        || ready.world.schema != expect.world_schema
-        || ready.world.map.is_some()
+    let mut bytes = vec![];
+    fs::File::open(path)?
+        .take(MAX_CONNECTED_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CONNECTED_BYTES {
+        return Err(Error::new(
+            "CONNECTED_MALFORMED",
+            format!("The connected marker exceeds {MAX_CONNECTED_BYTES} bytes"),
+        ));
+    }
+    join::parse_connected(&bytes)
+}
+
+/// The identity's world and baseline pass the same checks as readiness (JF0).
+pub fn check_identity(identity: &Identity, expect: &ReadinessExpectation) -> Result<()> {
+    check_world(&identity.baseline, &identity.world, expect)
+}
+
+/// World and baseline rules shared by readiness and identity files.
+fn check_world(
+    baseline: &ReadyBaseline,
+    world: &ReadyWorld,
+    expect: &ReadinessExpectation,
+) -> Result<()> {
+    if world.world_kind != expect.world_kind
+        || world.schema != expect.world_schema
+        || world.map.is_some()
     {
         return Err(Error::new(
             "READINESS_WORLD",
             format!(
                 "The server reported world {:?} of kind {:?}{}; {CONTENT_MODE} needs {:?} of kind {:?} without a map",
-                ready.world.schema,
-                ready.world.world_kind,
-                if ready.world.map.is_some() {
+                world.schema,
+                world.world_kind,
+                if world.map.is_some() {
                     " with a map"
                 } else {
                     ""
@@ -1252,7 +1804,7 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
             ),
         ));
     }
-    let tick = ready.baseline.tick_duration_us;
+    let tick = baseline.tick_duration_us;
     if !(MIN_TICK_DURATION_US..=MAX_TICK_DURATION_US).contains(&tick) {
         return Err(Error::new(
             "READINESS_TICK",
@@ -1262,18 +1814,18 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
         ));
     }
     let hashes = [
-        &ready.baseline.scene_sha256,
-        &ready.baseline.world_sha256,
-        &ready.baseline.profile_sha256,
-        &ready.world.scene_sha256,
-        &ready.world.collision_scene_sha256,
-        &ready.world.collision_source_sha256,
-        &ready.world.transform_sha256,
+        &baseline.scene_sha256,
+        &baseline.world_sha256,
+        &baseline.profile_sha256,
+        &world.scene_sha256,
+        &world.collision_scene_sha256,
+        &world.collision_source_sha256,
+        &world.transform_sha256,
     ];
     if hashes.iter().any(|hash| !util::valid_hash(hash))
-        || ready.world.scene_sha256 != ready.baseline.scene_sha256
-        || ready.baseline.profile_sha256 != expect.profile_sha256
-        || ready.world.transform_sha256 != expect.transform_sha256
+        || world.scene_sha256 != baseline.scene_sha256
+        || baseline.profile_sha256 != expect.profile_sha256
+        || world.transform_sha256 != expect.transform_sha256
     {
         return Err(Error::new(
             "READINESS_IDENTITY",
@@ -1282,7 +1834,7 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
     }
     // nosblox hosts use default options (launcher-join D9): only a secondary
     // weapon may reach the clients, through the manifest's launch mapping.
-    let b = &ready.baseline;
+    let b = baseline;
     if b.game_mode.is_some()
         || b.weapon.is_some()
         || b.held.is_some()
@@ -1295,7 +1847,7 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
             "The server reported a game mode, weapon, held streaks or an invalid secondary that the manifest's launch mapping cannot pass to clients",
         ));
     }
-    Ok(ready.address)
+    Ok(())
 }
 
 /// `t6-mp-client-launch/v1` from the plan's checked members, the chosen server
@@ -1373,6 +1925,15 @@ pub struct SessionState {
     pub stop_requested: bool,
     pub error: Option<StateError>,
     pub notes: Vec<String>,
+    /// Lobby host: the host window's connected marker named the server (JF2 step 6).
+    #[serde(default)]
+    pub lobby_open: bool,
+    /// Joiner: the window's outcome so far, final once it exited (JF3 step 5).
+    #[serde(default)]
+    pub join: Option<JoinOutcome>,
+    /// Lobby host and joiner: `clean` or `found: <files>`, recorded at the end.
+    #[serde(default)]
+    pub code_scan: Option<String>,
 }
 impl SessionState {
     fn starting(plan: &SessionPlan) -> Self {
@@ -1386,6 +1947,9 @@ impl SessionState {
             stop_requested: false,
             error: None,
             notes: vec![],
+            lobby_open: false,
+            join: None,
+            code_scan: None,
         }
     }
     fn terminal(&self) -> bool {
@@ -1440,6 +2004,14 @@ fn static_code(code: &str) -> &'static str {
         "PREPARED_INVALID",
         "PORT_CONTRACT",
         "PORT_CONTRACT_DRIFT",
+        "PROTOCOL_PROBE_FAILED",
+        "DIFFERENT_BUILD",
+        "IDENTITY_TIMEOUT",
+        "IDENTITY_FAILED",
+        "IDENTITY_MALFORMED",
+        "SECRET_FILE",
+        "TOKEN",
+        "UnsupportedWindows",
         "ELEVATED_LAUNCH",
         "PROCESS_START",
         "PATH_ESCAPE",
@@ -1513,7 +2085,39 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
         || [&plan.ready_file, &plan.launch_file, &plan.shutdown_file]
             .into_iter()
             .chain(plan.userinfo.iter().map(|file| &file.path))
+            .chain(plan.lobby.iter().flat_map(|lobby| {
+                [
+                    &lobby.host_token_file,
+                    &lobby.join_code_file,
+                    &lobby.invite_file,
+                    &lobby.connected_file,
+                ]
+            }))
+            .chain(
+                plan.join
+                    .iter()
+                    .flat_map(|join| [&join.join_code_file, &join.connected_file]),
+            )
             .any(|file| file.parent() != Some(plan.session_dir.as_path()))
+        || plan.lobby.as_ref().is_some_and(|lobby| {
+            lobby.host_token_file.file_name() != Some(secret::LOBBY_TOKEN_FILE.as_ref())
+                || lobby.join_code_file.file_name() != Some(secret::JOIN_CODE_FILE.as_ref())
+                || lobby.invite_file.file_name() != Some(secret::INVITE_FILE.as_ref())
+                || join::lan_address(&lobby.bind.to_string()).is_err()
+        })
+        || plan.join.as_ref().is_some_and(|join| {
+            join.join_code_file.file_name() != Some(secret::JOIN_CODE_FILE.as_ref())
+                || join.protocol == 0
+        })
+        || match plan.kind {
+            SessionKind::Play => plan.probe.is_some() || plan.lobby.is_some() || plan.join.is_some(),
+            SessionKind::LobbyHost => {
+                plan.probe.is_none() || plan.lobby.is_none() || plan.join.is_some()
+            }
+            SessionKind::Joiner => {
+                plan.probe.is_none() || plan.join.is_none() || plan.lobby.is_some()
+            }
+        }
         || plan.userinfo.iter().any(|file| {
             !SEAT_NAMES.contains(&file.name.as_str())
         })
@@ -1525,7 +2129,7 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
                 .canonicalize()?
         || plan.assets_dir.canonicalize()? != layout.existing("assets")?.canonicalize()?
         // Every executable is a recorded output; approvals cover exactly the outputs.
-        || [&plan.verify, &plan.server].into_iter().chain(&plan.clients).any(|spec| {
+        || [&plan.verify, &plan.server].into_iter().chain(&plan.probe).chain(&plan.clients).any(|spec| {
             !plan.outputs.iter().any(|output| {
                 Some(spec.exe.clone())
                     == Roots::join(&plan.runtime_dir, &output.path).ok()
@@ -1579,6 +2183,54 @@ pub(crate) fn running_session(layout: &Layout) -> Result<Option<String>> {
     Ok(running(layout)?.map(|running| running.id))
 }
 
+/// Most session folders `remove_ended_secrets` looks at.
+const MAX_SESSION_FOLDERS: usize = 10_000;
+
+/// Deletes the secret files of every ended session that a crash left behind
+/// (ports-m4.md "Stop and cleanup"): its state is terminal or its Job is empty. A
+/// folder without `state.json` may be starting right now and is left alone.
+/// Best effort; returns the session folders whose files could not be removed.
+pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
+    let mut left = vec![];
+    let Ok(sessions) = layout.existing("sessions") else {
+        return left;
+    };
+    let Ok(entries) = fs::read_dir(&sessions) else {
+        return left;
+    };
+    for entry in entries.flatten().take(MAX_SESSION_FOLDERS) {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().filter(|id| valid_id(id)) else {
+            continue;
+        };
+        let Ok(dir) = layout.existing(&format!("sessions/{id}")) else {
+            continue;
+        };
+        if !dir.is_dir()
+            || !secret::SECRET_FILES
+                .iter()
+                .any(|file| fs::symlink_metadata(dir.join(file)).is_ok())
+        {
+            continue;
+        }
+        let Ok(Some(state)) = read_state(&dir) else {
+            continue;
+        };
+        let ended = state.terminal()
+            || match load_plan(&layout.data_dir, &dir) {
+                Ok(plan) => active_processes(&plan.job_name)
+                    .map(|count| count.unwrap_or(0) == 0)
+                    .unwrap_or(false),
+                // A folder whose plan no longer loads has no session host.
+                Err(_) => true,
+            };
+        if ended && secret::remove_secrets(&dir).is_err() {
+            left.push(dir);
+        }
+    }
+    left
+}
+
 fn active_processes(job: &str) -> Result<Option<u32>> {
     #[cfg(windows)]
     {
@@ -1596,11 +2248,16 @@ fn active_processes(job: &str) -> Result<Option<u32>> {
 // ---------------------------------------------------------------------------
 // start / stop
 
+/// `launch` JSON: Play keeps slice 1's `{package, sessionId, server, clients}`; the
+/// CLI prints `{package, sessionId, address}` for a lobby host or joiner.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchReport {
     pub package: String,
     pub session_id: String,
+    #[serde(skip)]
+    pub kind: Option<SessionKind>,
+    /// The server's address; a joiner's is the invite's (the host's) address.
     pub server: String,
     pub clients: usize,
 }
@@ -1609,10 +2266,55 @@ pub struct LaunchReport {
 pub type HostProbe = Box<dyn FnMut() -> Option<String>>;
 
 /// Creates the session folder and plan, starts the host through `spawn_host`
-/// and waits until the host reports the server ready and every client started.
+/// and waits until the host reports the session up: Play, the server ready and
+/// every client started; a lobby host, also its invite written. A joiner starts
+/// with [`start_joiner`].
 pub fn start(
     plan: &SessionPlan,
     data_dir: &Path,
+    spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
+) -> Result<LaunchReport> {
+    if plan.kind == SessionKind::Joiner {
+        return Err(Error::new(
+            "PORT_CONTRACT",
+            "A joiner session starts with its invite (start_joiner)",
+        ));
+    }
+    start_session(plan, data_dir, None, spawn_host)
+}
+
+/// Starts a joiner session (JF3): writes the invite's code into a new, user-only
+/// `join-code.token` in the new session folder before the session host starts,
+/// then waits until the joiner window started. The plan holds only that path.
+pub fn start_joiner(
+    plan: &SessionPlan,
+    data_dir: &Path,
+    invite: &JoinInvite,
+    spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
+) -> Result<LaunchReport> {
+    let join = plan
+        .join
+        .as_ref()
+        .filter(|_| plan.kind == SessionKind::Joiner)
+        .ok_or_else(|| Error::new("PORT_CONTRACT", "Not a joiner session plan"))?;
+    if invite.address() != join.address || invite.protocol() != join.protocol {
+        return Err(Error::new(
+            "INVITE_INVALID",
+            "The invite does not match the planned joiner session",
+        ));
+    }
+    start_session(
+        plan,
+        data_dir,
+        Some((&join.join_code_file, invite.code())),
+        spawn_host,
+    )
+}
+
+fn start_session(
+    plan: &SessionPlan,
+    data_dir: &Path,
+    code: Option<(&Path, &str)>,
     spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
 ) -> Result<LaunchReport> {
     let layout = Layout::new(data_dir, &plan.package)?;
@@ -1625,6 +2327,7 @@ pub fn start(
             ),
         ));
     }
+    remove_ended_secrets(&layout);
     let sessions = layout.sessions_dir();
     fs::create_dir_all(&sessions)?;
     let sessions = layout.existing("sessions")?;
@@ -1636,22 +2339,39 @@ pub fn start(
             "Session folder resolves outside the data folder",
         ));
     }
-    fs::create_dir_all(layout.saves_dir())?;
-    layout.existing("saves")?;
-    util::atomic_write(
-        &session_dir.join("plan.json"),
-        &serde_json::to_vec_pretty(plan)?,
-    )?;
-    util::atomic_write(
-        &layout.pointer(),
-        &serde_json::to_vec(&Pointer {
-            schema: POINTER_SCHEMA.into(),
-            id: plan.session_id.clone(),
-        })?,
-    )?;
-    let mut probe = match spawn_host(&session_dir) {
+    if let Some((path, code)) = code {
+        if path.parent() != Some(plan.session_dir.as_path()) || !secret::valid_join_code(code) {
+            return Err(Error::new(
+                "SESSION_RECORD",
+                "The join code file must be a canonical code in the new session folder",
+            ));
+        }
+        if let Err(error) = secret::create_user_only(path, code.as_bytes()) {
+            let _ = secret::remove_secrets(&session_dir);
+            return Err(error);
+        }
+    }
+    let prepared = (|| -> Result<()> {
+        fs::create_dir_all(layout.saves_dir())?;
+        layout.existing("saves")?;
+        util::atomic_write(
+            &session_dir.join("plan.json"),
+            &serde_json::to_vec_pretty(plan)?,
+        )?;
+        util::atomic_write(
+            &layout.pointer(),
+            &serde_json::to_vec(&Pointer {
+                schema: POINTER_SCHEMA.into(),
+                id: plan.session_id.clone(),
+            })?,
+        )
+    })();
+    let spawned = prepared.and_then(|()| spawn_host(&session_dir));
+    let mut probe = match spawned {
         Ok(probe) => probe,
         Err(error) => {
+            // No session host owns the secret file; nothing will use it.
+            let _ = secret::remove_secrets(&session_dir);
             let mut state = SessionState::starting(plan);
             state.phase = Phase::Failed;
             state.error = Some(StateError {
@@ -1664,6 +2384,7 @@ pub fn start(
     };
     let deadline = Instant::now()
         + Duration::from_millis(plan.verify_timeout_ms)
+        + Duration::from_millis(plan.probe_timeout_ms)
         + Duration::from_millis(plan.ready_timeout_ms)
         + HOST_MARGIN;
     loop {
@@ -1674,6 +2395,7 @@ pub fn start(
                     return Ok(LaunchReport {
                         package: plan.package.clone(),
                         session_id: plan.session_id.clone(),
+                        kind: Some(plan.kind),
                         server: state.server.unwrap_or_default(),
                         clients: plan.clients.len(),
                     });
@@ -1690,9 +2412,11 @@ pub fn start(
                     Phase::Starting => {}
                 }
             }
+            // The host died without finishing; its secret files have no owner now.
+            let _ = secret::remove_secrets(&session_dir);
             return Err(Error::new(
                 "SESSION_HOST",
-                format!("The session host exited before the server was ready: {exit}"),
+                format!("The session host exited before the session was up: {exit}"),
             ));
         }
         if Instant::now() >= deadline {
@@ -1727,9 +2451,11 @@ fn write_shutdown(plan: &SessionPlan) -> Result<()> {
 }
 
 /// Orderly stop from any process: the port's shutdown file and token first,
-/// then, after `stop_grace`, the Job Object is ended.
+/// then, after `stop_grace`, the Job Object is ended. A joiner has no stop file
+/// (`t6-client`), so its Job is ended at once and its window exits with code 1.
 pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
     let layout = Layout::new(data_dir, &package.id)?;
+    remove_ended_secrets(&layout);
     let not_running = || {
         Error::new(
             "SESSION_NOT_RUNNING",
@@ -1762,13 +2488,26 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
             return Err(not_running());
         }
         write_shutdown(&plan)?;
-        let grace = Instant::now() + Duration::from_millis(plan.stop_grace_ms);
+        // The joiner's window has no stop file: no grace period helps it.
+        let grace = Instant::now()
+            + if plan.kind == SessionKind::Joiner {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(plan.stop_grace_ms)
+            };
         while win::active(&job)? > 0 && Instant::now() < grace {
             std::thread::sleep(POLL);
         }
         if win::active(&job)? > 0 {
             // Tells the host that exits from here on were caused by nosblox.
-            util::atomic_write(&dir.join(JOB_ENDED_MARKER), b"stop grace period expired")?;
+            util::atomic_write(
+                &dir.join(JOB_ENDED_MARKER),
+                if plan.kind == SessionKind::Joiner {
+                    b"stopped by nosblox: t6-client has no stop file".as_slice()
+                } else {
+                    b"stop grace period expired".as_slice()
+                },
+            )?;
             win::terminate(&job)?;
             let deadline = Instant::now() + TERMINATE_WAIT;
             while win::active(&job)? > 0 && Instant::now() < deadline {
@@ -1813,6 +2552,67 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
     }
 }
 
+/// `port-invite` (JF2): `{"schema":"nosblox-port-invite/v1","sessionId","rev",
+/// "prepared","invite":{t6-join-invite/v1}}`. It holds the join code; only the
+/// desktop backend reads it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortInvite {
+    pub schema: String,
+    pub session_id: String,
+    pub rev: String,
+    pub prepared: String,
+    pub invite: JoinInvite,
+}
+
+/// The running lobby host's invite, only while its server runs.
+pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
+    let layout = Layout::new(data_dir, &package.id)?;
+    let refuse = || {
+        Error::new(
+            "SESSION_NOT_RUNNING",
+            format!(
+                "No {} lobby-host session is running; host one with `nosblox launch {} --host --lan-address <ip>`",
+                package.id, package.id
+            ),
+        )
+    };
+    let Some(running) = running(&layout)? else {
+        return Err(refuse());
+    };
+    let (Some(lobby), Some(state)) = (&running.plan.lobby, &running.state) else {
+        return Err(refuse());
+    };
+    let server_runs = state
+        .processes
+        .iter()
+        .any(|process| process.role == running.plan.server.role && process.exit_code.is_none());
+    if running.plan.kind != SessionKind::LobbyHost || state.phase != Phase::Ready || !server_runs {
+        return Err(refuse());
+    }
+    let invite = read_bounded(
+        &lobby.invite_file,
+        join::MAX_INVITE_BYTES as u64,
+        "SESSION_RECORD",
+    )
+    .ok()
+    .and_then(|bytes| JoinInvite::parse(&bytes).ok())
+    .filter(|invite| state.server.as_deref() == Some(invite.address().to_string().as_str()))
+    .ok_or_else(|| {
+        Error::new(
+            "SESSION_RECORD",
+            "The lobby host's invite file is missing or does not match its server",
+        )
+    })?;
+    Ok(PortInvite {
+        schema: join::PORT_INVITE_SCHEMA.into(),
+        session_id: running.id,
+        rev: running.plan.rev.clone(),
+        prepared: running.plan.prepared_digest.clone(),
+        invite,
+    })
+}
+
 /// Session host entry point: owns the Job until it is empty.
 pub fn host_session(data_dir: &Path, session_dir: &Path) -> Result<()> {
     #[cfg(windows)]
@@ -1835,6 +2635,7 @@ mod win {
     use std::{
         ffi::OsString,
         fs::{File, OpenOptions},
+        io::{Seek, SeekFrom},
         mem::size_of,
         os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     };
@@ -2151,11 +2952,22 @@ mod win {
         state: SessionState,
         job: Handle,
         processes: Vec<Process>,
-        /// Index of the server in `processes`, once it has started.
+        /// Index of the server in `processes`, once it has started (Play and lobby host).
         server: Option<usize>,
+        /// Indexes of the clients in `processes`.
+        clients: Vec<usize>,
         environment: Vec<u16>,
         terminated: bool,
         _locks: Vec<File>,
+        /// The join code, in memory only (lobby host and joiner), for the code scan
+        /// and to keep it out of the recorded failure arguments.
+        code: Option<String>,
+        /// The joiner window's stdout read so far, and its unfinished line.
+        stdout_offset: u64,
+        line: Vec<u8>,
+        skipping_line: bool,
+        tracker: join::JoinTracker,
+        join_final: bool,
     }
 
     impl Host<'_> {
@@ -2243,20 +3055,23 @@ mod win {
 
         /// `t6-prepare verify` under this Job, bounded; exit 0 and a complete,
         /// install-checked report are required (prepared::verify_result).
-        fn verify_prepared(&mut self) -> Result<()> {
-            let spec = self.plan.verify.clone();
-            let index = self.spawn(&spec)?;
-            let deadline = Instant::now() + Duration::from_millis(self.plan.verify_timeout_ms);
-            let code = loop {
+        /// Waits for one process to exit within `timeout_ms`; a stop request ends the
+        /// wait with `STOPPED`, the deadline ends the process with `timeout`.
+        fn wait_exit(
+            &mut self,
+            index: usize,
+            timeout_ms: u64,
+            during: &str,
+            timeout: Error,
+        ) -> Result<u32> {
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            loop {
                 self.poll()?;
                 if self.plan.shutdown_file.exists() {
-                    return Err(Error::new(
-                        "STOPPED",
-                        "Stopped while the prepared folder was being verified",
-                    ));
+                    return Err(Error::new("STOPPED", format!("Stopped while {during}")));
                 }
                 if let Some(code) = self.exit_of(index) {
-                    break code;
+                    return Ok(code);
                 }
                 if Instant::now() >= deadline {
                     unsafe {
@@ -2265,16 +3080,28 @@ mod win {
                     }
                     let record = self.processes[index].record;
                     self.state.processes[record].terminated = true;
-                    return Err(Error::new(
-                        "PREPARED_VERIFY_FAILED",
-                        format!(
-                            "t6-prepare verify did not finish within {} s",
-                            self.plan.verify_timeout_ms / 1000
-                        ),
-                    ));
+                    return Err(timeout);
                 }
                 std::thread::sleep(POLL);
-            };
+            }
+        }
+
+        fn verify_prepared(&mut self) -> Result<()> {
+            let spec = self.plan.verify.clone();
+            let index = self.spawn(&spec)?;
+            let timeout_ms = self.plan.verify_timeout_ms;
+            let code = self.wait_exit(
+                index,
+                timeout_ms,
+                "the prepared folder was being verified",
+                Error::new(
+                    "PREPARED_VERIFY_FAILED",
+                    format!(
+                        "t6-prepare verify did not finish within {} s",
+                        timeout_ms / 1000
+                    ),
+                ),
+            )?;
             let stdout = &self.state.processes[self.processes[index].record].stdout;
             let mut bytes = vec![];
             File::open(stdout)?
@@ -2292,7 +3119,8 @@ mod win {
             prepared::verify_result(code, &bytes)
         }
 
-        /// `t6-userinfo/v1` per seat, created new before any client starts.
+        /// `t6-userinfo/v1` per seat, created new before any client starts; user-only
+        /// for the lobby host and the joiner (JF2 step 2).
         fn write_userinfo(&self) -> Result<()> {
             for file in &self.plan.userinfo {
                 let bytes = serde_json::to_vec(
@@ -2304,6 +3132,10 @@ mod win {
                         "A userinfo file exceeds 1 KiB",
                     ));
                 }
+                if self.plan.kind != SessionKind::Play {
+                    secret::create_user_only(&file.path, &bytes)?;
+                    continue;
+                }
                 let mut output = OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -2314,12 +3146,98 @@ mod win {
             Ok(())
         }
 
+        /// The client launch file from the plan's members, `server` and a baseline.
+        fn write_launch(&self, server: SocketAddr, baseline: &ReadyBaseline) -> Result<()> {
+            let document = launch_document(&self.plan.launch_fields, server, baseline)?;
+            if self.plan.launch_file.exists() {
+                return Err(Error::new(
+                    "SESSION_RECORD",
+                    "The client launch file already exists",
+                ));
+            }
+            util::atomic_write(
+                &self.plan.launch_file,
+                &serde_json::to_vec_pretty(&document)?,
+            )
+        }
+
+        /// `t6-client --protocol-version` under this Job (JF2 step 3, JF3 step 2):
+        /// exit 0 within the bound and stdout exactly `T6_PROTOCOL <1..65535>`.
+        fn probe(&mut self) -> Result<u16> {
+            let spec = self.plan.probe.clone().ok_or_else(|| {
+                Error::new("PORT_CONTRACT", "The session plan has no protocol probe")
+            })?;
+            let index = self.spawn(&spec)?;
+            let timeout_ms = self.plan.probe_timeout_ms;
+            let failed = |why: String| {
+                Error::new(
+                    "PROTOCOL_PROBE_FAILED",
+                    format!("t6-client --protocol-version {why}"),
+                )
+            };
+            let code = self.wait_exit(
+                index,
+                timeout_ms,
+                "the protocol version was checked",
+                failed(format!("did not finish within {} s", timeout_ms / 1000)),
+            )?;
+            let stdout = &self.state.processes[self.processes[index].record].stdout;
+            let mut bytes = vec![];
+            File::open(stdout)?
+                .take(MAX_PROBE_STDOUT + 1)
+                .read_to_end(&mut bytes)?;
+            match join::parse_protocol(&bytes) {
+                Some(protocol) if code == 0 => Ok(protocol),
+                _ => Err(failed(format!(
+                    "exited with {code} without printing exactly T6_PROTOCOL <1..65535>"
+                ))),
+            }
+        }
+
+        /// `server-identity-only` (JF3 step 3): exit 0 within the bound, then a valid
+        /// `identity.json` with the same world checks as readiness.
+        fn build_identity(&mut self) -> Result<Identity> {
+            let spec = self.plan.server.clone();
+            let index = self.spawn(&spec)?;
+            let timeout_ms = self.plan.ready_timeout_ms;
+            let code = self.wait_exit(
+                index,
+                timeout_ms,
+                "this PC's world identity was built",
+                Error::new(
+                    "IDENTITY_TIMEOUT",
+                    format!(
+                        "The identity-only server did not finish within {} s",
+                        timeout_ms / 1000
+                    ),
+                ),
+            )?;
+            if code != 0 {
+                return Err(Error::new(
+                    "IDENTITY_FAILED",
+                    format!(
+                        "The identity-only server exited with code {code} (0x{code:08x}); see {}",
+                        self.state.processes[self.processes[index].record]
+                            .stderr
+                            .display()
+                    ),
+                ));
+            }
+            let identity = read_identity(&self.plan.ready_file)?;
+            check_identity(&identity, &ReadinessExpectation::of(self.plan))?;
+            Ok(identity)
+        }
+
         fn poll(&mut self) -> Result<()> {
             let mut changed = false;
             let ended_by_stop =
                 !self.terminated && self.plan.session_dir.join(JOB_ENDED_MARKER).exists();
             if ended_by_stop {
-                self.note("Ended the Job Object: `stop` grace period expired".into());
+                self.note(if self.plan.kind == SessionKind::Joiner {
+                    "Ended the Job Object: stopped by nosblox (t6-client has no stop file)".into()
+                } else {
+                    "Ended the Job Object: `stop` grace period expired".into()
+                });
             }
             for process in &self.processes {
                 let record = &mut self.state.processes[process.record];
@@ -2429,54 +3347,125 @@ mod win {
             check_prepared_unchanged(self.plan)?;
             self.environment = environment_block()?;
             fs::create_dir_all(&self.plan.save_dir)?;
+            if let Some(join) = &self.plan.join {
+                // Written by `start_joiner`; kept in memory for the code scan.
+                self.code = Some(secret::read_join_code(&join.join_code_file)?);
+            }
             self.verify_prepared()?;
             // Verify read the folder; it must still be the planned one.
             check_prepared_unchanged(self.plan)?;
+            match self.plan.kind {
+                SessionKind::Play => self.run_play(),
+                SessionKind::LobbyHost => self.run_lobby_host(),
+                SessionKind::Joiner => self.run_joiner(),
+            }
+        }
+
+        fn start_clients(&mut self) -> Result<()> {
+            for client in self.plan.clients.clone() {
+                let index = self.spawn(&client)?;
+                self.clients.push(index);
+            }
+            Ok(())
+        }
+
+        fn run_play(&mut self) -> Result<()> {
             self.write_userinfo()?;
             let server = self.plan.server.clone();
             self.server = Some(self.spawn(&server)?);
             let ready = self.await_ready()?;
             self.state.server = Some(ready.address.to_string());
-            let document =
-                launch_document(&self.plan.launch_fields, ready.address, &ready.baseline)?;
-            if self.plan.launch_file.exists() {
-                return Err(Error::new(
-                    "SESSION_RECORD",
-                    "The client launch file already exists",
-                ));
-            }
-            util::atomic_write(
-                &self.plan.launch_file,
-                &serde_json::to_vec_pretty(&document)?,
-            )?;
-            for client in self.plan.clients.clone() {
-                self.spawn(&client)?;
-            }
+            self.write_launch(ready.address, &ready.baseline)?;
+            self.start_clients()?;
             self.state.phase = Phase::Ready;
             self.save();
             self.supervise()
         }
 
+        /// JF2 steps 2-7: secrets, probe, server on the LAN address, launch file,
+        /// one host window, then the user-only invite.
+        fn run_lobby_host(&mut self) -> Result<()> {
+            let lobby =
+                self.plan.lobby.clone().ok_or_else(|| {
+                    Error::new("SESSION_RECORD", "The lobby host plan is incomplete")
+                })?;
+            let code = secret::new_join_code()?;
+            self.code = Some(code.clone());
+            secret::create_user_only(&lobby.host_token_file, random_token()?.as_bytes())?;
+            secret::create_user_only(&lobby.join_code_file, code.as_bytes())?;
+            self.write_userinfo()?;
+            let protocol = self.probe()?;
+            let server = self.plan.server.clone();
+            self.server = Some(self.spawn(&server)?);
+            let ready = self.await_ready()?;
+            let SocketAddr::V4(address) = ready.address else {
+                return Err(Error::new(
+                    "READINESS_ADDRESS",
+                    "The lobby host server reported a non-IPv4 address",
+                ));
+            };
+            self.state.server = Some(ready.address.to_string());
+            self.write_launch(ready.address, &ready.baseline)?;
+            self.start_clients()?;
+            let invite = JoinInvite::new(address, &code, protocol)?;
+            secret::create_user_only(&lobby.invite_file, &invite.to_json()?)?;
+            self.state.phase = Phase::Ready;
+            self.save();
+            self.supervise()
+        }
+
+        /// JF3 steps 2-5: probe equal to the invite's, identity build, launch file to
+        /// the invite address, one joiner window and its outcome.
+        fn run_joiner(&mut self) -> Result<()> {
+            let join = self
+                .plan
+                .join
+                .clone()
+                .ok_or_else(|| Error::new("SESSION_RECORD", "The joiner plan is incomplete"))?;
+            let local = self.probe()?;
+            if local != join.protocol {
+                return Err(Error::new(
+                    "DIFFERENT_BUILD",
+                    format!("protocol host={} local={local}", join.protocol),
+                ));
+            }
+            let identity = self.build_identity()?;
+            self.write_userinfo()?;
+            self.write_launch(SocketAddr::V4(join.address), &identity.baseline)?;
+            self.state.server = Some(join.address.to_string());
+            self.start_clients()?;
+            self.state.join = Some(JoinOutcome::Joining);
+            self.state.phase = Phase::Ready;
+            self.save();
+            self.supervise_joiner()
+        }
+
         /// Records exits until the Job is empty. An unexpected server exit ends
-        /// the session after the grace period; a client exit does not.
+        /// the session after the grace period. A Play client exit does not; the
+        /// lobby host's window closing does (shutdown file, grace, Job end).
         fn supervise(&mut self) -> Result<()> {
             let grace = Duration::from_millis(self.plan.stop_grace_ms);
+            let lobby = self.plan.kind == SessionKind::LobbyHost;
             let mut server_gone: Option<Instant> = None;
             let mut stop_seen: Option<Instant> = None;
+            let mut closing: Option<Instant> = None;
             loop {
                 // Checked before exits are read: an exit caused by the stop
                 // request can only be seen after the request exists.
-                if stop_seen.is_none() && self.plan.shutdown_file.exists() {
+                if stop_seen.is_none() && closing.is_none() && self.plan.shutdown_file.exists() {
                     stop_seen = Some(Instant::now());
                     self.state.stop_requested = true;
                     self.save();
                 }
                 self.poll()?;
+                if lobby {
+                    self.watch_lobby();
+                }
                 if server_gone.is_none()
                     && let Some(code) = self.server_exit()
                 {
                     server_gone = Some(Instant::now());
-                    if stop_seen.is_none() {
+                    if stop_seen.is_none() && closing.is_none() {
                         self.state.error = Some(StateError {
                             code: "SERVER_EXITED".into(),
                             message: format!(
@@ -2486,23 +3475,215 @@ mod win {
                         self.save();
                     }
                 }
+                // JF2: the host window closing ends the session.
+                if lobby
+                    && closing.is_none()
+                    && stop_seen.is_none()
+                    && server_gone.is_none()
+                    && self.clients_exited()
+                {
+                    closing = Some(Instant::now());
+                    self.note("The host window closed; nosblox ended the session".into());
+                    if let Err(error) = write_shutdown(self.plan) {
+                        self.note(format!("Shutdown request failed: {error}"));
+                    }
+                    self.save();
+                }
                 if active(&self.job)? == 0 {
                     return Ok(());
                 }
                 // `stop` normally ends the Job; this covers a stop process that died.
-                let overdue = match (server_gone, stop_seen) {
-                    (_, Some(seen)) => seen.elapsed() >= grace + TERMINATE_WAIT,
-                    (Some(gone), None) => gone.elapsed() >= grace,
-                    (None, None) => false,
+                let overdue = match (server_gone, stop_seen, closing) {
+                    (_, Some(seen), _) => seen.elapsed() >= grace + TERMINATE_WAIT,
+                    (_, None, Some(at)) => at.elapsed() >= grace,
+                    (Some(gone), None, None) => gone.elapsed() >= grace,
+                    (None, None, None) => false,
                 };
                 if overdue {
                     self.terminate_job(if stop_seen.is_some() {
                         "processes outlived the stop grace period"
+                    } else if closing.is_some() {
+                        "the server outlived the host window's grace period"
                     } else {
                         "the server exited; clients cannot continue without it"
                     })?;
                 }
                 std::thread::sleep(POLL);
+            }
+        }
+
+        fn clients_exited(&self) -> bool {
+            !self.clients.is_empty()
+                && self
+                    .clients
+                    .iter()
+                    .all(|index| self.exit_of(*index).is_some())
+        }
+
+        /// JF2 step 6: the host window's connected marker naming the server opens the lobby.
+        fn watch_lobby(&mut self) {
+            if self.state.lobby_open {
+                return;
+            }
+            let (Some(lobby), Some(server)) = (&self.plan.lobby, &self.state.server) else {
+                return;
+            };
+            let server = server.parse::<SocketAddr>().ok();
+            match read_connected(&lobby.connected_file) {
+                Ok(Some(marker)) if Some(marker.server) == server => {
+                    self.state.lobby_open = true;
+                    self.save();
+                }
+                Ok(Some(_)) => {
+                    self.note("The host window's connected marker names another server".into());
+                }
+                Ok(None) => {}
+                Err(error) => self.note(format!(
+                    "The host window's connected marker is unreadable: {}",
+                    error.message
+                )),
+            }
+        }
+
+        /// Records the joiner window's outcome until the Job is empty. `stop` ends
+        /// the Job at once (no stop file); this covers a stop process that died.
+        fn supervise_joiner(&mut self) -> Result<()> {
+            let grace = Duration::from_millis(self.plan.stop_grace_ms);
+            let mut stop_seen: Option<Instant> = None;
+            loop {
+                if stop_seen.is_none() && self.plan.shutdown_file.exists() {
+                    stop_seen = Some(Instant::now());
+                    self.state.stop_requested = true;
+                    self.note(
+                        "Stopped by nosblox: t6-client has no stop file, so its Job was ended"
+                            .into(),
+                    );
+                    self.save();
+                }
+                self.poll()?;
+                let exited = self.clients_exited();
+                self.watch_join(exited)?;
+                if active(&self.job)? == 0 {
+                    self.watch_join(true)?;
+                    return Ok(());
+                }
+                if let Some(seen) = stop_seen
+                    && seen.elapsed() >= grace + TERMINATE_WAIT
+                {
+                    self.terminate_job("processes outlived the stop request")?;
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+
+        /// One line of the joiner window's stdout. A failure argument that holds
+        /// the code is dropped, so the code never reaches `state.json`.
+        fn client_line(&mut self, line: &[u8]) {
+            let Some(mut failure) = join::parse_client_line(line) else {
+                return;
+            };
+            if let (Some(arg), Some(code)) = (&failure.arg, &self.code)
+                && secret::text_holds_code(arg, code)
+            {
+                failure.arg = None;
+                self.note("Dropped a failure argument that held the join code".into());
+            }
+            self.tracker.failure(failure);
+        }
+
+        /// JF3 step 5: new `CLIENT_JOIN FAILED` lines, then the connected marker;
+        /// `last` (the window exited) makes the outcome final.
+        fn watch_join(&mut self, last: bool) -> Result<()> {
+            if self.join_final {
+                return Ok(());
+            }
+            let (Some(join), Some(index)) = (self.plan.join.clone(), self.clients.first().copied())
+            else {
+                return Ok(());
+            };
+            let stdout = self.state.processes[self.processes[index].record]
+                .stdout
+                .clone();
+            let mut file = File::open(&stdout)?;
+            loop {
+                file.seek(SeekFrom::Start(self.stdout_offset))?;
+                let mut bytes = vec![];
+                (&mut file)
+                    .take(MAX_STDOUT_READ as u64)
+                    .read_to_end(&mut bytes)?;
+                self.stdout_offset += bytes.len() as u64;
+                for byte in &bytes {
+                    if *byte == b'\n' {
+                        let line = std::mem::take(&mut self.line);
+                        if !self.skipping_line {
+                            self.client_line(&line);
+                        }
+                        self.skipping_line = false;
+                    } else if !self.skipping_line {
+                        self.line.push(*byte);
+                        if self.line.len() > MAX_CLIENT_LINE {
+                            // Too long to be a failure line worth keeping.
+                            self.line.clear();
+                            self.skipping_line = true;
+                        }
+                    }
+                }
+                if !last || bytes.len() < MAX_STDOUT_READ {
+                    break;
+                }
+            }
+            if last && !self.skipping_line && !self.line.is_empty() {
+                let line = std::mem::take(&mut self.line);
+                self.client_line(&line);
+            }
+            if !self.tracker.is_admitted() {
+                match read_connected(&join.connected_file) {
+                    Ok(Some(marker)) if marker.server == SocketAddr::V4(join.address) => {
+                        self.tracker.admitted();
+                    }
+                    Ok(Some(_)) => self
+                        .note("The joiner window's connected marker names another server".into()),
+                    Ok(None) => {}
+                    Err(error) => self.note(format!(
+                        "The joiner window's connected marker is unreadable: {}",
+                        error.message
+                    )),
+                }
+            }
+            let outcome = if last {
+                self.join_final = true;
+                self.tracker.finish()
+            } else {
+                self.tracker.current()
+            };
+            if self.state.join.as_ref() != Some(&outcome) || last {
+                self.state.join = Some(outcome);
+                self.save();
+            }
+            Ok(())
+        }
+
+        /// At every end of a lobby host or joiner session: scan the session folder
+        /// for the code (`codeScan`), then delete the secret files.
+        fn secure_end(&mut self) {
+            let file = match (&self.plan.lobby, &self.plan.join) {
+                (Some(lobby), _) => Some(lobby.join_code_file.clone()),
+                (_, Some(join)) => Some(join.join_code_file.clone()),
+                _ => None,
+            };
+            let code = self
+                .code
+                .clone()
+                .or_else(|| file.and_then(|file| secret::read_join_code(&file).ok()));
+            if let Some(code) = code {
+                self.state.code_scan =
+                    Some(match secret::scan_for_code(&self.plan.session_dir, &code) {
+                        Ok(scan) => scan.to_string(),
+                        Err(error) => format!("not scanned: {}", error.message),
+                    });
+            }
+            if let Err(error) = secret::remove_secrets(&self.plan.session_dir) {
+                self.note(error.message);
             }
         }
 
@@ -2543,6 +3724,9 @@ mod win {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
+            if self.plan.kind != SessionKind::Play {
+                self.secure_end();
+            }
             self.state.phase = match &self.state.error {
                 Some(error) if error.code != "STOPPED" => Phase::Failed,
                 _ => Phase::Finished,
@@ -2553,6 +3737,12 @@ mod win {
             );
             if let Some(error) = &self.state.error {
                 text.push_str(&format!("error: {}: {}\n", error.code, error.message));
+            }
+            if let Some(join) = &self.state.join {
+                text.push_str(&format!("join: {}\n", serde_json::json!(join)));
+            }
+            if let Some(scan) = &self.state.code_scan {
+                text.push_str(&format!("codeScan: {scan}\n"));
             }
             for process in &self.state.processes {
                 text.push_str(&format!(
@@ -2611,9 +3801,16 @@ mod win {
             job,
             processes: vec![],
             server: None,
+            clients: vec![],
             environment: vec![],
             terminated: false,
             _locks: vec![],
+            code: None,
+            stdout_offset: 0,
+            line: vec![],
+            skipping_line: false,
+            tracker: join::JoinTracker::default(),
+            join_final: false,
         };
         let result = host.run(data_dir);
         if let Err(error) = &result {

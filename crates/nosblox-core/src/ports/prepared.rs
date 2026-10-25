@@ -71,12 +71,13 @@ pub const DEFAULT_VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
 pub const VERIFY_ROLE: &str = "prepare-verify";
 /// Names nosblox itself keeps in a session folder; the receipt's world may not
 /// name them (the manifest roles' session files are added by [`reserved_session_names`]).
-const NOSBLOX_SESSION_NAMES: [&str; 5] = [
+const NOSBLOX_SESSION_NAMES: [&str; 6] = [
     "plan.json",
     "state.json",
     "session.log",
     "job-ended",
     "logs",
+    super::secret::INVITE_FILE,
 ];
 /// How many mismatch paths an error lists before "and N more".
 const LISTED_PATHS: usize = 20;

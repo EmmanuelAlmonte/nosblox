@@ -1,6 +1,6 @@
-//! `launch`, `stop`, `port-status` and `port-assets bo2rust` through the real CLI
-//! binary with fixture executables (ports-m4.md slice 1 and slice 2, JF1). The
-//! JSON shapes are the desktop's (`apps/desktop/src/api/types.ts`).
+//! `launch`, `stop`, `port-status`, `port-assets` and `port-invite bo2rust` through
+//! the real CLI binary with fixture executables (ports-m4.md slice 1 and slice 2,
+//! JF1-JF3; JA11). The JSON shapes are the desktop's (`apps/desktop/src/api/types.ts`).
 #[path = "../../nosblox-core/tests/port_fixture.rs"]
 mod port_fixture;
 
@@ -174,7 +174,7 @@ fn port_status_json_matches_the_contract_shape() {
             "content": {"gameDir": null, "missing": ["zone/all/common_mp.ff", "zone/all/mp_raid.ff"]},
             "runtime": {"rev": setup.rev(), "built": false, "approved": false, "outputs": []},
             "prepared": {"imported": false, "complete": false, "seeded": false, "digest": null, "dropped": []},
-            "session": {"running": false, "id": null, "kind": null, "address": null, "join": null}
+            "session": {"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null}
         })
     );
     setup.build();
@@ -301,7 +301,7 @@ fn session_outlives_the_launching_cli_and_stops_from_a_new_cli() {
     ));
     assert_eq!(
         status["session"],
-        serde_json::json!({"running": true, "id": id, "kind": "play", "address": "127.0.0.1:47123", "join": null})
+        serde_json::json!({"running": true, "id": id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null})
     );
     let again = error(&run(
         &setup,
@@ -337,7 +337,7 @@ fn session_outlives_the_launching_cli_and_stops_from_a_new_cli() {
     let status = json(&run(&setup, &["port-status", "bo2rust", "--json"]));
     assert_eq!(
         status["session"],
-        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "join": null})
+        serde_json::json!({"running": false, "id": id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null})
     );
     let state: Value =
         serde_json::from_slice(&fs::read(session.join("state.json")).unwrap()).unwrap();
@@ -347,4 +347,306 @@ fn session_outlives_the_launching_cli_and_stops_from_a_new_cli() {
             .unwrap()
             .contains("fixture server stdout")
     );
+}
+
+// --- lobby host, port-invite and --join-stdin (slice 2, JF2/JF3; JA11) ----------
+
+fn run_stdin(setup: &Setup, args: &[&str], stdin: &[u8]) -> Output {
+    use std::io::Write;
+    let steam = setup.data.join("empty-steam");
+    fs::create_dir_all(&steam).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        .arg("--data-dir")
+        .arg(&setup.data)
+        .arg("--steam-root")
+        .arg(&steam)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    // The CLI may refuse before it reads everything; a closed pipe is fine.
+    let _ = input.write_all(stdin);
+    drop(input);
+    child.wait_with_output().unwrap()
+}
+
+const CODE: &str = "0123456789ABCDEFGHJK";
+
+fn join_request(rev: &str, prepared: &str, address: &str, code: &str) -> Value {
+    serde_json::json!({
+        "schema": "nosblox-port-join/v1",
+        "rev": rev,
+        "prepared": prepared,
+        "invite": {"schema": "t6-join-invite/v1", "address": address, "code": code, "protocol": 43}
+    })
+}
+
+#[test]
+fn join_stdin_refuses_over_4_kib_non_json_and_bad_invites_before_anything() {
+    let setup = Setup::ready_to_launch("cli-join-refuse");
+    let digest = digest_of(&setup.layout().assets_dir());
+    let join = |stdin: &[u8]| {
+        error(&run_stdin(
+            &setup,
+            &[
+                "launch",
+                "bo2rust",
+                "--join-stdin",
+                "--yes",
+                "--game-dir",
+                game(&setup),
+                "--json",
+            ],
+            stdin,
+        ))
+    };
+    let good =
+        serde_json::to_vec(&join_request(&setup.rev(), &digest, "127.0.0.1:9", CODE)).unwrap();
+    let mut big = good.clone();
+    big.resize(4097, b' ');
+    let mut public = join_request(&setup.rev(), &digest, "8.8.8.8:28960", CODE);
+    let grouped = join_request(
+        &setup.rev(),
+        &digest,
+        "127.0.0.1:9",
+        "01234-56789-ABCDE-FGHJK",
+    );
+    public["invite"]["note"] = "x".into();
+    for (what, stdin) in [
+        ("over 4 KiB", big),
+        ("not JSON", b"code 0123456789ABCDEFGHJK".to_vec()),
+        ("empty", vec![]),
+        (
+            "bad address and extra key",
+            serde_json::to_vec(&public).unwrap(),
+        ),
+        ("grouped code", serde_json::to_vec(&grouped).unwrap()),
+    ] {
+        let refused = join(&stdin);
+        assert!(refused.starts_with("INVITE_INVALID:"), "{what}: {refused}");
+        assert!(!refused.contains(CODE), "{what}: the code is never echoed");
+    }
+    let wrong_rev = join_request(&"c".repeat(40), &digest, "127.0.0.1:9", CODE);
+    let refused = join(&serde_json::to_vec(&wrong_rev).unwrap());
+    assert!(refused.starts_with("REV_MISMATCH:"), "{refused}");
+    let wrong_digest = join_request(&setup.rev(), &"d".repeat(64), "127.0.0.1:9", CODE);
+    let refused = join(&serde_json::to_vec(&wrong_digest).unwrap());
+    assert!(refused.starts_with("PREPARED_MISMATCH:"), "{refused}");
+    // Without --yes nothing starts, and stdin never answers a prompt.
+    let unconfirmed = error(&run_stdin(
+        &setup,
+        &[
+            "launch",
+            "bo2rust",
+            "--join-stdin",
+            "--game-dir",
+            game(&setup),
+        ],
+        &good,
+    ));
+    assert!(
+        unconfirmed.starts_with("CONFIRMATION_REQUIRED:"),
+        "{unconfirmed}"
+    );
+    assert!(!setup.layout().sessions_dir().exists());
+}
+
+#[test]
+fn launch_options_and_port_invite_are_refused_without_a_lobby_host() {
+    let setup = Setup::ready_to_launch("cli-host-refuse");
+    let launch = |args: &[&str]| {
+        let mut all = vec![
+            "launch",
+            "bo2rust",
+            "--yes",
+            "--game-dir",
+            game(&setup),
+            "--json",
+        ];
+        all.extend_from_slice(args);
+        error(&run(&setup, &all))
+    };
+    assert!(launch(&["--host"]).starts_with("LAN_ADDRESS:"));
+    assert!(launch(&["--host", "--lan-address", "8.8.8.8"]).starts_with("LAN_ADDRESS:"));
+    assert!(launch(&["--host", "--lan-address", "fe80::1"]).starts_with("LAN_ADDRESS:"));
+    assert!(launch(&["--lan-address", "127.0.0.1"]).starts_with("UNSUPPORTED_OPTION:"));
+    assert!(
+        launch(&["--host", "--lan-address", "127.0.0.1", "--join-stdin"])
+            .starts_with("UNSUPPORTED_OPTION:")
+    );
+    let skycraft = error(&run(
+        &setup,
+        &[
+            "launch",
+            "skycraft",
+            "--yes",
+            "--host",
+            "--lan-address",
+            "127.0.0.1",
+        ],
+    ));
+    assert!(skycraft.starts_with("UNSUPPORTED_OPTION:"), "{skycraft}");
+    let invite = error(&run(&setup, &["port-invite", "bo2rust", "--json"]));
+    assert!(invite.starts_with("SESSION_NOT_RUNNING:"), "{invite}");
+    let text = error(&run(&setup, &["port-invite", "bo2rust"]));
+    assert!(text.starts_with("UNSUPPORTED_OPTION:"), "{text}");
+    let other = error(&run(&setup, &["port-invite", "skycraft", "--json"]));
+    assert!(other.starts_with("UNSUPPORTED_PACKAGE:"), "{other}");
+    assert!(!setup.layout().sessions_dir().exists());
+}
+
+/// No `*.token` or `join-invite.json` anywhere below a data folder.
+#[cfg(windows)]
+fn no_secret_files_below(dir: &Path) {
+    for path in port_fixture::all_files(dir) {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            !name.ends_with(".token") && name != "join-invite.json",
+            "{} left behind",
+            path.display()
+        );
+    }
+}
+
+/// JA11 goldens and the JF2/JF3 journey through two CLI data folders on loopback.
+#[cfg(windows)]
+#[test]
+fn host_invite_and_join_through_the_cli_over_loopback() {
+    let host = Setup::ready_to_launch("cli-ja-host");
+    let friend = Setup::ready_to_launch("cli-ja-friend");
+    let launched = run(
+        &host,
+        &[
+            "launch",
+            "bo2rust",
+            "--host",
+            "--lan-address",
+            "127.0.0.1",
+            "--yes",
+            "--game-dir",
+            game(&host),
+            "--json",
+        ],
+    );
+    let hosted = json(&launched);
+    let id = hosted["sessionId"].as_str().unwrap().to_owned();
+    let address = hosted["address"].as_str().unwrap().to_owned();
+    assert!(address.starts_with("127.0.0.1:"), "{address}");
+    assert_eq!(
+        hosted,
+        serde_json::json!({"package": "bo2rust", "sessionId": id, "address": address})
+    );
+    let session = host.layout().sessions_dir().join(&id);
+    let code = fs::read_to_string(session.join("join-code.token")).unwrap();
+    assert!(!port_fixture::holds_code(&launched.stdout, &code));
+    assert!(!port_fixture::holds_code(&launched.stderr, &code));
+
+    let invited = json(&run(&host, &["port-invite", "bo2rust", "--json"]));
+    let digest = digest_of(&host.layout().assets_dir());
+    assert_eq!(
+        invited,
+        serde_json::json!({
+            "schema": "nosblox-port-invite/v1",
+            "sessionId": id,
+            "rev": host.rev(),
+            "prepared": digest,
+            "invite": {"schema": "t6-join-invite/v1", "address": address, "code": code, "protocol": 43}
+        })
+    );
+    wait_until("lobby open", 10_000, || {
+        json(&run(&host, &["port-status", "bo2rust", "--json"]))["session"]["host"]["lobbyOpen"]
+            == true
+    });
+    let status = json(&run(&host, &["port-status", "bo2rust", "--json"]));
+    assert_eq!(
+        status["session"],
+        serde_json::json!({"running": true, "id": id, "kind": "host", "address": address, "host": {"lobbyOpen": true}, "join": null, "codeScan": null})
+    );
+    assert!(!port_fixture::holds_code(
+        &serde_json::to_vec(&status).unwrap(),
+        &code
+    ));
+
+    // The friend's request, as the desktop backend builds it from the descriptor.
+    let request = serde_json::json!({
+        "schema": "nosblox-port-join/v1",
+        "rev": invited["rev"],
+        "prepared": invited["prepared"],
+        "invite": invited["invite"],
+    });
+    let joining = run_stdin(
+        &friend,
+        &[
+            "launch",
+            "bo2rust",
+            "--join-stdin",
+            "--yes",
+            "--game-dir",
+            game(&friend),
+            "--json",
+        ],
+        &serde_json::to_vec(&request).unwrap(),
+    );
+    let joined = json(&joining);
+    let join_id = joined["sessionId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        joined,
+        serde_json::json!({"package": "bo2rust", "sessionId": join_id, "address": address})
+    );
+    assert!(!port_fixture::holds_code(&joining.stdout, &code));
+    assert!(!port_fixture::holds_code(&joining.stderr, &code));
+    wait_until("friend admitted", 15_000, || {
+        json(&run(&friend, &["port-status", "bo2rust", "--json"]))["session"]["join"]
+            == serde_json::json!({"state": "admitted"})
+    });
+    let status = json(&run(&friend, &["port-status", "bo2rust", "--json"]));
+    assert_eq!(
+        status["session"],
+        serde_json::json!({"running": true, "id": join_id, "kind": "join", "address": address, "host": null, "join": {"state": "admitted"}, "codeScan": null})
+    );
+
+    let stopped = json(&run(&friend, &["stop", "bo2rust", "--json"]));
+    assert_eq!(
+        stopped,
+        serde_json::json!({
+            "package": "bo2rust",
+            "stopped": true,
+            "exits": [
+                {"role": "prepare-verify", "code": 0},
+                {"role": "protocol-probe", "code": 0},
+                {"role": "server-identity-only", "code": 0},
+                {"role": "client-joiner", "code": 1}
+            ]
+        })
+    );
+    let stopped = json(&run(&host, &["stop", "bo2rust", "--json"]));
+    assert_eq!(
+        stopped,
+        serde_json::json!({
+            "package": "bo2rust",
+            "stopped": true,
+            "exits": [
+                {"role": "prepare-verify", "code": 0},
+                {"role": "protocol-probe", "code": 0},
+                {"role": "server-lobby-host", "code": 0},
+                {"role": "client-lobby-host", "code": 0}
+            ]
+        })
+    );
+    for (setup, kind, join) in [
+        (&host, "host", Value::Null),
+        (&friend, "join", serde_json::json!({"state": "admitted"})),
+    ] {
+        let status = json(&run(setup, &["port-status", "bo2rust", "--json"]));
+        assert_eq!(status["session"]["running"], false);
+        assert_eq!(status["session"]["kind"], kind);
+        assert_eq!(status["session"]["join"], join);
+        assert_eq!(status["session"]["codeScan"], "clean");
+        no_secret_files_below(&setup.data);
+    }
+    let invite = error(&run(&host, &["port-invite", "bo2rust", "--json"]));
+    assert!(invite.starts_with("SESSION_NOT_RUNNING:"), "{invite}");
 }

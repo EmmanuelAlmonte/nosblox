@@ -5,15 +5,28 @@
 //!   install file listed in `fixture-verify.tsv` (size and FNV-1a 64, a stand-in
 //!   for the receipt's SHA-256) and prints a `t6-prepare-verify/v1` report;
 //! - the server writes readiness and honours the shutdown file and token;
-//! - each client reads its userinfo file and the launch file.
+//! - each client reads its userinfo file and the launch file;
+//! - `--protocol-version` prints `T6_PROTOCOL 43` (slice 2, JF2/JF3);
+//! - the lobby server checks both secret files, listens on `--bind` (real loopback
+//!   TCP), reports the bound address and admits a presented code that equals its
+//!   `--join-token-file` (`OK <player>`, else `BAD <attempts left>`);
+//! - `--identity-only true` writes `fixture-identity.json` and exits;
+//! - the lobby host window reads both secret files and writes its connected marker;
+//! - the joiner window presents its code file's code to the launch file's server
+//!   and prints `CLIENT_JOIN FAILED <ID>[:<arg>]` or writes its connected marker,
+//!   or follows `fixture-join-script.txt`.
 //!
-//! Behaviour comes from `fixture-behavior.txt` in the prepared folder. No real
-//! BO2Rust binary is built or run.
+//! Behaviour comes from the words in `fixture-behavior.txt` in the prepared folder.
+//! No real BO2Rust binary is built or run. This proves nosblox's plumbing, not
+//! BO2Rust's behaviour.
 #![allow(dead_code)]
 
 use nosblox_core::{
     catalog::Package,
-    ports::session::{self, Layout},
+    ports::{
+        secret,
+        session::{self, Layout},
+    },
     trust::TrustStore,
     util,
 };
@@ -25,13 +38,15 @@ use std::{
 };
 
 pub const FIXTURE_SOURCE: &str = r#"
-use std::{fs, io::Write, path::{Path, PathBuf}, thread, time::Duration};
+use std::{fs, io::{BufRead, BufReader, Write}, net::{SocketAddr, TcpListener, TcpStream}, path::{Path, PathBuf}, thread, time::Duration};
 const MARKER: &[u8] = b"{\"schema\":\"t6-prepared-root/v1\"}\n";
+const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
-fn behavior(assets: &Path) -> String {
-    fs::read_to_string(assets.join("fixture-behavior.txt")).unwrap_or_default().trim().to_owned()
+fn has(args: &[String], name: &str) -> bool { args.iter().any(|a| a == name) }
+fn behaves(assets: &Path, what: &str) -> bool {
+    fs::read_to_string(assets.join("fixture-behavior.txt")).unwrap_or_default().split_whitespace().any(|w| w == what)
 }
 fn requested(path: &Path, token: &str) -> bool {
     fs::read_to_string(path).map(|text| {
@@ -49,10 +64,9 @@ fn verify(args: &[String]) {
     let out = PathBuf::from(arg(args, "--out").unwrap());
     let game = PathBuf::from(arg(args, "--bo2-root").unwrap());
     let _ = fs::write("verify-args.txt", args.join("\n"));
-    let mode = behavior(&out);
-    if mode == "verify-hang" { loop { sleep(); } }
-    if mode == "verify-garbage" { println!("not a report"); std::process::exit(0); }
-    if mode == "verify-flood" { for _ in 0..100_000 { println!("flooding stdout"); } std::process::exit(0); }
+    if behaves(&out, "verify-hang") { loop { sleep(); } }
+    if behaves(&out, "verify-garbage") { println!("not a report"); std::process::exit(0); }
+    if behaves(&out, "verify-flood") { for _ in 0..100_000 { println!("flooding stdout"); } std::process::exit(0); }
     if fs::read(out.join("t6-prepared-root.json")).ok().as_deref() != Some(MARKER) {
         println!("{{\"schema\":\"t6-prepare-verify/v1\",\"status\":\"invalid\",\"install\":\"not_checked\",\"unsupported\":[],\"mismatches\":[{{\"kind\":\"product\",\"path\":\"t6-prepared-root.json\",\"expected\":\"marker\",\"actual\":\"missing\"}}]}}");
         std::process::exit(1);
@@ -80,10 +94,33 @@ fn verify(args: &[String]) {
     let code = if !mismatches.is_empty() { 1 } else if status == "incomplete" { 3 } else { 0 };
     std::process::exit(code);
 }
+/// `t6-client --protocol-version`; its working folder is the session folder.
+fn probe() {
+    let assets = std::env::current_dir().unwrap().parent().unwrap().parent().unwrap().join("assets");
+    if behaves(&assets, "probe-hang") { loop { sleep(); } }
+    if behaves(&assets, "probe-garbage") { println!("protocol 43"); std::process::exit(0); }
+    if behaves(&assets, "probe-fail") { println!("T6_PROTOCOL 43"); std::process::exit(1); }
+    println!("T6_PROTOCOL {}", if behaves(&assets, "probe-44") { 44 } else { 43 });
+}
+fn canonical_code(text: &str) -> bool { text.len() == 20 && text.chars().all(|c| CROCKFORD.contains(c)) }
+fn identity(args: &[String], assets: &Path, out: &Path) {
+    let session = out.parent().unwrap();
+    fs::write(session.join("identity-args.txt"), args.join("\n")).unwrap();
+    println!("fixture identity stdout");
+    if behaves(assets, "identity-hang") { loop { sleep(); } }
+    if behaves(assets, "identity-exit-2") { std::process::exit(2); }
+    if behaves(assets, "identity-garbage") {
+        fs::write(out, b"{\"schema\":\"t6-session/identity-v1\",\"baseline\":7}").unwrap();
+        std::process::exit(0);
+    }
+    fs::write(out, fs::read(assets.join("fixture-identity.json")).unwrap()).unwrap();
+    println!("IDENTITY_ONLY written");
+}
 fn server(args: &[String]) {
     let profile = PathBuf::from(arg(args, "--profile").unwrap());
     let assets = profile.parent().unwrap().parent().unwrap().to_owned();
     let ready = PathBuf::from(arg(args, "--ready").unwrap());
+    if has(args, "--identity-only") { return identity(args, &assets, &ready); }
     let shutdown = PathBuf::from(arg(args, "--shutdown").unwrap());
     let token = arg(args, "--shutdown-token").unwrap();
     let session = ready.parent().unwrap().to_owned();
@@ -93,15 +130,37 @@ fn server(args: &[String]) {
     fs::write(session.join("server-cwd.txt"), std::env::current_dir().unwrap().to_string_lossy().as_bytes()).unwrap();
     println!("fixture server stdout");
     eprintln!("fixture server stderr");
-    let mode = behavior(&assets);
     if shutdown.exists() { std::process::exit(9); }
-    if mode == "crash" { std::process::exit(3); }
-    if mode == "timeout" {
+    if behaves(&assets, "crash") { std::process::exit(3); }
+    if behaves(&assets, "timeout") {
         loop { if requested(&shutdown, &token) { std::process::exit(0); } sleep(); }
     }
-    let doc = fs::read(assets.join("fixture-ready.json")).unwrap();
+    let mut doc = fs::read_to_string(assets.join("fixture-ready.json")).unwrap();
+    let mut lobby = None;
+    if has(args, "--lobby") {
+        // JF2 step 2: both secret files exist, well formed, before the server starts.
+        let code = fs::read_to_string(arg(args, "--join-token-file").unwrap()).unwrap_or_else(|_| std::process::exit(11));
+        let host = fs::read_to_string(arg(args, "--lobby-host-token-file").unwrap()).unwrap_or_else(|_| std::process::exit(12));
+        if !canonical_code(code.trim()) || host.trim().len() != 32 || !host.trim().bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            std::process::exit(13);
+        }
+        fs::write(session.join("server-tokens-ok"), b"1").unwrap();
+        let listener = TcpListener::bind(arg(args, "--bind").unwrap()).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let bound = listener.local_addr().unwrap();
+        let reported = if behaves(&assets, "ready-wrong-ip") {
+            format!("10.9.9.9:{}", bound.port())
+        } else if behaves(&assets, "ready-port-0") {
+            format!("{}:0", bound.ip())
+        } else {
+            bound.to_string()
+        };
+        doc = doc.replace("\"address\":\"127.0.0.1:47123\"", &format!("\"address\":\"{reported}\""));
+        lobby = Some((listener, code.trim().to_owned()));
+    }
+    let doc = doc.into_bytes();
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&ready).unwrap();
-    if mode == "partial" {
+    if behaves(&assets, "partial") {
         file.write_all(&doc[..doc.len() / 2]).unwrap();
         file.flush().unwrap();
         thread::sleep(Duration::from_millis(500));
@@ -110,19 +169,41 @@ fn server(args: &[String]) {
         file.write_all(&doc).unwrap();
     }
     drop(file);
-    if mode == "crash-after-ready" {
+    if behaves(&assets, "crash-after-ready") {
         thread::sleep(Duration::from_millis(300));
         std::process::exit(4);
     }
     let mut beat = 0u64;
+    let mut failures = 0u32;
+    let mut admitted = 0u32;
     loop {
-        if mode != "ignore-shutdown" && requested(&shutdown, &token) {
+        if !behaves(&assets, "ignore-shutdown") && requested(&shutdown, &token) {
             fs::write(session.join("server-stopped"), b"orderly").unwrap();
             std::process::exit(0);
+        }
+        if let Some((listener, code)) = &lobby {
+            if let Ok((stream, _)) = listener.accept() {
+                admit(stream, code, &mut failures, &mut admitted);
+            }
         }
         beat += 1;
         let _ = fs::write(session.join("server-alive"), beat.to_string());
         sleep();
+    }
+}
+/// The fake lobby's Hello: one line with the presented code, one reply line.
+fn admit(stream: TcpStream, code: &str, failures: &mut u32, admitted: &mut u32) {
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut line = String::new();
+    let _ = BufReader::new(&stream).read_line(&mut line);
+    let mut stream = stream;
+    if line.trim() == code {
+        *admitted += 1;
+        let _ = writeln!(stream, "OK {admitted}");
+    } else {
+        *failures += 1;
+        let _ = writeln!(stream, "BAD {}", 20u32.saturating_sub(*failures));
     }
 }
 fn field(text: &str, key: &str) -> String {
@@ -131,6 +212,9 @@ fn field(text: &str, key: &str) -> String {
     let open = rest.find('"').unwrap() + 1;
     let close = rest[open..].find('"').unwrap() + open;
     rest[open..close].replace("\\\\", "\\")
+}
+fn marker(path: &str, player: u32, server: &str) {
+    fs::write(path, format!("{{\"schema\":\"t6-client/connected-v1\",\"player\":{player},\"server\":\"{server}\",\"baseline\":{{}}}}")).unwrap();
 }
 fn client(args: &[String]) {
     let launch = PathBuf::from(arg(args, "--launch").unwrap());
@@ -145,17 +229,96 @@ fn client(args: &[String]) {
     fs::write(session.join(format!("client-{}.seen.json", std::process::id())), &text).unwrap();
     fs::write(session.join(format!("client-{}.userinfo.txt", std::process::id())), &userinfo).unwrap();
     println!("fixture client stdout");
-    if behavior(&assets) == "client-crash" { std::process::exit(5); }
+    if has(args, "--join-only") { return joiner(args, &text, &assets, &session); }
+    if has(args, "--lobby-host-token-file") { return lobby_window(args, &text, &assets, &session); }
+    if behaves(&assets, "client-crash") { std::process::exit(5); }
     loop {
         if session.join("server-stopped").exists() { std::process::exit(0); }
         sleep();
     }
+}
+/// The lobby host's one window: it reads both secret files, then (as the real window
+/// does once the player opens CUSTOM GAMES) writes its connected marker.
+fn lobby_window(args: &[String], text: &str, assets: &Path, session: &Path) {
+    let code = fs::read_to_string(arg(args, "--join-code-file").unwrap()).unwrap_or_else(|_| std::process::exit(11));
+    fs::read_to_string(arg(args, "--lobby-host-token-file").unwrap()).unwrap_or_else(|_| std::process::exit(12));
+    fs::write(session.join("host-window-args.txt"), args.join("\n")).unwrap();
+    if behaves(assets, "client-leak-code") { println!("joining with {}", code.trim()); }
+    thread::sleep(Duration::from_millis(200));
+    let server = if behaves(assets, "host-marker-other") { "10.1.1.1:1".to_owned() } else { field(text, "server") };
+    marker(&arg(args, "--connected").unwrap(), 0, &server);
+    if behaves(assets, "host-window-close") { thread::sleep(Duration::from_millis(300)); std::process::exit(0); }
+    loop {
+        if session.join("server-stopped").exists() { std::process::exit(0); }
+        sleep();
+    }
+}
+/// The joiner's window: `fixture-join-script.txt` in its prepared folder scripts its
+/// stdout, marker and exit; otherwise it joins the launch file's server over TCP
+/// with the code file's code, as `--join-on-start` does.
+fn joiner(args: &[String], text: &str, assets: &Path, session: &Path) {
+    let code = fs::read_to_string(arg(args, "--join-code-file").unwrap()).unwrap_or_else(|_| std::process::exit(11));
+    let code = code.trim().to_owned();
+    if !has(args, "--join-on-start") || has(args, "--lobby-host-token-file") { std::process::exit(14); }
+    fs::write(session.join("joiner-args.txt"), args.join("\n")).unwrap();
+    let server = field(text, "server");
+    let connected = arg(args, "--connected").unwrap();
+    if let Ok(script) = fs::read(assets.join("fixture-join-script.txt")) {
+        let mut out = std::io::stdout();
+        for line in script.split(|b| *b == b'\n') {
+            if let Some(rest) = line.strip_prefix(b"print ") {
+                out.write_all(rest).unwrap();
+                out.write_all(b"\n").unwrap();
+                out.flush().unwrap();
+            } else if line == b"print-code" {
+                println!("CLIENT_JOIN FAILED BAD_CODE:{code}");
+            } else if line == b"marker" {
+                marker(&connected, 1, &server);
+            } else if line == b"marker-other" {
+                marker(&connected, 1, "10.1.1.1:1");
+            } else if let Some(ms) = line.strip_prefix(b"sleep ") {
+                thread::sleep(Duration::from_millis(String::from_utf8_lossy(ms).parse().unwrap()));
+            } else if let Some(code) = line.strip_prefix(b"exit ") {
+                std::process::exit(String::from_utf8_lossy(code).parse().unwrap());
+            } else if line == b"wait" {
+                loop { sleep(); }
+            }
+        }
+        std::process::exit(0);
+    }
+    let address: SocketAddr = server.parse().unwrap();
+    let stream = match TcpStream::connect_timeout(&address, Duration::from_secs(5)) {
+        Ok(stream) => stream,
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => fail("HOST_NOT_RUNNING"),
+        Err(_) => fail("HOST_UNREACHABLE"),
+    };
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut writer = stream.try_clone().unwrap();
+    writeln!(writer, "{code}").unwrap();
+    let mut reply = String::new();
+    let _ = BufReader::new(&stream).read_line(&mut reply);
+    let reply = reply.trim().to_owned();
+    if let Some(player) = reply.strip_prefix("OK ") {
+        marker(&connected, player.parse().unwrap(), &server);
+        loop { sleep(); }
+    }
+    match reply.strip_prefix("BAD ") {
+        Some(left) => fail(&format!("BAD_CODE:{left}")),
+        None => fail("HOST_LEFT"),
+    }
+}
+fn fail(status: &str) -> ! {
+    println!("CLIENT_JOIN FAILED {status}");
+    // The player reads J1, then closes the window.
+    thread::sleep(Duration::from_millis(200));
+    std::process::exit(0);
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("verify") => verify(&args),
         Some("server") => server(&args),
+        Some("--protocol-version") if args.len() == 1 => probe(),
         _ => client(&args),
     }
 }
@@ -357,6 +520,47 @@ pub fn write_prepared(dir: &Path, game: &Path) {
         serde_json::to_vec(&ready_doc()).unwrap(),
     )
     .unwrap();
+    fs::write(
+        dir.join("fixture-identity.json"),
+        serde_json::to_vec(&identity_doc()).unwrap(),
+    )
+    .unwrap();
+}
+
+/// `t6-session/identity-v1`: the readiness baseline and world without an address.
+pub fn identity_doc() -> serde_json::Value {
+    let ready = ready_doc();
+    serde_json::json!({
+        "schema": "t6-session/identity-v1",
+        "baseline": ready["baseline"],
+        "world": ready["world"],
+    })
+}
+
+/// True if `bytes` hold `code` in any form the session host scans for.
+pub fn holds_code(bytes: &[u8], code: &str) -> bool {
+    secret::code_forms(code).iter().any(|form| {
+        bytes
+            .windows(form.len())
+            .any(|window| window == form.as_bytes())
+    })
+}
+
+/// Every file below `dir` (relative paths), for code-absence checks.
+pub fn all_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = vec![];
+    let mut stack = vec![dir.to_owned()];
+    while let Some(folder) = stack.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 /// A readiness document matching the fixture prepared folder.
@@ -482,6 +686,16 @@ impl Setup {
 
     pub fn set_ready(&self, bytes: &[u8]) {
         fs::write(self.layout().assets_dir().join("fixture-ready.json"), bytes).unwrap();
+    }
+
+    /// The joiner window's script (`print <bytes>`, `print-code`, `marker`,
+    /// `marker-other`, `sleep <ms>`, `exit <code>`, `wait`), one step per line.
+    pub fn join_script(&self, script: &[u8]) {
+        fs::write(
+            self.layout().assets_dir().join("fixture-join-script.txt"),
+            script,
+        )
+        .unwrap();
     }
 
     /// Runtime built and approved, prepared folder imported, content present.

@@ -86,6 +86,24 @@ enum Action {
         /// Black Ops 2 folder for `launch bo2rust` (until detection is wired in).
         #[arg(long)]
         game_dir: Option<PathBuf>,
+        /// `launch bo2rust --host --lan-address <ipv4>`: host a lobby for friends
+        /// (ports-m4.md JF2).
+        #[arg(long)]
+        host: bool,
+        /// This PC's private IPv4 (RFC1918), or loopback for local tests only.
+        #[arg(long)]
+        lan_address: Option<String>,
+        /// `launch bo2rust --join-stdin --yes`: join from a `nosblox-port-join/v1`
+        /// request on stdin, at most 4 KiB (ports-m4.md JF3, SD9).
+        #[arg(long)]
+        join_stdin: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The running lobby host's invite (`port-invite bo2rust --json`). It holds the
+    /// join code; only the desktop backend reads it (ports-m4.md JF2, SD8).
+    PortInvite {
+        package: String,
         #[arg(long)]
         json: bool,
     },
@@ -451,11 +469,29 @@ fn run(cli: Cli) -> Result<()> {
             package,
             yes,
             game_dir,
+            host,
+            lan_address,
+            join_stdin,
             json,
         } => {
             if package == ports::PORT_PACKAGE {
+                // The joiner's request is read and checked before anything else.
+                let mode = ports::launch_mode(host, lan_address.as_deref(), join_stdin)?;
                 let game_dir = port_game_dir(game_dir, engine.steam_roots())?;
-                return ports::launch(&catalog, &engine.data_dir, game_dir.as_deref(), yes, json);
+                return ports::launch(
+                    &catalog,
+                    &engine.data_dir,
+                    game_dir.as_deref(),
+                    mode,
+                    yes,
+                    json,
+                );
+            }
+            if host || lan_address.is_some() || join_stdin {
+                return Err(Error::new(
+                    "UNSUPPORTED_OPTION",
+                    "--host, --lan-address and --join-stdin apply only to launch bo2rust",
+                ));
             }
             require_skycraft(&package)?;
             if game_dir.is_some() {
@@ -763,6 +799,9 @@ fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
+        Action::PortInvite { package, json } => {
+            ports::invite(&catalog, &engine.data_dir, &package, json)
+        }
         Action::PortStatus {
             package,
             game_dir,

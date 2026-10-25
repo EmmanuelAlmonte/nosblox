@@ -458,10 +458,11 @@ fn a_crash_leaves_the_old_folder_or_the_new_one_never_a_mix() {
 #[test]
 fn import_is_refused_while_a_session_runs_from_the_folder() {
     let setup = Setup::ready_to_launch("prep-running");
-    let plan = session::plan_launch(
+    let plan = session::plan_session(
         &setup.package,
         &setup.data,
         Some(&setup.game),
+        &session::SessionRequest::Play,
         session::Timeouts::default(),
     )
     .unwrap();
