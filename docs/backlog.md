@@ -64,12 +64,21 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | P4.0 | Spec, BO2Rust pin and provenance; AGENTS.md and ADR 0001 amended | — | done | spec 4f3eebe (E1–E7 defaults); rules 3ef1963; pin 26e88487 and `execution: local-dev` de43f18 (Claude session p40-pin; coordinator re-run: 251 core/CLI tests, clippy, fmt); findings in the spec's "Slice 1" section |
 | P4.1 | Black Ops 2 as a read-only content source | P4.0 | in-progress | slice 1 done (fixtures): BO2 Steam 202970/202990/212910 as read-only content source, auto-detect wired (38b7df6, d1657e0) |
 | P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | in-progress | slice 1 minimum done: closed placeholders incl. {shutdown_token}, roles from build outputs, two generated-file schemas (5729388) |
-| P4.3 | Runtime build and native-hash approval | P4.2 | in-progress | slice 1 done (fixtures): `nosblox prepare bo2rust --source` exports the pin, builds under MSVC, records and approves hashes (38b7df6); real build not run |
+| P4.3 | Runtime build and native-hash approval | P4.2 | in-progress | slice 1 done (fixtures): `nosblox prepare bo2rust --source` exports the pin, builds under MSVC, records and approves hashes (38b7df6); real build ran on 2026-10-18 on this PC (release in 1m 06s; t6-session.exe sha256 eba98b85…, t6-client.exe 45c1fa29…; `runtime.json` in the runtime folder), found 2026-10-25 |
 | P4.4 | Assets and saves | P4.3 | todo | |
-| P4.5 | Supervised multi-role sessions | P4.2 | in-progress | slice 1 done (fixtures): server + 2 loopback clients under a Job Object, strict readiness, token stop (5729388) |
+| P4.5 | Supervised multi-role sessions | P4.2 | in-progress | slice 1 done (fixtures): server + 2 loopback clients under a Job Object, strict readiness, token stop (5729388); **real one-PC session failed 2026-10-20**: server READY on loopback, both clients exited 1 with "authority ADS requires admitted source ADS animations before joining" (the hand-copied profile.json has `ads`; fastfile mode has no weapon slice), server then failed its 30 s client barrier (SERVER_EXITED). Fix moved to BO2Rust lanes `launcher-prepare` and `launcher-join` (Emma, 2026-10-25); `assets/` is empty again |
 | P4.6 | CLI and desktop | P4.3–P4.5 | in-progress | slice 1 done (fixtures): CLI launch/stop/port-status; desktop BO2Rust page with Build, Approve, Play, Stop (06cba51); native window untested |
 | P4.7 | LAN host and join through M3 invites | P4.6, M3 S6.4 | todo | |
 | P4.8 | Acceptance: fixtures, then Emma's one-PC and two-PC playtests | P4.7 | needs-emma | |
+
+### Later: Ready Player One direction (Emma, 2026-10-25)
+
+Saved for later; not started. Each overturns a current rule, so each needs Emma's go-ahead and a spec first.
+
+| ID | Idea | Status | Notes |
+|---|---|---|---|
+| V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | Overturns "avatars out of scope" (AGENTS.md) and "launcher never steps simulation" (architecture §3); needs new engine dependencies (download approval, gate 1); much larger |
+| V2 | Your identity in games: your nosblox name shows inside each game | todo (needs-emma) | Needs game-side changes: BO2Rust at 26e88487 has no player-name option; SkyCraft uses the Minecraft account |
 
 ## Decisions
 

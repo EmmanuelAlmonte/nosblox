@@ -1,9 +1,12 @@
-# nosblox desktop mock shell
+# nosblox desktop
 
-**Mock data only.** No games, external files, wallets, Nostr, LNURL, network clients,
-vaults, keys or Windows Hello are accessed. All trust, ownership, friends, invites,
-payment results and QR-like codes are examples. Settings live in memory and reset
-on reload. SkyCraft metadata and the PC game list are static recon fixtures.
+**Two modes.** The native Tauri window is the real client: it runs the nosblox CLI
+for games, installs and BO2Rust sessions, and `nosblox-social` for identity, friends,
+presence, invites and relays (`src/features.ts`). The browser dev server
+(`npm run dev`) is a mock shell: no games, external files, wallets, Nostr, LNURL,
+network clients, vaults, keys or Windows Hello are accessed there, and everything
+below about scenarios, tips and examples describes that mock mode. Tips, Create and
+the example catalog exist only in mock mode.
 
 Work Mode: standard. Minimum Win: an isolated Tauri 2 shell with typed mock flows
 and the requested frontend/Rust checks. Stop After: mock shell only. No core
