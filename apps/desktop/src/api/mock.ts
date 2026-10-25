@@ -1,10 +1,10 @@
 import { MockSocialApi } from './mockSocial';
 import { identityProfile, inviteCard } from './socialMapping';
-import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, skycraftFiles } from './fixtures';
+import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles } from './fixtures';
 import { MockInvites } from './mockInvites';
-import type { InviteLists, Join } from './types';
-import type { ActionConfirmation, PortFolderKind, PortFolders, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, emptyPortStatus, examplePortFolders, exampleGameDir, exampleOutputs, exampleSource } from './ports';
+import type { Compat, InviteLists, Join } from './types';
+import type { ActionConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
+import { PORT_ID, PortTasks, emptyPortStatus, examplePortFolders, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -18,6 +18,8 @@ const exampleFiles: Record<string, string> = {
 };
 const exampleFolders = { downloads: 'C:\\Users\\you\\Downloads', vortex: 'C:\\Users\\you\\AppData\\Roaming\\Vortex\\downloads\\skyrimse', mo2: 'C:\\Users\\you\\AppData\\Local\\ModOrganizer\\Skyrim Special Edition\\downloads' };
 const exampleWrongFile = { path: `${exampleFolders.downloads}\\skse64_2_00_20_gog.7z`, component: 'skse', code: 'GOG_BUILD', message: 'This is SKSE for the GOG version of Skyrim. nosblox needs the Steam version.' };
+/** EXAMPLE DATA: a made-up home-network lobby address. */
+const exampleLobby = '192.168.1.20:52144';
 export class MockApi extends MockSocialApi implements LauncherApi, ScenarioControl {
     private packages = copy(catalogFixtures);
     private settings = copy(defaultSettings);
@@ -35,12 +37,10 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private portFolders: PortFolders = copy(examplePortFolders);
     private portScenario: PortScenario = 'missing-files';
     private portTasks = new PortTasks();
-    /** Simulated hand copy: the asset files "appear" on the next check after approval. */
-    private assetChecks = 0;
     constructor(private latency = 300, options?: { invites?: InviteLists; now?: () => number }) {
         super();
         if (options?.now) this.presenceNow = options.now;
-        this.inviteApi = new MockInvites(this, id => this.find(id), options?.now, options?.invites);
+        this.inviteApi = new MockInvites(this, id => this.find(id), options?.now, options?.invites, () => this.portCompat());
     }
     /** The simulated download finishes this long after Get: 3 s at the default latency, at once in tests. */
     private get downloadDelay(): number { return this.latency * 10; }
@@ -95,19 +95,24 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     setPortScenario(scenario: PortScenario): void {
         this.portScenario = scenario;
         this.portTasks = new PortTasks();
-        this.assetChecks = 0;
         const port = emptyPortStatus();
         const folders = copy(examplePortFolders);
-        const step = (['missing-files', 'not-built', 'building', 'approval', 'assets-missing', 'ready', 'running', 'error'] as PortScenario[]).indexOf(scenario);
+        const order: PortScenario[] = ['missing-files', 'not-built', 'building', 'approval', 'prepared-missing', 'ready', 'running', 'hosting', 'joining', 'join-failed', 'error'];
+        const step = order.indexOf(scenario);
         if (step >= 1) { port.content = { gameDir: exampleGameDir, missing: [] }; folders.gameDir = exampleGameDir; }
         if (step >= 2) folders.source = exampleSource;
         if (step >= 3) { port.runtime.built = true; port.runtime.outputs = copy(exampleOutputs); }
         if (step >= 4) port.runtime.approved = true;
-        if (step >= 5) port.assets = { profile: true, transform: true, bound: true };
-        if (scenario === 'running') port.session = { running: true, id: 'example-session-1' };
+        if (step >= 5) port.prepared = examplePrepared();
+        if (scenario === 'running') port.session = { ...idleSession(), running: true, id: 'example-session-1', kind: 'play', address: '127.0.0.1:28960' };
+        if (scenario === 'hosting') port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
+        if (scenario === 'joining') port.session = { ...idleSession(), running: true, id: 'example-session-3', kind: 'join', address: exampleLobby, join: { state: 'joining' } };
+        if (scenario === 'join-failed') port.session = { ...idleSession(), id: 'example-session-3', kind: 'join', address: exampleLobby, join: { state: 'failed', failure: 'HOST_UNREACHABLE' } };
         this.port = port;
         this.portFolders = folders;
         if (scenario === 'building') void this.preparePort(PORT_ID, { confirmed: true }).catch(() => undefined);
+        // From "ready" on, the invites panel shows a friend's BO2Rust lobby and an accepted BO2Rust invite you sent.
+        if (step >= 5) this.inviteApi.addPreview(portInviteFixtures(this.presenceNow()));
     }
     private checkPort(id: string) {
         if (id !== PORT_ID) throw new Error('UNSUPPORTED_PACKAGE: only BO2Rust can be built and run here');
@@ -115,9 +120,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     async getPortStatus(id: string): Promise<PortStatus> {
         await this.read();
         this.checkPort(id);
-        const port = this.port;
-        if (port.runtime.approved && !port.assets.profile && ++this.assetChecks > 1) port.assets = { profile: true, transform: true, bound: true };
-        return copy(port);
+        return copy(this.port);
     }
     async getPortFolders(id: string): Promise<PortFolders> { await this.read(); this.checkPort(id); return copy(this.portFolders); }
     /** Mock mode reads no folder; it only requires an absolute drive path without "..", like the host's first check. */
@@ -163,19 +166,70 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm Play first');
             await this.wait();
             const port = this.port;
-            if (!port.content.gameDir) throw new Error('GAME_MISSING: choose the Black Ops 2 folder first (CLI exit 1)');
-            if (!port.runtime.built || !port.runtime.approved) throw new Error('NATIVE_APPROVAL_REQUIRED: build and approve the runtime first (CLI exit 1)');
-            if (!port.assets.bound) throw new Error('ASSETS_MISSING: copy profile.json and transform.json into the assets folder (CLI exit 1)');
+            this.checkPrepared();
             if (this.portScenario === 'error') throw new Error('SERVER_NOT_READY: the server did not say it was ready within 60 seconds. Its log is in the session folder (CLI exit 1)');
-            port.session = { running: true, id: 'example-session-1' };
+            port.session = { ...idleSession(), running: true, id: 'example-session-1', kind: 'play', address: '127.0.0.1:28960' };
             return { package: PORT_ID, sessionId: 'example-session-1', server: '127.0.0.1:28960', clients: 2 };
+        });
+    }
+    /** A BO2Rust invite is joinable when this PC's runtime is approved and its prepared folder is complete. */
+    private portCompat(): Compat {
+        const port = this.port;
+        return port.runtime.approved && port.prepared.complete ? { status: 'ready' } : { status: 'installRequired' };
+    }
+    private checkPrepared() {
+        const port = this.port;
+        if (!port.content.gameDir) throw new Error('GAME_MISSING: choose the Black Ops 2 folder first (CLI exit 1)');
+        if (!port.runtime.built || !port.runtime.approved) throw new Error('NATIVE_APPROVAL_REQUIRED: build and approve the runtime first (CLI exit 1)');
+        if (!port.prepared.imported) throw new Error('PREPARED_MISSING: import a prepared BO2Rust folder first (CLI exit 1)');
+        if (!port.prepared.complete) throw new Error('PREPARED_INCOMPLETE: import a complete prepared folder (CLI exit 3)');
+        if (port.session.running) throw new Error('SESSION_RUNNING: stop the running BO2Rust session first (CLI exit 1)');
+    }
+    /** Mock mode reads no folder: an absolute drive path without ".." imports the example receipt. */
+    importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult> {
+        return this.portTasks.run(id, 'importing', async () => {
+            this.checkPort(id);
+            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the import first');
+            await this.wait();
+            const folder = typeof path === 'string' ? path.trim() : '';
+            if (!/^[A-Za-z]:\\/.test(folder) || folder.split(/[\\/]/).includes('..')) throw new Error('PATH_INVALID: choose an absolute folder on a drive, such as C:\\BO2Rust-prepared');
+            if (this.portScenario === 'error') throw new Error('PREPARED_VERIFY_FAILED: mp_raid/scene.json differs from the receipt (CLI exit 1)');
+            this.port.prepared = examplePrepared();
+            return { package: PORT_ID, prepared: copy(this.port.prepared) };
+        });
+    }
+    hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult> {
+        return this.portTasks.run(id, 'hosting', async () => {
+            this.checkPort(id);
+            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm hosting first');
+            await this.wait();
+            this.checkPrepared();
+            this.port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
+            return { package: PORT_ID, sessionId: 'example-session-2', address: exampleLobby };
+        });
+    }
+    /** Joins a joinable BO2Rust invite from the preview book. The example join is admitted shortly after. */
+    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
+        return this.portTasks.run(PORT_ID, 'joining', async () => {
+            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first');
+            await this.read();
+            const invite = (await this.inviteApi.getInvites()).received.find(entry => entry.inviteId === inviteId);
+            if (!invite || invite.state.state !== 'joinable' || invite.state.descriptor.join.kind !== 'port-lobby')
+                throw new Error('SIGNAL_FLOW: this invite cannot be joined');
+            if (invite.compat?.status !== 'ready') throw new Error('PREPARED_MISMATCH: this invite needs a matching BO2Rust (CLI exit 1)');
+            this.checkPrepared();
+            const join = invite.state.descriptor.join;
+            const session = { ...idleSession(), running: true, id: 'example-session-3', kind: 'join' as const, address: `${join.host}:${join.port}`, join: { state: 'joining' } as PortStatus['session']['join'] };
+            this.port.session = session;
+            setTimeout(() => { if (this.port.session === session) { session.join = { state: 'admitted' }; void this.inviteApi.markJoined(inviteId).catch(() => undefined); } }, this.latency);
+            return { package: PORT_ID, sessionId: 'example-session-3', inviteId };
         });
     }
     stopPort(id: string): Promise<PortStopResult> {
         return this.portTasks.run(id, 'stopping', async () => {
             this.checkPort(id);
             await this.wait();
-            this.port.session = { running: false, id: null };
+            this.port.session = idleSession();
             return { package: PORT_ID, stopped: true, exits: [{ role: 'server', code: 0 }, { role: 'client', code: 0 }, { role: 'client', code: 0 }] };
         });
     }

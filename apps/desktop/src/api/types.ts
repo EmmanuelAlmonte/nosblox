@@ -265,8 +265,8 @@ export interface ScenarioControl {
     setPortScenario?(scenario: PortScenario): void;
 }
 
-// ---- Native ports (docs/design/ports-m4.md, slice 1: BO2Rust on one PC) ----------
-// Mirrors the CLI JSON of the slice 1 contract. Change both together.
+// ---- Native ports (docs/design/ports-m4.md, slice 1 and slice 2 "join a friend") ----------
+// Mirrors the CLI JSON of the slice 1 and slice 2 contracts. Change both together.
 /** One built runtime file, as `port-status` and `prepare` list it. */
 export interface PortOutput { path: string; size: number; sha256: string; }
 /** `nosblox port-status <id> [--game-dir <p>] --json`. */
@@ -274,21 +274,36 @@ export interface PortStatus {
     package: string;
     content: { gameDir: string | null; missing: string[] };
     runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[] };
-    /** `bound`: the profile names this transform file's SHA-256. */
-    assets: { profile: boolean; transform: boolean; bound: boolean };
-    session: { running: boolean; id: string | null };
+    /** The imported prepared folder, read from its receipt only (slice 2, JF1). */
+    prepared: PortPrepared;
+    session: PortSession;
 }
-/** Folders saved in the desktop's own settings (never in a repository), and where the player copies the asset files. */
+/** `complete`: the receipt says every product is present; `dropped`: products the folder leaves out on purpose. */
+export interface PortPrepared { imported: boolean; complete: boolean; seeded: boolean; digest: string | null; dropped: string[]; }
+/** The joiner's outcome so far (JF3). `failure` is `<ID>[:<arg>]`, for example `BAD_CODE:19`. */
+export type PortJoinState = { state: 'joining' } | { state: 'admitted' } | { state: 'failed'; failure: string };
+/** `kind`: Play (one PC, two windows), hosting for friends, or joining a friend. `address`: the hosted lobby or the joined host. */
+export interface PortSession {
+    running: boolean; id: string | null;
+    kind: 'play' | 'host' | 'join' | null; address: string | null; join: PortJoinState | null;
+}
+/** Folders saved in the desktop's own settings (never in a repository), and where nosblox keeps the imported prepared folder. */
 export interface PortFolders { source: string | null; gameDir: string | null; assetsDir: string; }
 export type PortFolderKind = 'source' | 'gameDir';
 /** `nosblox prepare <id> --source <p> --yes [--approve-native] --json`. */
 export interface PortPrepareResult { package: string; rev: string; runtimeDir: string; outputs: PortOutput[]; approved: boolean; }
 /** `nosblox launch <id> --yes [--game-dir <p>] --json`. */
 export interface PortLaunchResult { package: string; sessionId: string; server: string; clients: number; }
+/** `nosblox port-assets <id> --import <folder> --yes --json`. */
+export interface PortImportResult { package: string; prepared: PortPrepared; }
+/** `nosblox launch <id> --host --lan-address <ip> --yes --json`: the lobby is open at `address`. */
+export interface PortHostResult { package: string; sessionId: string; address: string; }
+/** `nosblox launch <id> --join-stdin --yes --json`: the joiner started; its outcome follows in port-status. */
+export interface PortJoinResult { package: string; sessionId: string; inviteId: string; }
 /** `nosblox stop <id> --json`. */
 export interface PortStopResult { package: string; stopped: boolean; exits: { role: string; code: number | null }[]; }
 /** A long port action still running, or the last one's failure, kept while the page is closed. */
-export type PortTaskKind = 'building' | 'approving' | 'starting' | 'stopping';
+export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'stopping';
 export interface PortTask { kind: PortTaskKind; running: boolean; error: string | null; done: Promise<void>; }
 export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
@@ -300,15 +315,21 @@ export interface PortApi {
      * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).
      */
     preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult>;
+    /** Copies a prepared folder (made by BO2Rust's t6-prepare) into nosblox's data folder and verifies it. */
+    importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult>;
     /** Starts 1 server and 2 game windows; resolves once they are up. */
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult>;
+    /** Hosts a lobby on this PC's home-network address; accepted invites get join details automatically. */
+    hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult>;
+    /** Joins the host of a joinable BO2Rust invite. The join code never reaches this window. */
+    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult>;
     stopPort(id: string): Promise<PortStopResult>;
     /** The running or last finished long action for this port, if any. */
     portTask(id: string): PortTask | null;
     /** Forgets a finished action's result once the page has shown it. */
     clearPortTask(id: string): void;
 }
-export type PortScenario = 'missing-files' | 'not-built' | 'building' | 'approval' | 'assets-missing' | 'ready' | 'running' | 'error';
+export type PortScenario = 'missing-files' | 'not-built' | 'building' | 'approval' | 'prepared-missing' | 'ready' | 'running' | 'hosting' | 'joining' | 'join-failed' | 'error';
 
 // ---- Nostr identity and friends (docs/design/social-m2.md) ----------------
 // Mirrors crates/nosblox-social/src/types.rs (serde camelCase). Change both together.
@@ -394,7 +415,9 @@ export interface PresenceSetResult {
 }
 
 // Typed desktop invite contract. Public keys are hex with an npub for display.
-export type Join = { kind: 'address'; host: string; port: number } | { kind: 'game-link'; value: string };
+/** `port-lobby` (M3 D8): the backend keeps its code, protocol, rev and digest; this window sees only where to join. */
+export type Join = { kind: 'address'; host: string; port: number } | { kind: 'game-link'; value: string }
+    | { kind: 'port-lobby'; host: string; port: number };
 export interface SessionDescriptor {
     sessionId: string; packageId: string; packageVersion: string;
     packageSha256?: string; gameVersion?: string; join: Join;

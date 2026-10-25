@@ -1,5 +1,5 @@
-import type { PortFolders, PortStatus, PortTask, PortTaskKind } from './types';
-// Shared by TauriApi and MockApi for the BO2Rust page (docs/design/ports-m4.md, slice 1).
+import type { PortFolders, PortPrepared, PortSession, PortStatus, PortTask, PortTaskKind } from './types';
+// Shared by TauriApi and MockApi for the BO2Rust page (docs/design/ports-m4.md, slices 1 and 2).
 
 /** The only port nosblox can build and run. */
 export const PORT_ID = 'bo2rust';
@@ -55,7 +55,47 @@ export function emptyPortStatus(): PortStatus {
         package: PORT_ID,
         content: { gameDir: null, missing: ['zone/all/common_mp.ff', 'zone/all/mp_raid.ff'] },
         runtime: { rev: exampleRev, built: false, approved: false, outputs: [] },
-        assets: { profile: false, transform: false, bound: false },
-        session: { running: false, id: null },
+        prepared: noPrepared(),
+        session: idleSession(),
     };
+}
+/** EXAMPLE DATA: a seeded prepared folder's receipt summary; the digest is made up. */
+export const examplePrepared = (): PortPrepared => ({ imported: true, complete: true, seeded: true, digest: 'c'.repeat(64), dropped: ['client.skate_board'] });
+export const noPrepared = (): PortPrepared => ({ imported: false, complete: false, seeded: false, digest: null, dropped: [] });
+export const idleSession = (): PortSession => ({ running: false, id: null, kind: null, address: null, join: null });
+
+/** Plain text for each join failure ID (JF3) and each check before a join or a host (SD7). */
+const joinFailures: Record<string, string> = {
+    INVITE_INVALID: "This invite's join details are damaged. Ask your friend for a new invite.",
+    PREPARED_MISMATCH: "Your prepared BO2Rust folder differs from your friend's. Import the same folder.",
+    PREPARED_VERIFY_FAILED: "Your prepared folder doesn't match your Black Ops 2 files. Import it again or check the Black Ops 2 folder.",
+    PREPARED_INCOMPLETE: 'Your prepared folder is incomplete. Import a complete one.',
+    HOST_NOT_RUNNING: "Your friend's game isn't running any more.",
+    HOST_UNREACHABLE: "Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall.",
+    BAD_CODE: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
+    LOCKED_OUT: 'Too many failed joins from this PC. Your friend must host again.',
+    FULL: 'The lobby is full (2 players).',
+    HOST_LEFT: 'Your friend closed the game while you were joining.',
+    CANCELLED: 'The game window closed before joining.',
+    OTHER: 'Joining failed. The session log has the details.',
+    NO_LAN_ADDRESS: "This PC has no home-network address, so friends can't reach it.",
+};
+/** The visible part of an ID's argument: at most 64 printable ASCII characters, else nothing. */
+const shown = (arg: string): string => /^[\x20-\x7e]{1,64}$/.test(arg) ? arg : '';
+/**
+ * `failure` is `<ID>[:<arg>]` from port-status or a CLI error code. `revs` fills REV_MISMATCH.
+ * Unknown IDs read as OTHER, so a new host build never shows raw text.
+ */
+export function joinFailureText(failure: string, revs?: { host: string; local: string }): string {
+    const colon = failure.indexOf(':');
+    const id = colon < 0 ? failure : failure.slice(0, colon);
+    const arg = colon < 0 ? '' : shown(failure.slice(colon + 1).trim());
+    if (id === 'REV_MISMATCH') return revs
+        ? `Your friend runs BO2Rust ${revs.host.slice(0, 8)}; you have ${revs.local.slice(0, 8)}. Use the same BO2Rust version.`
+        : "Your BO2Rust version differs from your friend's. Use the same BO2Rust version.";
+    if (id === 'DIFFERENT_BUILD') return arg.startsWith('protocol')
+        ? "Your BO2Rust uses a different network version than your friend's. Use the same version."
+        : `Your game files differ from the host's${arg ? ` (${arg})` : ''}.`;
+    // IDs come from another PC's game; never let one name an Object.prototype member.
+    return Object.hasOwn(joinFailures, id) ? joinFailures[id]! : joinFailures.OTHER!;
 }

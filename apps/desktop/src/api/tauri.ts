@@ -2,7 +2,7 @@ import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinA
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
-import type { PortFolderKind, PortFolders, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
+import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks } from './ports';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
@@ -335,7 +335,7 @@ export class TauriApi implements LauncherApi {
         await result;
         if (failure) throw failure.error;
     }
-    // ---- BO2Rust (ports-m4.md slice 1). The host runs the CLI with the folders saved in its own settings. ----
+    // ---- BO2Rust (ports-m4.md slices 1 and 2). The host runs the CLI with the folders saved in its own settings. ----
     private portTasks = new PortTasks();
     getPortStatus(id: string): Promise<PortStatus> { return this.invoke('port_status', { package: id }); }
     getPortFolders(id: string): Promise<PortFolders> { return this.invoke('port_folders_get', { package: id }); }
@@ -354,6 +354,19 @@ export class TauriApi implements LauncherApi {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm Play first.'));
         return this.portTasks.run(id, 'starting', () => this.invoke<PortLaunchResult>('port_launch', { package: id, confirmed: true }));
     }
+    importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult> {
+        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the import first.'));
+        return this.portTasks.run(id, 'importing', () => this.invoke<PortImportResult>('port_assets_import', { package: id, path: typeof path === 'string' ? path.trim() : '', confirmed: true }));
+    }
+    hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult> {
+        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm hosting first.'));
+        return this.portTasks.run(id, 'hosting', () => this.invoke<PortHostResult>('port_host', { package: id, confirmed: true }));
+    }
+    /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
+    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
+        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the join first.'));
+        return this.portTasks.run(PORT_ID, 'joining', () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true }));
+    }
     stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', () => this.invoke<PortStopResult>('port_stop', { package: id })); }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }
@@ -363,6 +376,8 @@ export class TauriApi implements LauncherApi {
     sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_send', { friend, packageId, note }); }
     respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>> { return this.invoke('invite_respond', { inviteId: id, accept }); }
     sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>> {
+        // The host builds BO2Rust's port-lobby details itself and refuses them from this window.
+        if (join.kind === 'port-lobby') return Promise.reject(new Error('SIGNAL_INVALID: BO2Rust join details are sent automatically while you host.'));
         // Copy only Join fields, even if JavaScript callers attach package facts.
         const details: Join = join.kind === 'address' ? { kind: 'address', host: join.host, port: join.port }
             : { kind: 'game-link', value: join.value };

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Compat, HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
 import { MAX_PACKAGE_TEXT, boundedText, contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { inviteErrorMessage } from '../api/socialErrors';
+import { PORT_ID } from '../api/ports';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
 import './invites.css';
@@ -113,6 +114,17 @@ export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }
     </Dialog>;
 }
 
+/** Joining a friend's BO2Rust lobby: what happens before any window opens (P4.6). */
+export function PortJoinDialog({ name, confirm, cancel }: { name: string; confirm: () => void; cancel: () => void }) {
+    return <Dialog title={`Join ${name}'s BO2Rust lobby?`} onClose={cancel}>
+        <ul className="list">
+            <li>nosblox checks your prepared folder against your Black Ops 2 files and your BO2Rust version against your friend's.</li>
+            <li>It builds the world on this PC (about 1–2 minutes), then opens 1 game window that joins the lobby. You don't type an address or code.</li>
+        </ul>
+        <div className="actions"><button className="btn btn-play" onClick={confirm}>Join</button><button className="btn" onClick={cancel}>Cancel</button></div>
+    </Dialog>;
+}
+
 export function Invites({ api, revision, open, notify }: { api: LauncherApi; revision: number; open: (id: string) => void; notify: Notify }) {
     const [lists, setLists] = useState<InviteLists>({ hosted: [], received: [] });
     const [identity, setIdentity] = useState<Identity | null>(null);
@@ -125,6 +137,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [partial, setPartial] = useState(false);
     const [checks, setChecks] = useState<Record<string, string>>({});
     const [details, setDetails] = useState<HostedInvite | null>(null);
+    const [joining, setJoining] = useState<ReceivedInvite | null>(null);
     const session = useRef(0);
     const bookRevision = useRef(0);
     const working = useRef(false);
@@ -209,7 +222,12 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 return <li className="invite-item" key={invite.inviteId}>
                     {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
                     {state.state === 'accepted' && <p>Waiting for <bdi>{name}</bdi> to send join details</p>}
-                    {state.state === 'joinable' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                        <code className="invite-join" tabIndex={0} aria-label="Lobby address">{joinText(state.descriptor.join)}</code>
+                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} onClick={() => setJoining(invite)}>Join</button>
+                            : <button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Set up {pkg}</button>}</div>}
+                    </>}
+                    {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Join details">{joinText(state.descriptor.join)}</code>
                         {canAct && <div className="actions">{state.descriptor.join.kind === 'address' && <button className="small-btn" disabled={busy} onClick={() => void act(async () => {
                             const join = state.descriptor.join;
@@ -225,11 +243,18 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const ended = ['declined', 'revoked', 'expired'].includes(invite.state); const expired = !ended && Date.now() / 1000 >= invite.expiresAt;
                 if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : invite.state)}</li>;
-                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? `${name} accepted` : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{invite.state === 'accepted' && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
+                const automatic = invite.packageId === PORT_ID;
+                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
+                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
                 </li>;
             })}</ul></>}
         </>}{error && <p className="error-text" role="alert">{error}</p>}
+        {joining && canAct && <PortJoinDialog name={person(joining.host, joining.hostNpub)} cancel={() => setJoining(null)} confirm={() => {
+            const invite = joining; setJoining(null);
+            // The join runs on; the BO2Rust page shows its progress and outcome.
+            void api.joinPort(invite.inviteId, { confirmed: true }).catch(() => undefined);
+            open(invite.packageId);
+        }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}
     </section>;
 }

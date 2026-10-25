@@ -11,11 +11,17 @@ export class MockInvites implements InviteApi {
     private generation = 0;
     private pending: Promise<unknown> = Promise.resolve();
     constructor(private social: SocialApi, private packageInfo: (id: string) => LauncherPackage,
-        private now = () => Math.floor(Date.now() / 1000), private initial?: InviteLists) {
+        private now = () => Math.floor(Date.now() / 1000), private initial?: InviteLists, private portCompat?: () => Compat) {
         this.book = copy(initial ?? inviteFixtures(now()));
     }
     reset() { this.generation++; this.book = copy(this.initial ?? inviteFixtures(this.now())); }
     clear() { this.generation++; this.book = { hosted: [], received: [] }; }
+    /** Mock only: adds preview invites (the BO2Rust lobby examples) once; ids already present are kept. */
+    addPreview(lists: InviteLists) {
+        const has = (id: string) => this.book.hosted.some(i => i.inviteId === id) || this.book.received.some(i => i.inviteId === id);
+        this.book.hosted.push(...copy(lists.hosted).filter(i => !has(i.inviteId)));
+        this.book.received.push(...copy(lists.received).filter(i => !has(i.inviteId)));
+    }
     private serial<T>(operation: (guard: () => void) => Promise<T>): Promise<T> {
         const generation = this.generation;
         const guard = () => { if (generation !== this.generation) fail('SIGNAL_FLOW', 'The identity or preview changed. Start this action again.'); };
@@ -41,6 +47,7 @@ export class MockInvites implements InviteApi {
         }
     }
     private compatibility(descriptor: SessionDescriptor): Compat {
+        if (descriptor.join.kind === 'port-lobby') return this.portCompat?.() ?? { status: 'installRequired' };
         let pkg: LauncherPackage;
         try { pkg = this.packageInfo(descriptor.packageId); } catch { return { status: 'installRequired' }; }
         if (!['installed', 'playing', 'recovered', 'drift-blocked'].includes(pkg.state)) return { status: 'installRequired' };
@@ -112,6 +119,7 @@ export class MockInvites implements InviteApi {
         return this.serial(async guard => {
             await this.identity('mutate'); const invite = this.hosted(id);
             if (invite.state !== 'accepted') return fail('SIGNAL_FLOW', 'Wait until this person accepts the invite.');
+            if (join.kind === 'port-lobby') return fail('SIGNAL_INVALID', 'BO2Rust join details are sent automatically while you host.');
             if (join.kind === 'address') validateAddress(join.host, join.port);
             else if (join.kind !== 'game-link' || [...join.value].length > 512 || controlChars(join.value)) return fail('SIGNAL_INVALID', 'Check the game link.');
             const next: HostedInvite = { ...invite, state: 'sessionSent' };

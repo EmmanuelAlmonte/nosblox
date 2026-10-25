@@ -101,6 +101,16 @@ export function inviteFixtures(now: number): InviteLists {
         received: [{ ...common, inviteId: '3'.repeat(32), host: friendFixtures[0]!.id, hostNpub: friendFixtures[0]!.npub, note: null, state: { state: 'pending' }, compat: null }],
     };
 }
+/** EXAMPLE DATA: a BO2Rust lobby a friend hosts (slice 2). The address and ids are made up; the code never reaches this window. */
+export function portInviteFixtures(now: number): InviteLists {
+    const common = { packageId: 'bo2rust', packageVersion: '0.1.0', packageSha256: null, expiresAt: now + 86400 };
+    const descriptor = { sessionId: '5'.repeat(32), packageId: 'bo2rust', packageVersion: '0.1.0', join: { kind: 'port-lobby' as const, host: '192.168.1.20', port: 52144 } };
+    return {
+        hosted: [{ ...common, inviteId: '6'.repeat(32), invitee: friendFixtures[0]!.id, inviteeNpub: friendFixtures[0]!.npub, createdAt: now, state: 'accepted' }],
+        received: [{ ...common, inviteId: '4'.repeat(32), host: friendFixtures[0]!.id, hostNpub: friendFixtures[0]!.npub, note: null,
+            state: { state: 'joinable', descriptor, sessionExpiresAt: now + 43200 }, compat: null }],
+    };
+}
 export const defaultSettings: Settings = {
     enabled: { qr: true, phone: true, nwc: true, handoff: true }, defaultMethod: 'qr', rules: [],
     nwcConnected: true, perZapCap: 5000, perDayCap: 10000, allowance: false,

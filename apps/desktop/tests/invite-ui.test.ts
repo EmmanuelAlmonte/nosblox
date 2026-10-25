@@ -1,7 +1,7 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Invites, JoinDetailsDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
+import { Invites, JoinDetailsDialog, PortJoinDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
 import { InviteDialog } from '../src/components/Friends';
 import { Sidebar } from '../src/components/Sidebar';
 import { PackageScreen } from '../src/screens/PackageScreen';
@@ -463,5 +463,54 @@ describe('hostile counterparty strings', () => {
         await panel(receivedBook({ state: 'joinable', descriptor: descriptor({ kind: 'game-link', value: '\u202Eelpmaxe.detsurt' }), sessionExpiresAt: now() + 600 }, { status: 'ready' }));
         expect(text(mounted!.tree())).toContain('\\u{202E}elpmaxe.detsurt');
         expect(text(mounted!.tree())).not.toContain('\u202E');
+    });
+});
+
+describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
+    const lobby: Join = { kind: 'port-lobby', host: '192.168.1.20', port: 52144 };
+    function lobbyBook(compat: Compat): InviteLists {
+        const book = receivedBook({ state: 'joinable', descriptor: { ...descriptor(lobby), packageId: 'bo2rust', packageVersion: '0.1.0' }, sessionExpiresAt: now() + 3600 }, compat);
+        book.received[0]!.packageId = 'bo2rust'; book.received[0]!.packageVersion = '0.1.0'; return book;
+    }
+    it('a ready lobby shows only where to join, confirms, starts the join and opens the BO2Rust page', async () => {
+        const { api, open } = await panel(lobbyBook({ status: 'ready' }));
+        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', inviteId: '3'.repeat(32) });
+        const markJoined = vi.spyOn(api, 'markJoined');
+        expect(text(mounted!.tree())).toContain('is hosting a lobby');
+        expect(text(mounted!.tree())).toContain('192.168.1.20:52144');
+        // No manual address tools and no self-reported join for a lobby nosblox joins itself.
+        expect(mounted!.button('Check connection')).toBeUndefined(); expect(mounted!.button('Mark as joined')).toBeUndefined();
+        const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
+        mounted!.click('Join'); mounted!.render();
+        expect(dialog()).toBeDefined(); expect(joinPort).not.toHaveBeenCalled();
+        (dialog()!.props.cancel as () => void)(); mounted!.render(); expect(dialog()).toBeUndefined(); expect(joinPort).not.toHaveBeenCalled();
+        mounted!.click('Join'); mounted!.render();
+        (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
+        expect(dialog()).toBeUndefined();
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
+    });
+    it('a lobby this PC cannot join yet offers setup, never Join', async () => {
+        const { api, open } = await panel(lobbyBook({ status: 'installRequired' }));
+        const joinPort = vi.spyOn(api, 'joinPort');
+        expect(text(mounted!.tree())).toContain('Install required');
+        expect(mounted!.button('Join')).toBeUndefined();
+        const setup = elements(mounted!.tree()).find(el => el.type === 'button' && text(el).startsWith('Set up '))!;
+        (setup.props.onClick as () => void)(); expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(joinPort).not.toHaveBeenCalled();
+    });
+    it('an accepted BO2Rust invite you sent says details go automatically and offers no join-details dialog', async () => {
+        const book = inviteFixtures(now()); book.received = [];
+        book.hosted = [{ ...book.hosted[1]!, packageId: 'bo2rust', packageVersion: '0.1.0', packageSha256: null }];
+        await panel(book);
+        expect(text(mounted!.tree())).toContain('accepted. Join details are sent automatically while you host.');
+        expect(mounted!.button('Send join details')).toBeUndefined(); expect(mounted!.button('Revoke')).toBeDefined();
+    });
+});
+describe('PortJoinDialog', () => {
+    it('says what happens before any window opens', () => {
+        const html = renderToStaticMarkup(React.createElement(PortJoinDialog, { name: 'Alex', confirm: () => {}, cancel: () => {} }));
+        expect(html).toContain('Join Alex&#x27;s BO2Rust lobby?');
+        expect(html).toContain('builds the world on this PC (about 1–2 minutes)');
+        expect(html).toContain('You don&#x27;t type an address or code.');
     });
 });
