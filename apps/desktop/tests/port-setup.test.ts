@@ -172,6 +172,7 @@ describe('BO2Rust page: every state', () => {
         const build = renderToStaticMarkup(React.createElement(PortBuildDialog, { view: await mockView('not-built'), confirm: noop, cancel: noop }));
         expect(build).toContain('This runs BO2Rust’s build code on this PC. It can take many minutes.');
         expect(build).toContain('<code>d60deaa7</code>');
+        expect(build).toContain('LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.');
         const host = renderToStaticMarkup(React.createElement(PortHostDialog, { confirm: noop, cancel: noop }));
         expect(host).toContain('Host BO2Rust for friends?');
         expect(host).toContain('The lobby has 2 seats.');

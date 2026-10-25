@@ -415,27 +415,44 @@ fn recipe_admits_only_local_dev_cargo_with_runtime_dir() {
 }
 
 #[test]
-fn libclang_comes_from_env_then_visual_studio_else_a_plain_remedy() {
+fn libclang_comes_from_env_then_visual_studio_then_llvm_else_a_plain_remedy() {
     let fixture = Fixture::new();
     let llvm = fixture.root.join("llvm");
     assert_eq!(
-        runtime::resolve_libclang(Some(llvm.as_os_str()), None).unwrap(),
+        runtime::resolve_libclang(Some(llvm.as_os_str()), None, None).unwrap(),
         llvm
     );
     let empty = fixture.root.join("empty");
     fs::create_dir_all(&empty).unwrap();
-    let error = runtime::resolve_libclang(Some(empty.as_os_str()), None).unwrap_err();
+    let error = runtime::resolve_libclang(Some(empty.as_os_str()), None, None).unwrap_err();
     assert_eq!(error.code, "LIBCLANG_MISSING");
+    // The official LLVM installer's folder (`%ProgramFiles%\LLVM`).
+    let standalone = fixture.root.join("Program Files/LLVM");
+    assert_eq!(
+        runtime::resolve_libclang(None, None, Some(&standalone))
+            .unwrap_err()
+            .code,
+        "LIBCLANG_MISSING"
+    );
+    fs::create_dir_all(standalone.join("bin")).unwrap();
+    fs::write(standalone.join("bin/libclang.dll"), b"fixture").unwrap();
+    assert_eq!(
+        runtime::resolve_libclang(None, None, Some(&standalone)).unwrap(),
+        standalone.join("bin")
+    );
     let vs = fixture.root.join("vs");
     let bundled = vs.join("VC/Tools/Llvm/x64/bin");
     assert_eq!(
-        runtime::resolve_libclang(None, Some(&vs)).unwrap_err().code,
+        runtime::resolve_libclang(None, Some(&vs), None)
+            .unwrap_err()
+            .code,
         "LIBCLANG_MISSING"
     );
     fs::create_dir_all(&bundled).unwrap();
     fs::write(bundled.join("libclang.dll"), b"fixture").unwrap();
+    // Visual Studio's copy wins over the standalone install.
     assert_eq!(
-        runtime::resolve_libclang(None, Some(&vs)).unwrap(),
+        runtime::resolve_libclang(None, Some(&vs), Some(&standalone)).unwrap(),
         vs.join("VC")
             .join("Tools")
             .join("Llvm")
@@ -444,10 +461,18 @@ fn libclang_comes_from_env_then_visual_studio_else_a_plain_remedy() {
     );
     // The environment value wins over Visual Studio's copy.
     assert_eq!(
-        runtime::resolve_libclang(Some(llvm.as_os_str()), Some(&vs)).unwrap(),
+        runtime::resolve_libclang(Some(llvm.as_os_str()), Some(&vs), Some(&standalone)).unwrap(),
         llvm
     );
-    let error = runtime::resolve_libclang(None, None).unwrap_err();
-    assert!(error.message.contains("LIBCLANG_PATH"));
-    assert!(error.message.contains("installs nothing"));
+    // The remedy says where to get it.
+    let error = runtime::resolve_libclang(None, None, None).unwrap_err();
+    for part in [
+        "LIBCLANG_PATH",
+        "https://github.com/llvm/llvm-project/releases",
+        "C:\\Program Files\\LLVM\\bin",
+        "Visual Studio Installer",
+        "installs nothing",
+    ] {
+        assert!(error.message.contains(part), "{part}: {}", error.message);
+    }
 }

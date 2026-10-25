@@ -734,3 +734,24 @@ change: npm 887 passed, typecheck and lint clean; Tauri crate fmt, clippy `-D wa
 119 passed (1 ignored). Not live-tested yet: the time from Accept to Ready to join in
 the real desktops.
 
+## 2026-10-25 - Second-PC readiness: libclang
+
+A second PC builds BO2Rust from its own checkout and needs libclang. nosblox found it
+only through `LIBCLANG_PATH` or Visual Studio's bundled LLVM, and the error did not say
+where to get it.
+
+- `resolve_libclang` now also finds the official LLVM installer's folder
+  (`%ProgramFiles%\LLVMin`), after the environment value and Visual Studio's copy.
+- `LIBCLANG_MISSING` says where to get it: the LLVM for Windows installer from
+  https://github.com/llvm/llvm-project/releases, the Visual Studio Installer's "C++ Clang
+  Compiler for Windows", or `LIBCLANG_PATH`. nosblox still installs nothing; tool
+  discovery runs before the build confirmation, so the message comes at once.
+- The Build dialog lists the tools the build needs (Git, Rust, Visual Studio C++ build
+  tools, libclang) and says nosblox names a missing one.
+
+Tests: the libclang test covers the standalone folder, its order after Visual Studio's
+copy and the remedy text (negative control: without the new branch it fails); npm 887
+passed. Checks: fmt, clippy `-D warnings`, port_runtime 6 passed, nosblox-cli 56 passed.
+Live: on this PC (no Visual Studio LLVM, no `C:\Program Files\LLVM`), `nosblox prepare
+bo2rust` with a fresh data folder and no `LIBCLANG_PATH` printed the new remedy.
+

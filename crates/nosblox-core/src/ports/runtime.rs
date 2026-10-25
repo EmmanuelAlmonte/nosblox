@@ -339,8 +339,14 @@ pub fn describe(artifacts: &[NativeArtifact]) -> String {
 }
 
 /// Picks `LIBCLANG_PATH`: the existing environment value, else Visual Studio's
-/// bundled LLVM, else a plain remedy. Nothing is installed.
-pub fn resolve_libclang(env_value: Option<&OsStr>, vs_install: Option<&Path>) -> Result<PathBuf> {
+/// bundled LLVM, else the official LLVM installer's folder (`llvm_install`,
+/// `%ProgramFiles%\LLVM`), else a remedy that says where to get it. Nothing is
+/// installed.
+pub fn resolve_libclang(
+    env_value: Option<&OsStr>,
+    vs_install: Option<&Path>,
+    llvm_install: Option<&Path>,
+) -> Result<PathBuf> {
     let usable = |dir: &Path| dir.is_absolute() && dir.join("libclang.dll").is_file();
     if let Some(value) = env_value.filter(|value| !value.is_empty()) {
         let dir = PathBuf::from(value);
@@ -366,9 +372,14 @@ pub fn resolve_libclang(env_value: Option<&OsStr>, vs_install: Option<&Path>) ->
             return Ok(bundled);
         }
     }
+    if let Some(bin) = llvm_install.map(|install| install.join("bin"))
+        && usable(&bin)
+    {
+        return Ok(bin);
+    }
     Err(Error::new(
         "LIBCLANG_MISSING",
-        "No libclang found. Set LIBCLANG_PATH to an LLVM bin folder that contains libclang.dll, or add the 'C++ Clang tools for Windows' component in the Visual Studio Installer yourself; nosblox installs nothing",
+        "No libclang.dll found; the BO2Rust build needs it. Get it one of these ways, then build again: install LLVM for Windows from https://github.com/llvm/llvm-project/releases (the LLVM-<version>-win64.exe installer puts it in C:\\Program Files\\LLVM\\bin, where nosblox finds it); or add 'C++ Clang Compiler for Windows' in the Visual Studio Installer; or set LIBCLANG_PATH to a folder that contains libclang.dll. nosblox installs nothing",
     ))
 }
 
@@ -439,7 +450,11 @@ impl BuildTools {
                 ),
             ));
         }
-        let libclang = resolve_libclang(libclang_env, Some(&vs_install))?;
+        let llvm_install = std::env::var_os("ProgramFiles")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join("LLVM"));
+        let libclang = resolve_libclang(libclang_env, Some(&vs_install), llvm_install.as_deref())?;
         Ok(Self {
             git,
             cargo,

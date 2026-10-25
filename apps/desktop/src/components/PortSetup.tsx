@@ -179,6 +179,7 @@ export function PortBuildDialog({ view, confirm, cancel }: { view: PortView; con
     return <Dialog title="Build BO2Rust?" onClose={cancel}>
         <p>nosblox builds BO2Rust <code>{view.status.runtime.rev.slice(0, 8)}</code> from <code>{view.folders.source}</code> into its own data folder.</p>
         <p>This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
+        <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
         <div className="actions"><button className="btn btn-play" onClick={confirm}>Build</button><button className="btn" onClick={cancel}>Cancel</button></div>
     </Dialog>;
 }
