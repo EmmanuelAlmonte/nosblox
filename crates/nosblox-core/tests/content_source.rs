@@ -101,13 +101,13 @@ fn registry_entry_is_content_source_only_and_never_admitted() {
         registry.admit("black-ops-2").unwrap_err().code,
         "POLICY_REFUSED"
     );
-    // The bo2rust owned-fastfiles content mode needs exactly the verified files.
+    // The bo2rust prepared-root content mode needs exactly the verified files.
     let bo2rust = nosblox_core::catalog::Package::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manifests/bo2rust.json"),
     )
     .unwrap();
     let mode = &bo2rust.port.unwrap().content_modes[0];
-    assert_eq!(mode.id, "owned-fastfiles");
+    assert_eq!(mode.id, "prepared-root");
     assert_eq!(mode.verify_files, spec.verify_files);
     for bad in [
         |s: &mut nosblox_core::catalog::ContentSource| s.deploy = true,

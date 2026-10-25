@@ -745,8 +745,17 @@
             "type": "object",
             "properties": {
               "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9-]{1,80}$"
+                "enum": [
+                  "prepare-verify",
+                  "protocol-probe",
+                  "server",
+                  "client",
+                  "server-lobby-host",
+                  "client-lobby-host",
+                  "server-identity-only",
+                  "client-joiner"
+                ],
+                "description": "Closed role ids (ports-m4.md JF0); each id appears at most once."
               },
               "exe": {
                 "$ref": "#/$defs/rootPath",
@@ -757,15 +766,15 @@
                 "items": {
                   "type": "string",
                   "minLength": 1,
-                  "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/[^{}\\u0000-\\u001f\\\\:*?\"<>|]+)?|\\{(?:collision_source_sha256|shutdown_token)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
+                  "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/(?:[^{}\\u0000-\\u001f\\\\:*?\"<>|]|\\{slot\\})+)?|\\{(?:shutdown_token|world|bind)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
                 },
-                "description": "P4.2 closed placeholder vocabulary: a path placeholder starts the argument, a value placeholder is the whole argument; {shutdown_token} is a fresh 32-hex secret per session, at most once per role. Traversal is refused by the validator."
+                "description": "Closed placeholder vocabulary (ports-m4.md JF0): a path placeholder starts the argument, a value placeholder is the whole argument. {shutdown_token} is a fresh 32-hex secret per session, at most once per role; {world} splices the prepared receipt's launch.world, server roles only; {bind} is <lan ip>:0, server-lobby-host only; {slot} (a or b) appears only in a {session_dir}/ single-name tail of the client role. Role rules and traversal are enforced by the validator."
               },
               "count": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 4,
-                "description": "Bounded instance count: 1 for a role that produces a generated file, otherwise 1-4."
+                "maximum": 2,
+                "description": "Instance count: 1 or 2 for client (seats a and b), otherwise 1."
               },
               "produces": {
                 "type": "array",
@@ -791,7 +800,7 @@
                   "items": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/[^{}\\u0000-\\u001f\\\\:*?\"<>|]+)?|\\{(?:collision_source_sha256|shutdown_token)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
+                    "pattern": "^(?!.*UNRESOLVED)(?:\\{(?:game_dir|assets_dir|session_dir|save_dir|runtime_dir)\\}(?:/(?:[^{}\\u0000-\\u001f\\\\:*?\"<>|]|\\{slot\\})+)?|\\{(?:shutdown_token|world|bind)\\}|(?!.:)[^{}\\u0000/\\\\][^{}\\u0000\\\\]*)$"
                   }
                 }
               }
@@ -829,9 +838,12 @@
               "schema": {
                 "enum": [
                   "t6-session/ready-v1",
-                  "t6-mp-client-launch/v1"
+                  "t6-session/identity-v1",
+                  "t6-client/connected-v1",
+                  "t6-mp-client-launch/v1",
+                  "t6-userinfo/v1"
                 ],
-                "description": "Readiness is produced by a role and read only by nosblox; the launch configuration is written by nosblox. Each schema appears at most once and its fields are a closed mapping."
+                "description": "Readiness, identity and connected files are produced by one role and read only by nosblox; launch and userinfo files are written by nosblox for their consumers. A role produces or consumes at most one file of each schema, and each schema's fields are a closed mapping."
               },
               "producer": {
                 "type": "string",

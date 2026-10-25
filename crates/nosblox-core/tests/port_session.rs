@@ -1,11 +1,15 @@
-//! P4.5 session supervisor on fixture executables (ports-m4.md slice 1).
+//! P4.5 session supervisor on fixture executables (ports-m4.md slice 1's Play
+//! session, run from the prepared folder since slice 2, JF1; JA6).
 mod port_fixture;
 
 use nosblox_core::{
     Result,
-    ports::session::{
-        self, LaunchReport, Phase, ReadinessExpectation, ReadyRead, SessionPlan, SessionState,
-        Timeouts,
+    ports::{
+        prepared,
+        session::{
+            self, LaunchReport, Phase, ReadinessExpectation, ReadyRead, SessionPlan, SessionState,
+            Timeouts,
+        },
     },
     util,
 };
@@ -14,6 +18,7 @@ use std::{fs, path::Path, time::Duration};
 
 fn quick() -> Timeouts {
     Timeouts {
+        verify: Duration::from_secs(20),
         ready: Duration::from_secs(20),
         stop_grace: Duration::from_secs(5),
     }
@@ -49,6 +54,14 @@ fn final_state(plan: &SessionPlan) -> SessionState {
 
 fn code(result: Result<impl std::fmt::Debug>) -> &'static str {
     result.unwrap_err().code
+}
+
+fn roles(state: &SessionState) -> Vec<(&str, Option<u32>)> {
+    state
+        .processes
+        .iter()
+        .map(|process| (process.role.as_str(), process.exit_code))
+        .collect()
 }
 
 // --- checks before launch -------------------------------------------------
@@ -141,20 +154,77 @@ fn a_new_unapproved_hash_after_rebuild_needs_approval_again() {
 }
 
 #[test]
-fn assets_must_exist_and_the_profile_must_bind_the_transform() {
-    let setup = Setup::new("port-assets");
+fn the_prepared_folder_must_be_imported_complete_and_valid() {
+    let setup = Setup::new("port-prepared");
     setup.build();
     setup.approve();
-    assert_eq!(code(plan(&setup, quick())), "ASSETS_MISSING");
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_MISSING");
     let assets = setup.assets();
-    fs::remove_file(assets.join("transform.json")).unwrap();
+    plan(&setup, quick()).unwrap();
+
+    let receipt_path = assets.join("prepared.json");
+    let good = fs::read(&receipt_path).unwrap();
+    let mut receipt: serde_json::Value = serde_json::from_slice(&good).unwrap();
+    receipt["status"] = "incomplete".into();
+    port_fixture::write_receipt(&assets, &receipt);
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_INCOMPLETE");
+    receipt["status"] = "complete".into();
+    receipt["schema"] = "t6-prepared-assets/v2".into();
+    port_fixture::write_receipt(&assets, &receipt);
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_INVALID");
+    // BO2Rust's own 4 MiB receipt bound (coordinator deviation from 1 MiB).
+    let mut big = good.clone();
+    big.resize(prepared::MAX_RECEIPT_BYTES as usize + 1, b' ');
+    fs::write(&receipt_path, &big).unwrap();
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_INVALID");
+    let mut padded = good.clone();
+    padded.resize(prepared::MAX_RECEIPT_BYTES as usize, b' ');
+    fs::write(&receipt_path, &padded).unwrap();
+    plan(&setup, quick()).unwrap();
+    fs::write(&receipt_path, &good).unwrap();
+
+    fs::write(assets.join("t6-prepared-root.json"), b"{}").unwrap();
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_INVALID");
+    fs::remove_file(assets.join("t6-prepared-root.json")).unwrap();
+    assert_eq!(code(plan(&setup, quick())), "PREPARED_MISSING");
+    assert!(!setup.layout().sessions_dir().exists());
+}
+
+#[test]
+fn receipt_role_drift_and_unsafe_world_are_refused_before_anything_starts() {
+    let setup = Setup::ready_to_launch("port-drift");
+    let assets = setup.layout().assets_dir();
+    let good = port_fixture::receipt();
+    plan(&setup, quick()).unwrap();
+
+    // One argument of the client recipe differs from the manifest.
+    let mut receipt = good.clone();
+    receipt["launch"]["roles"]["client_barrier"]["argv"][1] = "{session}/other-launch.json".into();
+    port_fixture::write_receipt(&assets, &receipt);
     let error = plan(&setup, quick()).unwrap_err();
-    assert_eq!(error.code, "ASSETS_MISSING");
-    assert!(error.message.contains("transform.json"));
-    fs::write(assets.join("transform.json"), b"{\"other\":true}").unwrap();
-    assert_eq!(code(plan(&setup, quick())), "ASSETS_UNBOUND");
-    fs::write(assets.join("profile.json"), b"{\"no_binding\":1}").unwrap();
-    assert_eq!(code(plan(&setup, quick())), "ASSETS_UNBOUND");
+    assert_eq!(error.code, "PORT_CONTRACT_DRIFT", "{}", error.message);
+    assert!(error.message.contains("client"), "{}", error.message);
+    // A different executable for the server recipe.
+    let mut receipt = good.clone();
+    receipt["launch"]["roles"]["server_barrier"]["exe"] = "t6-client".into();
+    port_fixture::write_receipt(&assets, &receipt);
+    assert_eq!(code(plan(&setup, quick())), "PORT_CONTRACT_DRIFT");
+    // A world that sets a flag the manifest role owns.
+    let mut receipt = good.clone();
+    let world = receipt["launch"]["world"].as_array_mut().unwrap();
+    world.push("--wait-clients".into());
+    world.push("0".into());
+    port_fixture::write_receipt(&assets, &receipt);
+    assert_eq!(code(plan(&setup, quick())), "PORT_CONTRACT");
+    // A world writing a nosblox session record.
+    let mut receipt = good.clone();
+    receipt["launch"]["world"][17] = "{session}/plan.json".into();
+    port_fixture::write_receipt(&assets, &receipt);
+    assert_eq!(code(plan(&setup, quick())), "PORT_CONTRACT");
+
+    port_fixture::write_receipt(&assets, &good);
+    plan(&setup, quick()).unwrap();
+    assert!(!setup.layout().sessions_dir().exists());
 }
 
 #[test]
@@ -183,25 +253,81 @@ fn plan_is_exact_redacts_the_token_and_writes_nothing() {
     assert!(!text.contains(&plan.shutdown_token));
     assert!(text.contains("<per-session token>"));
     assert!(text.contains("--wait-clients 2"));
+    assert!(text.contains(&plan.prepared_digest));
     for pair in plan.server.args.windows(2) {
         if pair[0] == "--shutdown" {
             assert_eq!(Path::new(&pair[1]), plan.shutdown_file);
         }
     }
     assert!(plan.server.args.contains(&"{shutdown_token}".to_owned()));
+    // The receipt's world is spliced after `server`, with its tokens expanded.
+    assert_eq!(plan.server.args[0], "server");
+    assert_eq!(plan.server.args[1], "--profile");
+    assert_eq!(
+        Path::new(&plan.server.args[2]),
+        plan.assets_dir.join("mp_raid").join("profile.json")
+    );
+    let pair = |flag: &str| {
+        plan.server
+            .args
+            .windows(2)
+            .find(|w| w[0] == flag)
+            .map(|w| w[1].clone())
+            .unwrap()
+    };
+    assert_eq!(Path::new(&pair("--bo2-root")), plan.game_dir);
+    assert_eq!(
+        Path::new(&pair("--script-shadow-report")),
+        plan.session_dir.join("script-shadow.json")
+    );
+    assert_eq!(pair("--secondary"), "fiveseven_mp");
+    assert!(
+        !plan
+            .server
+            .args
+            .iter()
+            .any(|arg| arg.contains('{') && arg != "{shutdown_token}")
+    );
     assert!(plan.server.exe.ends_with("release/t6-session.exe"));
     assert!(
         plan.clients
             .iter()
             .all(|c| c.exe.ends_with("release/t6-client.exe"))
     );
+    // Seats a and b, each with its own userinfo and connected file.
+    for (client, slot) in plan.clients.iter().zip(["a", "b"]) {
+        let userinfo = plan
+            .session_dir
+            .join(format!("client-{slot}-userinfo.json"));
+        assert!(client.args.contains(&userinfo.to_str().unwrap().to_owned()));
+    }
+    assert_eq!(
+        plan.userinfo
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Host", "Guest"]
+    );
+    assert!(plan.verify.exe.ends_with("release/t6-prepare.exe"));
+    assert_eq!(
+        plan.verify.args,
+        [
+            "verify",
+            "--out",
+            plan.assets_dir.to_str().unwrap(),
+            "--bo2-root",
+            plan.game_dir.to_str().unwrap()
+        ]
+    );
+    let receipt = prepared::read_imported(&setup.layout()).unwrap().receipt;
+    assert_eq!(plan.prepared_digest, prepared::prepared_digest(&receipt));
     assert!(!plan.session_dir.to_string_lossy().starts_with(r"\\?\"));
     assert!(!plan.session_dir.exists());
     assert!(!setup.layout().sessions_dir().exists());
 }
 
 #[test]
-fn status_reports_content_runtime_assets_and_session_without_writing() {
+fn status_reports_content_runtime_prepared_folder_and_session_without_writing() {
     let setup = Setup::new("port-status");
     let empty = session::port_status(&setup.package, &setup.data, None).unwrap();
     let value = serde_json::to_value(&empty).unwrap();
@@ -215,31 +341,46 @@ fn status_reports_content_runtime_assets_and_session_without_writing() {
     assert_eq!(value["runtime"]["approved"], false);
     assert_eq!(value["runtime"]["outputs"], serde_json::json!([]));
     assert_eq!(
-        value["assets"],
-        serde_json::json!({"profile": false, "transform": false, "bound": false})
+        value["prepared"],
+        serde_json::json!({"imported": false, "complete": false, "seeded": false, "digest": null, "dropped": []})
     );
     assert_eq!(
         value["session"],
-        serde_json::json!({"running": false, "id": null})
+        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "join": null})
     );
+    assert!(value.get("assets").is_none());
     assert!(!setup.data.join("ports").exists());
 
     setup.build();
-    setup.assets();
+    let assets = setup.assets();
+    let receipt = fs::read(assets.join("prepared.json")).unwrap();
     let built = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
     assert!(built.runtime.built && !built.runtime.approved);
-    assert_eq!(built.runtime.outputs.len(), 2);
+    assert_eq!(built.runtime.outputs.len(), 3);
     assert!(built.content.missing.is_empty());
-    assert!(built.assets.profile && built.assets.transform && built.assets.bound);
+    let digest = prepared::prepared_digest(&prepared::Receipt::parse(&receipt).unwrap());
+    assert_eq!(
+        serde_json::to_value(&built.prepared).unwrap(),
+        serde_json::json!({"imported": true, "complete": true, "seeded": true, "digest": digest, "dropped": ["client.skate_board"]})
+    );
     setup.approve();
     let approved = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
     assert!(approved.runtime.approved);
+    // Status reads the receipt only: a broken product file is not noticed.
+    fs::write(assets.join("mp_raid/scene.json"), b"changed").unwrap();
+    let unhashed = session::port_status(&setup.package, &setup.data, None).unwrap();
+    assert_eq!(unhashed.prepared.digest.as_deref(), Some(digest.as_str()));
+    // An invalid receipt reads as not imported.
+    fs::write(assets.join("prepared.json"), b"{").unwrap();
+    let broken = session::port_status(&setup.package, &setup.data, None).unwrap();
+    assert!(!broken.prepared.imported && broken.prepared.digest.is_none());
 }
 
 // --- readiness rules (unit level) ----------------------------------------
 
 fn expectation() -> ReadinessExpectation {
     ReadinessExpectation {
+        world_schema: "t6-session/world-v4".into(),
         world_kind: "owned_fastfile_clipmap".into(),
         profile_sha256: util::sha256(&port_fixture::profile_bytes()),
         transform_sha256: util::sha256(port_fixture::TRANSFORM),
@@ -276,6 +417,11 @@ fn readiness_is_strict_bounded_and_loopback_only() {
             "owned_collision_export".into(),
             "READINESS_WORLD",
         ),
+        (
+            "/world/schema",
+            "t6-session/world-v3".into(),
+            "READINESS_WORLD",
+        ),
         ("/baseline/tick_duration_us", 999.into(), "READINESS_TICK"),
         (
             "/baseline/tick_duration_us",
@@ -308,6 +454,12 @@ fn readiness_is_strict_bounded_and_loopback_only() {
             "20000".into(),
             "READINESS_MALFORMED",
         ),
+        ("/baseline/secondary", 5.into(), "READINESS_UNSUPPORTED"),
+        (
+            "/baseline/secondary",
+            "five seven".into(),
+            "READINESS_UNSUPPORTED",
+        ),
     ];
     for (pointer, value, expected) in cases {
         let mut document = ready_doc();
@@ -320,14 +472,30 @@ fn readiness_is_strict_bounded_and_loopback_only() {
         check(&document).unwrap();
     }
     let mut document = ready_doc();
+    document["baseline"]
+        .as_object_mut()
+        .unwrap()
+        .remove("secondary");
+    check(&document).unwrap();
+    let mut document = ready_doc();
     document["unknown"] = 1.into();
     assert_eq!(code(check(&document)), "READINESS_MALFORMED");
     let mut document = ready_doc();
     document["world"]["extra"] = 1.into();
     assert_eq!(code(check(&document)), "READINESS_MALFORMED");
+    // A prepared Raid world has no map member (launcher-prepare §5 item 7).
     let mut document = ready_doc();
-    document["baseline"]["weapon"] = "an94_mp".into();
-    assert_eq!(code(check(&document)), "READINESS_UNSUPPORTED");
+    document["world"]["map"] = "mp_hijacked".into();
+    assert_eq!(code(check(&document)), "READINESS_WORLD");
+    for (key, value) in [
+        ("weapon", serde_json::json!("an94_mp")),
+        ("game_mode", serde_json::json!("dom")),
+        ("held", serde_json::json!(["uav"])),
+    ] {
+        let mut document = ready_doc();
+        document["baseline"][key] = value;
+        assert_eq!(code(check(&document)), "READINESS_UNSUPPORTED", "{key}");
+    }
 }
 
 #[test]
@@ -366,7 +534,7 @@ fn truncated_readiness_is_pending_and_oversize_or_links_are_refused() {
 
 #[cfg(windows)]
 #[test]
-fn session_starts_server_then_clients_and_stops_in_order() {
+fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     let setup = Setup::ready_to_launch("port-success");
     let plan = plan(&setup, quick()).unwrap();
     let report = start(&setup, &plan).unwrap();
@@ -375,36 +543,73 @@ fn session_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(report.server, "127.0.0.1:47123");
     assert_eq!(report.clients, 2);
 
-    // Both clients read the launch file nosblox wrote from the readiness fields.
+    // Verify ran first, under the session, against the imported folder and BO2.
+    let verify = fs::read_to_string(plan.session_dir.join("verify-args.txt")).unwrap();
+    assert_eq!(
+        verify.lines().collect::<Vec<_>>(),
+        plan.verify
+            .args
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+    // Both clients read their userinfo and the launch file nosblox wrote.
     wait_until("both clients read the launch file", 10_000, || {
         port_fixture::session_files(&plan.session_dir, ".seen.json").len() == 2
     });
+    let mut seen: Vec<serde_json::Value> =
+        port_fixture::session_files(&plan.session_dir, ".userinfo.txt")
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+    seen.sort_by_key(|value| value["name"].as_str().unwrap().to_owned());
+    assert_eq!(
+        seen,
+        [
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Guest"}),
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Host"})
+        ]
+    );
     let launch: serde_json::Value =
         serde_json::from_slice(&fs::read(&plan.launch_file).unwrap()).unwrap();
     let ready = ready_doc();
     assert_eq!(launch["schema"], "t6-mp-client-launch/v1");
     assert_eq!(launch["server"], "127.0.0.1:47123");
-    assert_eq!(launch["scene_sha256"], ready["baseline"]["scene_sha256"]);
-    assert_eq!(launch["world_sha256"], ready["baseline"]["world_sha256"]);
+    for key in [
+        "scene_sha256",
+        "world_sha256",
+        "profile_sha256",
+        "tick_duration_us",
+        "secondary",
+    ] {
+        assert_eq!(launch[key], ready["baseline"][key], "{key}");
+    }
+    assert_eq!(launch["render_scene_format"], "gfx-textured");
+    let under = |key: &str, rel: &str| {
+        assert_eq!(
+            Path::new(launch.pointer(key).unwrap().as_str().unwrap()),
+            plan.assets_dir.join(rel),
+            "{key}"
+        );
+    };
+    under("/render_scene_path", "mp_raid\\scene.json");
+    under("/authority_profile_path", "mp_raid\\profile.json");
+    under("/coordinate_transform_path", "mp_raid\\transform.json");
+    under("/weapon_source/cache_root", "cache\\zone-install");
+    assert_eq!(launch["weapon_source"]["kind"], "zone_install");
     assert_eq!(
-        launch["profile_sha256"],
-        ready["baseline"]["profile_sha256"]
+        Path::new(launch["prepared_assets"]["root"].as_str().unwrap()),
+        plan.assets_dir
     );
-    assert_eq!(launch["tick_duration_us"], 20000);
-    assert_eq!(launch["render_scene_format"], "fastfile-collision");
     assert_eq!(
-        Path::new(launch["render_scene_path"].as_str().unwrap()),
+        Path::new(launch["prepared_assets"]["bo2_root"].as_str().unwrap()),
         plan.game_dir
     );
     assert_eq!(
-        Path::new(launch["authority_profile_path"].as_str().unwrap()),
-        plan.assets_dir.join("profile.json")
+        (launch["width"].clone(), launch["height"].clone()),
+        (960.into(), 540.into())
     );
-    assert_eq!(
-        Path::new(launch["coordinate_transform_path"].as_str().unwrap()),
-        plan.assets_dir.join("transform.json")
-    );
-    assert_eq!(launch.as_object().unwrap().len(), 10);
+    assert_eq!(launch.as_object().unwrap().len(), 18);
 
     // The server got the per-session token and only allowlisted variables.
     let args = fs::read_to_string(plan.session_dir.join("server-args.txt")).unwrap();
@@ -428,6 +633,10 @@ fn session_starts_server_then_clients_and_stops_in_order() {
     assert!(status.session.running);
     assert_eq!(status.session.id.as_deref(), Some(plan.session_id.as_str()));
     assert_eq!(
+        serde_json::to_value(&status.session).unwrap(),
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "join": null})
+    );
+    assert_eq!(
         code(start(&setup, &plan)),
         "SESSION_RUNNING",
         "a second launch is refused"
@@ -443,6 +652,7 @@ fn session_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(
         exits,
         [
+            ("prepare-verify", Some(0)),
             ("server", Some(0)),
             ("client", Some(0)),
             ("client", Some(0))
@@ -462,6 +672,11 @@ fn session_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(state.phase, Phase::Finished);
     assert!(state.stop_requested && state.error.is_none());
     assert!(state.processes.iter().all(|process| !process.terminated));
+    assert!(
+        fs::read_to_string(plan.session_dir.join("logs/prepare-verify-1.stdout.log"))
+            .unwrap()
+            .contains("t6-prepare-verify/v1")
+    );
     assert!(
         fs::read_to_string(plan.session_dir.join("logs/server-1.stdout.log"))
             .unwrap()
@@ -488,11 +703,108 @@ fn session_starts_server_then_clients_and_stops_in_order() {
             .contains("Finished")
     );
     let after = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
-    assert!(!after.session.running);
+    assert!(!after.session.running && after.session.kind.is_none());
     assert_eq!(
         code(session::stop(&setup.package, &setup.data)),
         "SESSION_NOT_RUNNING"
     );
+}
+
+/// A verify failure in the host starts no server, reports its paths and fails the launch.
+#[cfg(windows)]
+fn refused_by_verify(setup: &Setup, plan: &SessionPlan, expected: &str) -> String {
+    let error = start(setup, plan).unwrap_err();
+    assert_eq!(error.code, expected, "{}", error.message);
+    let state = final_state(plan);
+    assert_eq!(state.phase, Phase::Failed);
+    assert_eq!(state.error.unwrap().code, expected);
+    assert_eq!(state.processes.len(), 1, "only verify started");
+    assert_eq!(state.processes[0].role, "prepare-verify");
+    assert!(!plan.ready_file.exists() && !plan.launch_file.exists());
+    assert!(!plan.session_dir.join("client-a-userinfo.json").exists());
+    error.message
+}
+
+/// JA2/JA6 negative control at launch: one flipped byte in an imported product.
+#[cfg(windows)]
+#[test]
+fn a_changed_product_fails_verify_before_the_server_starts() {
+    let setup = Setup::ready_to_launch("port-verify-fail");
+    let plan = plan(&setup, quick()).unwrap();
+    let scene = plan.assets_dir.join("mp_raid/scene.json");
+    let mut bytes = fs::read(&scene).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&scene, &bytes).unwrap();
+    let message = refused_by_verify(&setup, &plan, "PREPARED_VERIFY_FAILED");
+    assert!(message.contains("mp_raid/scene.json"), "{message}");
+    assert!(!message.contains(&util::sha256(&bytes)), "paths only");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_changed_black_ops_2_file_fails_verify() {
+    let setup = Setup::ready_to_launch("port-verify-install");
+    let plan = plan(&setup, quick()).unwrap();
+    fs::write(setup.game.join("zone/all/common_mp.ff"), b"other common").unwrap();
+    let message = refused_by_verify(&setup, &plan, "PREPARED_VERIFY_FAILED");
+    assert!(message.contains("zone/all/common_mp.ff"), "{message}");
+}
+
+#[cfg(windows)]
+#[test]
+fn verify_reporting_incomplete_fails_with_prepared_incomplete() {
+    let setup = Setup::ready_to_launch("port-verify-incomplete");
+    let plan = plan(&setup, quick()).unwrap();
+    port_fixture::write_verify_list(&plan.assets_dir, &setup.game, "incomplete");
+    let message = refused_by_verify(&setup, &plan, "PREPARED_INCOMPLETE");
+    assert!(message.contains("fx.unsupported"), "{message}");
+}
+
+#[cfg(windows)]
+#[test]
+fn verify_that_does_not_finish_in_time_is_ended_and_fails_the_launch() {
+    let setup = Setup::ready_to_launch("port-verify-hang");
+    setup.behave("verify-hang");
+    let bounded = plan(
+        &setup,
+        Timeouts {
+            verify: Duration::from_millis(1500),
+            ..quick()
+        },
+    )
+    .unwrap();
+    let message = refused_by_verify(&setup, &bounded, "PREPARED_VERIFY_FAILED");
+    assert!(message.contains("did not finish"), "{message}");
+    assert!(final_state(&bounded).processes[0].terminated);
+}
+
+#[cfg(windows)]
+#[test]
+fn verify_output_over_the_bound_or_not_a_report_fails_the_launch() {
+    let setup = Setup::ready_to_launch("port-verify-flood");
+    setup.behave("verify-flood");
+    let flooded = plan(&setup, quick()).unwrap();
+    let message = refused_by_verify(&setup, &flooded, "PREPARED_VERIFY_FAILED");
+    assert!(message.contains("more than"), "{message}");
+
+    let setup = Setup::ready_to_launch("port-verify-garbage");
+    setup.behave("verify-garbage");
+    let garbage = plan(&setup, quick()).unwrap();
+    refused_by_verify(&setup, &garbage, "PREPARED_VERIFY_FAILED");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_receipt_changed_after_planning_is_refused_by_the_host() {
+    let setup = Setup::ready_to_launch("port-receipt-change");
+    let plan = plan(&setup, quick()).unwrap();
+    let receipt = plan.assets_dir.join("prepared.json");
+    let mut bytes = fs::read(&receipt).unwrap();
+    bytes.push(b'\n');
+    fs::write(&receipt, &bytes).unwrap();
+    assert_eq!(code(start(&setup, &plan)), "PREPARED_CHANGED");
+    let state = final_state(&plan);
+    assert!(state.processes.is_empty(), "nothing started");
 }
 
 #[cfg(windows)]
@@ -517,14 +829,18 @@ fn refused_readiness(prefix: &str, document: &[u8], expected: &str) {
     assert_eq!(error.code, expected, "{}", error.message);
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Failed);
-    assert_eq!(state.error.unwrap().code, expected);
-    assert_eq!(state.processes.len(), 1, "no client starts");
+    assert_eq!(state.error.as_ref().unwrap().code, expected);
+    assert_eq!(
+        roles(&state),
+        [("prepare-verify", Some(0)), ("server", Some(0))],
+        "no client starts"
+    );
     assert!(!plan.launch_file.exists());
     assert_eq!(
         fs::read(plan.session_dir.join("server-stopped")).unwrap(),
         b"orderly"
     );
-    assert!(!state.processes[0].terminated);
+    assert!(!state.processes[1].terminated);
 }
 
 #[cfg(windows)]
@@ -578,7 +894,7 @@ fn readiness_timeout_stops_the_server_and_fails_the_launch() {
         &setup,
         Timeouts {
             ready: Duration::from_millis(1500),
-            stop_grace: Duration::from_secs(5),
+            ..quick()
         },
     )
     .unwrap();
@@ -586,8 +902,11 @@ fn readiness_timeout_stops_the_server_and_fails_the_launch() {
     assert_eq!(error.code, "READINESS_TIMEOUT");
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Failed);
-    assert_eq!(state.processes.len(), 1);
-    assert_eq!(state.processes[0].exit_code, Some(0), "orderly stop");
+    assert_eq!(
+        roles(&state),
+        [("prepare-verify", Some(0)), ("server", Some(0))],
+        "orderly stop"
+    );
     assert!(plan.shutdown_file.is_file());
 }
 
@@ -600,9 +919,17 @@ fn server_crash_before_readiness_is_reported_with_its_exit_code() {
     let error = start(&setup, &plan).unwrap_err();
     assert_eq!(error.code, "SERVER_EXITED");
     assert!(error.message.contains("code 3"), "{}", error.message);
+    assert!(
+        error.message.contains("server-1.stderr.log"),
+        "{}",
+        error.message
+    );
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Failed);
-    assert_eq!(state.processes[0].exit_code, Some(3));
+    assert_eq!(
+        roles(&state),
+        [("prepare-verify", Some(0)), ("server", Some(3))]
+    );
     assert!(!plan.launch_file.exists());
 }
 
@@ -614,8 +941,8 @@ fn server_crash_after_readiness_ends_the_session_after_the_grace_period() {
     let plan = plan(
         &setup,
         Timeouts {
-            ready: Duration::from_secs(20),
             stop_grace: Duration::from_millis(800),
+            ..quick()
         },
     )
     .unwrap();
@@ -623,8 +950,9 @@ fn server_crash_after_readiness_ends_the_session_after_the_grace_period() {
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Failed);
     assert_eq!(state.error.unwrap().code, "SERVER_EXITED");
-    assert_eq!(state.processes[0].exit_code, Some(4));
-    let clients: Vec<_> = state.processes[1..].iter().collect();
+    assert_eq!(state.processes[1].role, "server");
+    assert_eq!(state.processes[1].exit_code, Some(4));
+    let clients: Vec<_> = state.processes[2..].iter().collect();
     assert_eq!(clients.len(), 2);
     assert!(
         clients
@@ -646,7 +974,7 @@ fn client_crash_keeps_the_server_running_and_is_reported_at_stop() {
             .ok()
             .flatten()
             .is_some_and(|state| {
-                state.processes[1..]
+                state.processes[2..]
                     .iter()
                     .all(|client| client.exit_code.is_some())
             })
@@ -666,6 +994,7 @@ fn client_crash_keeps_the_server_running_and_is_reported_at_stop() {
     assert_eq!(
         exits,
         [
+            ("prepare-verify", Some(0)),
             ("server", Some(0)),
             ("client", Some(5)),
             ("client", Some(5))
@@ -681,17 +1010,18 @@ fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     let plan = plan(
         &setup,
         Timeouts {
-            ready: Duration::from_secs(20),
             stop_grace: Duration::from_millis(800),
+            ..quick()
         },
     )
     .unwrap();
     start(&setup, &plan).unwrap();
     let report = session::stop(&setup.package, &setup.data).unwrap();
     assert!(report.stopped);
+    assert_eq!(report.exits[0].role, "prepare-verify");
+    assert_eq!(report.exits[0].code, Some(0));
     assert!(
-        report
-            .exits
+        report.exits[1..]
             .iter()
             .all(|exit| exit.code == Some(session::TERMINATED_EXIT_CODE)),
         "{:?} {:?}",
@@ -700,7 +1030,12 @@ fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     );
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Finished);
-    assert!(state.processes.iter().all(|process| process.terminated));
+    assert!(!state.processes[0].terminated);
+    assert!(
+        state.processes[1..]
+            .iter()
+            .all(|process| process.terminated)
+    );
     assert!(
         state
             .notes

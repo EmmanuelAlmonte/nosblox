@@ -277,7 +277,8 @@ between the two BO2Rust processes (ADR 0002 planes unchanged).
     `coordinate_transform_path`, `authority_profile_path`, `weapon_source.cache_root`)
     must lie under the assets folder; `prepared_assets` must equal
     `{"root": <assets folder>, "bo2_root": <BO2 folder>}`. Any other member is refused.
-  - New `t6-prepared-assets/v1` (`prepared.json`, ≤ 1 MiB): nosblox reads `status`,
+  - New `t6-prepared-assets/v1` (`prepared.json`, ≤ 4 MiB; coordinator change 2026-10-25
+    from 1 MiB to BO2Rust's own bound): nosblox reads `status`,
     `seeded`, `products[].files`, `install.refs`, `dropped`, `launch.world`,
     `launch.roles` and `launch.client_launch`.
   - New `t6-session/identity-v1` (`identity.json`, ≤ 64 KiB): `baseline` and `world`,
@@ -295,11 +296,13 @@ between the two BO2Rust processes (ADR 0002 planes unchanged).
     a source inside the BO2 folder or the nosblox data folder, links or junctions, more
     than 50,000 files or 4 GiB, a missing marker, or a receipt whose `status` is not
     `complete`;
-  - copies into `<data>/ports/bo2rust/.import-<id>/`, then swaps it with `assets/` (old
-    folder to `.trash-<id>`, deleted afterwards). A crash leaves the old folder or the new
-    one, never a mix; leftovers go at the next import;
-  - runs `prepare-verify`. Exit 0 is required; otherwise the copy is removed and the
-    mismatch paths are reported.
+  - copies into `<data>/ports/bo2rust/.import-<id>/` and runs `prepare-verify` on that
+    copy. Exit 0 is required; otherwise the copy is removed, the mismatch paths are
+    reported and `assets/` is untouched;
+  - only then swaps the verified copy with `assets/` (old folder to `.trash-<id>`,
+    deleted afterwards). A crash leaves the old folder or the new one, never a mix;
+    leftovers go at the next import. (JF1 implementation: verify runs before the swap,
+    so a failed import never replaces a working folder.)
 - **Verify before every launch** (Play, host and join): the session host's first step,
   under the session's Job, bounded to 300 s; `t6-prepare-verify/v1` stdout ≤ 64 KiB.
   Exit 1 → `PREPARED_VERIFY_FAILED` (paths only); exit 3 → `PREPARED_INCOMPLETE`.

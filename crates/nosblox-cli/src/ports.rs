@@ -1,10 +1,14 @@
-//! `launch`, `stop` and `port-status` for local-dev ports (ports-m4.md slice 1).
+//! `launch`, `stop`, `port-status` and `port-assets` for local-dev ports
+//! (ports-m4.md slice 1 and slice 2, JF1).
 
 use crate::{confirm_output, print_json};
 use nosblox_core::{
     Error, Result,
     catalog::Package,
-    ports::session::{self, HostProbe, Timeouts},
+    ports::{
+        prepared,
+        session::{self, HostProbe, Layout, Timeouts},
+    },
 };
 use std::path::Path;
 
@@ -46,16 +50,86 @@ pub fn status(
         yes_no(status.runtime.built),
         yes_no(status.runtime.approved)
     );
-    println!(
-        "Assets: profile.json {}, transform.json {}, bound {}",
-        yes_no(status.assets.profile),
-        yes_no(status.assets.transform),
-        yes_no(status.assets.bound)
-    );
-    match &status.session.id {
-        Some(id) => println!("Session running: {id}"),
-        None => println!("Session running: no"),
+    let prepared = &status.prepared;
+    match &prepared.digest {
+        Some(digest) => println!(
+            "Prepared folder: imported, complete {}, seeded {}, digest {digest}{}",
+            yes_no(prepared.complete),
+            yes_no(prepared.seeded),
+            if prepared.dropped.is_empty() {
+                String::new()
+            } else {
+                format!(", left out: {}", prepared.dropped.join(", "))
+            }
+        ),
+        None => println!(
+            "Prepared folder: not imported (nosblox port-assets {package} --import <folder>)"
+        ),
     }
+    match (&status.session.id, &status.session.address) {
+        (Some(id), Some(address)) => println!("Session running: {id} at {address}"),
+        (Some(id), None) => println!("Session running: {id}"),
+        _ => println!("Session running: no"),
+    }
+    Ok(())
+}
+
+/// `port-assets <package> --import <folder> [--game-dir <BO2>] --yes [--json]`.
+pub fn import(
+    catalog: &Path,
+    data: &Path,
+    package: &str,
+    source: &Path,
+    game_dir: Option<&Path>,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    let package = load(catalog, package)?;
+    let assets = Layout::new(data, &package.id)?.assets_dir();
+    if !json {
+        println!(
+            "Prepared folder to import (only read): {}",
+            source.display()
+        );
+        match game_dir {
+            Some(dir) => println!("Black Ops 2 folder (only read): {}", dir.display()),
+            None => println!("Black Ops 2 folder: not found (pass --game-dir)"),
+        }
+        println!("Copy into a new folder next to {}", assets.display());
+        println!(
+            "Run t6-prepare verify on the copy (at most {} s); keep it only if verify exits 0",
+            prepared::DEFAULT_VERIFY_TIMEOUT.as_secs()
+        );
+        println!("Then replace {} with the copy", assets.display());
+    }
+    confirm_output(
+        yes,
+        &format!(
+            "Import this prepared folder for {}, replacing the current one? Black Ops 2 is only read.",
+            package.id
+        ),
+        !json,
+    )?;
+    let report = prepared::import(
+        &package,
+        data,
+        source,
+        game_dir,
+        &prepared::ImportOptions::default(),
+    )?;
+    for path in &report.leftovers {
+        eprintln!(
+            "Could not remove {} yet; the next import removes it",
+            path.display()
+        );
+    }
+    if json {
+        return print_json(&report);
+    }
+    println!(
+        "Imported and verified: digest {}",
+        report.prepared.digest.as_deref().unwrap_or("unknown")
+    );
     Ok(())
 }
 

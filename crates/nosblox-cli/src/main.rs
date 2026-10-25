@@ -95,11 +95,25 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Content, runtime, approval, assets and session state of a port.
+    /// Content, runtime, approval, prepared folder and session state of a port.
     PortStatus {
         package: String,
         #[arg(long)]
         game_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Imports a prepared folder made by the port's own tool (`port-assets bo2rust
+    /// --import <folder>`): copied, verified against the Black Ops 2 folder, then
+    /// swapped in for the current one (ports-m4.md JF1).
+    PortAssets {
+        package: String,
+        #[arg(long)]
+        import: PathBuf,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
         #[arg(long)]
         json: bool,
     },
@@ -764,6 +778,28 @@ fn run(cli: Cli) -> Result<()> {
                 &engine.data_dir,
                 &package,
                 game_dir.as_deref(),
+                json,
+            )
+        }
+        Action::PortAssets {
+            package,
+            import,
+            game_dir,
+            yes,
+            json,
+        } => {
+            let game_dir = if package == ports::PORT_PACKAGE {
+                port_game_dir(game_dir, engine.steam_roots())?
+            } else {
+                game_dir
+            };
+            ports::import(
+                &catalog,
+                &engine.data_dir,
+                &package,
+                &import,
+                game_dir.as_deref(),
+                yes,
                 json,
             )
         }

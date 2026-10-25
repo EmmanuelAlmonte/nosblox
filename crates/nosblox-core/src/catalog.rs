@@ -405,23 +405,74 @@ pub const PATH_PLACEHOLDERS: [&str; 5] = [
     "save_dir",
     "runtime_dir",
 ];
-/// Value placeholders are always a whole argument. `shutdown_token` is a fresh
-/// per-session secret (32 lowercase hex) and is never part of a build.
-pub const VALUE_PLACEHOLDERS: [&str; 2] = ["collision_source_sha256", "shutdown_token"];
-/// The only generated-file schemas nosblox reads (readiness) or writes (launch).
+/// Value placeholders are always a whole argument (ports-m4.md JF0):
+/// - `shutdown_token`: a fresh per-session secret (32 lowercase hex), never part of a build;
+/// - `world`: the prepared folder's receipt `launch.world`, spliced as several
+///   arguments, server roles only;
+/// - `bind`: `<lan ip>:0`, `server-lobby-host` only.
+pub const VALUE_PLACEHOLDERS: [&str; 3] = ["shutdown_token", "world", "bind"];
+/// `a` or `b`, only inside a `{session_dir}/` tail of [`SLOT_ROLE`]'s arguments.
+pub const SLOT_PLACEHOLDER: &str = "{slot}";
+/// The role whose instances are seats `a` and `b`.
+pub const SLOT_ROLE: &str = "client";
+pub const SLOTS: [&str; 2] = ["a", "b"];
+/// Closed role ids (ports-m4.md JF0). Each role's executable is a build output.
+pub const PORT_ROLE_IDS: [&str; 8] = [
+    "prepare-verify",
+    "protocol-probe",
+    "server",
+    "client",
+    "server-lobby-host",
+    "client-lobby-host",
+    "server-identity-only",
+    "client-joiner",
+];
+/// Roles that receive the receipt's world arguments through `{world}`.
+pub const SERVER_ROLE_IDS: [&str; 3] = ["server", "server-lobby-host", "server-identity-only"];
+pub const BIND_ROLE: &str = "server-lobby-host";
+/// Generated-file schemas nosblox reads (produced by a role) or writes (consumed by roles).
 pub const READY_SCHEMA: &str = "t6-session/ready-v1";
 pub const LAUNCH_SCHEMA: &str = "t6-mp-client-launch/v1";
-/// Upper bound for a role that does not produce a generated file (P4.2).
-pub const MAX_ROLE_COUNT: u32 = 4;
-/// Readiness fields a launch-configuration mapping may copy, keyed by the
-/// launch field that receives them.
-pub const LAUNCH_READINESS_FIELDS: [(&str, &str); 5] = [
-    ("server", "readiness.address"),
-    ("scene_sha256", "readiness.baseline.scene_sha256"),
-    ("world_sha256", "readiness.baseline.world_sha256"),
-    ("profile_sha256", "readiness.baseline.profile_sha256"),
-    ("tick_duration_us", "readiness.baseline.tick_duration_us"),
+pub const IDENTITY_SCHEMA: &str = "t6-session/identity-v1";
+pub const USERINFO_SCHEMA: &str = "t6-userinfo/v1";
+pub const CONNECTED_SCHEMA: &str = "t6-client/connected-v1";
+/// The prepared folder's receipt (`prepared.json`, written by BO2Rust's `t6-prepare`).
+pub const PREPARED_SCHEMA: &str = "t6-prepared-assets/v1";
+/// The world descriptor schema a `prepared-root` server reports (launcher-prepare §5 item 7).
+pub const WORLD_SCHEMA: &str = "t6-session/world-v4";
+/// The only runnable content mode (ports-m4.md SD1) and the inputs it declares.
+pub const PREPARED_ROOT_MODE: &str = "prepared-root";
+pub const PREPARED_MARKER: &str = "t6-prepared-root.json";
+pub const PREPARED_RECEIPT: &str = "prepared.json";
+/// Seats per client role: `{slot}` is `a` or `b`.
+pub const MAX_SLOTS: u32 = 2;
+/// Where each `t6-mp-client-launch/v1` member comes from (launcher-prepare §5 item 5).
+pub const LAUNCH_SERVER_SOURCE: &str = "launcher.server";
+pub const LAUNCH_RECEIPT_SOURCE: &str = "receipt.client_launch";
+/// Copied from the readiness or identity `baseline` (source `baseline.<member>`).
+/// `secondary` is copied only when the baseline has one.
+pub const LAUNCH_BASELINE_FIELDS: [&str; 5] = [
+    "scene_sha256",
+    "world_sha256",
+    "profile_sha256",
+    "tick_duration_us",
+    "secondary",
 ];
+/// Static members taken from the receipt's `launch.client_launch`.
+pub const LAUNCH_RECEIPT_FIELDS: [&str; 11] = [
+    "render_scene_path",
+    "render_scene_format",
+    "coordinate_transform_path",
+    "authority_profile_path",
+    "weapon_source",
+    "width",
+    "height",
+    "fov",
+    "near",
+    "far",
+    "prepared_assets",
+];
+/// Receipt members that are paths and must lie under the prepared folder.
 pub const LAUNCH_PATH_FIELDS: [&str; 3] = [
     "render_scene_path",
     "coordinate_transform_path",
@@ -430,9 +481,9 @@ pub const LAUNCH_PATH_FIELDS: [&str; 3] = [
 pub const RENDER_SCENE_FORMATS: [&str; 2] = ["fastfile-collision", "gfx-textured"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ArgContext {
+enum ArgContext<'a> {
     Build,
-    Role,
+    Role(&'a str),
 }
 
 fn templates(value: &str, context: ArgContext) -> Result<()> {
@@ -459,13 +510,23 @@ fn templates(value: &str, context: ArgContext) -> Result<()> {
                     "A path placeholder needs '/' before its path",
                 )
             })?;
+            // `{slot}` is the one placeholder allowed inside a path: a client seat's
+            // own session file, a single name in the session folder.
+            let rel = if name == "session_dir"
+                && context == ArgContext::Role(SLOT_ROLE)
+                && !rel.contains('/')
+            {
+                rel.replace(SLOT_PLACEHOLDER, SLOTS[0])
+            } else {
+                rel.to_owned()
+            };
             if rel.contains(['{', '}']) {
                 return Err(Error::new(
                     "PATH_ESCAPE",
-                    "One placeholder per path argument",
+                    "One placeholder per path argument; {slot} only names a client's own session file",
                 ));
             }
-            return util::validate_rel(rel);
+            return util::validate_rel(&rel);
         }
         if VALUE_PLACEHOLDERS.contains(&name) {
             if !tail.is_empty() {
@@ -474,10 +535,22 @@ fn templates(value: &str, context: ArgContext) -> Result<()> {
                     "A value placeholder must be the whole argument",
                 ));
             }
-            if context == ArgContext::Build {
+            let ArgContext::Role(role) = context else {
                 return Err(Error::new(
                     "INVALID_MANIFEST",
                     "Build arguments may only use {runtime_dir}",
+                ));
+            };
+            if name == "world" && !SERVER_ROLE_IDS.contains(&role) {
+                return Err(Error::new(
+                    "INVALID_MANIFEST",
+                    format!("{{world}} is for server roles only, not {role:?}"),
+                ));
+            }
+            if name == "bind" && role != BIND_ROLE {
+                return Err(Error::new(
+                    "INVALID_MANIFEST",
+                    format!("{{bind}} is for {BIND_ROLE} only, not {role:?}"),
                 ));
             }
             return Ok(());
@@ -500,120 +573,96 @@ fn templates(value: &str, context: ArgContext) -> Result<()> {
     Ok(())
 }
 
-fn role_args(args: &[String]) -> Result<()> {
+fn role_args(role: &str, args: &[String]) -> Result<()> {
     for arg in args {
-        templates(arg, ArgContext::Role)?;
+        templates(arg, ArgContext::Role(role))?;
     }
-    if args.iter().filter(|arg| *arg == "{shutdown_token}").count() > 1 {
+    for once in ["{shutdown_token}", "{world}", "{bind}"] {
+        if args.iter().filter(|arg| *arg == once).count() > 1 {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("A role may pass {once} at most once"),
+            ));
+        }
+    }
+    if SERVER_ROLE_IDS.contains(&role) && !args.iter().any(|arg| arg == "{world}") {
         return Err(Error::new(
             "INVALID_MANIFEST",
-            "A role may pass {shutdown_token} at most once",
+            format!("Server role {role:?} must pass the prepared folder's {{world}}"),
         ));
     }
     Ok(())
 }
 
-fn readiness_fields(fields: &serde_json::Value) -> Result<()> {
-    let object = fields
-        .as_object()
-        .ok_or_else(|| Error::new("INVALID_MANIFEST", "Readiness fields must be an object"))?;
+/// A closed set of described members, each a short text for reviewers.
+fn described_fields(fields: &serde_json::Value, schema: &str, keys: &[&str]) -> Result<()> {
+    let object = fields.as_object().ok_or_else(|| {
+        Error::new(
+            "INVALID_MANIFEST",
+            format!("{schema} fields must be an object"),
+        )
+    })?;
     for (key, value) in object {
-        if !matches!(key.as_str(), "address" | "baseline" | "world")
+        if !keys.contains(&key.as_str())
             || !value.as_str().is_some_and(|text| bounded_text(text, 1024))
         {
             return Err(Error::new(
                 "INVALID_MANIFEST",
-                format!("Unknown readiness field {key:?}"),
+                format!("Unknown {schema} field {key:?}"),
             ));
         }
     }
-    if !["address", "baseline", "world"]
-        .iter()
-        .all(|key| object.contains_key(*key))
-    {
+    if !keys.iter().all(|key| object.contains_key(*key)) {
         return Err(Error::new(
             "INVALID_MANIFEST",
-            "Readiness fields need address, baseline and world",
+            format!("{schema} fields need {}", keys.join(", ")),
         ));
     }
     Ok(())
 }
 
-fn launch_field(key: &str, value: &serde_json::Value) -> Result<()> {
-    let refuse = || {
-        Error::new(
+fn userinfo_fields(fields: &serde_json::Value) -> Result<()> {
+    described_fields(fields, USERINFO_SCHEMA, &["schema", "name"])?;
+    if fields["schema"] != USERINFO_SCHEMA {
+        return Err(Error::new(
             "INVALID_MANIFEST",
-            format!("Launch field {key:?} has an unknown mapping"),
-        )
-    };
-    let text = value.as_str().ok_or_else(refuse)?;
-    if key == "schema" {
-        return (text == LAUNCH_SCHEMA).then_some(()).ok_or_else(refuse);
+            format!("A userinfo file's schema member is {USERINFO_SCHEMA}"),
+        ));
     }
-    if let Some((_, source)) = LAUNCH_READINESS_FIELDS
-        .iter()
-        .find(|(field, _)| *field == key)
-    {
-        return (text == *source).then_some(()).ok_or_else(refuse);
-    }
-    if LAUNCH_PATH_FIELDS.contains(&key) {
-        if !(text.starts_with("{game_dir}") || text.starts_with("{assets_dir}")) {
-            return Err(Error::new(
-                "PATH_ESCAPE",
-                format!("Launch path {key:?} must be inside the game or assets root"),
-            ));
-        }
-        return templates(text, ArgContext::Role);
-    }
-    if key == "render_scene_format" {
-        return RENDER_SCENE_FORMATS
-            .contains(&text)
-            .then_some(())
-            .ok_or_else(refuse);
-    }
-    Err(Error::new(
-        "INVALID_MANIFEST",
-        format!("Unknown launch field {key:?}"),
-    ))
+    Ok(())
 }
 
-fn launch_fields(fields: &serde_json::Value, modes: &BTreeSet<&str>) -> Result<()> {
+/// Every `t6-mp-client-launch/v1` member and its one allowed source.
+fn launch_fields(fields: &serde_json::Value) -> Result<()> {
     let object = fields
         .as_object()
         .ok_or_else(|| Error::new("INVALID_MANIFEST", "Launch fields must be an object"))?;
     for (key, value) in object {
-        if key == "content_mode_overrides" {
-            let overrides = value.as_object().ok_or_else(|| {
-                Error::new("INVALID_MANIFEST", "Launch overrides must be an object")
-            })?;
-            for (mode, fields) in overrides {
-                if !modes.contains(mode.as_str()) {
-                    return Err(Error::new(
-                        "INVALID_MANIFEST",
-                        "Launch override names an unknown content mode",
-                    ));
-                }
-                let fields = fields.as_object().ok_or_else(|| {
-                    Error::new("INVALID_MANIFEST", "Launch override must be an object")
-                })?;
-                for (key, value) in fields {
-                    if !matches!(key.as_str(), "render_scene_path" | "render_scene_format") {
-                        return Err(Error::new(
-                            "INVALID_MANIFEST",
-                            format!("Launch override field {key:?} is not overridable"),
-                        ));
-                    }
-                    launch_field(key, value)?;
-                }
-            }
-            continue;
+        let expected = if key == "schema" {
+            LAUNCH_SCHEMA.to_owned()
+        } else if key == "server" {
+            LAUNCH_SERVER_SOURCE.to_owned()
+        } else if LAUNCH_BASELINE_FIELDS.contains(&key.as_str()) {
+            format!("baseline.{key}")
+        } else if LAUNCH_RECEIPT_FIELDS.contains(&key.as_str()) {
+            LAUNCH_RECEIPT_SOURCE.to_owned()
+        } else {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("Unknown launch field {key:?}"),
+            ));
+        };
+        if value.as_str() != Some(expected.as_str()) {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("Launch field {key:?} has an unknown mapping; expected {expected:?}"),
+            ));
         }
-        launch_field(key, value)?;
     }
-    let required = ["schema", "render_scene_format"]
+    let required = ["schema", "server"]
         .into_iter()
-        .chain(LAUNCH_PATH_FIELDS)
-        .chain(LAUNCH_READINESS_FIELDS.iter().map(|(key, _)| *key));
+        .chain(LAUNCH_BASELINE_FIELDS)
+        .chain(LAUNCH_RECEIPT_FIELDS);
     for key in required {
         if !object.contains_key(key) {
             return Err(Error::new(
@@ -623,6 +672,52 @@ fn launch_fields(fields: &serde_json::Value, modes: &BTreeSet<&str>) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Validates one generated file's own shape; returns whether nosblox writes it
+/// (true) or a role produces it for nosblox to read (false).
+fn generated_shape(file: &GeneratedFile) -> Result<bool> {
+    let concrete = file.path.replace(SLOT_PLACEHOLDER, SLOTS[0]);
+    if file.root != "session" || concrete.contains(['{', '}', '/']) {
+        return Err(Error::new(
+            "INVALID_MANIFEST",
+            "Generated files are single names in the session folder; only {slot} may appear in them",
+        ));
+    }
+    util::validate_rel(&concrete)?;
+    strings_resolved(&file.fields)?;
+    Ok(match file.schema.as_str() {
+        READY_SCHEMA => {
+            described_fields(
+                &file.fields,
+                READY_SCHEMA,
+                &["address", "baseline", "world"],
+            )?;
+            false
+        }
+        IDENTITY_SCHEMA => {
+            described_fields(&file.fields, IDENTITY_SCHEMA, &["baseline", "world"])?;
+            false
+        }
+        CONNECTED_SCHEMA => {
+            described_fields(&file.fields, CONNECTED_SCHEMA, &["player", "server"])?;
+            false
+        }
+        LAUNCH_SCHEMA => {
+            launch_fields(&file.fields)?;
+            true
+        }
+        USERINFO_SCHEMA => {
+            userinfo_fields(&file.fields)?;
+            true
+        }
+        _ => {
+            return Err(Error::new(
+                "INVALID_MANIFEST",
+                format!("Unknown generated-file schema {:?}", file.schema),
+            ));
+        }
+    })
 }
 impl Package {
     pub fn load(path: &Path) -> Result<Self> {
@@ -906,22 +1001,34 @@ impl Package {
                     for input in &mode.inputs {
                         root_path(input)?;
                     }
+                    // A prepared root is recognised by its marker and receipt (SD1).
+                    if mode.id == PREPARED_ROOT_MODE
+                        && ![PREPARED_MARKER, PREPARED_RECEIPT].iter().all(|name| {
+                            mode.inputs
+                                .iter()
+                                .any(|input| input.root == "assets" && input.path == *name)
+                        })
+                    {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            format!(
+                                "{PREPARED_ROOT_MODE} needs the assets inputs {PREPARED_MARKER} and {PREPARED_RECEIPT}"
+                            ),
+                        ));
+                    }
                 }
                 let mut roles = BTreeSet::new();
                 for role in &spec.roles {
                     identifier(&role.id)?;
-                    // A role that produces a generated file is unique (the server);
-                    // other roles have bounded instance counts (clients, P4.2).
-                    let limit = if role.produces.is_empty() {
-                        MAX_ROLE_COUNT
-                    } else {
-                        1
-                    };
-                    if role.id == "launcher"
-                        || !roles.insert(role.id.as_str())
-                        || role.count == 0
-                        || role.count > limit
-                    {
+                    if !PORT_ROLE_IDS.contains(&role.id.as_str()) {
+                        return Err(Error::new(
+                            "INVALID_MANIFEST",
+                            format!("Unknown port role id {:?}", role.id),
+                        ));
+                    }
+                    // Client seats are `a` and `b`; every other role runs once.
+                    let limit = if role.id == SLOT_ROLE { MAX_SLOTS } else { 1 };
+                    if !roles.insert(role.id.as_str()) || role.count == 0 || role.count > limit {
                         return Err(Error::new(
                             "INVALID_MANIFEST",
                             "Duplicate role or invalid process count",
@@ -940,7 +1047,7 @@ impl Package {
                             "Port executable must be a declared build output",
                         ));
                     }
-                    role_args(&role.args)?;
+                    role_args(&role.id, &role.args)?;
                     for (mode, args) in &role.args_by_content_mode {
                         identifier(mode)?;
                         if !modes.contains(mode.as_str()) {
@@ -949,46 +1056,31 @@ impl Package {
                                 "Role references an unknown content mode",
                             ));
                         }
-                        role_args(args)?;
+                        role_args(&role.id, args)?;
                     }
                 }
                 let mut generated = BTreeSet::new();
-                let mut schemas = BTreeSet::new();
+                // A role reads or writes at most one file of each schema, so a session
+                // finds "the readiness file of this role" without guessing.
+                let mut per_role = BTreeSet::new();
                 for file in &spec.generated_files {
                     identifier(&file.id)?;
-                    root_path(&RootPath {
-                        root: file.root.clone(),
-                        path: file.path.clone(),
-                    })?;
-                    if file.root != "session"
-                        || !generated.insert(file.id.as_str())
-                        || !schemas.insert(file.schema.as_str())
-                    {
+                    if !generated.insert(file.id.as_str()) {
                         return Err(Error::new(
                             "INVALID_MANIFEST",
-                            "Invalid generated-file contract",
+                            "Duplicate generated-file id",
                         ));
                     }
-                    strings_resolved(&file.fields)?;
-                    // Readiness is produced by one role and read only by nosblox; the
-                    // launch configuration is written by nosblox for roles to read.
-                    let shape = match file.schema.as_str() {
-                        READY_SCHEMA => {
-                            readiness_fields(&file.fields)?;
-                            roles.contains(file.producer.as_str()) && file.consumers == ["launcher"]
-                        }
-                        LAUNCH_SCHEMA => {
-                            launch_fields(&file.fields, &modes)?;
-                            file.producer == "launcher"
-                                && !file.consumers.is_empty()
-                                && file.consumers.iter().all(|c| roles.contains(c.as_str()))
-                        }
-                        _ => {
-                            return Err(Error::new(
-                                "INVALID_MANIFEST",
-                                format!("Unknown generated-file schema {:?}", file.schema),
-                            ));
-                        }
+                    // Readiness, identity and connected markers are produced by one role
+                    // and read only by nosblox; launch and userinfo files are written by
+                    // nosblox for roles to read.
+                    let written_by_launcher = generated_shape(file)?;
+                    let shape = if written_by_launcher {
+                        file.producer == "launcher"
+                            && !file.consumers.is_empty()
+                            && file.consumers.iter().all(|c| roles.contains(c.as_str()))
+                    } else {
+                        roles.contains(file.producer.as_str()) && file.consumers == ["launcher"]
                     };
                     let producer_declares = file.producer == "launcher"
                         || spec.roles.iter().any(|role| {
@@ -1005,6 +1097,25 @@ impl Package {
                             "INVALID_MANIFEST",
                             "Invalid generated-file contract",
                         ));
+                    }
+                    // Each role that touches the file names it as a session argument.
+                    let argument = format!("{{session_dir}}/{}", file.path);
+                    for role_id in std::iter::once(&file.producer).chain(&file.consumers) {
+                        let Some(role) = spec.roles.iter().find(|role| &role.id == role_id) else {
+                            continue;
+                        };
+                        if !role.args.contains(&argument)
+                            || (file.path.contains(SLOT_PLACEHOLDER) && role.id != SLOT_ROLE)
+                            || !per_role.insert((role.id.as_str(), file.schema.as_str()))
+                        {
+                            return Err(Error::new(
+                                "INVALID_MANIFEST",
+                                format!(
+                                    "Role {:?} must pass {argument} once per schema; {{slot}} files belong to {SLOT_ROLE}",
+                                    role.id
+                                ),
+                            ));
+                        }
                     }
                 }
                 for role in &spec.roles {
@@ -1570,9 +1681,15 @@ mod tests {
         let value = serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
         let package = Package::from_value(value).unwrap();
         let port = package.port.unwrap();
-        assert_eq!(port.roles.len(), 2);
-        assert_eq!(port.content_modes.len(), 2);
-        assert_eq!(port.generated_files.len(), 2);
+        assert_eq!(
+            port.roles
+                .iter()
+                .map(|role| role.id.as_str())
+                .collect::<Vec<_>>(),
+            PORT_ROLE_IDS
+        );
+        assert_eq!(port.content_modes.len(), 1);
+        assert_eq!(port.generated_files.len(), 9);
         assert_eq!(port.runtime.build.tool, "cargo");
         assert_eq!(port.execution, "local-dev");
     }
@@ -1632,62 +1749,124 @@ mod tests {
         value["port"]["roles"][0]["exe"]["root"] = "game".into();
         assert_eq!(Package::from_value(value).unwrap_err().code, "PATH_ESCAPE");
     }
+    /// Index of a role in the shipped manifest.
+    fn at(id: &str) -> usize {
+        PORT_ROLE_IDS.iter().position(|role| *role == id).unwrap()
+    }
+    fn args(port: &Port, id: &str) -> Vec<String> {
+        port.roles[at(id)].args.clone()
+    }
     #[test]
-    fn bo2rust_owned_fastfiles_matches_the_pinned_direct_mode_contract() {
+    fn bo2rust_prepared_root_matches_the_slice_2_launch_contract() {
         let port = Package::from_value(port_manifest()).unwrap().port.unwrap();
-        let mode = port
-            .content_modes
-            .iter()
-            .find(|mode| mode.id == "owned-fastfiles")
-            .unwrap();
+        let mode = &port.content_modes[0];
+        assert_eq!(mode.id, PREPARED_ROOT_MODE);
         assert_eq!(
             mode.verify_files,
             ["zone/all/common_mp.ff", "zone/all/mp_raid.ff"]
         );
-        let server = &port.roles[0];
-        let args = &server.args_by_content_mode["owned-fastfiles"];
-        assert_eq!(&server.args, args);
-        for pair in [
-            ["--bo2-root", "{game_dir}"],
-            ["--brush-mask", "8454161"],
-            ["--triangles", "true"],
-            ["--ready", "{session_dir}/server-ready.json"],
-            ["--wait-clients", "2"],
-        ] {
-            assert!(args.windows(2).any(|w| w == pair), "{pair:?}");
-        }
-        let prepared = &server.args_by_content_mode["prepared-content"];
-        assert!(
-            prepared
-                .windows(2)
-                .any(|w| w == ["--collision-source", "{assets_dir}/collision-source.json"])
+        assert_eq!(
+            mode.inputs
+                .iter()
+                .map(|input| (input.root.as_str(), input.path.as_str()))
+                .collect::<Vec<_>>(),
+            [("assets", PREPARED_MARKER), ("assets", PREPARED_RECEIPT)]
         );
+        let build = &port.runtime.build;
+        assert!(build.args.windows(2).any(|w| w == ["-p", "t6-prepare"]));
+        assert_eq!(build.outputs.last().unwrap().path, "release/t6-prepare.exe");
+        // ports-m4.md JF0 role table, exactly.
+        let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let s = "{session_dir}";
+        let table = [
+            (
+                "prepare-verify",
+                "t6-prepare",
+                "verify --out {assets_dir} --bo2-root {game_dir}".to_owned(),
+            ),
+            (
+                "protocol-probe",
+                "t6-client",
+                "--protocol-version".to_owned(),
+            ),
+            (
+                "server",
+                "t6-session",
+                format!(
+                    "server {{world}} --wait-clients 2 --ready {s}/server-ready.json --shutdown {s}/shutdown.json --shutdown-token {{shutdown_token}}"
+                ),
+            ),
+            (
+                "client",
+                "t6-client",
+                format!(
+                    "--launch {s}/client-launch.json --userinfo-file {s}/client-{{slot}}-userinfo.json --connected {s}/client-{{slot}}-connected.json"
+                ),
+            ),
+            (
+                "server-lobby-host",
+                "t6-session",
+                format!(
+                    "server {{world}} --wait-clients 0 --lobby tdm --lobby-host-token-file {s}/lobby-host.token --join-token-file {s}/join-code.token --bind {{bind}} --ready {s}/server-ready.json --shutdown {s}/shutdown.json --shutdown-token {{shutdown_token}}"
+                ),
+            ),
+            (
+                "client-lobby-host",
+                "t6-client",
+                format!(
+                    "--launch {s}/client-launch.json --userinfo-file {s}/client-a-userinfo.json --connected {s}/client-a-connected.json --frontend --join-code-file {s}/join-code.token --lobby-host-token-file {s}/lobby-host.token"
+                ),
+            ),
+            (
+                "server-identity-only",
+                "t6-session",
+                format!("server {{world}} --identity-only true --ready {s}/identity.json"),
+            ),
+            (
+                "client-joiner",
+                "t6-client",
+                format!(
+                    "--launch {s}/client-launch.json --userinfo-file {s}/client-a-userinfo.json --frontend --join-only --join-code-file {s}/join-code.token --join-on-start --connected {s}/client-join-connected.json"
+                ),
+            ),
+        ];
+        for (id, exe, expected) in table {
+            let role = &port.roles[at(id)];
+            assert_eq!(role.exe.path, format!("release/{exe}.exe"), "{id}");
+            assert_eq!(role.args, words(&expected), "{id}");
+            assert!(role.args_by_content_mode.is_empty(), "{id}");
+            assert_eq!(role.count, if id == SLOT_ROLE { 2 } else { 1 }, "{id}");
+        }
     }
     #[test]
     fn port_escape_and_missing_generated_references_are_rejected() {
         let mut value: serde_json::Value =
             serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
-        value["port"]["roles"][0]["args"][2] = "{assets_dir}/../outside".into();
+        value["port"]["roles"][at("prepare-verify")]["args"][2] = "{assets_dir}/../outside".into();
         assert!(Package::from_value(value).is_err());
         let mut value: serde_json::Value =
             serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
-        value["port"]["roles"][1]["consumes"][0] = "missing-file".into();
+        value["port"]["roles"][at("client")]["consumes"][0] = "missing-file".into();
         assert!(Package::from_value(value).is_err());
     }
     fn refused(edit: impl FnOnce(&mut serde_json::Value)) -> &'static str {
+        refusal(edit).code
+    }
+    fn refusal(edit: impl FnOnce(&mut serde_json::Value)) -> Error {
         let mut value = port_manifest();
         edit(&mut value);
-        Package::from_value(value).unwrap_err().code
+        Package::from_value(value).unwrap_err()
+    }
+    fn accepted(edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut value = port_manifest();
+        edit(&mut value);
+        Package::from_value(value).unwrap();
     }
     #[test]
-    fn server_passes_the_pinned_shutdown_file_and_per_session_token() {
+    fn servers_pass_the_pinned_shutdown_file_and_per_session_token() {
         let port = Package::from_value(port_manifest()).unwrap().port.unwrap();
-        for args in [
-            &port.roles[0].args,
-            &port.roles[0].args_by_content_mode["owned-fastfiles"],
-            &port.roles[0].args_by_content_mode["prepared-content"],
-        ] {
-            assert!(args.windows(4).any(|w| w
+        for id in ["server", "server-lobby-host"] {
+            assert!(args(&port, id).windows(4).any(|w| w
                 == [
                     "--shutdown",
                     "{session_dir}/shutdown.json",
@@ -1698,6 +1877,7 @@ mod tests {
     }
     #[test]
     fn placeholders_are_a_closed_vocabulary() {
+        let server = at("server");
         for arg in [
             "{source_dir}/x",
             "{home}",
@@ -1713,27 +1893,198 @@ mod tests {
             "{game_dir}/C:/x",
             "{shutdown_token}x",
             "x{shutdown_token}",
-            "{collision_source_sha256}/x",
+            "{collision_source_sha256}",
             "}",
             "/abs",
             "C:/abs",
             "a\\b",
         ] {
-            let code = refused(|value| value["port"]["roles"][0]["args"][2] = arg.into());
+            let code = refused(|value| value["port"]["roles"][server]["args"][2] = arg.into());
             assert!(matches!(code, "PATH_ESCAPE" | "INVALID_MANIFEST"), "{arg}");
         }
         for arg in [
             "{game_dir}",
             "{save_dir}/x.json",
             "{runtime_dir}/release",
-            "{shutdown_token}",
-            "{collision_source_sha256}",
             "plain-text",
         ] {
-            let mut value = port_manifest();
-            value["port"]["roles"][1]["args"][1] = arg.into();
-            Package::from_value(value).unwrap();
+            accepted(|value| value["port"]["roles"][at("protocol-probe")]["args"][0] = arg.into());
         }
+    }
+    /// JA1: role-only placeholders and the closed role set.
+    #[test]
+    fn world_bind_and_slot_are_refused_outside_their_roles() {
+        let (server, client, lobby) = (at("server"), at("client"), at("server-lobby-host"));
+        type Edit = Box<dyn FnOnce(&mut serde_json::Value)>;
+        let cases: Vec<(&str, Edit)> = vec![
+            (
+                "unknown role id",
+                Box::new(|v| v["port"]["roles"][at("protocol-probe")]["id"] = "probe".into()),
+            ),
+            (
+                "launcher as a role",
+                Box::new(|v| v["port"]["roles"][at("protocol-probe")]["id"] = "launcher".into()),
+            ),
+            (
+                "{world} inside an argument",
+                Box::new(move |v| v["port"]["roles"][server]["args"][1] = "x{world}".into()),
+            ),
+            (
+                "{world} with a tail",
+                Box::new(move |v| v["port"]["roles"][server]["args"][1] = "{world}/x".into()),
+            ),
+            (
+                "{world} twice",
+                Box::new(move |v| {
+                    v["port"]["roles"][server]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{world}".into())
+                }),
+            ),
+            (
+                "{world} on a client",
+                Box::new(move |v| {
+                    v["port"]["roles"][client]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{world}".into())
+                }),
+            ),
+            (
+                "a server without {world}",
+                Box::new(move |v| v["port"]["roles"][server]["args"][1] = "--quiet".into()),
+            ),
+            (
+                "{bind} on another role",
+                Box::new(move |v| {
+                    v["port"]["roles"][server]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{bind}".into())
+                }),
+            ),
+            (
+                "{bind} with a tail",
+                Box::new(move |v| {
+                    let args = v["port"]["roles"][lobby]["args"].as_array_mut().unwrap();
+                    let at = args.iter().position(|a| a == "{bind}").unwrap();
+                    args[at] = "{bind}:0".into();
+                }),
+            ),
+            (
+                "{slot} alone",
+                Box::new(move |v| {
+                    v["port"]["roles"][client]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{slot}".into())
+                }),
+            ),
+            (
+                "{slot} outside a session tail",
+                Box::new(move |v| {
+                    v["port"]["roles"][client]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{assets_dir}/client-{slot}.json".into())
+                }),
+            ),
+            (
+                "{slot} in a session subfolder",
+                Box::new(move |v| {
+                    v["port"]["roles"][client]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{session_dir}/seat/{slot}.json".into())
+                }),
+            ),
+            (
+                "{slot} on another role",
+                Box::new(move |v| {
+                    v["port"]["roles"][server]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("{session_dir}/x-{slot}.json".into())
+                }),
+            ),
+            (
+                "{slot} inside a value",
+                Box::new(move |v| {
+                    v["port"]["roles"][client]["args"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("seat-{slot}".into())
+                }),
+            ),
+            (
+                "three client seats",
+                Box::new(move |v| v["port"]["roles"][client]["count"] = 3.into()),
+            ),
+            (
+                "two servers",
+                Box::new(move |v| v["port"]["roles"][server]["count"] = 2.into()),
+            ),
+            (
+                "an unknown schema",
+                Box::new(|v| {
+                    v["port"]["generated_files"][3]["schema"] = "t6-session/identity-v2".into()
+                }),
+            ),
+            (
+                "the receipt as a session file",
+                Box::new(|v| v["port"]["generated_files"][3]["schema"] = PREPARED_SCHEMA.into()),
+            ),
+            (
+                "prepared-root without its receipt",
+                Box::new(|v| {
+                    v["port"]["content_modes"][0]["inputs"]
+                        .as_array_mut()
+                        .unwrap()
+                        .pop();
+                }),
+            ),
+            (
+                "a {slot} file of another role",
+                Box::new(|v| {
+                    v["port"]["generated_files"][7]["path"] = "client-{slot}-connected.json".into()
+                }),
+            ),
+            (
+                "a file its role does not name",
+                Box::new(|v| v["port"]["generated_files"][3]["path"] = "other.json".into()),
+            ),
+            (
+                "a file in a subfolder",
+                Box::new(|v| v["port"]["generated_files"][3]["path"] = "sub/identity.json".into()),
+            ),
+            (
+                "two readiness files for one role",
+                Box::new(move |v| {
+                    v["port"]["generated_files"][2]["producer"] = "server".into();
+                    v["port"]["roles"][server]["produces"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push("lobby-readiness".into());
+                }),
+            ),
+        ];
+        for (what, edit) in cases {
+            let code = refused(edit);
+            assert!(
+                matches!(code, "INVALID_MANIFEST" | "PATH_ESCAPE"),
+                "{what}: {code}"
+            );
+        }
+        // The shipped placeholders in their own roles are accepted.
+        accepted(|_| {});
+        accepted(move |v| v["port"]["roles"][client]["count"] = 1.into());
+        accepted(move |v| {
+            v["port"]["roles"][client]["args"]
+                .as_array_mut()
+                .unwrap()
+                .push("{session_dir}/client-{slot}-extra.json".into())
+        });
     }
     #[test]
     fn build_arguments_may_use_only_the_runtime_root() {
@@ -1741,7 +2092,9 @@ mod tests {
             "{game_dir}",
             "{session_dir}/x",
             "{shutdown_token}",
-            "{collision_source_sha256}",
+            "{world}",
+            "{bind}",
+            "{slot}",
         ] {
             let code = refused(|value| value["port"]["runtime"]["build"]["args"][4] = arg.into());
             assert!(matches!(code, "PATH_ESCAPE" | "INVALID_MANIFEST"), "{arg}");
@@ -1750,7 +2103,9 @@ mod tests {
     #[test]
     fn shutdown_token_is_passed_at_most_once_per_role() {
         let code = refused(|value| {
-            let args = value["port"]["roles"][0]["args"].as_array_mut().unwrap();
+            let args = value["port"]["roles"][at("server")]["args"]
+                .as_array_mut()
+                .unwrap();
             args.push("--again".into());
             args.push("{shutdown_token}".into());
         });
@@ -1779,35 +2134,39 @@ mod tests {
     }
     #[test]
     fn role_counts_are_bounded() {
-        for count in [0, 5, 100] {
+        for count in [0, 3, 5, 100] {
             assert_eq!(
-                refused(|value| value["port"]["roles"][1]["count"] = count.into()),
+                refused(|value| value["port"]["roles"][at("client")]["count"] = count.into()),
                 "INVALID_MANIFEST",
                 "client {count}"
             );
         }
-        for count in [1, 4] {
-            let mut value = port_manifest();
-            value["port"]["roles"][1]["count"] = count.into();
-            Package::from_value(value).unwrap();
+        for count in [1, 2] {
+            accepted(|value| value["port"]["roles"][at("client")]["count"] = count.into());
         }
-        assert_eq!(
-            refused(|value| value["port"]["roles"][0]["count"] = 2.into()),
-            "INVALID_MANIFEST"
-        );
-        assert_eq!(
-            refused(|value| value["port"]["roles"][1]["id"] = "launcher".into()),
-            "INVALID_MANIFEST"
-        );
+        for id in PORT_ROLE_IDS.iter().filter(|id| **id != SLOT_ROLE) {
+            assert_eq!(
+                refused(|value| value["port"]["roles"][at(id)]["count"] = 2.into()),
+                "INVALID_MANIFEST",
+                "{id}"
+            );
+        }
     }
     #[test]
     fn generated_file_schemas_and_mappings_are_closed() {
-        for schema in ["t6-session/ready-v2", "t6-session/shutdown-v1", "", "other"] {
-            assert_eq!(
-                refused(|value| value["port"]["generated_files"][0]["schema"] = schema.into()),
-                "INVALID_MANIFEST",
-                "{schema}"
-            );
+        // Refused by the closed schema set itself, on a role-produced and on a
+        // launcher-written file, not by a later contract check.
+        for at in [0, 1] {
+            for schema in ["t6-session/ready-v2", "t6-session/shutdown-v1", "", "other"] {
+                let error =
+                    refusal(|value| value["port"]["generated_files"][at]["schema"] = schema.into());
+                assert_eq!(error.code, "INVALID_MANIFEST", "{schema}");
+                assert!(
+                    error.message.contains("Unknown generated-file schema"),
+                    "{schema}: {}",
+                    error.message
+                );
+            }
         }
         // Readiness: produced by its role, read only by nosblox.
         assert_eq!(
@@ -1819,71 +2178,54 @@ mod tests {
                 serde_json::json!(["client"])),
             "INVALID_MANIFEST"
         );
-        // Two files with one schema.
+        // The launch configuration as readiness: nosblox writes it, so it cannot be ready-v1.
         assert_eq!(
             refused(|value| value["port"]["generated_files"][1]["schema"] = READY_SCHEMA.into()),
             "INVALID_MANIFEST"
         );
-        // Launch configuration: written by nosblox, every field a known mapping.
+        // Launch configuration: written by nosblox, every member one known source.
         let fields = "/port/generated_files/1/fields";
-        for (pointer, replacement) in [
-            ("/server", serde_json::json!("readiness.world.address")),
-            ("/server", serde_json::json!("127.0.0.1:1")),
+        for (key, replacement) in [
+            ("server", serde_json::json!("readiness.address")),
+            ("server", serde_json::json!("127.0.0.1:1")),
+            ("scene_sha256", serde_json::json!("baseline.world_sha256")),
+            ("secondary", serde_json::json!("receipt.client_launch")),
+            ("tick_duration_us", serde_json::json!(20000)),
+            ("schema", serde_json::json!("t6-mp-client-launch/v2")),
             (
-                "/scene_sha256",
-                serde_json::json!("readiness.baseline.world_sha256"),
-            ),
-            ("/tick_duration_us", serde_json::json!(20000)),
-            ("/schema", serde_json::json!("t6-mp-client-launch/v2")),
-            ("/render_scene_format", serde_json::json!("dll")),
-            (
-                "/render_scene_path",
-                serde_json::json!("{session_dir}/scene.json"),
-            ),
-            ("/render_scene_path", serde_json::json!("{game_dir}/../x")),
-            (
-                "/authority_profile_path",
-                serde_json::json!("C:/profile.json"),
+                "render_scene_path",
+                serde_json::json!("{assets_dir}/scene.json"),
             ),
             (
-                "/content_mode_overrides/owned-fastfiles/server",
-                serde_json::json!("readiness.address"),
+                "prepared_assets",
+                serde_json::json!("baseline.prepared_assets"),
             ),
-            (
-                "/content_mode_overrides/unknown-mode",
-                serde_json::json!({"render_scene_format": "fastfile-collision"}),
-            ),
+            ("weapon", serde_json::json!("receipt.client_launch")),
+            ("map", serde_json::json!("receipt.client_launch")),
+            ("command", serde_json::json!("x")),
         ] {
             let code = refused(|value| {
-                let (parent, key) = pointer.rsplit_once('/').unwrap();
-                let parent = value
-                    .pointer_mut(&format!("{fields}{parent}"))
+                value
+                    .pointer_mut(fields)
                     .unwrap()
                     .as_object_mut()
-                    .unwrap();
-                parent.insert(key.into(), replacement.clone());
+                    .unwrap()
+                    .insert(key.into(), replacement.clone());
             });
-            assert!(
-                matches!(code, "INVALID_MANIFEST" | "PATH_ESCAPE"),
-                "{pointer} {replacement}"
-            );
+            assert_eq!(code, "INVALID_MANIFEST", "{key} {replacement}");
         }
-        for extra in ["weapon", "fov", "command"] {
+        for key in ["profile_sha256", "secondary", "prepared_assets", "server"] {
             assert_eq!(
-                refused(|value| value["port"]["generated_files"][1]["fields"][extra] = "x".into()),
+                refused(|value| {
+                    value["port"]["generated_files"][1]["fields"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(key);
+                }),
                 "INVALID_MANIFEST",
-                "{extra}"
+                "{key}"
             );
         }
-        assert_eq!(
-            refused(|value| {
-                value["port"]["generated_files"][1]["fields"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("profile_sha256");
-            }),
-            "INVALID_MANIFEST"
-        );
         assert_eq!(
             refused(|value| value["port"]["generated_files"][0]["fields"]["extra"] = "x".into()),
             "INVALID_MANIFEST"
@@ -1892,5 +2234,28 @@ mod tests {
             refused(|value| value["port"]["generated_files"][1]["producer"] = "server".into()),
             "INVALID_MANIFEST"
         );
+        // Userinfo: written by nosblox with its own schema member.
+        assert_eq!(
+            refused(
+                |value| value["port"]["generated_files"][4]["fields"]["schema"] =
+                    "t6-userinfo/v2".into()
+            ),
+            "INVALID_MANIFEST"
+        );
+        assert_eq!(
+            refused(|value| value["port"]["generated_files"][4]["producer"] = "client".into()),
+            "INVALID_MANIFEST"
+        );
+        // Identity and connected markers are read by nosblox only.
+        for index in [3, 6] {
+            assert_eq!(
+                refused(
+                    |value| value["port"]["generated_files"][index]["consumers"] =
+                        serde_json::json!(["launcher", "client"])
+                ),
+                "INVALID_MANIFEST",
+                "{index}"
+            );
+        }
     }
 }

@@ -1,9 +1,14 @@
 //! Shared fixture for port-session tests (core and CLI). It compiles one
-//! std-only program with rustc that acts as `t6-session` (server) and
-//! `t6-client` (client) the way BO2Rust's launch contract at 26e88487 does:
-//! the server writes readiness and honours the shutdown file and token; each
-//! client reads the launch file. Behaviour comes from `fixture-behavior.txt` in
-//! the test's own assets folder. No real BO2Rust binary is built or run.
+//! std-only program with rustc that acts as `t6-session` (server), `t6-client`
+//! (client) and `t6-prepare verify` the way BO2Rust's launch contract does:
+//! - verify checks the prepared folder's marker, then every product file and
+//!   install file listed in `fixture-verify.tsv` (size and FNV-1a 64, a stand-in
+//!   for the receipt's SHA-256) and prints a `t6-prepare-verify/v1` report;
+//! - the server writes readiness and honours the shutdown file and token;
+//! - each client reads its userinfo file and the launch file.
+//!
+//! Behaviour comes from `fixture-behavior.txt` in the prepared folder. No real
+//! BO2Rust binary is built or run.
 #![allow(dead_code)]
 
 use nosblox_core::{
@@ -21,6 +26,7 @@ use std::{
 
 pub const FIXTURE_SOURCE: &str = r#"
 use std::{fs, io::Write, path::{Path, PathBuf}, thread, time::Duration};
+const MARKER: &[u8] = b"{\"schema\":\"t6-prepared-root/v1\"}\n";
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
@@ -34,9 +40,49 @@ fn requested(path: &Path, token: &str) -> bool {
     }).unwrap_or(false)
 }
 fn sleep() { thread::sleep(Duration::from_millis(20)); }
+fn fnv(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes { hash ^= u64::from(*byte); hash = hash.wrapping_mul(0x100000001b3); }
+    format!("{hash:016x}")
+}
+fn verify(args: &[String]) {
+    let out = PathBuf::from(arg(args, "--out").unwrap());
+    let game = PathBuf::from(arg(args, "--bo2-root").unwrap());
+    let _ = fs::write("verify-args.txt", args.join("\n"));
+    let mode = behavior(&out);
+    if mode == "verify-hang" { loop { sleep(); } }
+    if mode == "verify-garbage" { println!("not a report"); std::process::exit(0); }
+    if mode == "verify-flood" { for _ in 0..100_000 { println!("flooding stdout"); } std::process::exit(0); }
+    if fs::read(out.join("t6-prepared-root.json")).ok().as_deref() != Some(MARKER) {
+        println!("{{\"schema\":\"t6-prepare-verify/v1\",\"status\":\"invalid\",\"install\":\"not_checked\",\"unsupported\":[],\"mismatches\":[{{\"kind\":\"product\",\"path\":\"t6-prepared-root.json\",\"expected\":\"marker\",\"actual\":\"missing\"}}]}}");
+        std::process::exit(1);
+    }
+    let list = fs::read_to_string(out.join("fixture-verify.tsv")).unwrap_or_default();
+    let mut status = "complete".to_owned();
+    let mut mismatches = vec![];
+    for line in list.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        match parts[0] {
+            "status" => status = parts[1].to_owned(),
+            "p" | "i" => {
+                let root = if parts[0] == "p" { &out } else { &game };
+                let actual = fs::read(root.join(parts[1])).map(|bytes| format!("{}:{}", bytes.len(), fnv(&bytes))).unwrap_or_default();
+                if actual != format!("{}:{}", parts[2], parts[3]) {
+                    let kind = if parts[0] == "p" { "product" } else { "install" };
+                    mismatches.push(format!("{{\"kind\":\"{kind}\",\"path\":\"{}\",\"expected\":\"x\",\"actual\":\"y\"}}", parts[1]));
+                }
+            }
+            _ => {}
+        }
+    }
+    println!("{{\"schema\":\"t6-prepare-verify/v1\",\"status\":\"{status}\",\"install\":\"checked\",\"unsupported\":[{}],\"mismatches\":[{}]}}",
+        if status == "incomplete" { "\"fx.unsupported\"" } else { "" }, mismatches.join(","));
+    let code = if !mismatches.is_empty() { 1 } else if status == "incomplete" { 3 } else { 0 };
+    std::process::exit(code);
+}
 fn server(args: &[String]) {
     let profile = PathBuf::from(arg(args, "--profile").unwrap());
-    let assets = profile.parent().unwrap().to_owned();
+    let assets = profile.parent().unwrap().parent().unwrap().to_owned();
     let ready = PathBuf::from(arg(args, "--ready").unwrap());
     let shutdown = PathBuf::from(arg(args, "--shutdown").unwrap());
     let token = arg(args, "--shutdown-token").unwrap();
@@ -89,10 +135,15 @@ fn field(text: &str, key: &str) -> String {
 fn client(args: &[String]) {
     let launch = PathBuf::from(arg(args, "--launch").unwrap());
     let session = launch.parent().unwrap().to_owned();
+    let userinfo = match fs::read_to_string(arg(args, "--userinfo-file").unwrap()) {
+        Ok(text) => text,
+        Err(_) => std::process::exit(7),
+    };
     let text = fs::read_to_string(&launch).unwrap();
     let profile = PathBuf::from(field(&text, "authority_profile_path"));
-    let assets = profile.parent().unwrap().to_owned();
+    let assets = profile.parent().unwrap().parent().unwrap().to_owned();
     fs::write(session.join(format!("client-{}.seen.json", std::process::id())), &text).unwrap();
+    fs::write(session.join(format!("client-{}.userinfo.txt", std::process::id())), &userinfo).unwrap();
     println!("fixture client stdout");
     if behavior(&assets) == "client-crash" { std::process::exit(5); }
     loop {
@@ -102,7 +153,11 @@ fn client(args: &[String]) {
 }
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("server") { server(&args) } else { client(&args) }
+    match args.first().map(String::as_str) {
+        Some("verify") => verify(&args),
+        Some("server") => server(&args),
+        _ => client(&args),
+    }
 }
 "#;
 
@@ -140,6 +195,12 @@ pub fn package() -> Package {
     .unwrap()
 }
 
+pub const OUTPUTS: [&str; 3] = [
+    "release/t6-session.exe",
+    "release/t6-client.exe",
+    "release/t6-prepare.exe",
+];
+pub const MARKER: &[u8] = b"{\"schema\":\"t6-prepared-root/v1\"}\n";
 pub const TRANSFORM: &[u8] = br#"{"schema":"fixture-transform","scale":1}"#;
 
 pub fn profile_bytes() -> Vec<u8> {
@@ -150,32 +211,182 @@ pub fn profile_bytes() -> Vec<u8> {
     .into_bytes()
 }
 
-/// A readiness document matching the fixture assets.
+/// Synthetic product files of the fixture prepared folder.
+pub fn products() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("mp_raid/profile.json", profile_bytes()),
+        ("mp_raid/transform.json", TRANSFORM.to_vec()),
+        ("mp_raid/scene.json", b"synthetic scene".to_vec()),
+        (
+            "mp_raid/match-start-restrictions.json",
+            b"synthetic restrictions".to_vec(),
+        ),
+    ]
+}
+
+/// FNV-1a 64 as the fake verify computes it.
+pub fn fnv(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The P1 world of BO2Rust `t6-prepare` (`recipe.rs` `launch()`), as a receipt holds it.
+pub fn world() -> Vec<String> {
+    words(
+        "--profile {prepared}/mp_raid/profile.json --transform {prepared}/mp_raid/transform.json --bo2-root {game} --brush-mask 8454161 --triangles true --body-bo2-root {game} --spawn-bo2-root {game} --script-shadow-bo2-root {game} --script-shadow-report {session}/script-shadow.json --asset-cache-root {prepared}/cache/zone-install --startup-cache-root {prepared}/cache/startup --match-start-restrictions {prepared}/mp_raid/match-start-restrictions.json --weapon-bo2-root {game} --weapon-report {session}/weapon-definition.json --secondary fiveseven_mp --admission-bound-ms 120000",
+    )
+}
+
+/// `launch.roles` exactly as BO2Rust's `recipe.rs` writes them.
+pub fn recipe_roles() -> serde_json::Value {
+    let world = world().join(" ");
+    let server = |tail: &str| serde_json::json!({"exe": "t6-session", "argv": words(&format!("server {world} {tail}"))});
+    let client = |args: &str| serde_json::json!({"exe": "t6-client", "argv": words(args)});
+    serde_json::json!({
+        "server_barrier": server("--wait-clients 2 --ready {session}/server-ready.json --shutdown {session}/shutdown.json --shutdown-token {shutdown_token}"),
+        "server_lobby_host": server("--wait-clients 0 --lobby tdm --lobby-host-token-file {session}/lobby-host.token --join-token-file {session}/join-code.token --bind {bind} --ready {session}/server-ready.json --shutdown {session}/shutdown.json --shutdown-token {shutdown_token}"),
+        "server_identity_only": server("--identity-only true --ready {session}/identity.json"),
+        "joiner_preflight": client("--protocol-version"),
+        "client_barrier": client("--launch {session}/client-launch.json --userinfo-file {session}/client-{slot}-userinfo.json --connected {session}/client-{slot}-connected.json"),
+        "client_lobby_host": client("--launch {session}/client-launch.json --userinfo-file {session}/client-a-userinfo.json --connected {session}/client-a-connected.json --frontend --join-code-file {session}/join-code.token --lobby-host-token-file {session}/lobby-host.token"),
+        "client_joiner": client("--launch {session}/client-launch.json --userinfo-file {session}/client-a-userinfo.json --frontend --join-only --join-code-file {session}/join-code.token --join-on-start --connected {session}/client-join-connected.json"),
+    })
+}
+
+/// launcher-prepare §5 item 5 static members, as the receipt holds them.
+pub fn client_launch() -> serde_json::Value {
+    serde_json::json!({
+        "schema": "t6-mp-client-launch/v1",
+        "render_scene_path": "{prepared}/mp_raid/scene.json",
+        "render_scene_format": "gfx-textured",
+        "coordinate_transform_path": "{prepared}/mp_raid/transform.json",
+        "authority_profile_path": "{prepared}/mp_raid/profile.json",
+        "weapon_source": {"kind": "zone_install", "cache_root": "{prepared}/cache/zone-install"},
+        "width": 960, "height": 540, "fov": 51.07719347, "near": 0.5, "far": 100000,
+        "prepared_assets": {"root": "{prepared}", "bo2_root": "{game}"}
+    })
+}
+
+fn file_record(path: &str, bytes: &[u8]) -> serde_json::Value {
+    serde_json::json!({"path": path, "size": bytes.len(), "sha256": util::sha256(bytes)})
+}
+
+/// The synthetic Black Ops 2 files every [`Setup`] game folder holds.
+pub const GAME_FILES: [(&str, &[u8]); 2] = [
+    ("zone/all/common_mp.ff", b"synthetic common"),
+    ("zone/all/mp_raid.ff", b"synthetic raid"),
+];
+
+/// A seeded, complete `t6-prepared-assets/v1` receipt for [`GAME_FILES`].
+pub fn receipt() -> serde_json::Value {
+    let products: Vec<_> = products()
+        .iter()
+        .map(|(path, bytes)| {
+            serde_json::json!({
+                "id": format!("fx.{path}"), "status": "hit", "label": "seeded", "key": "a".repeat(64),
+                "sources": [], "files": [file_record(path, bytes)], "error": null
+            })
+        })
+        .collect();
+    let refs: Vec<_> = GAME_FILES
+        .iter()
+        .map(|(path, bytes)| {
+            let mut record = file_record(path, bytes);
+            record["use"] = "source".into();
+            record
+        })
+        .collect();
+    serde_json::json!({
+        "schema": "t6-prepared-assets/v1",
+        "map": "mp_raid",
+        "status": "complete",
+        "seeded": true,
+        "tool": {"name": "t6-prepare", "version": "0.1.0", "exe_sha256": "b".repeat(64)},
+        "install": {"root": "C:\\Preparing PC\\Black Ops II", "refs": refs},
+        "products": products,
+        "dropped": [{"id": "client.skate_board", "reason": "fixture", "default_changed": false, "gap": "fixture"}],
+        "runtime_caches": ["cache/zone-install", "cache/startup"],
+        "launch": {"world": world(), "roles": recipe_roles(), "client_launch": client_launch()},
+        "client_assets": {"T6_STARTUP_CACHE_ROOT": {"path": "cache/startup"}}
+    })
+}
+
+pub fn write_receipt(dir: &Path, receipt: &serde_json::Value) {
+    fs::write(
+        dir.join("prepared.json"),
+        serde_json::to_vec_pretty(receipt).unwrap(),
+    )
+    .unwrap();
+}
+
+/// The fake verify's list: the good state of every product and install file now.
+pub fn write_verify_list(dir: &Path, game: &Path, status: &str) {
+    let mut lines = vec![format!("status\t{status}")];
+    for (path, _) in products() {
+        let bytes = fs::read(dir.join(path)).unwrap();
+        lines.push(format!("p\t{path}\t{}\t{}", bytes.len(), fnv(&bytes)));
+    }
+    for (path, _) in GAME_FILES {
+        let bytes = fs::read(game.join(path)).unwrap();
+        lines.push(format!("i\t{path}\t{}\t{}", bytes.len(), fnv(&bytes)));
+    }
+    fs::write(dir.join("fixture-verify.tsv"), lines.join("\n")).unwrap();
+}
+
+/// A complete prepared folder at `dir`, as `t6-prepare prepare` leaves it.
+pub fn write_prepared(dir: &Path, game: &Path) {
+    fs::create_dir_all(dir.join("mp_raid")).unwrap();
+    fs::create_dir_all(dir.join("cache/zone-install")).unwrap();
+    fs::create_dir_all(dir.join("cache/startup")).unwrap();
+    fs::write(dir.join("t6-prepared-root.json"), MARKER).unwrap();
+    for (path, bytes) in products() {
+        fs::write(dir.join(path), bytes).unwrap();
+    }
+    write_receipt(dir, &receipt());
+    write_verify_list(dir, game, "complete");
+    fs::write(
+        dir.join("fixture-ready.json"),
+        serde_json::to_vec(&ready_doc()).unwrap(),
+    )
+    .unwrap();
+}
+
+/// A readiness document matching the fixture prepared folder.
 pub fn ready_doc() -> serde_json::Value {
     let scene = util::sha256(b"fixture scene");
     serde_json::json!({
         "schema": "t6-session/ready-v1",
         "address": "127.0.0.1:47123",
         "baseline": {
+            "secondary": "fiveseven_mp",
             "scene_sha256": scene,
             "world_sha256": util::sha256(b"fixture world"),
             "profile_sha256": util::sha256(&profile_bytes()),
             "tick_duration_us": 20000
         },
         "world": {
-            "schema": "t6-session/world-v1",
+            "schema": "t6-session/world-v4",
             "scene_sha256": scene,
             "collision_scene_sha256": scene,
             "collision_source_sha256": util::sha256(b"t6-direct-raid-clipmap/v1"),
             "transform_sha256": util::sha256(TRANSFORM),
             "brush_contents_mask": 8454161,
             "include_unclassified_triangles": true,
-            "world_kind": "owned_fastfile_clipmap"
+            "world_kind": "owned_fastfile_clipmap",
+            "glass_collision": {"schema": "fixture-glass"}
         }
     })
 }
 
-/// Test-owned data, game and assets folders below TEMP; removed on drop.
+/// Test-owned data, game and source folders below TEMP; removed on drop.
 pub struct Setup {
     pub root: PathBuf,
     pub data: PathBuf,
@@ -190,8 +401,9 @@ impl Setup {
         let game = root.join("Black Ops II");
         fs::create_dir_all(game.join("zone/all")).unwrap();
         fs::create_dir_all(&data).unwrap();
-        fs::write(game.join("zone/all/common_mp.ff"), b"synthetic common").unwrap();
-        fs::write(game.join("zone/all/mp_raid.ff"), b"synthetic raid").unwrap();
+        for (path, bytes) in GAME_FILES {
+            fs::write(game.join(path), bytes).unwrap();
+        }
         Self {
             root,
             data,
@@ -212,13 +424,13 @@ impl Setup {
         self.layout().runtime_dir(&self.rev())
     }
 
-    /// Writes both outputs and runtime.json the way `prepare` does.
+    /// Writes the three outputs and runtime.json the way `prepare` does.
     pub fn build(&self) {
         let dir = self.runtime_dir();
         fs::create_dir_all(dir.join("release")).unwrap();
         let bytes = fixture_bytes();
         let mut outputs = vec![];
-        for name in ["release/t6-session.exe", "release/t6-client.exe"] {
+        for name in OUTPUTS {
             fs::write(dir.join(name), bytes).unwrap();
             outputs.push(serde_json::json!({"path": name, "size": bytes.len(), "sha256": util::sha256(bytes)}));
         }
@@ -246,12 +458,17 @@ impl Setup {
         }
     }
 
+    /// The imported prepared folder, as a successful import leaves it.
     pub fn assets(&self) -> PathBuf {
         let dir = self.layout().assets_dir();
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("profile.json"), profile_bytes()).unwrap();
-        fs::write(dir.join("transform.json"), TRANSFORM).unwrap();
-        self.set_ready(&serde_json::to_vec(&ready_doc()).unwrap());
+        write_prepared(&dir, &self.game);
+        dir
+    }
+
+    /// A prepared folder to import, outside the data and game folders.
+    pub fn source(&self, name: &str) -> PathBuf {
+        let dir = self.root.join(name);
+        write_prepared(&dir, &self.game);
         dir
     }
 
@@ -267,7 +484,7 @@ impl Setup {
         fs::write(self.layout().assets_dir().join("fixture-ready.json"), bytes).unwrap();
     }
 
-    /// Runtime built and approved, assets bound, content present.
+    /// Runtime built and approved, prepared folder imported, content present.
     pub fn ready_to_launch(prefix: &str) -> Self {
         let setup = Self::new(prefix);
         setup.build();

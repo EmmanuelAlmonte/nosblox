@@ -251,3 +251,77 @@ The workspace's eight ignored entries comprise five opt-in real-artifact checks
 that their parent fixture tests exercise. No ignored real-artifact probe was run.
 The run-owned temporary check-log folder was removed; no new fixture/evidence
 leftovers were reported by these checks.
+
+## 2026-10-25 - Slice 2 lane A1: prepared folder (JF1) and manifest 0.2.0 (JF0 part)
+
+Work Mode: standard. Minimum Win: JA1-JA4 and JA6 fixture acceptance with
+negative controls, required Cargo and npm checks, local commit on
+`slice2/join-a-friend`. Stop After: lane A1. Implemented by a Claude session (no
+Codex). Focused self-review only; no independent review claimed. All evidence is
+fixture-level (a fake `t6-prepare verify`, synthetic bytes); nothing was checked
+against a real BO2Rust build or a real prepared folder.
+
+Changed files:
+
+- `crates/nosblox-core/src/catalog.rs`: closed role ids, `{world}` (server roles),
+  `{bind}` (`server-lobby-host`), `{slot}` (client session-file tail), role counts,
+  five generated-file schemas with closed field mappings, `prepared-root` inputs.
+- `crates/nosblox-core/src/ports/prepared.rs` (new): receipt parsing and bounds,
+  digest, world splice, `PORT_CONTRACT_DRIFT` check, verify result mapping, and
+  `port-assets` import (checked source, census, copy, verify, crash-safe swap,
+  `recover`).
+- `crates/nosblox-core/src/ports/runtime.rs`: bounded `run_tool` for verify.
+- `crates/nosblox-core/src/ports/session.rs`: Play runs from the prepared folder;
+  the host runs verify first, rechecks the receipt hash, writes seat userinfo;
+  `port_status` reports `prepared` and session `kind`/`address`/`join`.
+- `crates/nosblox-cli`: `port-assets <id> --import <folder>`; status text and JSON.
+- `manifests/bo2rust.json` 0.2.0 and `schemas/package.schema.json`.
+- Tests: `port_prepared.rs` (new), `port_session.rs`, `port_fixture.rs` (fake
+  verify), `port_runtime.rs`, `content_source.rs`, CLI `port_cli.rs`, `prepare.rs`.
+- Docs: `ports-m4.md` (two notes below), `backlog.md` JF0/JF1.
+
+Deviations and interpretations:
+
+- `prepared.json` bound is 4 MiB, not 1 MiB (coordinator); spec text updated.
+- Import verifies the staged copy before the swap, so a failed verify never
+  replaces `assets/`; spec JF1 text updated to this order.
+- A running Play session reports `kind: "play"` and its server address (as
+  `types.ts` expects); `join` is always null in this lane.
+- `runtime.rev`, provenance and `checked_on` still name 26e88487, which has no
+  `t6-prepare`: a real `prepare` with this manifest fails until the JF0 repin.
+- Desktop Tauri crate needed no change (it reads only `runtime.outputs`).
+
+Checks (Windows, offline):
+
+| Command | Result |
+|---|---|
+| `cargo test --locked --offline` | 794 passed, 0 failed, 8 ignored (core 274, CLI 53, connect 18, social 449) |
+| `cargo clippy --locked --offline --all-targets -- -D warnings` | First run failed (2 test-only `type_complexity`); type aliases added; rerun passed |
+| `cargo fmt --check` | Passed |
+| Tauri: `cargo test --locked --offline` | 99 passed, 0 failed, 1 ignored |
+| Tauri: clippy `-D warnings`; `cargo fmt --check` | Passed; passed |
+| `apps/desktop`: `npm test` | 881 passed in 33 files |
+| `jsonschema` (local Python) on `manifests/*.json` | bo2rust and skycraft: 0 errors; 5 in-memory mutations each refused |
+| `git diff --check`; new files scanned for trailing whitespace/CR | Passed |
+
+Negative controls actually run (script mutates one check, runs the guarding test,
+restores the original bytes; SHA-256 of each source rechecked after the run):
+
+| Check broken | Guarding test | Result |
+|---|---|---|
+| JA1: unknown role id, `{…}` inside an argument, `{world}` off server, `{slot}` outside a session tail, `{bind}` off lobby host (5 controls) | `catalog::tests::world_bind_and_slot_are_refused_outside_their_roles` | Failed each time |
+| JA1: unknown generated-file schema | `generated_file_schemas_and_mappings_are_closed` | First run NOT caught (a later contract check refused instead); test now asserts the schema message on two files; rerun failed |
+| JA2: import skips verify (flipped byte) | `a_flipped_byte_in_the_copy_fails_verify` | Failed |
+| JA2: `recover` drops the rollback | `a_crash_leaves_the_old_folder_or_the_new_one_never_a_mix` | Failed |
+| JA2: `.git` ancestor; file-count bound; byte bound; failure-wins mapping | `refused_sources_write_nothing`; `sources_over_the_bounds_are_refused` (2); `verify_exit_codes_map_to_codes_and_failure_wins` | Failed each time |
+| JA2: junction above the source | `links_and_junctions_in_or_above_the_source_are_refused` | First run NOT caught (no case had a junction strictly above the source); case added; rerun failed |
+| JA3: one differing argument; reserved world flags | `identical_recipes_pass_and_one_differing_argument_is_drift`; `world_reserved_flags_tokens_escapes_and_absolute_literals_are_refused` | Failed each time |
+| JA4: digest without product hashes | `the_digest_ignores_location_and_changes_with_any_hash` | Failed |
+| JA6: host skips verify; receipt-changed check | `a_changed_product_fails_verify_before_the_server_starts`; `a_receipt_changed_after_planning_is_refused_by_the_host` | Failed each time |
+
+Skipped: JA5 secret files (lane A2), live JA17 (needs the `<PIN>` build, Emma's
+approval and her seeded folder), lobby host/joiner, `port-invite`, `--join-stdin`,
+social and desktop UI changes; real BO2 access, BO2Rust build, game launch,
+downloads and push. `%LOCALAPPDATA%\nosblox` was not written. No new temp
+leftovers; 41 older `nosblox-*` temp folders (2026-10-07 to 2026-10-14) predate
+this run and were left untouched.

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "bo2rust",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "kind": "port",
   "creator": "Emma / MarniBands (local source project)",
   "repo": "https://github.com/MarniBands/BO2Rust.git",
@@ -54,7 +54,7 @@
   "port": {
     "content_modes": [
       {
-        "id": "owned-fastfiles",
+        "id": "prepared-root",
         "requires": [
           {
             "game_id": "black-ops-2",
@@ -70,59 +70,15 @@
         ],
         "inputs": [
           {
-            "root": "game",
-            "path": "zone/all/common_mp.ff"
-          },
-          {
-            "root": "game",
-            "path": "zone/all/mp_raid.ff"
+            "root": "assets",
+            "path": "t6-prepared-root.json"
           },
           {
             "root": "assets",
-            "path": "profile.json"
-          },
-          {
-            "root": "assets",
-            "path": "transform.json"
+            "path": "prepared.json"
           }
         ],
-        "notes": "Direct --bo2-root mode (run-raid-slice.ps1 -DirectFastfile) reads zone/all/common_mp.ff, then zone/all/mp_raid.ff, from the owned install; server and client both read them. Source determines support; this manifest does not claim complete rendering or parity."
-      },
-      {
-        "id": "prepared-content",
-        "requires": [
-          {
-            "game_id": "black-ops-2",
-            "versions": [
-              "*"
-            ],
-            "role": "content-source"
-          }
-        ],
-        "verify_files": [],
-        "inputs": [
-          {
-            "root": "assets",
-            "path": "render-scene.json"
-          },
-          {
-            "root": "assets",
-            "path": "collision-scene.json"
-          },
-          {
-            "root": "assets",
-            "path": "collision-source.json"
-          },
-          {
-            "root": "assets",
-            "path": "profile.json"
-          },
-          {
-            "root": "assets",
-            "path": "transform.json"
-          }
-        ],
-        "notes": "Cached --scene/--render-scene mode uses separately prepared owned content. --collision-source is the prepared JSON world source (t6-world-collision load_source), not the FastFile. collision_source_sha256 is computed from that declared source before execution; a generator binding, not a fabricated artifact pin. Generated launch fields select the matching render input. Out of scope for milestone 4 (ports-m4.md E4)."
+        "notes": "A folder made by BO2Rust's t6-prepare (launcher-prepare P1 and P2). nosblox imports it by copy (port-assets --import), never reruns prepare and runs t6-prepare verify against the Black Ops 2 folder before every launch (ports-m4.md SD1-SD4). Only the world arguments come from its receipt (prepared.json launch.world); role arguments are this manifest's, and the receipt's launch.roles is a cross-check (PORT_CONTRACT_DRIFT, SD2). The receipt's launch.client_launch supplies the static client launch members."
       }
     ],
     "runtime": {
@@ -140,7 +96,9 @@
           "-p",
           "t6-session",
           "-p",
-          "t6-client"
+          "t6-client",
+          "-p",
+          "t6-prepare"
         ],
         "outputs": [
           {
@@ -150,11 +108,45 @@
           {
             "root": "runtime",
             "path": "release/t6-client.exe"
+          },
+          {
+            "root": "runtime",
+            "path": "release/t6-prepare.exe"
           }
         ]
       }
     },
     "roles": [
+      {
+        "id": "prepare-verify",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-prepare.exe"
+        },
+        "args": [
+          "verify",
+          "--out",
+          "{assets_dir}",
+          "--bo2-root",
+          "{game_dir}"
+        ],
+        "count": 1,
+        "produces": [],
+        "consumes": []
+      },
+      {
+        "id": "protocol-probe",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-client.exe"
+        },
+        "args": [
+          "--protocol-version"
+        ],
+        "count": 1,
+        "produces": [],
+        "consumes": []
+      },
       {
         "id": "server",
         "exe": {
@@ -163,80 +155,21 @@
         },
         "args": [
           "server",
-          "--profile",
-          "{assets_dir}/profile.json",
-          "--transform",
-          "{assets_dir}/transform.json",
-          "--bo2-root",
-          "{game_dir}",
-          "--brush-mask",
-          "8454161",
-          "--triangles",
-          "true",
+          "{world}",
+          "--wait-clients",
+          "2",
           "--ready",
           "{session_dir}/server-ready.json",
           "--shutdown",
           "{session_dir}/shutdown.json",
           "--shutdown-token",
-          "{shutdown_token}",
-          "--wait-clients",
-          "2"
+          "{shutdown_token}"
         ],
         "count": 1,
         "produces": [
           "readiness"
         ],
-        "consumes": [],
-        "args_by_content_mode": {
-          "owned-fastfiles": [
-            "server",
-            "--profile",
-            "{assets_dir}/profile.json",
-            "--transform",
-            "{assets_dir}/transform.json",
-            "--bo2-root",
-            "{game_dir}",
-            "--brush-mask",
-            "8454161",
-            "--triangles",
-            "true",
-            "--ready",
-            "{session_dir}/server-ready.json",
-            "--shutdown",
-            "{session_dir}/shutdown.json",
-            "--shutdown-token",
-            "{shutdown_token}",
-            "--wait-clients",
-            "2"
-          ],
-          "prepared-content": [
-            "server",
-            "--profile",
-            "{assets_dir}/profile.json",
-            "--transform",
-            "{assets_dir}/transform.json",
-            "--scene",
-            "{assets_dir}/collision-scene.json",
-            "--render-scene",
-            "{assets_dir}/render-scene.json",
-            "--collision-source",
-            "{assets_dir}/collision-source.json",
-            "--collision-sha256",
-            "{collision_source_sha256}",
-            "--brush-mask",
-            "8454161",
-            "--triangles",
-            "true",
-            "--ready",
-            "{session_dir}/server-ready.json",
-            "--shutdown",
-            "{session_dir}/shutdown.json",
-            "--shutdown-token",
-            "{shutdown_token}",
-            "--wait-clients",
-            "2"
-          ]
-        }
+        "consumes": []
       },
       {
         "id": "client",
@@ -246,12 +179,127 @@
         },
         "args": [
           "--launch",
-          "{session_dir}/client-launch.json"
+          "{session_dir}/client-launch.json",
+          "--userinfo-file",
+          "{session_dir}/client-{slot}-userinfo.json",
+          "--connected",
+          "{session_dir}/client-{slot}-connected.json"
         ],
         "count": 2,
-        "produces": [],
+        "produces": [
+          "connected"
+        ],
         "consumes": [
-          "launch-configuration"
+          "launch-configuration",
+          "userinfo"
+        ]
+      },
+      {
+        "id": "server-lobby-host",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-session.exe"
+        },
+        "args": [
+          "server",
+          "{world}",
+          "--wait-clients",
+          "0",
+          "--lobby",
+          "tdm",
+          "--lobby-host-token-file",
+          "{session_dir}/lobby-host.token",
+          "--join-token-file",
+          "{session_dir}/join-code.token",
+          "--bind",
+          "{bind}",
+          "--ready",
+          "{session_dir}/server-ready.json",
+          "--shutdown",
+          "{session_dir}/shutdown.json",
+          "--shutdown-token",
+          "{shutdown_token}"
+        ],
+        "count": 1,
+        "produces": [
+          "lobby-readiness"
+        ],
+        "consumes": []
+      },
+      {
+        "id": "client-lobby-host",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-client.exe"
+        },
+        "args": [
+          "--launch",
+          "{session_dir}/client-launch.json",
+          "--userinfo-file",
+          "{session_dir}/client-a-userinfo.json",
+          "--connected",
+          "{session_dir}/client-a-connected.json",
+          "--frontend",
+          "--join-code-file",
+          "{session_dir}/join-code.token",
+          "--lobby-host-token-file",
+          "{session_dir}/lobby-host.token"
+        ],
+        "count": 1,
+        "produces": [
+          "host-connected"
+        ],
+        "consumes": [
+          "launch-configuration",
+          "seat-userinfo"
+        ]
+      },
+      {
+        "id": "server-identity-only",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-session.exe"
+        },
+        "args": [
+          "server",
+          "{world}",
+          "--identity-only",
+          "true",
+          "--ready",
+          "{session_dir}/identity.json"
+        ],
+        "count": 1,
+        "produces": [
+          "identity"
+        ],
+        "consumes": []
+      },
+      {
+        "id": "client-joiner",
+        "exe": {
+          "root": "runtime",
+          "path": "release/t6-client.exe"
+        },
+        "args": [
+          "--launch",
+          "{session_dir}/client-launch.json",
+          "--userinfo-file",
+          "{session_dir}/client-a-userinfo.json",
+          "--frontend",
+          "--join-only",
+          "--join-code-file",
+          "{session_dir}/join-code.token",
+          "--join-on-start",
+          "--connected",
+          "{session_dir}/client-join-connected.json"
+        ],
+        "count": 1,
+        "produces": [
+          "join-connected"
+        ],
+        "consumes": [
+          "launch-configuration",
+          "seat-userinfo"
         ]
       }
     ],
@@ -266,9 +314,9 @@
           "launcher"
         ],
         "fields": {
-          "address": "server-selected loopback address (default bind 127.0.0.1:0)",
-          "baseline": "server-validated scene_sha256, world_sha256, profile_sha256 and tick_duration_us; optional game_mode, weapon, secondary and held",
-          "world": "authoritative world descriptor: schema, scene/collision scene/collision source/transform SHA-256, brush_contents_mask, include_unclassified_triangles and world_kind"
+          "address": "server-selected address: loopback for Play, the chosen LAN IPv4 with a nonzero port for the lobby host",
+          "baseline": "server-validated scene_sha256, world_sha256, profile_sha256, tick_duration_us and the optional secondary; game_mode, weapon and held are refused (default options, launcher-join D9)",
+          "world": "authoritative world descriptor: schema t6-session/world-v4, world_kind owned_fastfile_clipmap, no map member (launcher-prepare section 5 item 7)"
         }
       },
       {
@@ -278,29 +326,129 @@
         "schema": "t6-mp-client-launch/v1",
         "producer": "launcher",
         "consumers": [
-          "client"
+          "client",
+          "client-lobby-host",
+          "client-joiner"
         ],
         "fields": {
           "schema": "t6-mp-client-launch/v1",
-          "server": "readiness.address",
-          "render_scene_path": "{game_dir}",
-          "render_scene_format": "fastfile-collision",
-          "coordinate_transform_path": "{assets_dir}/transform.json",
-          "authority_profile_path": "{assets_dir}/profile.json",
-          "scene_sha256": "readiness.baseline.scene_sha256",
-          "world_sha256": "readiness.baseline.world_sha256",
-          "profile_sha256": "readiness.baseline.profile_sha256",
-          "tick_duration_us": "readiness.baseline.tick_duration_us",
-          "content_mode_overrides": {
-            "owned-fastfiles": {
-              "render_scene_path": "{game_dir}",
-              "render_scene_format": "fastfile-collision"
-            },
-            "prepared-content": {
-              "render_scene_path": "{assets_dir}/render-scene.json",
-              "render_scene_format": "gfx-textured"
-            }
-          }
+          "server": "launcher.server",
+          "scene_sha256": "baseline.scene_sha256",
+          "world_sha256": "baseline.world_sha256",
+          "profile_sha256": "baseline.profile_sha256",
+          "tick_duration_us": "baseline.tick_duration_us",
+          "secondary": "baseline.secondary",
+          "render_scene_path": "receipt.client_launch",
+          "render_scene_format": "receipt.client_launch",
+          "coordinate_transform_path": "receipt.client_launch",
+          "authority_profile_path": "receipt.client_launch",
+          "weapon_source": "receipt.client_launch",
+          "width": "receipt.client_launch",
+          "height": "receipt.client_launch",
+          "fov": "receipt.client_launch",
+          "near": "receipt.client_launch",
+          "far": "receipt.client_launch",
+          "prepared_assets": "receipt.client_launch"
+        }
+      },
+      {
+        "id": "lobby-readiness",
+        "root": "session",
+        "path": "server-ready.json",
+        "schema": "t6-session/ready-v1",
+        "producer": "server-lobby-host",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "address": "server-selected address: loopback for Play, the chosen LAN IPv4 with a nonzero port for the lobby host",
+          "baseline": "server-validated scene_sha256, world_sha256, profile_sha256, tick_duration_us and the optional secondary; game_mode, weapon and held are refused (default options, launcher-join D9)",
+          "world": "authoritative world descriptor: schema t6-session/world-v4, world_kind owned_fastfile_clipmap, no map member (launcher-prepare section 5 item 7)"
+        }
+      },
+      {
+        "id": "identity",
+        "root": "session",
+        "path": "identity.json",
+        "schema": "t6-session/identity-v1",
+        "producer": "server-identity-only",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "baseline": "the same baseline a ready file would carry",
+          "world": "the same world descriptor and checks as readiness"
+        }
+      },
+      {
+        "id": "userinfo",
+        "root": "session",
+        "path": "client-{slot}-userinfo.json",
+        "schema": "t6-userinfo/v1",
+        "producer": "launcher",
+        "consumers": [
+          "client"
+        ],
+        "fields": {
+          "schema": "t6-userinfo/v1",
+          "name": "Host for seat a and the lobby host, Guest for seat b and a joiner (ports-m4.md SD12)"
+        }
+      },
+      {
+        "id": "seat-userinfo",
+        "root": "session",
+        "path": "client-a-userinfo.json",
+        "schema": "t6-userinfo/v1",
+        "producer": "launcher",
+        "consumers": [
+          "client-lobby-host",
+          "client-joiner"
+        ],
+        "fields": {
+          "schema": "t6-userinfo/v1",
+          "name": "Host for seat a and the lobby host, Guest for seat b and a joiner (ports-m4.md SD12)"
+        }
+      },
+      {
+        "id": "connected",
+        "root": "session",
+        "path": "client-{slot}-connected.json",
+        "schema": "t6-client/connected-v1",
+        "producer": "client",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "player": "the player id the server admitted",
+          "server": "the address the client joined"
+        }
+      },
+      {
+        "id": "host-connected",
+        "root": "session",
+        "path": "client-a-connected.json",
+        "schema": "t6-client/connected-v1",
+        "producer": "client-lobby-host",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "player": "the player id the server admitted",
+          "server": "the address the client joined"
+        }
+      },
+      {
+        "id": "join-connected",
+        "root": "session",
+        "path": "client-join-connected.json",
+        "schema": "t6-client/connected-v1",
+        "producer": "client-joiner",
+        "consumers": [
+          "launcher"
+        ],
+        "fields": {
+          "player": "the player id the server admitted",
+          "server": "the address the client joined"
         }
       }
     ],

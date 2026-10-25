@@ -806,6 +806,29 @@ pub fn tail(path: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// One finished run of a short port tool (`t6-prepare verify`, the protocol probe).
+#[derive(Clone, Debug)]
+pub struct ToolRun {
+    pub code: u32,
+    /// Standard output, at most the caller's bound. Standard error is discarded.
+    pub stdout: Vec<u8>,
+}
+
+/// Runs a port tool to completion in a kill-on-close Job Object with the given
+/// environment and `work` as its working folder. A run longer than `timeout` is
+/// ended (`TOOL_TIMEOUT`); more than `max_stdout` bytes of output is refused
+/// (`TOOL_OUTPUT`). The caller has checked the executable's hash and approval.
+pub fn run_tool(
+    exe: &Path,
+    args: &[OsString],
+    environment: &[(OsString, OsString)],
+    work: &Path,
+    timeout: std::time::Duration,
+    max_stdout: u64,
+) -> Result<ToolRun> {
+    platform::run_tool(exe, args, environment, work, timeout, max_stdout)
+}
+
 fn read_capture(path: &Path) -> Result<String> {
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
@@ -823,6 +846,7 @@ mod platform {
     use crate::{Error, Result};
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File, OpenOptions};
+    use std::io::Read as _;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
@@ -907,14 +931,16 @@ mod platform {
         Ok(Owned(duplicate))
     }
 
-    /// Starts `image` with exactly `command_line`, the explicit `environment` and
-    /// stdout/stderr into `log`. Only the log and a NUL stdin are inherited.
+    /// Starts `image` with exactly `command_line`, the explicit `environment`, stdout
+    /// into `stdout` and stderr into `stderr` (often the same log). Only those and a
+    /// NUL stdin are inherited.
     fn spawn(
         image: &Path,
         mut command_line: Vec<u16>,
         environment: &[(OsString, OsString)],
         cwd: &Path,
-        log: &File,
+        stdout: &File,
+        stderr: &File,
     ) -> Result<JobChild> {
         if !image.is_absolute() {
             return Err(Error::new(
@@ -949,8 +975,18 @@ mod platform {
         command_line.push(0);
         let null = File::open("NUL")?;
         let stdin = inheritable(HANDLE(null.as_raw_handle()))?;
-        let stdout = inheritable(HANDLE(log.as_raw_handle()))?;
-        let handles = [stdin.0, stdout.0];
+        let output = inheritable(HANDLE(stdout.as_raw_handle()))?;
+        // One inherited handle when both streams share a file.
+        let error = if std::ptr::eq(stdout, stderr) {
+            None
+        } else {
+            Some(inheritable(HANDLE(stderr.as_raw_handle()))?)
+        };
+        let error_handle = error.as_ref().map_or(output.0, |error| error.0);
+        let mut handles = vec![stdin.0, output.0];
+        if let Some(error) = &error {
+            handles.push(error.0);
+        }
         let mut size = 0;
         unsafe {
             let _ = InitializeProcThreadAttributeList(
@@ -977,7 +1013,7 @@ mod platform {
                 0,
                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
                 Some(handles.as_ptr().cast()),
-                std::mem::size_of_val(&handles),
+                std::mem::size_of_val(handles.as_slice()),
                 None,
                 None,
             )
@@ -988,8 +1024,8 @@ mod platform {
                 cb: std::mem::size_of::<STARTUPINFOEXW>() as u32,
                 dwFlags: STARTF_USESTDHANDLES,
                 hStdInput: stdin.0,
-                hStdOutput: stdout.0,
-                hStdError: stdout.0,
+                hStdOutput: output.0,
+                hStdError: error_handle,
                 ..Default::default()
             },
             lpAttributeList: list.0,
@@ -1059,7 +1095,12 @@ mod platform {
         Ok(line)
     }
 
-    fn wait(child: &JobChild, timeout: Duration, mut tick: impl FnMut(Duration)) -> Result<u32> {
+    fn wait(
+        child: &JobChild,
+        timeout: Duration,
+        timeout_code: &'static str,
+        mut tick: impl FnMut(Duration),
+    ) -> Result<u32> {
         let start = Instant::now();
         let mut last = Instant::now();
         loop {
@@ -1069,7 +1110,7 @@ mod platform {
             if start.elapsed() > timeout {
                 child.kill();
                 return Err(Error::new(
-                    "BUILD_TIMEOUT",
+                    timeout_code,
                     format!("Stopped after {} seconds", timeout.as_secs()),
                 ));
             }
@@ -1098,13 +1139,63 @@ mod platform {
         work: &Path,
     ) -> Result<(u32, String)> {
         let (path, file) = capture_file(work)?;
-        let child = spawn(exe, command_line(exe, args)?, environment, work, &file)?;
-        let code = wait(&child, TOOL_TIMEOUT, |_| {});
+        let child = spawn(
+            exe,
+            command_line(exe, args)?,
+            environment,
+            work,
+            &file,
+            &file,
+        )?;
+        let code = wait(&child, TOOL_TIMEOUT, "TOOL_TIMEOUT", |_| {});
         drop(child);
         drop(file);
         let output = read_capture(&path);
         let _ = fs::remove_file(&path);
         Ok((code?, output?))
+    }
+
+    /// See [`super::run_tool`].
+    pub fn run_tool(
+        exe: &Path,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        work: &Path,
+        timeout: Duration,
+        max_stdout: u64,
+    ) -> Result<super::ToolRun> {
+        let (out_path, out_file) = capture_file(work)?;
+        let (err_path, err_file) = capture_file(work)?;
+        let run = spawn(
+            exe,
+            command_line(exe, args)?,
+            environment,
+            work,
+            &out_file,
+            &err_file,
+        )
+        .and_then(|child| wait(&child, timeout, "TOOL_TIMEOUT", |_| {}));
+        drop(out_file);
+        drop(err_file);
+        let stdout = (|| {
+            let mut bytes = Vec::new();
+            File::open(&out_path)?
+                .take(max_stdout + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max_stdout {
+                return Err(Error::new(
+                    "TOOL_OUTPUT",
+                    format!("Tool output exceeds {max_stdout} bytes"),
+                ));
+            }
+            Ok(bytes)
+        })();
+        let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(&err_path);
+        Ok(super::ToolRun {
+            code: run?,
+            stdout: stdout?,
+        })
     }
 
     /// Runs the build with output into `log`, reporting progress periodically.
@@ -1121,8 +1212,15 @@ mod platform {
             .create(true)
             .truncate(true)
             .open(log)?;
-        let child = spawn(exe, command_line(exe, args)?, environment, cwd, &file)?;
-        let code = wait(&child, BUILD_TIMEOUT, |elapsed| {
+        let child = spawn(
+            exe,
+            command_line(exe, args)?,
+            environment,
+            cwd,
+            &file,
+            &file,
+        )?;
+        let code = wait(&child, BUILD_TIMEOUT, "BUILD_TIMEOUT", |elapsed| {
             let last = super::tail(log, 1);
             progress(&format!(
                 "Still building ({}s): {}",
@@ -1221,8 +1319,8 @@ mod platform {
         );
         let line: Vec<u16> = OsStr::new(&line).encode_wide().collect();
         let (path, file) = capture_file(work)?;
-        let child = spawn(&cmd, line, &base, work, &file)?;
-        let code = wait(&child, TOOL_TIMEOUT, |_| {});
+        let child = spawn(&cmd, line, &base, work, &file, &file)?;
+        let code = wait(&child, TOOL_TIMEOUT, "TOOL_TIMEOUT", |_| {});
         drop(child);
         drop(file);
         let output = read_capture(&path);
@@ -1281,6 +1379,16 @@ mod platform {
         _log: &Path,
         _progress: &mut dyn FnMut(&str),
     ) -> Result<u32> {
+        Err(unsupported())
+    }
+    pub fn run_tool(
+        _exe: &Path,
+        _args: &[OsString],
+        _environment: &[(OsString, OsString)],
+        _work: &Path,
+        _timeout: std::time::Duration,
+        _max_stdout: u64,
+    ) -> Result<super::ToolRun> {
         Err(unsupported())
     }
     pub fn visual_studio(_work: &Path) -> Result<PathBuf> {

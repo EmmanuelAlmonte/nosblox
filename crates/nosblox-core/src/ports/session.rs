@@ -1,14 +1,16 @@
-//! P4.5 supervised multi-role port sessions (docs/design/ports-m4.md, slice 1:
-//! BO2Rust `owned-fastfiles` on loopback).
+//! P4.5 supervised multi-role port sessions (docs/design/ports-m4.md: slice 1's
+//! one-PC session, run from the prepared folder since slice 2, JF1).
 //!
 //! A session has three parts:
 //! - `plan_launch` checks everything before anything starts (runtime outputs on
-//!   disk, native approval, blocklist, assets and their binding, content files)
-//!   and builds the exact processes, arguments and files. It writes nothing.
+//!   disk, native approval, blocklist, content files, the imported prepared folder,
+//!   its world arguments and the receipt's cross-check) and builds the exact
+//!   processes, arguments and files. It writes nothing.
 //! - `start` creates the session folder, writes `plan.json`, starts a separate
 //!   session host process (through the caller) and returns once the host reports
 //!   the server ready and every client started. The CLI may then exit.
-//! - `host_session` runs in that host. It owns one named Job Object, starts the
+//! - `host_session` runs in that host. It owns one named Job Object, runs
+//!   `t6-prepare verify` (exit 0 required), writes the userinfo files, starts the
 //!   server, reads its readiness file, writes the client launch file, starts the
 //!   clients and records every exit until the Job is empty.
 //!
@@ -22,12 +24,13 @@
 use crate::{
     Error, Result,
     catalog::{self, GeneratedFile, Package, Port, Role},
+    ports::prepared,
     trust::{NativeArtifact, TrustStore},
     util,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     io::Read,
     net::SocketAddr,
@@ -41,23 +44,23 @@ pub const STATE_SCHEMA: &str = "nosblox-port-session-state/v1";
 pub const POINTER_SCHEMA: &str = "nosblox-port-current-session/v1";
 /// BO2Rust `t6-session` shutdown request (main.rs:1366-1390 at 26e88487).
 pub const SHUTDOWN_SCHEMA: &str = "t6-session/shutdown-v1";
-/// Slice 1 supports only this content mode (ports-m4.md E4).
-pub const CONTENT_MODE: &str = "owned-fastfiles";
-/// `world.world_kind` the server reports for direct FastFile collision (G9).
+/// The only runnable content mode (ports-m4.md SD1).
+pub const CONTENT_MODE: &str = catalog::PREPARED_ROOT_MODE;
+/// `world.world_kind` the server reports for owned FastFile collision (launcher-prepare §5 item 7).
 pub const OWNED_FASTFILE_WORLD: &str = "owned_fastfile_clipmap";
 pub const MAX_READY_BYTES: u64 = 64 * 1024;
-/// Same bounds `t6-client` applies to these files (launch.rs at 26e88487).
-pub const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
-pub const MAX_TRANSFORM_BYTES: u64 = 64 * 1024;
+/// `t6-client` reads at most 1 KiB of a userinfo file.
+pub const MAX_USERINFO_BYTES: usize = 1024;
+/// In-game names (ports-m4.md SD12): seat `a` and `b` of Play.
+pub const SEAT_NAMES: [&str; 2] = ["Host", "Guest"];
 pub const MIN_TICK_DURATION_US: u32 = 1_000;
 pub const MAX_TICK_DURATION_US: u32 = 1_000_000;
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(180);
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(15);
 /// Exit code given to processes still running when nosblox ends the Job.
 pub const TERMINATED_EXIT_CODE: u32 = 1;
-pub const OWNERSHIP: &str =
-    "server and clients started by nosblox, and their Job-inherited descendants; nothing else";
-/// How long `start` waits for the host beyond the readiness bound.
+pub const OWNERSHIP: &str = "t6-prepare verify, the server and clients started by nosblox, and their Job-inherited descendants; nothing else";
+/// How long `start` waits for the host beyond the verify and readiness bounds.
 const HOST_MARGIN: Duration = Duration::from_secs(60);
 /// How long the host and `stop` wait for a terminated Job to empty.
 const TERMINATE_WAIT: Duration = Duration::from_secs(10);
@@ -68,12 +71,15 @@ const JOB_ENDED_MARKER: &str = "job-ended";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Timeouts {
+    /// `t6-prepare verify` before anything else starts (JF1: 300 s).
+    pub verify: Duration,
     pub ready: Duration,
     pub stop_grace: Duration,
 }
 impl Default for Timeouts {
     fn default() -> Self {
         Self {
+            verify: prepared::DEFAULT_VERIFY_TIMEOUT,
             ready: DEFAULT_READY_TIMEOUT,
             stop_grace: DEFAULT_STOP_GRACE,
         }
@@ -113,6 +119,10 @@ impl Layout {
     }
     fn rel(&self, tail: &str) -> String {
         format!("ports/{}/{tail}", self.package)
+    }
+    /// `D/ports/<package>`.
+    pub fn port_dir(&self) -> PathBuf {
+        self.data_dir.join("ports").join(&self.package)
     }
     pub fn runtime_dir(&self, rev: &str) -> PathBuf {
         self.data_dir.join(self.rel(&format!("runtime/{rev}")))
@@ -154,7 +164,7 @@ pub struct RuntimeRecord {
     pub outputs: Vec<RuntimeOutput>,
 }
 
-fn port_of(package: &Package) -> Result<&Port> {
+pub(crate) fn port_of(package: &Package) -> Result<&Port> {
     let port = package.port.as_ref().ok_or_else(|| {
         Error::new(
             "PORT_NOT_EXECUTABLE",
@@ -227,7 +237,7 @@ pub fn read_runtime(layout: &Layout, port: &Port) -> Result<RuntimeRecord> {
 }
 
 /// The bytes on disk must still match runtime.json.
-fn verify_outputs(layout: &Layout, record: &RuntimeRecord) -> Result<PathBuf> {
+pub(crate) fn verify_outputs(layout: &Layout, record: &RuntimeRecord) -> Result<PathBuf> {
     let dir = layout.existing(&format!("runtime/{}", record.rev))?;
     for output in &record.outputs {
         let path = util::safe_join(&dir, &output.path)?;
@@ -272,7 +282,7 @@ pub fn output_artifact(port: &Port, output: &RuntimeOutput) -> NativeArtifact {
     }
 }
 
-fn check_approved(data_dir: &Path, artifacts: &[NativeArtifact]) -> Result<()> {
+pub(crate) fn check_approved(data_dir: &Path, artifacts: &[NativeArtifact]) -> Result<()> {
     // Revocation is checked for every hash before approvals (trust.rs).
     let missing = TrustStore::new(data_dir)?.missing_approvals(artifacts)?;
     if !missing.is_empty() {
@@ -294,74 +304,6 @@ fn check_approved(data_dir: &Path, artifacts: &[NativeArtifact]) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Assets (G9): profile.json must bind transform.json by SHA-256
-
-#[derive(Clone, Debug)]
-struct Assets {
-    dir: PathBuf,
-    profile_sha256: String,
-    transform_sha256: String,
-}
-
-fn check_assets(layout: &Layout) -> Result<Assets> {
-    let mut missing = vec![];
-    for name in ["profile.json", "transform.json"] {
-        if !layout.assets_dir().join(name).is_file() {
-            missing.push(name);
-        }
-    }
-    if !missing.is_empty() {
-        return Err(Error::new(
-            "ASSETS_MISSING",
-            format!(
-                "Missing {} in {}. Copy your BO2Rust profile.json and transform.json there.",
-                missing.join(" and "),
-                layout.assets_dir().display()
-            ),
-        ));
-    }
-    let dir = layout.existing("assets")?;
-    let profile = read_bounded(
-        &util::safe_join(&dir, "profile.json")?,
-        MAX_PROFILE_BYTES,
-        "ASSETS_INVALID",
-    )?;
-    let transform = read_bounded(
-        &util::safe_join(&dir, "transform.json")?,
-        MAX_TRANSFORM_BYTES,
-        "ASSETS_INVALID",
-    )?;
-    let document: serde_json::Value = serde_json::from_slice(&profile)
-        .map_err(|error| Error::new("ASSETS_INVALID", format!("profile.json: {error}")))?;
-    let transform_sha256 = util::sha256(&transform);
-    match document
-        .get("coordinate_transform_sha256")
-        .and_then(|value| value.as_str())
-    {
-        Some(bound) if bound == transform_sha256 => {}
-        Some(bound) => {
-            return Err(Error::new(
-                "ASSETS_UNBOUND",
-                format!(
-                    "profile.json binds transform SHA-256 {bound}, but transform.json is {transform_sha256}. Copy the matching pair."
-                ),
-            ));
-        }
-        None => {
-            return Err(Error::new(
-                "ASSETS_UNBOUND",
-                "profile.json has no coordinate_transform_sha256",
-            ));
-        }
-    }
-    Ok(Assets {
-        dir,
-        profile_sha256: util::sha256(&profile),
-        transform_sha256,
-    })
 }
 
 fn read_bounded(path: &Path, max: u64, code: &'static str) -> Result<Vec<u8>> {
@@ -402,7 +344,7 @@ fn content_missing(game_dir: &Path, verify: &[String]) -> Result<Vec<String>> {
     Ok(missing)
 }
 
-fn checked_game_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
+pub(crate) fn checked_game_dir(game_dir: Option<&Path>) -> Result<PathBuf> {
     let Some(game_dir) = game_dir else {
         return Err(Error::new(
             "GAME_MISSING",
@@ -450,18 +392,17 @@ pub struct RuntimeStatus {
     pub approved: bool,
     pub outputs: Vec<RuntimeOutput>,
 }
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AssetStatus {
-    pub profile: bool,
-    pub transform: bool,
-    pub bound: bool,
-}
+/// The running session, if any (`apps/desktop/src/api/types.ts` `PortSession`).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionPresence {
     pub running: bool,
     pub id: Option<String>,
+    pub kind: Option<SessionKind>,
+    /// Play: the server's loopback address once it is ready.
+    pub address: Option<String>,
+    /// A joiner's outcome (JF3, lane A2); always null for Play.
+    pub join: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -469,7 +410,8 @@ pub struct PortStatus {
     pub package: String,
     pub content: ContentStatus,
     pub runtime: RuntimeStatus,
-    pub assets: AssetStatus,
+    /// From the imported folder's receipt only (JF1).
+    pub prepared: prepared::PreparedStatus,
     pub session: SessionPresence,
 }
 
@@ -518,12 +460,22 @@ pub fn port_status(
                 .collect();
             check_approved(data_dir, &artifacts).is_ok()
         });
-    let assets = AssetStatus {
-        profile: layout.assets_dir().join("profile.json").is_file(),
-        transform: layout.assets_dir().join("transform.json").is_file(),
-        bound: check_assets(&layout).is_ok(),
+    let session = match running(&layout)? {
+        Some(running) => SessionPresence {
+            running: true,
+            id: Some(running.id),
+            kind: Some(running.plan.kind),
+            address: running.state.and_then(|state| state.server),
+            join: None,
+        },
+        None => SessionPresence {
+            running: false,
+            id: None,
+            kind: None,
+            address: None,
+            join: None,
+        },
     };
-    let running = running_session(&layout)?;
     Ok(PortStatus {
         package: package.id.clone(),
         content,
@@ -533,16 +485,21 @@ pub fn port_status(
             approved,
             outputs: record.map(|record| record.outputs).unwrap_or_default(),
         },
-        assets,
-        session: SessionPresence {
-            running: running.is_some(),
-            id: running,
-        },
+        prepared: prepared::status(&layout),
+        session,
     })
 }
 
 // ---------------------------------------------------------------------------
 // Session plan
+
+/// What a session runs (ports-m4.md SD5 and JF2/JF3 add the lobby host and joiner).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionKind {
+    /// One PC: a server and two loopback clients (slice 1's barrier).
+    Play,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -555,19 +512,32 @@ pub struct ProcessSpec {
     pub args: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Where one `t6-mp-client-launch/v1` member's value comes from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum LaunchValue {
-    Literal { value: String },
-    Path { path: PathBuf },
-    Readiness { field: String },
+    /// Fixed at planning: the schema id, or a checked receipt member with its
+    /// paths expanded.
+    Literal { value: serde_json::Value },
+    /// The server address nosblox chose (Play: the readiness `address`).
+    Server,
+    /// A readiness `baseline` member; `secondary` is left out when absent.
+    Baseline { field: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchField {
     pub key: String,
     pub value: LaunchValue,
+}
+
+/// A `t6-userinfo/v1` file the host creates before the clients start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UserinfoFile {
+    pub path: PathBuf,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -576,6 +546,7 @@ pub struct SessionPlan {
     pub schema: String,
     pub package: String,
     pub rev: String,
+    pub kind: SessionKind,
     pub content_mode: String,
     pub session_id: String,
     pub job_name: String,
@@ -589,14 +560,22 @@ pub struct SessionPlan {
     pub shutdown_file: PathBuf,
     /// 32 lowercase hex, fresh per session. Only in the session's plan.json.
     pub shutdown_token: String,
+    /// `t6-prepare verify`, the host's first step.
+    pub verify: ProcessSpec,
     pub server: ProcessSpec,
     pub clients: Vec<ProcessSpec>,
+    pub userinfo: Vec<UserinfoFile>,
     pub launch_fields: Vec<LaunchField>,
     pub outputs: Vec<RuntimeOutput>,
     pub artifacts: Vec<NativeArtifact>,
+    /// The imported folder's identity (JF1) and its exact receipt bytes.
+    pub prepared_digest: String,
+    pub receipt_sha256: String,
+    /// Readiness identity: the receipt's hashes of the world's --profile and --transform.
     pub profile_sha256: String,
     pub transform_sha256: String,
     pub world_kind: String,
+    pub verify_timeout_ms: u64,
     pub ready_timeout_ms: u64,
     pub stop_grace_ms: u64,
 }
@@ -606,18 +585,23 @@ impl SessionPlan {
     pub fn describe(&self) -> Vec<String> {
         let mut lines = vec![
             format!(
-                "Session {} for {} at {} ({}), loopback only",
+                "Session {} for {} at {} (Play from the {} folder), loopback only",
                 self.session_id, self.package, self.rev, self.content_mode
             ),
             format!(
                 "Black Ops 2 folder (read only): {}",
                 self.game_dir.display()
             ),
+            format!(
+                "Prepared folder (read only, verified first): {} (digest {})",
+                self.assets_dir.display(),
+                self.prepared_digest
+            ),
             format!("Session folder: {}", self.session_dir.display()),
         ];
-        for spec in std::iter::once(&self.server).chain(&self.clients) {
-            lines.push(format!(
-                "Start {} {}: {} {}",
+        let show = |spec: &ProcessSpec| {
+            format!(
+                "{} {}: {} {}",
                 spec.role,
                 spec.instance,
                 spec.exe.display(),
@@ -630,12 +614,25 @@ impl SessionPlan {
                     })
                     .collect::<Vec<_>>()
                     .join(" ")
-            ));
+            )
+        };
+        lines.push(format!(
+            "First run {}; nothing else starts unless it exits 0 within {} s",
+            show(&self.verify),
+            self.verify_timeout_ms / 1000
+        ));
+        for spec in std::iter::once(&self.server).chain(&self.clients) {
+            lines.push(format!("Start {}", show(spec)));
         }
         lines.push(format!(
-            "Clients start after {} reports a loopback address; nosblox writes {}",
+            "Clients start after {} reports a loopback address; nosblox writes {} and {}",
             self.ready_file.display(),
-            self.launch_file.display()
+            self.launch_file.display(),
+            self.userinfo
+                .iter()
+                .map(|file| format!("{} ({})", file.path.display(), file.name))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
         lines.push(format!(
             "Working directory: {}; logs: {}",
@@ -651,14 +648,34 @@ impl SessionPlan {
     }
 }
 
-fn generated<'a>(port: &'a Port, schema: &str) -> Result<&'a GeneratedFile> {
+fn port_role<'a>(port: &'a Port, id: &str) -> Result<&'a Role> {
+    port.roles
+        .iter()
+        .find(|role| role.id == id)
+        .ok_or_else(|| Error::new("PORT_CONTRACT", format!("The manifest has no {id} role")))
+}
+
+/// The one generated file of `schema` that `role` produces (`produced`) or consumes.
+fn generated<'a>(
+    port: &'a Port,
+    schema: &str,
+    role: &str,
+    produced: bool,
+) -> Result<&'a GeneratedFile> {
     port.generated_files
         .iter()
-        .find(|file| file.schema == schema)
+        .find(|file| {
+            file.schema == schema
+                && if produced {
+                    file.producer == role
+                } else {
+                    file.consumers.iter().any(|consumer| consumer == role)
+                }
+        })
         .ok_or_else(|| {
             Error::new(
                 "PORT_CONTRACT",
-                format!("The manifest declares no {schema} file"),
+                format!("The manifest declares no {schema} file for {role}"),
             )
         })
 }
@@ -669,6 +686,8 @@ struct Roots {
     session: PathBuf,
     save: PathBuf,
     runtime: PathBuf,
+    /// The receipt's world, spliced and checked (prepared::expand_world).
+    world: Vec<String>,
 }
 impl Roots {
     fn get(&self, name: &str) -> Option<&Path> {
@@ -681,8 +700,27 @@ impl Roots {
             _ => return None,
         })
     }
-    /// One validated argument (catalog::templates) into a concrete value.
-    fn expand(&self, arg: &str) -> Result<String> {
+    fn tokens(&self) -> prepared::Tokens<'_> {
+        prepared::Tokens {
+            prepared: &self.assets,
+            game: &self.game,
+            session: &self.session,
+        }
+    }
+    /// A role's validated arguments (catalog::templates) for one instance: `{world}`
+    /// becomes the world's arguments and `{slot}` the instance's seat.
+    fn args(&self, args: &[String], slot: Option<&str>) -> Result<Vec<String>> {
+        let mut out = Vec::with_capacity(args.len() + self.world.len());
+        for arg in args {
+            if arg == "{world}" {
+                out.extend(self.world.iter().cloned());
+            } else {
+                out.push(self.expand(arg, slot)?);
+            }
+        }
+        Ok(out)
+    }
+    fn expand(&self, arg: &str, slot: Option<&str>) -> Result<String> {
         if arg == "{shutdown_token}" {
             return Ok(arg.to_owned());
         }
@@ -695,10 +733,14 @@ impl Roots {
         let root = self.get(name).ok_or_else(|| {
             Error::new(
                 "PORT_CONTRACT",
-                format!("{{{name}}} is not available in {CONTENT_MODE} sessions"),
+                format!("{{{name}}} is not available in Play sessions"),
             )
         })?;
-        let path = self.path(root, tail)?;
+        let tail = match slot {
+            Some(slot) if name == "session_dir" => tail.replace(catalog::SLOT_PLACEHOLDER, slot),
+            _ => tail.to_owned(),
+        };
+        let path = self.path(root, &tail)?;
         path.to_str()
             .map(str::to_owned)
             .ok_or_else(|| Error::new("LAUNCH_PATH", "Session paths must be valid Unicode"))
@@ -714,24 +756,7 @@ impl Roots {
     }
     /// A safe relative path below `root`, with Windows separators.
     fn join(root: &Path, rel: &str) -> Result<PathBuf> {
-        util::validate_rel(rel)?;
-        let mut path = root.to_owned();
-        for part in rel.split('/') {
-            path.push(part);
-        }
-        Ok(path)
-    }
-    fn template_path(&self, value: &str) -> Result<PathBuf> {
-        let rest = value
-            .strip_prefix('{')
-            .ok_or_else(|| Error::new("PORT_CONTRACT", "Launch path needs a placeholder"))?;
-        let (name, tail) = rest
-            .split_once('}')
-            .ok_or_else(|| Error::new("PORT_CONTRACT", "Unclosed placeholder"))?;
-        let root = self
-            .get(name)
-            .ok_or_else(|| Error::new("PORT_CONTRACT", "Unknown launch root"))?;
-        self.path(root, tail)
+        prepared::join_rel(root, rel)
     }
 }
 
@@ -772,7 +797,54 @@ fn role_args<'a>(role: &'a Role, mode: &str) -> &'a [String] {
         .map_or(role.args.as_slice(), |args| args.as_slice())
 }
 
-/// Checks everything and builds the exact session; writes nothing.
+/// `t6-mp-client-launch/v1` members from the manifest mapping (catalog::launch_fields);
+/// the receipt's static members are checked and expanded here.
+fn launch_fields(
+    file: &GeneratedFile,
+    receipt: &prepared::Receipt,
+    tokens: &prepared::Tokens,
+) -> Result<Vec<LaunchField>> {
+    let mapping = file
+        .fields
+        .as_object()
+        .ok_or_else(|| Error::new("PORT_CONTRACT", "Launch fields must be an object"))?;
+    let mut members =
+        prepared::client_launch_members(receipt, &prepared::receipt_keys(&file.fields), tokens)?;
+    mapping
+        .iter()
+        .map(|(key, source)| {
+            let source = source.as_str().unwrap_or_default();
+            let value = if key == "schema" {
+                LaunchValue::Literal {
+                    value: catalog::LAUNCH_SCHEMA.into(),
+                }
+            } else if source == catalog::LAUNCH_SERVER_SOURCE {
+                LaunchValue::Server
+            } else if source == catalog::LAUNCH_RECEIPT_SOURCE {
+                LaunchValue::Literal {
+                    value: members.remove(key).ok_or_else(|| {
+                        Error::new("PORT_CONTRACT", format!("No receipt value for {key}"))
+                    })?,
+                }
+            } else if let Some(field) = source.strip_prefix("baseline.") {
+                LaunchValue::Baseline {
+                    field: field.to_owned(),
+                }
+            } else {
+                return Err(Error::new(
+                    "PORT_CONTRACT",
+                    format!("Unknown launch source {source:?}"),
+                ));
+            };
+            Ok(LaunchField {
+                key: key.clone(),
+                value,
+            })
+        })
+        .collect()
+}
+
+/// Checks everything and builds the exact Play session; writes nothing.
 pub fn plan_launch(
     package: &Package,
     data_dir: &Path,
@@ -811,7 +883,7 @@ pub fn plan_launch(
         .map(|output| output_artifact(port, output))
         .collect();
     check_approved(data_dir, &artifacts)?;
-    let assets = check_assets(&layout)?;
+    let folder = prepared::read_imported(&layout)?;
     let data = data_dir.canonicalize()?;
     if game.starts_with(&data) || data.starts_with(&game) {
         return Err(Error::new(
@@ -820,25 +892,12 @@ pub fn plan_launch(
         ));
     }
 
-    let ready = generated(port, catalog::READY_SCHEMA)?;
-    let launch = generated(port, catalog::LAUNCH_SCHEMA)?;
-    let server = port
-        .roles
-        .iter()
-        .find(|role| role.id == ready.producer)
-        .ok_or_else(|| Error::new("PORT_CONTRACT", "Readiness has no producing role"))?;
-    let clients: Vec<&Role> = port
-        .roles
-        .iter()
-        .filter(|role| launch.consumers.contains(&role.id))
-        .collect();
-    if port.roles.len() != 2 || clients.len() != 1 || clients[0].id == server.id {
-        return Err(Error::new(
-            "PORT_CONTRACT",
-            "Slice 1 runs exactly one server role and one client role",
-        ));
-    }
-    let client = clients[0];
+    let verify = prepared::verify_role(port)?;
+    let server = port_role(port, "server")?;
+    let client = port_role(port, catalog::SLOT_ROLE)?;
+    let ready = generated(port, catalog::READY_SCHEMA, &server.id, true)?;
+    let launch = generated(port, catalog::LAUNCH_SCHEMA, &client.id, false)?;
+    let userinfo = generated(port, catalog::USERINFO_SCHEMA, &client.id, false)?;
     let server_args = role_args(server, &mode.id);
     let client_args = role_args(client, &mode.id);
     let ready_arg = format!("{{session_dir}}/{}", ready.path);
@@ -849,10 +908,13 @@ pub fn plan_launch(
             "The server must write the declared readiness file and clients must read the declared launch file",
         ));
     }
-    if ready.path.contains('/') || launch.path.contains('/') {
+    if [&ready.path, &launch.path]
+        .iter()
+        .any(|path| path.contains(['/', '{']))
+    {
         return Err(Error::new(
             "PORT_CONTRACT",
-            "Generated files live directly in the session folder",
+            "The readiness and launch files are fixed names in the session folder",
         ));
     }
     let shutdown = shutdown_rel(server_args)?;
@@ -872,6 +934,9 @@ pub fn plan_launch(
             "Session files must have distinct names",
         ));
     }
+    if client.count as usize > catalog::SLOTS.len() {
+        return Err(Error::new("PORT_CONTRACT", "Play has two client seats"));
+    }
 
     let session_id = util::unique_id();
     let session = child_path(data_dir)?
@@ -879,77 +944,75 @@ pub fn plan_launch(
         .join(&package.id)
         .join("sessions")
         .join(&session_id);
-    let roots = Roots {
+    let mut roots = Roots {
         game: child_path(&game)?,
-        assets: child_path(&assets.dir)?,
+        assets: child_path(&folder.dir)?,
         save: child_path(data_dir)?
             .join("ports")
             .join(&package.id)
             .join("saves"),
         runtime: child_path(&runtime)?,
         session,
+        world: vec![],
     };
-    let spec = |role: &Role, instance: u32, args: &[String]| -> Result<ProcessSpec> {
-        Ok(ProcessSpec {
-            role: role.id.clone(),
-            instance,
-            exe: roots.path(&roots.runtime, &format!("/{}", role.exe.path))?,
-            args: args
-                .iter()
-                .map(|arg| roots.expand(arg))
-                .collect::<Result<_>>()?,
-        })
+    let receipt = &folder.receipt;
+    roots.world = prepared::expand_world(
+        &receipt.launch.world,
+        &roots.tokens(),
+        &prepared::reserved_session_names(port),
+    )?;
+    let exe = |role: &Role| roots.path(&roots.runtime, &format!("/{}", role.exe.path));
+    let verify_spec = ProcessSpec {
+        role: verify.id.clone(),
+        instance: 1,
+        exe: exe(verify)?,
+        args: prepared::verify_args(verify, &roots.assets, &roots.game)?,
     };
-    let server_spec = spec(server, 1, server_args)?;
-    let client_specs = (1..=client.count)
-        .map(|instance| spec(client, instance, client_args))
-        .collect::<Result<Vec<_>>>()?;
-
-    let mut fields: BTreeMap<String, serde_json::Value> = launch
-        .fields
-        .as_object()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(key, _)| key != "content_mode_overrides")
-        .collect();
-    if let Some(overrides) = launch
-        .fields
-        .get("content_mode_overrides")
-        .and_then(|value| value.get(&mode.id))
-        .and_then(|value| value.as_object())
+    // SD2: the receipt's own recipe for each role must expand to the same arguments.
+    let values = |slot: Option<&'static str>| prepared::RoleValues {
+        tokens: roots.tokens(),
+        slot,
+        bind: None,
+    };
+    let server_spec = ProcessSpec {
+        role: server.id.clone(),
+        instance: 1,
+        exe: exe(server)?,
+        args: roots.args(server_args, None)?,
+    };
+    prepared::check_drift(receipt, server, &server_spec.args, &values(None))?;
+    let mut client_specs = vec![];
+    let mut userinfo_files = vec![];
+    for (index, slot) in catalog::SLOTS
+        .iter()
+        .take(client.count as usize)
+        .enumerate()
     {
-        for (key, value) in overrides {
-            fields.insert(key.clone(), value.clone());
-        }
+        let spec = ProcessSpec {
+            role: client.id.clone(),
+            instance: index as u32 + 1,
+            exe: exe(client)?,
+            args: roots.args(client_args, Some(*slot))?,
+        };
+        prepared::check_drift(receipt, client, &spec.args, &values(Some(*slot)))?;
+        client_specs.push(spec);
+        userinfo_files.push(UserinfoFile {
+            path: Roots::join(
+                &roots.session,
+                &userinfo.path.replace(catalog::SLOT_PLACEHOLDER, slot),
+            )?,
+            name: SEAT_NAMES[index].to_owned(),
+        });
     }
-    let launch_fields = fields
-        .into_iter()
-        .map(|(key, value)| {
-            let text = value
-                .as_str()
-                .ok_or_else(|| Error::new("PORT_CONTRACT", "Launch values are strings"))?;
-            let value = if text.starts_with("readiness.") {
-                LaunchValue::Readiness {
-                    field: text.to_owned(),
-                }
-            } else if catalog::LAUNCH_PATH_FIELDS.contains(&key.as_str()) {
-                LaunchValue::Path {
-                    path: roots.template_path(text)?,
-                }
-            } else {
-                LaunchValue::Literal {
-                    value: text.to_owned(),
-                }
-            };
-            Ok(LaunchField { key, value })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let launch_fields = launch_fields(launch, receipt, &roots.tokens())?;
+    let profile_sha256 = receipt.world_product_sha256("--profile")?;
+    let transform_sha256 = receipt.world_product_sha256("--transform")?;
 
     Ok(SessionPlan {
         schema: PLAN_SCHEMA.into(),
         package: package.id.clone(),
         rev: record.rev.clone(),
+        kind: SessionKind::Play,
         content_mode: mode.id.clone(),
         job_name: job_name(&package.id, &session_id),
         session_id,
@@ -957,19 +1020,24 @@ pub fn plan_launch(
         launch_file: roots.session.join(&launch.path),
         shutdown_file: roots.session.join(&shutdown),
         shutdown_token: random_token()?,
+        verify: verify_spec,
+        server: server_spec,
+        clients: client_specs,
+        userinfo: userinfo_files,
+        launch_fields,
+        outputs: record.outputs,
+        artifacts,
+        prepared_digest: prepared::prepared_digest(receipt),
+        receipt_sha256: folder.receipt_sha256.clone(),
+        profile_sha256,
+        transform_sha256,
+        world_kind: OWNED_FASTFILE_WORLD.into(),
         game_dir: roots.game,
         assets_dir: roots.assets,
         runtime_dir: roots.runtime,
         save_dir: roots.save,
         session_dir: roots.session,
-        server: server_spec,
-        clients: client_specs,
-        launch_fields,
-        outputs: record.outputs,
-        artifacts,
-        profile_sha256: assets.profile_sha256,
-        transform_sha256: assets.transform_sha256,
-        world_kind: OWNED_FASTFILE_WORLD.into(),
+        verify_timeout_ms: duration_ms(timeouts.verify),
         ready_timeout_ms: duration_ms(timeouts.ready),
         stop_grace_ms: duration_ms(timeouts.stop_grace),
     })
@@ -1050,6 +1118,9 @@ pub struct ReadyWorld {
     pub static_models: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass_collision: Option<serde_json::Value>,
+    /// A non-default map; a prepared Raid world has none (launcher-prepare §5 item 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<serde_json::Value>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1114,9 +1185,30 @@ pub fn read_readiness(path: &Path) -> Result<ReadyRead> {
 
 #[derive(Clone, Debug)]
 pub struct ReadinessExpectation {
+    pub world_schema: String,
     pub world_kind: String,
     pub profile_sha256: String,
     pub transform_sha256: String,
+}
+impl ReadinessExpectation {
+    pub fn of(plan: &SessionPlan) -> Self {
+        Self {
+            world_schema: catalog::WORLD_SCHEMA.into(),
+            world_kind: plan.world_kind.clone(),
+            profile_sha256: plan.profile_sha256.clone(),
+            transform_sha256: plan.transform_sha256.clone(),
+        }
+    }
+}
+
+/// `t6-client` names a secondary weapon by its asset name (for example `fiveseven_mp`).
+fn weapon_name(value: &serde_json::Value) -> bool {
+    value.as_str().is_some_and(|name| {
+        (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
 }
 
 /// Returns the loopback server address the clients will use.
@@ -1135,17 +1227,28 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
         return Err(Error::new(
             "READINESS_ADDRESS",
             format!(
-                "The server reported {}; slice 1 accepts only a loopback address with a port",
+                "The server reported {}; Play accepts only a loopback address with a port",
                 ready.address
             ),
         ));
     }
-    if ready.world.world_kind != expect.world_kind {
+    if ready.world.world_kind != expect.world_kind
+        || ready.world.schema != expect.world_schema
+        || ready.world.map.is_some()
+    {
         return Err(Error::new(
             "READINESS_WORLD",
             format!(
-                "The server reported world_kind {:?}; {CONTENT_MODE} needs {:?}",
-                ready.world.world_kind, expect.world_kind
+                "The server reported world {:?} of kind {:?}{}; {CONTENT_MODE} needs {:?} of kind {:?} without a map",
+                ready.world.schema,
+                ready.world.world_kind,
+                if ready.world.map.is_some() {
+                    " with a map"
+                } else {
+                    ""
+                },
+                expect.world_schema,
+                expect.world_kind
             ),
         ));
     }
@@ -1174,40 +1277,52 @@ pub fn check_readiness(ready: &Readiness, expect: &ReadinessExpectation) -> Resu
     {
         return Err(Error::new(
             "READINESS_IDENTITY",
-            "Readiness hashes do not match the session's profile.json and transform.json",
+            "Readiness hashes do not match the prepared folder's profile and transform",
         ));
     }
+    // nosblox hosts use default options (launcher-join D9): only a secondary
+    // weapon may reach the clients, through the manifest's launch mapping.
     let b = &ready.baseline;
-    if b.game_mode.is_some() || b.weapon.is_some() || b.secondary.is_some() || b.held.is_some() {
+    if b.game_mode.is_some()
+        || b.weapon.is_some()
+        || b.held.is_some()
+        || b.secondary
+            .as_ref()
+            .is_some_and(|value| !weapon_name(value))
+    {
         return Err(Error::new(
             "READINESS_UNSUPPORTED",
-            "The server reported a game mode, weapon or held streaks that the manifest's launch mapping cannot pass to clients",
+            "The server reported a game mode, weapon, held streaks or an invalid secondary that the manifest's launch mapping cannot pass to clients",
         ));
     }
     Ok(ready.address)
 }
 
-/// `t6-mp-client-launch/v1` from the manifest's closed mapping.
-pub fn launch_document(fields: &[LaunchField], ready: &Readiness) -> Result<serde_json::Value> {
+/// `t6-mp-client-launch/v1` from the plan's checked members, the chosen server
+/// address and the server's baseline.
+pub fn launch_document(
+    fields: &[LaunchField],
+    server: SocketAddr,
+    baseline: &ReadyBaseline,
+) -> Result<serde_json::Value> {
     let mut document = serde_json::Map::new();
     for field in fields {
         let value = match &field.value {
-            LaunchValue::Literal { value } => serde_json::Value::from(value.as_str()),
-            LaunchValue::Path { path } => {
-                serde_json::Value::from(path.to_str().ok_or_else(|| {
-                    Error::new("LAUNCH_PATH", "Session paths must be valid Unicode")
-                })?)
-            }
-            LaunchValue::Readiness { field } => match field.as_str() {
-                "readiness.address" => ready.address.to_string().into(),
-                "readiness.baseline.scene_sha256" => ready.baseline.scene_sha256.clone().into(),
-                "readiness.baseline.world_sha256" => ready.baseline.world_sha256.clone().into(),
-                "readiness.baseline.profile_sha256" => ready.baseline.profile_sha256.clone().into(),
-                "readiness.baseline.tick_duration_us" => ready.baseline.tick_duration_us.into(),
+            LaunchValue::Literal { value } => value.clone(),
+            LaunchValue::Server => server.to_string().into(),
+            LaunchValue::Baseline { field } => match field.as_str() {
+                "scene_sha256" => baseline.scene_sha256.clone().into(),
+                "world_sha256" => baseline.world_sha256.clone().into(),
+                "profile_sha256" => baseline.profile_sha256.clone().into(),
+                "tick_duration_us" => baseline.tick_duration_us.into(),
+                "secondary" => match &baseline.secondary {
+                    Some(value) => value.clone(),
+                    None => continue,
+                },
                 other => {
                     return Err(Error::new(
                         "PORT_CONTRACT",
-                        format!("Unknown readiness field {other}"),
+                        format!("Unknown baseline field {other}"),
                     ));
                 }
             },
@@ -1318,8 +1433,13 @@ fn static_code(code: &str) -> &'static str {
         "NATIVE_APPROVAL_REQUIRED",
         "REVOKED_HASH",
         "APPROVAL_MISMATCH",
-        "ASSETS_UNBOUND",
-        "ASSETS_INVALID",
+        "PREPARED_VERIFY_FAILED",
+        "PREPARED_INCOMPLETE",
+        "PREPARED_CHANGED",
+        "PREPARED_MISSING",
+        "PREPARED_INVALID",
+        "PORT_CONTRACT",
+        "PORT_CONTRACT_DRIFT",
         "ELEVATED_LAUNCH",
         "PROCESS_START",
         "PATH_ESCAPE",
@@ -1391,15 +1511,21 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
         || plan.job_name != job_name(&plan.package, &plan.session_id)
         || !valid_token(&plan.shutdown_token)
         || [&plan.ready_file, &plan.launch_file, &plan.shutdown_file]
-            .iter()
+            .into_iter()
+            .chain(plan.userinfo.iter().map(|file| &file.path))
             .any(|file| file.parent() != Some(plan.session_dir.as_path()))
+        || plan.userinfo.iter().any(|file| {
+            !SEAT_NAMES.contains(&file.name.as_str())
+        })
+        || !util::valid_hash(&plan.prepared_digest)
+        || !util::valid_hash(&plan.receipt_sha256)
         || plan.runtime_dir.canonicalize()?
             != layout
                 .existing(&format!("runtime/{}", plan.rev))?
                 .canonicalize()?
         || plan.assets_dir.canonicalize()? != layout.existing("assets")?.canonicalize()?
         // Every executable is a recorded output; approvals cover exactly the outputs.
-        || std::iter::once(&plan.server).chain(&plan.clients).any(|spec| {
+        || [&plan.verify, &plan.server].into_iter().chain(&plan.clients).any(|spec| {
             !plan.outputs.iter().any(|output| {
                 Some(spec.exe.clone())
                     == Roots::join(&plan.runtime_dir, &output.path).ok()
@@ -1424,22 +1550,33 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
     Ok(plan)
 }
 
-/// The id of a session whose Job still has running processes.
-fn running_session(layout: &Layout) -> Result<Option<String>> {
+/// A session whose Job still has running processes.
+struct Running {
+    id: String,
+    plan: SessionPlan,
+    state: Option<SessionState>,
+}
+
+fn running(layout: &Layout) -> Result<Option<Running>> {
     let Some((id, dir)) = latest_session(layout)? else {
         return Ok(None);
     };
     let Ok(plan) = load_plan(&layout.data_dir, &dir) else {
         return Ok(None);
     };
-    let terminal = read_state(&dir)
-        .ok()
-        .flatten()
-        .is_some_and(|state| state.terminal());
-    if terminal {
+    let state = read_state(&dir).ok().flatten();
+    if state.as_ref().is_some_and(SessionState::terminal) {
         return Ok(None);
     }
-    Ok((active_processes(&plan.job_name)?.unwrap_or(0) > 0).then_some(id))
+    if active_processes(&plan.job_name)?.unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    Ok(Some(Running { id, plan, state }))
+}
+
+/// The id of a session whose Job still has running processes.
+pub(crate) fn running_session(layout: &Layout) -> Result<Option<String>> {
+    Ok(running(layout)?.map(|running| running.id))
 }
 
 fn active_processes(job: &str) -> Result<Option<u32>> {
@@ -1525,7 +1662,10 @@ pub fn start(
             return Err(error);
         }
     };
-    let deadline = Instant::now() + Duration::from_millis(plan.ready_timeout_ms) + HOST_MARGIN;
+    let deadline = Instant::now()
+        + Duration::from_millis(plan.verify_timeout_ms)
+        + Duration::from_millis(plan.ready_timeout_ms)
+        + HOST_MARGIN;
     loop {
         // A state file mid-replacement is retried on the next poll.
         if let Ok(Some(state)) = read_state(&session_dir) {
@@ -1989,23 +2129,13 @@ mod win {
         Ok(locks)
     }
 
-    fn check_assets_unchanged(plan: &SessionPlan) -> Result<()> {
-        let profile = read_bounded(
-            &plan.assets_dir.join("profile.json"),
-            MAX_PROFILE_BYTES,
-            "ASSETS_INVALID",
-        )?;
-        let transform = read_bounded(
-            &plan.assets_dir.join("transform.json"),
-            MAX_TRANSFORM_BYTES,
-            "ASSETS_INVALID",
-        )?;
-        if util::sha256(&profile) != plan.profile_sha256
-            || util::sha256(&transform) != plan.transform_sha256
-        {
+    /// The receipt the plan was made from is still the imported one.
+    fn check_prepared_unchanged(plan: &SessionPlan) -> Result<()> {
+        let folder = prepared::read_folder(&plan.assets_dir)?;
+        if folder.receipt_sha256 != plan.receipt_sha256 {
             return Err(Error::new(
-                "ASSETS_UNBOUND",
-                "profile.json or transform.json changed after the session was planned",
+                "PREPARED_CHANGED",
+                "The prepared folder changed after the session was planned; launch again",
             ));
         }
         Ok(())
@@ -2021,6 +2151,8 @@ mod win {
         state: SessionState,
         job: Handle,
         processes: Vec<Process>,
+        /// Index of the server in `processes`, once it has started.
+        server: Option<usize>,
         environment: Vec<u16>,
         terminated: bool,
         _locks: Vec<File>,
@@ -2043,7 +2175,8 @@ mod win {
             }
         }
 
-        fn spawn(&mut self, spec: &ProcessSpec) -> Result<()> {
+        /// Starts one process in the Job; returns its index in `processes`.
+        fn spawn(&mut self, spec: &ProcessSpec) -> Result<usize> {
             let logs = self.plan.session_dir.join("logs");
             fs::create_dir_all(&logs)?;
             let name = format!("{}-{}", spec.role, spec.instance);
@@ -2101,6 +2234,83 @@ mod win {
                 record: self.state.processes.len() - 1,
                 handle: process,
             });
+            Ok(self.processes.len() - 1)
+        }
+
+        fn exit_of(&self, index: usize) -> Option<u32> {
+            self.state.processes[self.processes[index].record].exit_code
+        }
+
+        /// `t6-prepare verify` under this Job, bounded; exit 0 and a complete,
+        /// install-checked report are required (prepared::verify_result).
+        fn verify_prepared(&mut self) -> Result<()> {
+            let spec = self.plan.verify.clone();
+            let index = self.spawn(&spec)?;
+            let deadline = Instant::now() + Duration::from_millis(self.plan.verify_timeout_ms);
+            let code = loop {
+                self.poll()?;
+                if self.plan.shutdown_file.exists() {
+                    return Err(Error::new(
+                        "STOPPED",
+                        "Stopped while the prepared folder was being verified",
+                    ));
+                }
+                if let Some(code) = self.exit_of(index) {
+                    break code;
+                }
+                if Instant::now() >= deadline {
+                    unsafe {
+                        let _ =
+                            TerminateProcess(self.processes[index].handle.0, TERMINATED_EXIT_CODE);
+                    }
+                    let record = self.processes[index].record;
+                    self.state.processes[record].terminated = true;
+                    return Err(Error::new(
+                        "PREPARED_VERIFY_FAILED",
+                        format!(
+                            "t6-prepare verify did not finish within {} s",
+                            self.plan.verify_timeout_ms / 1000
+                        ),
+                    ));
+                }
+                std::thread::sleep(POLL);
+            };
+            let stdout = &self.state.processes[self.processes[index].record].stdout;
+            let mut bytes = vec![];
+            File::open(stdout)?
+                .take(prepared::MAX_VERIFY_STDOUT + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > prepared::MAX_VERIFY_STDOUT {
+                return Err(Error::new(
+                    "PREPARED_VERIFY_FAILED",
+                    format!(
+                        "t6-prepare verify printed more than {} bytes",
+                        prepared::MAX_VERIFY_STDOUT
+                    ),
+                ));
+            }
+            prepared::verify_result(code, &bytes)
+        }
+
+        /// `t6-userinfo/v1` per seat, created new before any client starts.
+        fn write_userinfo(&self) -> Result<()> {
+            for file in &self.plan.userinfo {
+                let bytes = serde_json::to_vec(
+                    &serde_json::json!({"schema": catalog::USERINFO_SCHEMA, "name": file.name}),
+                )?;
+                if bytes.len() > MAX_USERINFO_BYTES {
+                    return Err(Error::new(
+                        "SESSION_RECORD",
+                        "A userinfo file exceeds 1 KiB",
+                    ));
+                }
+                let mut output = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&file.path)?;
+                std::io::Write::write_all(&mut output, &bytes)?;
+                output.sync_all()?;
+            }
             Ok(())
         }
 
@@ -2128,17 +2338,11 @@ mod win {
         }
 
         fn server_exit(&self) -> Option<u32> {
-            self.processes
-                .first()
-                .and_then(|process| self.state.processes[process.record].exit_code)
+            self.server.and_then(|index| self.exit_of(index))
         }
 
         fn await_ready(&mut self) -> Result<Box<Readiness>> {
-            let expect = ReadinessExpectation {
-                world_kind: self.plan.world_kind.clone(),
-                profile_sha256: self.plan.profile_sha256.clone(),
-                transform_sha256: self.plan.transform_sha256.clone(),
-            };
+            let expect = ReadinessExpectation::of(self.plan);
             let deadline = Instant::now() + Duration::from_millis(self.plan.ready_timeout_ms);
             loop {
                 self.poll()?;
@@ -2146,12 +2350,14 @@ mod win {
                     check_readiness(&ready, &expect)?;
                     return Ok(ready);
                 }
-                if let Some(code) = self.server_exit() {
+                if let (Some(code), Some(index)) = (self.server_exit(), self.server) {
                     return Err(Error::new(
                         "SERVER_EXITED",
                         format!(
                             "The server exited with code {code} (0x{code:08x}) before it was ready; see {}",
-                            self.state.processes[0].stderr.display()
+                            self.state.processes[self.processes[index].record]
+                                .stderr
+                                .display()
                         ),
                     ));
                 }
@@ -2195,7 +2401,7 @@ mod win {
             if active(&self.job)? == 0 {
                 return Ok(());
             }
-            if self.server_exit().is_none() && !self.processes.is_empty() {
+            if self.server.is_some() && self.server_exit().is_none() {
                 if let Err(error) = write_shutdown(self.plan) {
                     self.note(format!("Shutdown request failed: {error}"));
                 }
@@ -2220,14 +2426,19 @@ mod win {
             }
             self._locks = lock_outputs(self.plan)?;
             check_approved(data_dir, &self.plan.artifacts)?;
-            check_assets_unchanged(self.plan)?;
+            check_prepared_unchanged(self.plan)?;
             self.environment = environment_block()?;
             fs::create_dir_all(&self.plan.save_dir)?;
+            self.verify_prepared()?;
+            // Verify read the folder; it must still be the planned one.
+            check_prepared_unchanged(self.plan)?;
+            self.write_userinfo()?;
             let server = self.plan.server.clone();
-            self.spawn(&server)?;
+            self.server = Some(self.spawn(&server)?);
             let ready = self.await_ready()?;
             self.state.server = Some(ready.address.to_string());
-            let document = launch_document(&self.plan.launch_fields, &ready)?;
+            let document =
+                launch_document(&self.plan.launch_fields, ready.address, &ready.baseline)?;
             if self.plan.launch_file.exists() {
                 return Err(Error::new(
                     "SESSION_RECORD",
@@ -2399,6 +2610,7 @@ mod win {
             state,
             job,
             processes: vec![],
+            server: None,
             environment: vec![],
             terminated: false,
             _locks: vec![],
