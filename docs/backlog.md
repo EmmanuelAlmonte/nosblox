@@ -90,15 +90,33 @@ Lanes B, A1 and A2 implemented 2026-10-25 (fixture scope); other lanes remain pl
 
 Open for Emma (each changes what is built): Q1 in-game names `Host`/`Guest` or nosblox profile names (V2); Q2 lock on runtime output hashes (default: no, shown only).
 
+### Research for the vision (M5, 2026-10-25)
+
+Questions the roadmap depends on. Each needs Emma's decision or evidence before its milestone.
+
+| ID | Question | Status | Needed by |
+|---|---|---|---|
+| R1 | Runtime for new games: Windows executables (like ports), WASM in the desktop, or browser games | todo | M8 |
+| R2 | Sandbox for untrusted native games: Job Objects alone are not isolation; AppContainer, WASM or a VM | todo | M8 |
+| R3 | Build or host: an in-app AI game builder, or hosting games made with external AI tools | todo | M9 |
+| R4 | Legal limits on sharing mods and prepared folders of retail games (BO2Rust O4 limits seeds to Emma's PCs) | todo | M7 |
+| R5 | Hub world engine and how avatars map to Nostr profiles | todo | V1, M8 |
+| R6 | Who runs curation and verification (architecture §8 item 8) | todo | M10 |
+
 ### Later: Ready Player One direction (Emma, 2026-10-25)
 
 Saved for later; not started. Each overturns a current rule, so each needs Emma's go-ahead and a spec first.
 
 | ID | Idea | Status | Notes |
 |---|---|---|---|
-| V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | Overturns "avatars out of scope" (AGENTS.md) and "launcher never steps simulation" (architecture §3); needs new engine dependencies (download approval, gate 1); much larger |
+| V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | A native package (ADR 0010, M8): it runs as its own process, so it no longer overturns the launcher-process rule (architecture §3, M5); avatars are outside the current milestones only. Needs research R5 and new engine dependencies (download approval, gate 1); much larger |
 | V2 | Your identity in games: your nosblox name shows inside each game | todo (needs-emma) | Needs game-side changes: BO2Rust at 26e88487 has no player-name option; SkyCraft uses the Minecraft account |
-| M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | todo (starts after slice 2 merges) | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof; Emma reviews the vision wording before merge. Not started. |
+| M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | needs-emma | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof. Written 2026-10-25 on branch `docs/m5-vision` (not merged): Emma reviews the vision wording, then the coordinator merges. |
+| M6 | Generic package pipeline: one manifest-driven library, package page and lifecycle per kind (passthrough, port, native) instead of per-title code | todo | SkyCraft and BO2Rust keep passing their live tests. Review concern C4 (44 hardcoded title references in the desktop, `Milestone 1 executes only skycraft` in the bridge). |
+| M7 | Share with friends: signed package events and artifacts by hash, sent to friends over invites, installed through the existing trust gates | todo | First use: a SkyCraft or BO2Rust setup between Emma's own PCs (BO2Rust O4). Needs research R4. |
+| M8 | First native game: one small multiplayer native game, or the hub (V1), as `kind: native` | todo | Specifies `NativeSpec` (ADR 0010). Needs R1 and R2. |
+| M9 | Creation path: template, local dev loop, publish lint, AI-use note for new games | todo | Host first, build an in-app AI builder later (R3). |
+| M10 | Public catalog and curation: curator lists, attestations, zaps to creators | todo | The old architecture phase 5. Needs R6. |
 
 ## Decisions
 

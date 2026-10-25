@@ -4,7 +4,13 @@ Milestone 1: **live acceptance passed on 2026-10-07** on Emma's Steam Skyrim SE 
 
 Unofficial fan project; not affiliated with Bethesda, Mojang, Microsoft, Valve, SKSE, Address Library or SkyCraft authors.
 
-The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust validates only; this milestone never builds or launches it.
+nosblox aims to be a platform on Nostr for existing games (play, mod, share with friends) and new games (create, publish, play); see AGENTS.md "Product vision". The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher process never owns simulation or gameplay traffic.
+
+## Current status (2026-10-25)
+
+- Tested live, one PC: BO2Rust (M4) at BO2Rust `d60deaa7` on Emma's Steam Black Ops II, Windows 11, Rust 1.99.0, Tauri 2.12.1. nosblox built and approved the runtime, imported a seeded prepared folder, ran Play (1 server, 2 windows), hosted a lobby for a second identity on the same PC that joined from an invite with no typing, and stopped every session cleanly. Evidence: docs/backlog.md JF1P and JF7, MODLOG.md.
+- Implemented, fixture-tested, not yet live on two PCs: Nostr identity and friends (M2), presence, private invites and relays (M3), and joining a friend on another PC (JF8 and S8.2 need Emma's second PC).
+- Not supported yet: playing over the internet, sharing packages, native (new) games and a public catalog; see the roadmap in docs/design/architecture.md section 6.
 
 ## Implemented and checked on fixtures
 
@@ -102,8 +108,8 @@ LOCALAPPDATA/SkyCraft may contain worlds and Prism account state. Preserve it by
 
 ## Scope and evidence
 
-See [recon](docs/recon-m1.md), [tracker](docs/implementation-m1.md), [command/acceptance report](docs/report-m1.md), [review](docs/review-m1.md), [ADRs](docs/adr/0001-execution-models.md), and [notices](THIRD_PARTY_NOTICES.md). UI/Tauri, Nostr, multiplayer, port execution, extra stores/titles, publishing and virtual filesystems are outside this milestone.
+See [recon](docs/recon-m1.md), [tracker](docs/implementation-m1.md), [command/acceptance report](docs/report-m1.md), [review](docs/review-m1.md), [ADRs](docs/adr/0001-execution-models.md), [backlog](docs/backlog.md) and [notices](THIRD_PARTY_NOTICES.md). Extra stores and titles, publishing and virtual filesystems are outside the current milestones.
 
 [Manual acquisition instructions](docs/manual-acquisition.md) identify both exact file-page choices. Five owned test/review folders remain outside Git because automatic approval review blocked cleanup; the report lists their paths and ownership.
 
-Unofficial fan project, unaffiliated with Bethesda, ZeniMax, Mojang, Microsoft or referenced authors. Players provide legitimate games/accounts. AI assisted implementation and review. Untested behavior is not described as working. Local repository only: no remote or push.
+Unofficial fan project, unaffiliated with Bethesda, ZeniMax, Mojang, Microsoft, Activision, Treyarch or referenced authors. Players provide legitimate games/accounts. AI assisted implementation and review. Untested behavior is not described as working. Private GitHub repository; no public publication.

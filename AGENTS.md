@@ -14,6 +14,21 @@ skills, goals or data to this one. If a memory or note mentions nosblox and
 predates 2026-10-05, or refers to QBitNostrW, treat it as the old project and
 ignore it.
 
+## Product vision (Emma, 2026-10-25)
+
+nosblox aims to be an OASIS-like platform on Nostr: one identity, one friends list
+and one way to invite people, across two kinds of games.
+
+- **Existing games:** play the games you own, mod them, and share mods and setups
+  with friends. Passthrough mods (SkyCraft) and native Rust ports (BO2Rust) are this
+  half.
+- **New games:** create, publish, discover and play new games, including AI-made
+  ones. These are native packages with their own runtime and assets (ADR 0010).
+
+Milestones deliver this step by step (docs/design/architecture.md section 6). A
+limit under "Current milestone scope" belongs to the current milestones, not to the
+product. A later milestone changes it through its own spec and Emma's approval.
+
 ## Current state
 
 Read docs/recon-m1.md and docs/implementation-m1.md before continuing. Emma approved
@@ -29,7 +44,17 @@ private-relay/P2P multiplayer. docs/design/multiplayer-m3.md is that work's
 specification and phase plan; docs/backlog.md tracks every criterion's status,
 evidence and active Codex lanes. Keep the backlog current in each commit.
 
-## Scope and specification
+Since then: M2 (Nostr identity and friends) and M3 (presence, private invites and
+relays) are implemented; M4 slice 1 builds, approves and plays BO2Rust; slice 2
+("join a friend") passed its one-PC live journey on 2026-10-25 (JF7). The two-PC
+playtest (JF8, S8.2) needs Emma's second PC. M5 aligns the docs with the product
+vision; M6-M10 follow (backlog "Roadmap").
+
+## Current milestone scope
+
+These are limits of the current milestones (M1-M4 and slice 2), not of the product
+vision above. Each stays in force until a milestone spec that Emma approves
+replaces it.
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
   restoration for SkyCraft on Windows. Native port execution follows
@@ -49,21 +74,24 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   repin 2026-10-25; earlier 26e88487, Emma, 2026-10-17); nosblox builds and
   runs it only as ports-m4.md specifies, never from the BO2Rust checkout's own
   scripts, and never writes to that checkout.
-- The game or port owns its simulation and networking. The launcher never steps
-  simulation, relays gameplay traffic, or owns game authority.
+- The game, port or native game owns its simulation and networking. The launcher
+  process never steps a game, relays gameplay traffic, or owns game authority.
+  A native game or a hub world runs as its own supervised process, like a port.
 - Keep identity/social, signaling, optional connectivity and game data separate.
   Multiplayer support is limited to docs/design/multiplayer-m3.md (Emma,
   2026-10-09): private presence, invites and session signaling over Nostr, and
   connectivity that reaches the game's own networking. Never forward game bytes.
-  Do not implement a catalog or publishing service, port execution beyond
-  ports-m4.md, additional stores/titles beyond Black Ops 2 as a read-only content
-  source, or a virtual file system.
+  In the current milestones, do not implement a catalog or publishing service, port
+  execution beyond ports-m4.md, native packages, additional stores/titles beyond
+  Black Ops 2 as a read-only content source, or a virtual file system. Friend
+  sharing (M7), native packages (M8) and the catalog (M10) arrive through their own
+  specs.
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification. Presence, invites and private
   relays now follow multiplayer-m3.md. The NIP-46 remote signer (phase 2) follows
   docs/design/social-m2-signer.md; DMs, zaps, NIP-05 verification and avatars
-  remain out of scope.
+  remain outside the current milestones.
 
 ## Risk and execution bounds
 
