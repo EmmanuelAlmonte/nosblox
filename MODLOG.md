@@ -621,7 +621,13 @@ Results:
   presence when a session ends. New test `watch_follows_a_session_that_ends_by_itself`
   (two hubs, local relay, stand-in CLI): the invite is revoked and presence returns to
   Online; negative controls (no revoke on end; watcher that never looks) fail. Tauri
-  118 passed, 1 ignored; clippy and fmt clean. Not yet rechecked live.
+  118 passed, 1 ignored; clippy and fmt clean. Live recheck (40ddfa9, two fresh test
+  identities, same setup): A hosts and invites, B accepts and holds join details; with no
+  BO2Rust page open on either side, A's game window gets WM_CLOSE at 14:24:48. A's session
+  log: "The host window closed; nosblox ended the session", `codeScan: clean`. B sees A
+  Online by 14:24:58 and B's invite reads Revoked by 14:25:01 (before: over 2 min and
+  never). The joiner side uses the same watcher; it was not rechecked live. A's own sent
+  list still read "Join details sent" until its next sync.
 
 Other findings (not fixed): the BO2Rust page did not refresh after Join from the Invites
 panel (stale "Play / Host for friends" until reopened); saving all-private relays says
