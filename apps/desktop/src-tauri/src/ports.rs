@@ -503,6 +503,8 @@ pub(crate) struct SessionFacts {
     pub running: bool,
     pub id: Option<String>,
     pub admitted: bool,
+    /// A running lobby host.
+    pub hosting: bool,
 }
 
 /// `port-status` as the desktop's `PortStatus` (`types.ts`): the lobby host's
@@ -564,6 +566,8 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
         id: view["session"]["id"].as_str().map(str::to_owned),
         admitted: view["session"]["kind"] == "join"
             && view["session"]["join"]["state"] == "admitted",
+        hosting: view["session"]["running"].as_bool() == Some(true)
+            && view["session"]["kind"] == "host",
     };
     Ok((text_of(view)?, facts))
 }
@@ -1215,6 +1219,18 @@ pub(crate) async fn status(
     ports: Ports,
     package: String,
 ) -> Result<String, String> {
+    look(hub, runtime, ports, package)
+        .await
+        .map(|(view, _)| view)
+}
+
+/// [`status`], with the facts it acted on.
+async fn look(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+) -> Result<(String, SessionFacts), String> {
     let cli = off_runtime(move || ports.status(&package)).await?;
     let (view, facts) = status_view(&cli)?;
     if let Some(invite) = runtime.admitted(&facts) {
@@ -1232,7 +1248,7 @@ pub(crate) async fn status(
         }
         let _ = hub.refresh_presence_now().await;
     }
-    Ok(view)
+    Ok((view, facts))
 }
 
 /// How often [`watch`] looks at a running session.
@@ -1242,7 +1258,8 @@ const WATCH_FAILURES: u32 = 12;
 
 /// Looks at the running session every `every` until it ends (JF7): presence and the
 /// sent invites follow a session that ends by itself even when no page asks for its
-/// status, where the presence refresh alone would take up to four minutes.
+/// status, where the presence refresh alone would take up to four minutes. While a
+/// lobby runs, each look also sends join details to friends who just accepted.
 pub(crate) async fn watch(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
@@ -1257,9 +1274,12 @@ pub(crate) async fn watch(
         })
         .await;
         let looked = match ports() {
-            Ok(ports) => status(hub, runtime, ports, PORT_PACKAGE.into()).await,
+            Ok(ports) => look(hub, runtime, ports, PORT_PACKAGE.into()).await,
             Err(error) => Err(error),
         };
+        if looked.as_ref().is_ok_and(|(_, facts)| facts.hosting) {
+            hub.sync_port_invites().await;
+        }
         failures = if looked.is_ok() { 0 } else { failures + 1 };
     }
 }

@@ -125,6 +125,11 @@ export function PortJoinDialog({ name, confirm, cancel }: { name: string; confir
     </Dialog>;
 }
 
+/** How often an open Invites panel checks the relays. */
+export const INVITE_POLL_MS = 90_000;
+/** Faster while an accepted invite waits for its join details (JF7: they took 90 s to show). */
+export const DETAILS_POLL_MS = 5_000;
+
 export function Invites({ api, revision, open, notify }: { api: LauncherApi; revision: number; open: (id: string) => void; notify: Notify }) {
     const [lists, setLists] = useState<InviteLists>({ hosted: [], received: [] });
     const [identity, setIdentity] = useState<Identity | null>(null);
@@ -179,7 +184,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 setSnapshot(social); setIdentity(owner);
                 if (!owner) return;
                 localIdentity = owner.kind === 'local';
-                if (localIdentity) timer = setInterval(() => void sync(), 90_000);
+                if (localIdentity) timer = setInterval(() => void sync(), INVITE_POLL_MS);
                 const [cached, catalog] = await Promise.all([api.getInvites(), api.listCatalog().catch(() => [])]);
                 if (!current()) return;
                 setLists(cached); setSnapshot(social); setIdentity(owner);
@@ -190,6 +195,12 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         })();
         return () => { session.current++; clearInterval(timer); };
     }, [api, revision]);
+    const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
+    useEffect(() => {
+        if (!awaitingDetails) return;
+        const timer = setInterval(() => void syncRef.current(), DETAILS_POLL_MS);
+        return () => clearInterval(timer);
+    }, [awaitingDetails]);
     const person = (pubkey: string, npub: string) => { const contact = snapshot?.contacts.find(contact => contact.pubkey === pubkey); return contact ? contactName(contact) : shortNpub(npub); };
     // Ids come from other people; never let one name an Object.prototype member.
     const title = (id: string) => Object.hasOwn(titles, id) ? titles[id]! : boundedText(id, MAX_PACKAGE_TEXT);

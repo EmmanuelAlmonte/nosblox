@@ -700,11 +700,37 @@ later" is still on the page. Cleanup: test desktops, relay and UI server stopped
   prepared folder) and says what is not yet supported: playing over the internet.
 
 Checks: cargo fmt, clippy `-D warnings`, `cargo test --workspace` 840 passed (8
-ignored); Tauri crate fmt, clippy, 118 passed (1 ignored); npm 887 passed (run with the
-next entry's poll test present), typecheck, lint and build clean.
+ignored); Tauri crate fmt, clippy, 118 passed (1 ignored); npm 886 passed (corrected in the
+next entry; this line first said 887), typecheck, lint and build clean.
 
 Live (real BO2Rust, CLI, loopback): `launch bo2rust --host` left the real host window on
 its main menu (lobby not open after 3 min; screenshot). `nosblox stop bo2rust` returned
 in 0.8 s: every exit 0, none ended by nosblox, no notes, `codeScan: clean`, no t6
 process left. Not live-tested: a joiner window's close request (the host window shows
 the real `t6-client` closes on `WM_CLOSE`).
+
+## 2026-10-25 - JF7 follow-up: join details within seconds of an accept
+
+JF7 measured about 90 s from a friend's Accept to Ready to join. Cause: both sides learn
+of the other's message only at the Invites panel's 90 s relay check (the host also only
+while that panel is open).
+
+- Host: while a lobby runs, the session watcher (every 5 s) asks the relays for answers
+  to the BO2Rust invites still waiting for one and sends join details at once
+  (`SocialHub::sync_port_invites`, `SessionFacts.hosting`). Nothing is fetched while no
+  BO2Rust invite waits; the watcher ends with the session.
+- Friend: the Invites panel checks every 5 s while an accepted, unexpired invite waits
+  for join details (`DETAILS_POLL_MS`), else every 90 s (`INVITE_POLL_MS`).
+- Tests: `watch_sends_join_details_soon_after_a_friend_accepts` (real local relay, two
+  hubs, stand-in CLI: the host's watcher alone sends the details and the friend reads
+  Ready to join while the lobby runs); `status_view` reports `hosting` only for a running
+  host; the panel test counts checks at 5 s with an accepted invite and 90 s otherwise.
+  Two older timer tests now use a pending invite or the 5 s check. Negative controls:
+  without the watcher's sync the Rust test times out; without the panel effect the
+  panel test sees 1 check instead of 4.
+
+Correction: the entry above recorded npm 887; the run at that commit was 886. With this
+change: npm 887 passed, typecheck and lint clean; Tauri crate fmt, clippy `-D warnings`,
+119 passed (1 ignored). Not live-tested yet: the time from Accept to Ready to join in
+the real desktops.
+

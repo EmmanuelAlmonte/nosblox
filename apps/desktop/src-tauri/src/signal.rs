@@ -772,6 +772,29 @@ impl SocialHub {
         sent
     }
 
+    /// JF7: while this PC hosts a BO2Rust lobby, its watcher asks the relays for answers
+    /// to the BO2Rust invites still waiting for one, so an accept gets its join details
+    /// within one look rather than at the Invites panel's next 90 s check. Nothing is
+    /// fetched while no BO2Rust invite waits. Returns how many join details were sent.
+    pub(crate) async fn sync_port_invites(self: &Arc<Self>) -> usize {
+        let _operation = self.identity_mutation.lock().await;
+        if self.writable_locked().await.is_err() {
+            return 0;
+        }
+        let Ok(signal) = self.signal_locked().await else {
+            return 0;
+        };
+        let mut book = signal.invites();
+        book.expire(nosblox_social::util::unix_now());
+        let waiting = book.hosted.iter().any(|entry| {
+            entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::Invited
+        });
+        if waiting && signal.sync_inbox().await.is_err() {
+            return 0;
+        }
+        self.send_port_sessions_with(&signal).await
+    }
+
     /// SD10: hosting stopped, so this host's session-sent BO2Rust invites are
     /// revoked; the friend's invite then reads cancelled. Returns how many.
     pub(crate) async fn revoke_port_sessions(self: &Arc<Self>) -> usize {

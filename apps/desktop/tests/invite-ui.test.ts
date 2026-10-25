@@ -1,7 +1,7 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Invites, JoinDetailsDialog, PortJoinDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
+import { DETAILS_POLL_MS, INVITE_POLL_MS, Invites, JoinDetailsDialog, PortJoinDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
 import { InviteDialog } from '../src/components/Friends';
 import { Sidebar } from '../src/components/Sidebar';
 import { PackageScreen } from '../src/screens/PackageScreen';
@@ -107,6 +107,20 @@ async function panel(book: InviteLists, identity: Identity | null = local, priva
 }
 
 describe('received invite states', () => {
+    it('checks every 5 s while an accepted invite waits for join details, and every 90 s otherwise', async () => {
+        vi.useFakeTimers();
+        const { sync } = await panel(receivedBook({ state: 'accepted' }));
+        const first = sync.mock.calls.length;
+        expect(first).toBe(1);
+        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS * 3); await settle();
+        expect(sync.mock.calls.length).toBe(first + 3);
+        mounted!.unmount(); reset();
+        const pending = await panel(receivedBook({ state: 'pending' }));
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); await settle();
+        expect(pending.sync).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1); await settle();
+        expect(pending.sync).toHaveBeenCalledTimes(2);
+    });
     it('shows pending consent actions, uses contact names, accepts and only navigates', async () => {
         const { api, notify, open } = await panel(receivedBook({ state: 'pending' }));
         const response = vi.spyOn(api, 'respondInvite'); const launch = vi.spyOn(api, 'launch'); const install = vi.spyOn(api, 'install');
@@ -194,7 +208,7 @@ describe('hosted invite states', () => {
 
 describe('sync, identity and failures', () => {
     it('loads cached data before syncing, starts the 90 s timer and clears it on unmount', async () => {
-        vi.useFakeTimers(); const { cached, sync } = await panel(receivedBook({ state: 'accepted' }));
+        vi.useFakeTimers(); const { cached, sync } = await panel(receivedBook({ state: 'pending' }));
         expect(cached.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
         expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(1);
         await vi.advanceTimersByTimeAsync(89_999); expect(sync).toHaveBeenCalledOnce();
@@ -217,7 +231,8 @@ describe('sync, identity and failures', () => {
         mounted = mount(() => React.createElement(Invites, { api, revision: 0, open: vi.fn(), notify })); await settle(); mounted.render();
         expect(notify).toHaveBeenCalledWith('Your saved invites cannot be read safely. They have been left unchanged.', 'error');
         expect(text(mounted.tree())).toContain('Waiting for Alex to send join details'); expect(sync).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(90_000); expect(sync).toHaveBeenCalledTimes(2);
+        // The accepted invite waits for join details, so the faster check runs.
+        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS); expect(sync).toHaveBeenCalledTimes(2);
     });
     it('restarts one timer on revision and ignores an old acceptance response', async () => {
         vi.useFakeTimers(); const api = new MockApi(0); let revision = 0; const open = vi.fn(); const book = receivedBook({ state: 'pending' });

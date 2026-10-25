@@ -884,8 +884,14 @@ fn port_status_maps_into_the_desktop_types_only() {
             running: false,
             id: Some("s-1".into()),
             admitted: false,
+            hosting: false,
         }
     );
+    // Only a running lobby host is hosting.
+    let host = cli.replace(r#""kind":"join""#, r#""kind":"host""#);
+    assert!(!status_view(&host).unwrap().1.hosting);
+    let running = host.replace(r#""running":false"#, r#""running":true"#);
+    assert!(status_view(&running).unwrap().1.hosting);
     let session = |join: &str| cli.replace(r#"{"state":"failed","failure":"BAD_CODE:19"}"#, join);
     let (view, facts) = status_view(&session(r#"{"state":"admitted","extra":1}"#)).unwrap();
     assert!(view.contains(r#""join":{"state":"admitted"}"#), "{view}");
@@ -966,6 +972,7 @@ fn the_runtime_tracks_the_join_and_running_changes() {
         running: true,
         id: Some(id.into()),
         admitted,
+        hosting: false,
     };
     assert_eq!(runtime.admitted(&facts("join-session", true)), None);
     runtime.track_join("join-session".into(), invite.clone());
@@ -1623,6 +1630,70 @@ async fn ja13_presence_reads_playing_bo2rust_while_a_session_runs() {
         .unwrap();
     // After Stop it returns to Online at once (P4.7).
     sees(b, &a_npub, ContactPresenceState::Online, None).await;
+    friends.shutdown().await;
+}
+
+/// JF7: while a lobby runs, `watch` sends join details to a friend who just accepted,
+/// with no Invites panel check on the host (that one runs every 90 s).
+#[tokio::test]
+async fn watch_sends_join_details_soon_after_a_friend_accepts() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("prompt-host"), Fake::port("prompt-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let runtime = PortRuntime::default();
+    host(
+        a,
+        &runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    let id = a
+        .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id
+        .clone();
+    assert!(runtime.start_watch());
+    let friend = async {
+        b.invites_sync().await.unwrap();
+        b.invite_respond(id.clone(), true).await.unwrap();
+        while sessions_sent(a).await == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The friend looks while the lobby runs; ending it revokes the invite.
+        b.invites_sync().await.unwrap();
+        let state = b.invites_get().await.unwrap().received[0]
+            .invite
+            .state
+            .clone();
+        host_cli.unset("hosting");
+        state
+    };
+    let (_, state) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            watch(
+                a,
+                &runtime,
+                || Ok(host_cli.ports.clone()),
+                Duration::from_millis(50),
+            ),
+            friend,
+        )
+    })
+    .await
+    .expect("join details were not sent while the lobby ran");
+    assert_eq!(sessions_sent(a).await, 1);
+    assert!(
+        matches!(state, ReceivedInviteState::Joinable { .. }),
+        "{state:?}"
+    );
     friends.shutdown().await;
 }
 
