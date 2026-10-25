@@ -17,13 +17,16 @@ const captures = [
   ...['loading', 'empty', 'error'].map(s => [`discover-${s}`, 'discover', 'fresh', 'skycraft', s]),
 ];
 const rows = [];
-for (const [name, page, scenario, pkg = 'skycraft', state = 'normal', modal = ''] of captures) await capture(name, page, scenario, pkg, state, modal, 1280, 800);
+for (const [name, page, scenario, pkg = 'skycraft', state = 'normal', modal = '', port = ''] of captures) await capture(name, page, scenario, pkg, state, modal, 1280, 800, port);
 await capture('discover', 'discover', 'fresh', 'skycraft', 'normal', '', 1920, 1080);
 await capture('package', 'package', 'installed', 'skycraft', 'normal', '', 1920, 1080);
 await capture('minimum', 'discover', 'fresh', 'skycraft', 'normal', '', 1024, 640);
-async function capture(name, page, scenario, pkg, state, modal, width, height) {
+// The BO2Rust page through slice 2 (setup, Play and Host, hosting, joining, a failed join),
+// tall enough to show the checklist and the session line.
+for (const port of ['not-built', 'approval', 'ready', 'hosting', 'joining', 'join-failed']) await capture(`bo2rust-${port}`, 'package', 'fresh', 'bo2rust', 'normal', '', 1280, 1300, port);
+async function capture(name, page, scenario, pkg, state, modal, width, height, port = '') {
   const file = `${name}-${width}x${height}.png`; const target = join(output, file);
-  const params = new URLSearchParams({ 'review-view': page, 'review-scenario': scenario, 'review-package': pkg, 'review-state': state, 'review-modal': modal });
+  const params = new URLSearchParams({ 'review-view': page, 'review-scenario': scenario, 'review-package': pkg, 'review-state': state, 'review-modal': modal, 'review-port': port });
   const url = `http://127.0.0.1:1420/?${params}`;
   // Edge's Windows launcher can return before its renderer writes the image.
   // Use a unique disposable profile and wait for this one output to stabilize.
@@ -37,7 +40,7 @@ async function capture(name, page, scenario, pkg, state, modal, width, height) {
   process.stdout.write(`${file}: ${captured ? 'captured' : 'NOT CAPTURED'}\n`);
 }
 writeFileSync(join(output, 'README.md'), [
-  '# Screenshot index', '', 'Captured 2026-10-06 from the local Vite frontend with the installed Edge headless renderer.',
+  '# Screenshot index', '', `Captured ${new Date().toISOString().slice(0, 10)} from the local Vite frontend with the installed Edge headless renderer.`,
   'These are web viewport images, not captures of the native Tauri window or game content.',
   'Dev-only review URLs select fixture/screen state and never confirm actions or payments.',
   'Actual keyboard/interactions are verified separately; images alone do not establish behavior.', '',

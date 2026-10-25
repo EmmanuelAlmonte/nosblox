@@ -20,7 +20,7 @@ export interface InitialReview {
     modal: 'tip' | 'invite' | null;
     portScenario?: PortScenario;
 }
-const portScenarioNames: Record<PortScenario, string> = { 'missing-files': 'Black Ops II files missing', 'not-built': 'Not built yet', building: 'Building', approval: 'Approval needed', 'prepared-missing': 'Prepared folder missing', ready: 'Ready to play', running: 'Running', hosting: 'Hosting for friends', joining: 'Joining a friend', 'join-failed': 'Join failed', error: 'Play fails with an error' };
+export const portScenarioNames: Record<PortScenario, string> = { 'missing-files': 'Black Ops II files missing', 'not-built': 'Not built yet', building: 'Building', approval: 'Approval needed', 'prepared-missing': 'Prepared folder missing', ready: 'Ready to play', running: 'Running', hosting: 'Hosting for friends', joining: 'Joining a friend', 'join-failed': 'Join failed', error: 'Play fails with an error' };
 const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', 'in-place': 'SKSE already in the Skyrim folder', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
 function LauncherHeader({ api, revision, settingsRevision, ...props }: {
     api: LauncherApi; revision: number; settingsRevision: number;

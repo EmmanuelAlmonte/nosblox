@@ -53,7 +53,7 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | H1 | Bounded WebSocket transport (frame/message/write limits) for social and signaling clients (residual risk R1) | S2 | done | merge cf87d4c; ADR 0009 accepted; Codex 01a121c0 + coordinator (signaling 1 MiB, R4 recorded, socket tests repaired); review 01a121d9 (unbounded write buffer → cap 8f0caed; scenario not reproducible, documented); 386 social tests, 34 transport-limit tests (limits removed → 7 fail); S8.1 re-checks |
 | S8.2 | Two-PC live acceptance (guide 05) | S8.1, S6.4 | needs-emma | |
 | S8.3 | README/report with tested versions | S8.2 | todo | |
-| P2 | Refresh desktop screenshots | S4 | todo | |
+| P2 | Refresh desktop screenshots | S4 | done | 2026-10-25: 32/32 mock-data web captures (26 refreshed, 6 new BO2Rust page states at 1280 x 1300); stale `review-port` list fixed; `apps/desktop/docs/report.md` "Screenshot refresh". Native-window screenshots not captured by the script. |
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 | P4 | Sidebar (friends, invites) reachable at the window minimum width | S4b | done | styles.css hid `.rail` below 1100 px since 5c94c7d while tauri.conf.json minWidth is 1024; now a 240 px rail at 900–1099 px and hidden only below 900 px; tests/layout-css.test.mjs ties the rule to minWidth; visual check at 1024 px (no horizontal scroll) |
 

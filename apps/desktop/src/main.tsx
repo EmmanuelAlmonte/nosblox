@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { App, type InitialReview, type Page } from './App';
+import { App, portScenarioNames, type InitialReview, type Page } from './App';
 import { MockApi } from './api/mock';
 import { TauriApi } from './api/tauri';
 import { mockMode, windowTitle } from './features';
@@ -24,7 +24,8 @@ if (import.meta.env.DEV && api instanceof MockApi) {
         scenario: (['fresh', 'manual-needed', 'in-place', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
         review: (['normal', 'loading', 'empty', 'error'].includes(review ?? '') ? review : 'normal') as ReviewState,
         modal: modal === 'tip' || modal === 'invite' ? modal : null,
-        portScenario: (['missing-files', 'not-built', 'building', 'approval', 'assets-missing', 'ready', 'running', 'error'].includes(port ?? '') ? port : 'missing-files') as PortScenario,
+        // Every BO2Rust page scenario the mock knows (the names are exhaustive by type).
+        portScenario: (port !== null && Object.hasOwn(portScenarioNames, port) ? port : 'missing-files') as PortScenario,
     };
     api.setScenario(initial.scenario, initial.review);
     api.setPortScenario(initial.portScenario!);

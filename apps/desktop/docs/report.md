@@ -525,3 +525,15 @@ Cleanup is partial: automatic approval review rejected deletion with only
 at the worktree root. Requested originals/screenshots and review scripts remain
 under `apps/desktop/.review-shots/ui-art/`; generator originals also remain in
 Codex's generated_images directory as required by the tool. None are staged.
+
+## Screenshot refresh (2026-10-25, backlog P2)
+
+`node scripts/capture-screenshots.mjs` regenerated all 26 earlier images and added six
+BO2Rust page states at 1280 x 1300 (not built, approval, ready, hosting, joining, failed
+join), so the checklist and session line are in frame: 32/32 captured. The review URL's
+`review-port` list was stale (it named a removed `assets-missing` state and lacked the
+slice 2 states); it now accepts every `PortScenario` through the exhaustive
+`portScenarioNames`. The joining and failed-join images were inspected: "Joining:
+Connecting to your friend ..." with Stop, and the plain firewall/network alert with Play
+and Host for friends. These are mock-data web captures, not native-window images.
+

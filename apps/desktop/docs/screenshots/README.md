@@ -1,6 +1,6 @@
 # Screenshot index
 
-Captured 2026-10-06 from the local Vite frontend with the installed Edge headless renderer.
+Captured 2026-10-25 from the local Vite frontend with the installed Edge headless renderer.
 These are web viewport images, not captures of the native Tauri window or game content.
 Dev-only review URLs select fixture/screen state and never confirm actions or payments.
 Actual keyboard/interactions are verified separately; images alone do not establish behavior.
@@ -33,6 +33,12 @@ Actual keyboard/interactions are verified separately; images alone do not establ
 | discover | 1920 × 1080 | [Captured](discover-1920x1080.png) |
 | package | 1920 × 1080 | [Captured](package-1920x1080.png) |
 | minimum | 1024 × 640 | [Captured](minimum-1024x640.png) |
+| bo2rust-not-built | 1280 × 1300 | [Captured](bo2rust-not-built-1280x1300.png) |
+| bo2rust-approval | 1280 × 1300 | [Captured](bo2rust-approval-1280x1300.png) |
+| bo2rust-ready | 1280 × 1300 | [Captured](bo2rust-ready-1280x1300.png) |
+| bo2rust-hosting | 1280 × 1300 | [Captured](bo2rust-hosting-1280x1300.png) |
+| bo2rust-joining | 1280 × 1300 | [Captured](bo2rust-joining-1280x1300.png) |
+| bo2rust-join-failed | 1280 × 1300 | [Captured](bo2rust-join-failed-1280x1300.png) |
 
 Transient install steps and payment-result dialogs require interaction and are not captured by this static URL script.
 Native Tauri-window screenshots: not captured by this script; native automation is unavailable in this session.
