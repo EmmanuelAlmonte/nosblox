@@ -41,6 +41,7 @@ Status of each criterion lives in `docs/backlog.md`.
 | D5 | Private relays | A relay entry may be marked `private`: used for signaling and NIP-42 AUTH with the owner's key when the relay asks. `wss://` remains required for every other relay. **Decided by Emma 2026-10-09:** plaintext `ws://` is allowed only when the host is an IP literal in RFC1918 (10/8, 172.16/12, 192.168/16) or link-local (169.254/16, fe80::/10), and only after the player confirms a per-relay warning that traffic to it is unencrypted (stored with the relay entry). DNS names, CGNAT 100.64/10, IPv6 ULA and public addresses still require `wss://`. This extends social-m2's relay URL rule for these entries only | Lets a private LAN relay such as Emma's Netstr work without widening anything else |
 | D6 | Presence | Private presence only, gift-wrapped to each followed contact, off by default, TTL 10 minutes with refresh every 4 minutes while on; public NIP-38 is out of scope | Privacy default; presence reveals activity |
 | D7 | State | Signaling state in `<data_dir>/signal-state.json` (separate from `social-snapshot.json`), atomic temp → fsync → rename like the snapshot, bounded sizes | Plane separation, crash safety |
+| D8 | Port lobby join (Emma's milestone of 2026-10-25; `ports-m4.md` "Slice 2", SD6) | A third `Join` kind, `port-lobby`, carries the host's LAN address, the hosted session's join code, the game's protocol number, the port's runtime rev and its prepared-folder digest (rules below). It is sent only in `session`, after the invitee accepted (D3). The desktop builds it from the running port session, never from webview input, and never shows `code` to the webview | The code is the hosted game session's own admission secret: made per session, it admits only to the game this descriptor names and is useless once that session stops. It is "where to join" data, like a game link that carries access, so it is not a token for another service. Game traffic still flows only between the two game processes (D4) |
 
 ## Message schema v1 (rumor content)
 
@@ -59,10 +60,36 @@ unknown fields are rejected. Maximum TTL (`expiresAt - sentAt`) per type:
 | `revoke` | `inviteId`, `reason?` (≤ 140 chars) | 24 h |
 
 SessionDescriptor v1: `{"sessionId":<32 hex>,"packageId","packageVersion","packageSha256?","gameVersion?","join":<Join>}`
-with `Join` one of `{"kind":"game-link","value":<≤ 512 chars, no control chars>}` or
-`{"kind":"address","host":<IP literal or DNS name ≤ 253>,"port":1..65535}`.
+with `Join` one of `{"kind":"game-link","value":<≤ 512 chars, no control chars>}`,
+`{"kind":"address","host":<IP literal or DNS name ≤ 253>,"port":1..65535}` or (D8)
+`{"kind":"port-lobby","host":<IPv4>,"port":1..65535,"code":<20 chars>,"protocol":1..65535,"rev":<40 hex>,"prepared":<64 hex>}`.
 A descriptor never contains a nosblox-forwarded endpoint, keys, tokens for other
-services, or gameplay data.
+services, or gameplay data. The `port-lobby` code is the game session's own join code,
+not a token for another service (D8).
+
+`port-lobby` validation (typed rejections, as S1.3):
+- Exactly these seven keys: the envelope pre-check lists them for this kind, then serde
+  refuses unknown fields.
+- `host`: a dotted-quad IPv4 literal in 10/8, 172.16/12 or 192.168/16. Loopback,
+  link-local, CGNAT 100.64/10, public addresses, IPv6 and DNS names are refused (WAN is
+  out of scope, D4).
+- `port` nonzero. `code`: canonical Crockford base32, `^[0-9A-HJKMNP-TV-Z]{20}$` (no
+  grouping, upper case; BO2Rust's `t6-join-invite/v1` rule). `protocol`: an integer
+  1..65535. `rev`: 40 lowercase hex. `prepared`: 64 lowercase hex.
+- `Debug` of `Join`, `SessionDescriptor` and `SignalMessage` redacts `code`, and nothing
+  logs it. The desktop shows the webview `{kind, host, port}` only (S4.1: secrets never
+  cross IPC) and refuses a `port-lobby` join that comes from the webview.
+- Stored in `signal-state.json` like every descriptor and validated on load (S3.5).
+
+Schema compatibility (D8):
+- `v` stays 1, and the other message types and join kinds are unchanged; existing state
+  files load unchanged.
+- A build without D8 rejects a `session` message that holds `port-lobby` as invalid
+  (counted, not stored). Its invite stays "accepted" until it expires: fail closed, no
+  join. Both identities need a build with D8.
+- A build without D8 refuses a `signal-state.json` that already holds a `port-lobby`
+  descriptor (`SIGNAL_STATE_CORRUPT`, bytes untouched). After such an invite, going back
+  to an older build needs the newer build again or that invite removed.
 
 ## Phases and acceptance checks
 
@@ -140,6 +167,8 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
 - S3.3 Revoke and expiry make an invite unjoinable on the invitee side.
 - S3.4 Compatibility lock: a descriptor whose package id/version/sha256 does not match
   the invitee's installed package yields "update/install required", never a launch.
+  For `port-lobby` (D8) the desktop and CLI add runtime rev, prepared digest, local
+  verify and protocol checks (`ports-m4.md` Slice 2, SD7).
 - S3.5 Integration (S3b): the book persists in `signal-state.json` and is validated on
   load like live data (ids, limits, descriptors, package consistency, state/field
   agreement; else `SIGNAL_STATE_CORRUPT`, bytes untouched). Flow messages are sent only by

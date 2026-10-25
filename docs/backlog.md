@@ -65,11 +65,29 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | P4.1 | Black Ops 2 as a read-only content source | P4.0 | in-progress | slice 1 done (fixtures): BO2 Steam 202970/202990/212910 as read-only content source, auto-detect wired (38b7df6, d1657e0) |
 | P4.2 | Port manifest execution fields (closed vocabulary) | P4.0 | in-progress | slice 1 minimum done: closed placeholders incl. {shutdown_token}, roles from build outputs, two generated-file schemas (5729388) |
 | P4.3 | Runtime build and native-hash approval | P4.2 | in-progress | slice 1 done (fixtures): `nosblox prepare bo2rust --source` exports the pin, builds under MSVC, records and approves hashes (38b7df6); real build ran on 2026-10-18 on this PC (release in 1m 06s; t6-session.exe sha256 eba98b85…, t6-client.exe 45c1fa29…; `runtime.json` in the runtime folder), found 2026-10-25 |
-| P4.4 | Assets and saves | P4.3 | todo | |
+| P4.4 | Assets and saves | P4.3 | todo | planned as Slice 2 JF1 (prepared folder from `t6-prepare`, ports-m4.md SD1–SD4) |
 | P4.5 | Supervised multi-role sessions | P4.2 | in-progress | slice 1 done (fixtures): server + 2 loopback clients under a Job Object, strict readiness, token stop (5729388); **real one-PC session failed 2026-10-20**: server READY on loopback, both clients exited 1 with "authority ADS requires admitted source ADS animations before joining" (the hand-copied profile.json has `ads`; fastfile mode has no weapon slice), server then failed its 30 s client barrier (SERVER_EXITED). Fix moved to BO2Rust lanes `launcher-prepare` and `launcher-join` (Emma, 2026-10-25); `assets/` is empty again |
 | P4.6 | CLI and desktop | P4.3–P4.5 | in-progress | slice 1 done (fixtures): CLI launch/stop/port-status; desktop BO2Rust page with Build, Approve, Play, Stop (06cba51); native window untested |
-| P4.7 | LAN host and join through M3 invites | P4.6, M3 S6.4 | todo | |
+| P4.7 | LAN host and join through M3 invites | P4.6, M3 S6.4 | todo | planned as Slice 2 JF2–JF8; its lock is replaced by ports-m4.md SD7 |
 | P4.8 | Acceptance: fixtures, then Emma's one-PC and two-PC playtests | P4.7 | needs-emma | |
+
+### Slice 2: join a friend in BO2Rust (Emma, 2026-10-25; `docs/design/ports-m4.md` "Slice 2")
+
+Planned 2026-10-25; no code. Lanes and waves are in the spec ("Lanes"). Rows that touch BO2Rust's contract wait for `<PIN>`: BO2Rust `main` with `launcher-join` and `launcher-prepare` P1 and P2 merged and gated.
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| JF0 | Repin BO2Rust to `<PIN>`: manifest 0.2.0, `t6-prepare.exe` output, `prepared-root` mode, the eight roles, new placeholders and schemas, each rechecked against `<PIN>` (JA1); AGENTS.md pin line | BO2Rust merge of launcher-join + launcher-prepare P1 and P2 | todo | |
+| JF1 | Prepared folder: import by copy, verify before every launch, digest, world splice and drift check; Play moves to the prepared folder (lane A1; JA2–JA6, JA17) | JF0 (fixture work may start after BO2Rust launcher-join and P1 merge) | todo | |
+| JF2 | Lobby host session: LAN bind, user-only secret files, protocol probe, invite, `port-invite`, cleanup and code scan (lane A2; JA7, JA10, JA11) | JF1 | todo | |
+| JF3 | Joiner session: stdin invite, rev/digest/verify/protocol checks, identity-only, outcome parsing (lane A2; JA8–JA11) | JF1 | todo | |
+| JF4 | M3 `port-lobby` join kind (multiplayer-m3.md D8) and the dev relay example (lane B; JA12, JA16) | — | todo | |
+| JF5 | Desktop backend: host and join commands, stdin transport (ADR 0008 paragraph), automatic session send, revoke on stop, port compatibility, presence "Playing BO2Rust" (lane C1; JA13) | JF2, JF3, JF4 | todo | |
+| JF6 | Desktop UI: Import prepared folder, Host for friends, Join from invite, plain-text failures (Claude session, lane C2; JA14) | JF4 (mock first), JF5 for the real app | todo | |
+| JF7 | One-PC live journey: two debug desktops, two data folders and identities, LAN relay (JA18; gate 3) | JF0–JF6 | needs-emma | |
+| JF8 | Two-PC playtest, guide 05 (JA19) | JF7 | needs-emma | |
+
+Open for Emma (each changes what is built): Q1 in-game names `Host`/`Guest` or nosblox profile names (V2); Q2 lock on runtime output hashes (default: no, shown only).
 
 ### Later: Ready Player One direction (Emma, 2026-10-25)
 
@@ -85,5 +103,7 @@ Saved for later; not started. Each overturns a current rule, so each needs Emma'
 - D4 (Emma, 2026-10-09): no nosblox tunnel helper now; revisit only after S6.5.
 - D5 (Emma, 2026-10-09): plaintext `ws://` only for RFC1918/link-local IP-literal
   relays after a per-relay warning; `wss://` everywhere else.
+- D8 (coordinator plan, 2026-10-25, for Emma's Slice 2 milestone): `port-lobby` join
+  kind with the game session's own join code (multiplayer-m3.md D8).
 
-None pending.
+Pending: Slice 2 Q1 and Q2 (above).

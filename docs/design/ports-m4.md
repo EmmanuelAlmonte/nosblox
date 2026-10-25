@@ -2,6 +2,7 @@
 
 Status: **approved by Emma on 2026-10-17 with the recommended default for every decision
 (E1–E7).** P4.0 (pin and provenance) is next; no code yet.
+Slice 2 ("join a friend", Emma 2026-10-25) is planned below; it waits for the BO2Rust merge.
 Owner: coordinator (Claude). Asked for by Emma on 2026-10-17: "add BO2 Rust Port to
 the games available for nosblox".
 
@@ -170,6 +171,446 @@ P4.0 findings that shape it (`%LOCALAPPDATA%\codex-bg\reviews\p40-pin.md`):
 - Manifest gaps for later (G1–G7): per-client paths, token files, LAN and identity-only
   flags, preparation products and private shadow inputs. Slice 1 needs only the
   shutdown token (G2).
+
+## Slice 2: join a friend (Emma, 2026-10-25)
+
+Status: **planned 2026-10-25 by the coordinator's planner; no code.** Emma chose the
+milestone "Play BO2Rust with a friend from nosblox" on 2026-10-25, a step toward one
+identity, presence and several games in one client. Backlog rows JF0–JF8.
+
+The journey this slice delivers:
+
+1. **Host.** BO2Rust page → **Host for friends**. nosblox verifies the prepared folder,
+   starts BO2Rust's lobby server on this PC's LAN address and one host window. Friends
+   who receive the host's presence see "Playing BO2Rust".
+2. **Invite.** The host invites a friend from the friends list (M3 invite flow). The
+   friend accepts. The host's nosblox sends the join details from the running session.
+   The host types nothing.
+3. **Join.** The friend's invite reads **Ready to join**. **Join** → nosblox verifies the
+   friend's prepared folder and build, starts the joiner, and the window lands in the
+   host's lobby, or in CHOOSE CLASS once the match runs. The friend types nothing.
+4. **Stop.** Either side stops. Logs stay in the session folder, secret files are gone,
+   presence returns to Online.
+
+### Dependencies and pin
+
+- **BO2Rust `<PIN>`** = the BO2Rust `main` commit that holds `launcher-join` (plan
+  dcb61d00 plus its "Coordinator amendment") and `launcher-prepare` P1 **and** P2, after
+  BO2Rust's own gate. P2 is required: a P1-only folder is `incomplete` (exit 3, no
+  textured scene), and nosblox refuses to launch from it.
+- Every argument list and schema below is copied from those two plans. JF0 rechecks each
+  one against `<PIN>` with `git show` (no checkout, no script). A difference is a blocker
+  for the coordinator, never an implementer's choice.
+- **A seeded prepared folder exists on Emma's PC**, made by BO2Rust's own P2 commands,
+  which Emma runs in her BO2Rust checkout (nosblox does not):
+
+  ```
+  pwsh -NoProfile -File scripts/mp/run-raid-slice.ps1 -ExportPreparedSeed <seed.json> -SkipBuild
+  target\release\t6-prepare.exe prepare --bo2-root <BO2 folder> --out "$env:LOCALAPPDATA\BO2Rust\prepared\raid" --seed <seed.json>
+  ```
+
+- BO2Rust owner decision O4 (2026-10-25): seeded copies go only to Emma's own PCs until
+  BO2Rust P7. In this slice "a friend" is a second identity on Emma's PC or Emma's
+  second PC.
+
+### Decisions (coordinator, 2026-10-25)
+
+| ID | Decision | Why |
+|---|---|---|
+| SD1 | The runnable content mode becomes `prepared-root` (a folder made by `t6-prepare`). `owned-fastfiles` and the old `prepared-content` leave the manifest at the repin. This amends E4 and follows Emma's BO2Rust decisions O1 and O4 of 2026-10-25. | The direct-fastfile shape failed at join (backlog P4.5, 2026-10-20). BO2Rust now prepares the inputs. |
+| SD2 | Role argument templates live in nosblox's manifest. Only the world arguments come from the folder's receipt (`prepared.json` `launch.world`), because they name seed files. Before each launch nosblox also expands the receipt's own `launch.roles` with the same values; any difference refuses with `PORT_CONTRACT_DRIFT`. nosblox never runs `t6-prepare recipe`. | Reviewed, pinned data lives in this repo. The receipt is a cross-check, not an authority. |
+| SD3 | nosblox imports a prepared folder by copy and never passes `--seed`. | The seed names files in BO2Rust's `private/`, which nosblox never reads. One path serves both PCs and both data folders. |
+| SD4 | nosblox never reruns `t6-prepare prepare` on an imported folder. It runs `verify` before every launch. | A rerun rewrites non-seeded products with this PC's tool hash (`raid.match_start_restrictions` embeds it, launcher-prepare §6.1). Byte copies keep identities equal (launcher-prepare D6). |
+| SD5 | Hosting binds this PC's private IPv4 (RFC1918) from `nosblox_connect::lan_candidates`, port 0. A same-PC joiner dials that address too (launcher-join D5). Loopback hosting is for the CLI and fixtures only and never enters a descriptor. | One path for one PC and two PCs. WAN and 100.64/10 stay out (M3 D4). |
+| SD6 | New M3 `Join` kind `port-lobby` (multiplayer-m3.md D8) with host, port, code, protocol, rev and prepared digest. | Smallest descriptor change; closed fields. |
+| SD7 | Compatibility lock, in order: package id and version (M3 S3.4); runtime rev, exact; prepared digest, exact; local `verify` exit 0; protocol preflight (`t6-client --protocol-version` equals the invite's). The host server's own Hello baseline check stays the final gate (`DIFFERENT_BUILD`). Output hashes are shown, not locked (question Q2). | Two builds of one rev are not expected to be byte-identical: BO2Rust pins no toolchain, and the target folder differs per data folder. Unverified; JF7 records whether they match. |
+| SD8 | The join code, lobby host token and invite exist only in user-only files created new in the session folder, inside the M3 gift wrap, in `signal-state.json` and in memory. Never in arguments, logs, plan or state files, the webview, or CLI stdout (one exception: `port-invite`, read only by the desktop backend). The shutdown token stays in `t6-session`'s arguments as in slice 1, because BO2Rust has no file form; a follow-up asks BO2Rust for `--shutdown-token-file`. | launcher-join "Secrets". The one exception is carried over and named. |
+| SD9 | The friend's invite reaches the CLI on stdin (`launch --join-stdin`, ≤ 4 KiB). The desktop never writes a secret file. ADR 0008 gains a paragraph for this bounded stdin payload. | No secret at rest outside the session folder; nosblox-core is the only writer of secret files. |
+| SD10 | The host's nosblox sends the `session` message by itself when an accepted BO2Rust invite meets a running lobby-host session, and revokes its sent BO2Rust invites when hosting stops. | Journey step 2 without typing. Consent is unchanged: details go only after accept (M3 D3). |
+| SD11 | The one-PC proof uses two real debug desktop processes with separate `NOSBLOX_DATA_DIR` folders and identities, one real relay on the PC's RFC1918 address, and two real BO2Rust sessions. Nothing is scripted or mocked. | A scripted identity would need a new social CLI, which is new surface built only for a proof. |
+| SD12 | In-game names are `Host` and `Guest` (`t6-userinfo/v1`). The nosblox profile name in game is backlog V2 (question Q1). | V2 needs Emma's go-ahead. |
+
+**Why the join code may travel in a descriptor** (M3 forbids "tokens for other services"):
+the code is the hosted game session's own admission secret. nosblox makes it per session;
+it admits only to the game the descriptor names, and it dies when that session stops. It
+is "where to join" data, like a game link that carries access. It travels only in the
+gift-wrapped `session` message after the invitee accepted, and gameplay still flows only
+between the two BO2Rust processes (ADR 0002 planes unchanged).
+
+**Superseded by this slice:** P4.4's "Open" item (answered by `t6-prepare`); P4.7's lock
+(output hashes and `mp_raid.ff` hash) and its guest steps (replaced by SD7 and JF3); slice
+1's finding that `t6-client` refuses a non-loopback server (fixed by launcher-join); slice
+1's `profile.json`/`transform.json` asset step and `check_assets`.
+
+### JF0 Repin and manifest
+
+`manifests/bo2rust.json`:
+- `version` 0.2.0; a provenance row for `<PIN>` (NOTICE evidence, `checked_on`);
+  `runtime.rev` = `<PIN>`; build args add `-p t6-prepare`; outputs add
+  `release/t6-prepare.exe`.
+- One content mode `prepared-root`: requires `black-ops-2` as content source;
+  `verify_files` unchanged; inputs `{assets}/t6-prepared-root.json` and
+  `{assets}/prepared.json`.
+- Roles. Role ids are a closed set; `exe` only from runtime outputs.
+
+| Role | exe | Arguments |
+|---|---|---|
+| `prepare-verify` | t6-prepare | `verify --out {assets_dir} --bo2-root {game_dir}` |
+| `protocol-probe` | t6-client | `--protocol-version` |
+| `server` (Play) | t6-session | `server {world} --wait-clients 2 --ready {session_dir}/server-ready.json --shutdown {session_dir}/shutdown.json --shutdown-token {shutdown_token}` |
+| `client` (Play, count 2) | t6-client | `--launch {session_dir}/client-launch.json --userinfo-file {session_dir}/client-{slot}-userinfo.json --connected {session_dir}/client-{slot}-connected.json` |
+| `server-lobby-host` | t6-session | `server {world} --wait-clients 0 --lobby tdm --lobby-host-token-file {session_dir}/lobby-host.token --join-token-file {session_dir}/join-code.token --bind {bind} --ready {session_dir}/server-ready.json --shutdown {session_dir}/shutdown.json --shutdown-token {shutdown_token}` |
+| `client-lobby-host` | t6-client | `--launch {session_dir}/client-launch.json --userinfo-file {session_dir}/client-a-userinfo.json --connected {session_dir}/client-a-connected.json --frontend --join-code-file {session_dir}/join-code.token --lobby-host-token-file {session_dir}/lobby-host.token` |
+| `server-identity-only` | t6-session | `server {world} --identity-only true --ready {session_dir}/identity.json` |
+| `client-joiner` | t6-client | `--launch {session_dir}/client-launch.json --userinfo-file {session_dir}/client-a-userinfo.json --frontend --join-only --join-code-file {session_dir}/join-code.token --join-on-start --connected {session_dir}/client-join-connected.json` |
+
+- New placeholders in the closed vocabulary: `{world}` (a whole argument, server roles
+  only, spliced from the receipt), `{bind}` (a whole argument, `server-lobby-host` only,
+  `<lan ip>:0`), `{slot}` (only inside a `{session_dir}/` tail of the `client` role, `a`
+  or `b`). `collision_source_sha256` leaves with `prepared-content`.
+- Generated-file schemas (closed set):
+  - `t6-session/ready-v1`: world schema `t6-session/world-v4`, `world_kind`
+    `owned_fastfile_clipmap`, no `map` member (launcher-prepare §5 item 7).
+  - `t6-mp-client-launch/v1`: the members of launcher-prepare §5 item 5. Static members
+    come from the receipt's `launch.client_launch`; baseline members from readiness or
+    identity; nosblox sets `server` itself. Path members (`render_scene_path`,
+    `coordinate_transform_path`, `authority_profile_path`, `weapon_source.cache_root`)
+    must lie under the assets folder; `prepared_assets` must equal
+    `{"root": <assets folder>, "bo2_root": <BO2 folder>}`. Any other member is refused.
+  - New `t6-prepared-assets/v1` (`prepared.json`, ≤ 1 MiB): nosblox reads `status`,
+    `seeded`, `products[].files`, `install.refs`, `dropped`, `launch.world`,
+    `launch.roles` and `launch.client_launch`.
+  - New `t6-session/identity-v1` (`identity.json`, ≤ 64 KiB): `baseline` and `world`,
+    same world checks as readiness.
+  - New `t6-userinfo/v1` (written by nosblox, ≤ 1 KiB): `{"schema","name"}`.
+  - New `t6-client/connected-v1` (≤ 64 KiB): nosblox reads `player` and `server`.
+- Secret files (closed formats): `join-code.token` (20 Crockford base32 characters,
+  `^[0-9A-HJKMNP-TV-Z]{20}$`), `lobby-host.token` (32 lowercase hex).
+- The coordinator updates AGENTS.md's pin line with JF0.
+
+### JF1 Prepared folder (P4.4)
+
+- `nosblox port-assets bo2rust --import <folder> [--game-dir <BO2>] --yes --json`:
+  - refuses a source folder with a `.git` ancestor (this keeps BO2Rust's `private/` out),
+    a source inside the BO2 folder or the nosblox data folder, links or junctions, more
+    than 50,000 files or 4 GiB, a missing marker, or a receipt whose `status` is not
+    `complete`;
+  - copies into `<data>/ports/bo2rust/.import-<id>/`, then swaps it with `assets/` (old
+    folder to `.trash-<id>`, deleted afterwards). A crash leaves the old folder or the new
+    one, never a mix; leftovers go at the next import;
+  - runs `prepare-verify`. Exit 0 is required; otherwise the copy is removed and the
+    mismatch paths are reported.
+- **Verify before every launch** (Play, host and join): the session host's first step,
+  under the session's Job, bounded to 300 s; `t6-prepare-verify/v1` stdout ≤ 64 KiB.
+  Exit 1 → `PREPARED_VERIFY_FAILED` (paths only); exit 3 → `PREPARED_INCOMPLETE`.
+- **Prepared digest** = SHA-256 over the sorted lines `p\t<path>\t<size>\t<sha256>` for
+  every product file and `i\t<path>\t<size>\t<sha256>` for every install ref in the
+  receipt. It ignores the folder's location and the preparing PC, so byte copies match.
+- **World splice** `{world}`: receipt tokens `{prepared}` → assets folder, `{game}` → BO2
+  folder, `{session}` → session folder; any other `{…}` is refused. Each path value stays
+  under its root (existing `Roots::join` rules); no other absolute path; at most 256
+  elements of at most 4 KiB; flags match `--[a-z0-9-]{1,64}`. Flags that a manifest role
+  sets itself (`--bind`, `--ready`, `--shutdown`, `--shutdown-token`, `--lobby`,
+  `--lobby-host-token-file`, `--join-token-file`, `--identity-only`, `--wait-clients`)
+  are refused (`PORT_CONTRACT`).
+- **Play** (slice 1's one-PC barrier) moves to `prepared-root` with the same shape: one
+  server, two clients, loopback.
+- `port-status` reports `prepared {imported, complete, seeded, digest, dropped}` from the
+  receipt only: read-only, no hashing. `remove bo2rust` (P4.6) deletes `assets/` with the
+  runtime; saves stay.
+
+### JF2 Lobby host session (P4.5)
+
+`nosblox launch bo2rust --host --lan-address <ipv4> --yes [--game-dir <BO2>] --json`.
+`--lan-address` must be RFC1918 or loopback (loopback for the CLI and fixtures only).
+Session host steps, all under one Job:
+
+1. `prepare-verify` (JF1).
+2. Create new, user-only: `lobby-host.token` (32 hex), `join-code.token` (20 Crockford
+   characters, 100 bits from the OS generator) and `client-a-userinfo.json`
+   (`{"schema":"t6-userinfo/v1","name":"Host"}`).
+3. `protocol-probe`: stdout exactly `T6_PROTOCOL <n>` with 1 ≤ n ≤ 65535, exit 0, within
+   10 s.
+4. `server-lobby-host` with `{bind}` = `<ip>:0`. Readiness: the address IP equals `<ip>`,
+   the port is nonzero, the world is as in JF0.
+5. `client-launch.json` from the receipt template, the readiness baseline and `server` =
+   the ready address.
+6. `client-lobby-host`. Its `client-a-connected.json` → state "lobby open".
+7. `join-invite.json` (`t6-join-invite/v1`: exactly `schema`, `address`, `code`,
+   `protocol`), new and user-only.
+
+- `nosblox port-invite bo2rust --json` prints
+  `{"schema":"nosblox-port-invite/v1","sessionId","rev","prepared","invite":{…}}` only
+  while that session's server runs. It is the only command that prints the code.
+- When the host window closes, the session ends: nosblox writes the shutdown file, waits
+  the grace period, then ends the Job.
+
+### JF3 Joiner session (P4.5)
+
+`nosblox launch bo2rust --join-stdin --yes [--game-dir <BO2>] --json`, with stdin
+≤ 4 KiB: `{"schema":"nosblox-port-join/v1","rev","prepared","invite":{t6-join-invite/v1}}`.
+
+Before any process starts (CLI):
+- the invite follows launcher-join exactly (four keys, canonical code, port ≥ 1), and
+  nosblox narrows the address to RFC1918 or loopback IPv4 → else `INVITE_INVALID`;
+- `rev` equals the local runtime record → else `REV_MISMATCH`;
+- `prepared` equals the local digest → else `PREPARED_MISMATCH`;
+- the CLI writes `join-code.token` (new, user-only) into the new session folder before
+  the session host starts; the plan holds only its path.
+
+Session host steps:
+1. `prepare-verify`.
+2. `protocol-probe` must equal `invite.protocol`, else
+   `DIFFERENT_BUILD:protocol host=<n> local=<m>`, before the identity build.
+3. `server-identity-only`, bounded to 180 s, exit 0, `identity.json` as in JF0 (about
+   40–90 s, launcher-join "World baseline").
+4. `client-a-userinfo.json` (`Guest`); `client-launch.json` from the identity baseline,
+   with `server` = the invite address.
+5. `client-joiner`. The outcome goes into `state.json` `join`:
+   - a connected marker whose `server` equals the invite address → `admitted` (later
+     failures do not undo it);
+   - a stdout line `CLIENT_JOIN FAILED <ID>[:<arg>]` → `failed <ID>`; the latest wins,
+     and the window stays on J1, so it may still be admitted;
+   - exit without any marker → final `failed <last ID>`, or `CANCELLED` if none.
+   - IDs are a closed set: `HOST_NOT_RUNNING`, `HOST_UNREACHABLE`, `BAD_CODE`,
+     `LOCKED_OUT`, `DIFFERENT_BUILD`, `FULL`, `HOST_LEFT`, `OTHER`. An unknown ID reads
+     as `OTHER`. `arg` keeps at most 128 printable ASCII characters, else it is dropped.
+   - nosblox reads the client's stdout log only to parse these lines.
+
+### Stop and cleanup (host and joiner)
+
+- `nosblox stop bo2rust`: host → shutdown file and token, grace period, Job end (slice 1).
+  Joiner → Job end; `t6-client` has no stop file, so its window closes with exit 1,
+  reported as "stopped by nosblox".
+- At every end (Stop, window closed, crash, Job end) the session host first scans every
+  file in the session folder except the three secret files for the code (canonical,
+  grouped and lower-case forms) and records `codeScan: clean` or `found: <file names>`,
+  never the code. Then it deletes `join-code.token`, `lobby-host.token` and
+  `join-invite.json`. The next `launch` or `stop` deletes these files in any ended session
+  a crash left behind.
+- User-only files: `ports::secret::create_user_only` uses `CreateFileW` with `CREATE_NEW`
+  and a protected DACL holding one full-access entry for the current user's SID. The
+  `windows` features already enabled (`Win32_Security`, `Win32_Storage_FileSystem`) are
+  expected to cover it; any added feature gets an ADR 0005 line. Off Windows it returns
+  `UnsupportedWindows`.
+- Logs stay in `sessions/<id>/logs/`, with each process's exit as in slice 1.
+
+### P4.6 Desktop
+
+Backend commands (`apps/desktop/src-tauri/src/ports.rs`; the IPC contract both lanes
+build against):
+
+| Command | Effect |
+|---|---|
+| `port_assets_import(package, path, confirmed)` | CLI `port-assets --import`. |
+| `port_host(package, confirmed)` | Picks the RFC1918 IPv4 candidate (`nosblox_connect::lan_candidates`; none → `NO_LAN_ADDRESS`), runs CLI `launch --host --lan-address`, sends sessions to accepted BO2Rust invites (SD10), refreshes presence. |
+| `port_join(inviteId, confirmed)` | Only a joinable `port-lobby` invite whose port compatibility is ready. Builds the stdin payload from the stored descriptor, runs CLI `launch --join-stdin`, refreshes presence. |
+| `port_stop(package)` | As today; then revokes the host's session-sent BO2Rust invites and refreshes presence. |
+| `port_status(package)` | As today; a change of `session.running` refreshes presence; `session.join.state = admitted` marks the invite joined (`invite_mark_joined`). |
+
+Backend rules:
+- `invite_send_session` refuses `port-lobby` from the webview. Only the backend builds
+  it, from `port-invite` output.
+- Every IPC body that carries a `Join` shows `port-lobby` as `{kind, host, port}` only.
+- `CliPackages::installed("bo2rust")`: runtime built and approved and prepared folder
+  complete (from `port-status`) → `InstalledPackage {bo2rust, manifest version, None}`
+  plus `rev` and digest for the port check. Rev differs → `UpdateRequired` with short
+  revs; digest differs → `HashMismatch`.
+- `CliPackages::active_package` also reports `bo2rust` while `port-status` shows a
+  running session of any kind (S5.3). The presence title is the manifest repo name
+  without `.git` ("BO2Rust", not today's "BO2Rust.git").
+- `bridge.rs`/`spawn.rs`: an optional stdin payload (≤ 4 KiB, written, then closed) for
+  `launch --join-stdin`. `port-invite` output is parsed in the backend and never returned
+  to the webview or copied into an error string.
+- `Bounds.launch` grows from 5 to 10 minutes for host and join (verify ≤ 300 s plus
+  identity ≤ 180 s).
+
+UI (a Claude session, `apps/desktop/src`):
+- BO2Rust page (`PortSetup.tsx`): the step "Prepared folder imported and verified"
+  replaces "assets". **Play** (one PC, two windows) stays. **Host for friends** opens a
+  confirmation listing the exact effects: LAN address, Windows may ask to allow
+  t6-session, one window, two seats. While hosting: "Hosting on <address>, lobby open",
+  and **Stop**.
+- Invites (`Invites.tsx`): a received `port-lobby` invite shows its compatibility and
+  **Join** (confirmation: verify, version check, world build of about 1–2 minutes, one
+  window). Hosted BO2Rust invites read "Join details are sent automatically"; there is no
+  join-details dialog for BO2Rust.
+- Plain text per failure ID (`api/ports.ts`, real and mock):
+
+| ID | Text |
+|---|---|
+| `INVITE_INVALID` | This invite's join details are damaged. Ask your friend for a new invite. |
+| `REV_MISMATCH` | Your friend runs BO2Rust <host rev>; you have <local rev>. Use the same BO2Rust version. |
+| `PREPARED_MISMATCH` | Your prepared BO2Rust folder differs from your friend's. Import the same folder. |
+| `PREPARED_VERIFY_FAILED` | Your prepared folder doesn't match your Black Ops 2 files. Import it again or check the Black Ops 2 folder. |
+| `PREPARED_INCOMPLETE` | Your prepared folder is incomplete. Import a complete one. |
+| `DIFFERENT_BUILD:protocol` | Your BO2Rust uses a different network version than your friend's. Use the same version. |
+| `DIFFERENT_BUILD` | Your game files differ from the host's (<field>). |
+| `HOST_NOT_RUNNING` | Your friend's game isn't running any more. |
+| `HOST_UNREACHABLE` | Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall. |
+| `BAD_CODE` | Your friend's game refused this invite. It may be out of date; ask for a new one. |
+| `LOCKED_OUT` | Too many failed joins from this PC. Your friend must host again. |
+| `FULL` | The lobby is full (2 players). |
+| `HOST_LEFT` | Your friend closed the game while you were joining. |
+| `CANCELLED` | The game window closed before joining. |
+| `OTHER` | Joining failed. The session log has the details. |
+| `NO_LAN_ADDRESS` | This PC has no home-network address, so friends can't reach it. |
+
+### P4.7 Descriptor, lock and presence
+
+- Descriptor: M3 `Join` kind `port-lobby` (multiplayer-m3.md D8), `packageId` `bo2rust`,
+  `packageVersion` = manifest version, no `packageSha256`.
+- Lock (SD7): checked when the invite list is shown (rev and digest from `port-status`)
+  and again by the CLI at launch (rev, digest, verify, protocol).
+- Presence: "Playing BO2Rust" while any session kind runs, read from the CLI's session
+  state (S5.3). After Stop it returns to Online at once. After a window close it returns
+  within 10 s while the BO2Rust page is open, otherwise at the next 4-minute refresh.
+
+### Files and symbols
+
+| Crate | File | Symbols |
+|---|---|---|
+| core | `src/catalog.rs` | `PATH_PLACEHOLDERS`/`VALUE_PLACEHOLDERS` + `world`, `bind`, `slot`; new `PORT_ROLE_IDS`; schema consts `PREPARED_SCHEMA`, `IDENTITY_SCHEMA`, `USERINFO_SCHEMA`, `CONNECTED_SCHEMA`; `templates`; launch-field checks |
+| core | `src/ports/prepared.rs` (new) | `import`, `Receipt` (reads only the listed members), `prepared_digest`, `expand_world`, `check_drift` |
+| core | `src/ports/secret.rs` (new) | `create_user_only`, `new_join_code`, `scan_for_code`, `remove_secrets` |
+| core | `src/ports/join.rs` (new) | `JoinInvite` (`t6-join-invite/v1`; `Debug` redacts), `JoinRequest` (`nosblox-port-join/v1`), `parse_client_line`, `FailureId`, `JoinOutcome` |
+| core | `src/ports/session.rs` | `SessionKind {Play, LobbyHost, Joiner}`; `plan_launch` → `plan_session`; `SessionPlan.kind`; `check_readiness` (bind address, world-v4); `read_identity`; `Host::run` per kind; `stop` cleanup; `port_status` (`prepared`, `session.kind`, `host`, `join`, `codeScan`); `check_assets` removed |
+| core | `src/ports/runtime.rs` | `platform::run_captured` made `pub(crate)` for verify and the probe |
+| CLI | `src/main.rs`, `src/ports.rs` | `Launch {host, lan_address, join_stdin}`, `PortAssets`, `PortInvite`; stdin read ≤ 4 KiB |
+| social | `src/signal/message.rs`, `envelope.rs`, `store.rs` | `Join::PortLobby`, `Join::validate`, redacting `Debug` (multiplayer-m3.md D8) |
+| social | `examples/dev_relay.rs` (new) | dev relay for the one-PC proof |
+| desktop | `src-tauri/src/ports.rs`, `signal.rs`, `presence.rs`, `bridge.rs`, `spawn.rs`, `main.rs` | commands above; `CliPackages::{installed, active_package}`; `hosted_descriptor` refuses `port-lobby`; `send_port_sessions`, `revoke_port_sessions`; view redaction; stdin payload |
+| UI | `src/components/PortSetup.tsx`, `Invites.tsx`; `src/api/types.ts`, `ports.ts`, `tauri.ts`, `mock.ts`, `mockInvites.ts` | Host, Import, Join, failure texts |
+
+Tests: `crates/nosblox-core/tests/port_fixture.rs` (the fake program also acts as
+`t6-prepare verify`, `--protocol-version`, lobby server, identity-only and joiner client),
+`port_session.rs`, new `port_prepared.rs` and `port_join.rs`;
+`crates/nosblox-cli/tests/port_cli.rs`; new `crates/nosblox-social/tests/signal_port_lobby.rs`;
+Tauri `*_tests.rs`; `apps/desktop/tests`.
+
+### Lanes
+
+| Lane | Who | Files | Size | Starts |
+|---|---|---|---|---|
+| B: descriptor + dev relay | Codex | `crates/nosblox-social` (signal, example, tests) | S, ≈ 500 lines | now (no BO2Rust dependency) |
+| A1: manifest + prepared folder + Play | Codex | `catalog.rs`, `ports/prepared.rs`, `ports/runtime.rs`, `ports/session.rs` (assets → prepared, Play), CLI `port-assets` and status, manifest, core/CLI tests | M, ≈ 1,400 | after BO2Rust launcher-join and P1 merge; final rev at JF0 |
+| A2: lobby host + joiner | Codex | `ports/secret.rs`, `ports/join.rs`, `ports/session.rs`, CLI `launch`/`port-invite`, tests | L, ≈ 2,000 | after A1 (both edit `session.rs`) |
+| C2: UI | Claude session | `apps/desktop/src/**` | M, ≈ 800 | after B, against the mock API |
+| C1: desktop backend | Codex | `apps/desktop/src-tauri/src/**` | M, ≈ 1,000 | after A2 and B |
+| Docs | coordinator | AGENTS.md pin, ADR 0008 stdin paragraph, backlog | — | with JF0 and C1 |
+
+Waves: B ∥ A1; then A2 ∥ C2; then C1. No two parallel lanes share a file. Total ≈ 5,700
+lines including tests.
+
+### Out of scope
+
+- WAN, Tailscale or 100.64/10, tunnels, relays carrying game bytes, discovery.
+- Sharing a seeded folder with anyone but Emma's own PCs (BO2Rust O4); zone-native
+  folders (BO2Rust P3–P8).
+- nosblox running BO2Rust scripts, `--seed` or `t6-prepare recipe`, or reading BO2Rust
+  `private/`.
+- More than two players; picking the mode from nosblox (the host picks in the lobby);
+  the typed J1 join; game-link or address joins for BO2Rust; reachability probes of a
+  BO2Rust host (a bare TCP connect could count toward its per-IP lockout).
+- In-game nosblox names (V2), avatars, hub (V1); the identity cache
+  (GAP-LAUNCHER-JOIN-IDENTITY-CACHE); an output-hash lock (Q2); firewall changes (E7).
+- Two identities on one PC in release builds (`NOSBLOX_DATA_DIR` is debug-only by design).
+
+### Acceptance
+
+"Fixture" = `cargo test`/`npm test` with fake binaries and temp folders. "Live" = the
+coordinator on Emma's PC, no game window. "Emma" = a game launch (gate 3) or a playtest.
+
+| ID | Check | Kind |
+|---|---|---|
+| JA1 | Manifest: new roles, placeholders and schemas accepted; an unknown role id, `{world}` inside an argument, `{slot}` outside a session tail, `{bind}` on another role or an unknown schema is refused; the repinned manifest validates. | fixture |
+| JA2 | Import: a fake folder copies and verifies. Refused with nothing written to `assets/`: a `.git` ancestor, a junction, a source in the BO2 folder, a missing marker, an incomplete receipt, over the bounds. Fake verify exit 1 → copy removed, paths reported. A crash between copy and swap (test hook) leaves the old folder intact. Negative control: one flipped byte in the copy makes the fake verify fail. | fixture |
+| JA3 | World splice and drift: reserved flags, unknown tokens, escaping paths and absolute literals refused; a receipt `launch.roles` that differs from the manifest in one argument → `PORT_CONTRACT_DRIFT`; an identical one passes. | fixture |
+| JA4 | Prepared digest: equal for a copy at another path; different when one product hash or one install ref changes. | fixture |
+| JA5 | Secret files: create-new refuses an existing file; the DACL is protected with one entry for the current user (Windows). Negative control: a file made with `fs::write` fails the same check. Codes are 20 canonical Crockford characters; 1,000 draws are distinct. | fixture |
+| JA6 | Play from the prepared folder: server, two clients, loopback, orderly stop (slice 1 tests ported). | fixture |
+| JA7 | Lobby host with fake binaries: verify → tokens → probe → server with `--bind <ip>:0` → readiness check (wrong IP and port 0 refused) → launch file → host client → invite; `port-invite` JSON. The code is absent from plan, state, logs, launch file, `describe()` and `launch` stdout. Stop removes all three secret files; `codeScan: clean`. Negative control: a fake client that prints the code → `codeScan: found`. | fixture |
+| JA8 | Joiner refusals before any process: public, link-local and IPv6 addresses, hostnames, port 0, lower-case, grouped or short codes, an extra key, over 4 KiB → `INVITE_INVALID`; wrong rev → `REV_MISMATCH`; wrong digest → `PREPARED_MISMATCH`. Fake verify exit 1 → `PREPARED_VERIFY_FAILED` before the probe. Probe mismatch → `DIFFERENT_BUILD:protocol` before the identity role. Identity timeout or malformed file → failure. | fixture |
+| JA9 | Joiner outcomes: marker → `admitted`; `BAD_CODE:19` then exit with no marker → `failed BAD_CODE:19`; a failure then a marker → `admitted`; exit with nothing → `CANCELLED`; unknown ID → `OTHER`; hostile `arg` (control characters, 10 KiB) dropped; `join-code.token` gone at the end. | fixture |
+| JA10 | Two sessions over real loopback sockets from two temp data folders: the fake client presents the code file's code; the fake server checks it against its `--join-token-file` → joiner admitted. Negative controls: wrong code → `BAD_CODE:19`; host stopped first → `HOST_NOT_RUNNING`. Proves nosblox's plumbing, not BO2Rust's behaviour. | fixture |
+| JA11 | CLI: `--join-stdin` refuses over 4 KiB and non-JSON; `port-invite` refuses without a running lobby-host session; JSON shapes match goldens. | fixture |
+| JA12 | Social: `port-lobby` round trip; every field refusal of multiplayer-m3.md D8; a bad stored descriptor → `SIGNAL_STATE_CORRUPT`; `Debug` output holds no code; existing kinds unchanged. Negative control: dropping the envelope key list for `port-lobby` makes the unknown-key test fail. | fixture |
+| JA13 | Desktop backend: no IPC body (`invites_get`, `invites_sync`, `port_*`) contains the code (scan); `invite_send_session` refuses `port-lobby`; accepted invite plus running host → exactly one session sent, none when not hosting; Stop → revoke; `port_join` on a revoked or expired invite is refused before any CLI call (negative control: the same invite before the revoke reaches the CLI); compat mapping; presence `bo2rust` with title "BO2Rust"; the stdin payload never appears in errors. | fixture |
+| JA14 | UI: every state (no folder, importing, verify failed, hosting, ready, update needed, folder differs, joining, admitted, each failure text) in mock mode; `npm test`, typecheck, lint, build. | fixture |
+| JA15 | Workspace and Tauri `cargo test`, clippy `-D warnings`, fmt, with counts. | fixture |
+| JA16 | The dev relay refuses loopback and public binds; on this PC's RFC1918 address two identities exchange an invite through it. | live |
+| JA17 | The `<PIN>` build of three outputs approved (P4.3 gate, Emma); `port-assets --import` of Emma's seeded folder → verify exit 0, cold and warm times recorded; the drift check passes on the real receipt; `t6-client --protocol-version` prints the plan's protocol. | live |
+| JA18 | One-PC journey below. | Emma |
+| JA19 | Two-PC playtest below (guide 05). | Emma |
+
+### One-PC journey (JF7; Emma; gate 3, exact commands for approval)
+
+Before: JF0–JF6 done; Emma's seeded folder at `%LOCALAPPDATA%\BO2Rust\prepared\raid`.
+
+1. Relay: Emma's private LAN relay, or
+   `cargo run -p nosblox-social --example dev-relay -- --bind <this PC's private IPv4>:7777`.
+   D5 allows `ws://` only for RFC1918 or link-local literals, so a loopback relay cannot
+   be used. Windows may ask to allow it; Emma answers (E7).
+2. Frontend: `npm run dev` in `apps\desktop`. Steps 3 and 4 also run in `apps\desktop`.
+3. Identity A (host):
+   `$env:NOSBLOX_DATA_DIR="$env:LOCALAPPDATA\nosblox-dev\host"; .\src-tauri\target\debug\nosblox-desktop.exe`
+4. Identity B (friend), another terminal:
+   `$env:NOSBLOX_DATA_DIR="$env:LOCALAPPDATA\nosblox-dev\friend"; $env:WEBVIEW2_USER_DATA_FOLDER="$env:LOCALAPPDATA\nosblox-dev\friend-webview"; .\src-tauri\target\debug\nosblox-desktop.exe`
+5. In each: create an identity; follow the other; add `ws://<IPv4>:7777` as a private
+   relay with the plaintext confirmation; private-only mode; presence on, the other
+   picked.
+6. In each: BO2Rust page → choose folders, Build, Approve, Import the prepared folder.
+   Record whether the two runtimes' output hashes match (evidence for Q2).
+7. A: **Host for friends** → one window → ONLINE → CUSTOM GAMES. B sees A "Playing
+   BO2Rust".
+8. A invites B; B accepts; A types nothing; B's invite reads "Ready to join".
+9. B: **Join** → window on Connecting → A's lobby as non-host, roster 2. A: START → both
+   in CHOOSE CLASS; one kill each.
+10. Late join: B stops; A keeps playing and invites again; B joins → CHOOSE CLASS.
+11. Negative control: A stops → B's open invite reads cancelled (revoke), or B's join
+    shows the `HOST_NOT_RUNNING` text.
+12. End: both stop. Presence Online on both; `port-status` shows `codeScan: clean`;
+    `Get-ChildItem -Recurse "$env:LOCALAPPDATA\nosblox-dev" -Include *.token,join-invite.json`
+    returns nothing; logs are in each `sessions\<id>\logs`.
+
+Report (guide 05): nosblox commit, BO2Rust `<PIN>`, times from Join to window and to
+lobby, everything that failed.
+
+### Two-PC playtest (JF8; Emma; guide 05)
+
+- PC 2: nosblox at the same commit; its own BO2Rust checkout at `<PIN>` (build source);
+  its own BO2 install; the seeded folder copied from PC 1 by a private route (USB or LAN
+  share; Emma's PCs only, O4). Each PC runs the debug desktop as in steps 2–3, without
+  a second identity.
+- The relay runs on PC 1's private IPv4 and is added as private on both PCs.
+- PC 1 hosts. Windows asks to allow `t6-session.exe` (and the dev relay); Emma answers (E7).
+- Steps 5–12 above across the two PCs, plus: PC 2 leaves and rejoins through J1 **Join**
+  with no typing (launcher-join A9 step 4).
+- Pass: PC 2 lands in PC 1's lobby without typing, both play, both stop cleanly, no
+  secret file is left, presence is Online.
+
+### Slice 2 risks
+
+- The BO2Rust plans may change before merge; JF0 rechecks every argument and schema.
+- If one PC must re-prepare its folder, its digest changes → `PREPARED_MISMATCH` (fails
+  closed; SD4).
+- Cold `verify` over about 1.85 GiB plus about 4 GiB of install refs is unmeasured;
+  bounded at 300 s.
+- On one PC both identities share one IP, so the host's per-IP lockout (20 failures) is
+  shared (launcher-join L8). Two WebView2 processes are kept apart by
+  `WEBVIEW2_USER_DATA_FOLDER`; that both windows open is unverified.
+- Disk: each data folder holds its own runtime build and a 1.85 GiB prepared folder.
+- A nosblox build without D8 refuses a `signal-state.json` that holds a `port-lobby`
+  descriptor (multiplayer-m3.md D8 compatibility).
+- The shutdown token stays in arguments (SD8).
+- Firewall and LAN routing on real networks remain untested until JF8 (E7, M3 S6.4).
+
+### Open questions for Emma (each changes what is built)
+
+- **Q1 In-game names.** Default: `Host` and `Guest`. Alternative: your nosblox profile
+  names, which starts backlog V2.
+- **Q2 Lock on output hashes.** Default: no; shown only (SD7). Yes would refuse every
+  join between separately built runtimes unless their builds are byte-identical.
 
 ## Risks
 
