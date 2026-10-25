@@ -460,6 +460,31 @@ Backend rules:
 - `Bounds.launch` grows from 5 to 10 minutes for host and join (verify ≤ 300 s plus
   identity ≤ 180 s).
 
+Implementation note (C1, unreviewed):
+- One `Bounds.launch` serves every `launch`, so Play also gets 10 minutes (it runs the
+  same verify first). `port_assets_import` has its own 30-minute bound that ends every
+  process it started.
+- `invite_send_session` refuses every join for a BO2Rust invite, not only `port-lobby`
+  (address and game-link joins for BO2Rust are out of scope).
+- The automatic send (SD10) runs after `port_host` and after each `invites_sync`, where
+  an accept arrives. It calls `port-invite` only while an accepted BO2Rust invite waits,
+  and skips an invite whose version is not the current manifest version.
+- `port_stop` revokes every session-sent BO2Rust invite, whatever session kind stopped,
+  and also when the CLI answers `SESSION_NOT_RUNNING` (the window had closed). A host
+  window that closes by itself revokes nothing until the next Stop.
+- Every port IPC result keeps only the members `types.ts` names: `session.host` and
+  `session.codeScan` stay in the CLI; `session.join` must be one of the three
+  `PortJoinState` shapes, else null. `types.ts` is unchanged.
+- The tracked `inviteId` lives in memory: after a desktop restart, an admission no
+  longer marks its invite joined.
+- `port_join` refuses with `REV_MISMATCH`, `PREPARED_MISMATCH` or `INSTALL_REQUIRED`
+  before any launch, and refuses watch-only identities. An error of the join run that
+  holds the code becomes `<CODE>: Joining failed. The session log has the details`.
+- A presence refresh starts nothing: it sends only while sharing is on and signaling
+  runs. Play (`port_launch`) refreshes it too.
+- `CliPackages::package("bo2rust")` reads `catalog bo2rust` through the port bridge,
+  because SkyCraft's `package_get` admits only `skycraft`.
+
 UI (a Claude session, `apps/desktop/src`):
 - BO2Rust page (`PortSetup.tsx`): the step "Prepared folder imported and verified"
   replaces "assets". **Play** (one PC, two windows) stays. **Host for friends** opens a

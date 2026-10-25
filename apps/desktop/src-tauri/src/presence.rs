@@ -465,6 +465,24 @@ impl SocialHub {
         }
     }
 
+    /// S5.3 / P4.7: a supervised session started or ended, so the shared status is
+    /// sent now instead of at the next 4-minute refresh. Starts nothing: with
+    /// sharing off, no refresh task or no running signaling service it does nothing.
+    pub(crate) async fn refresh_presence_now(self: &Arc<Self>) -> Result<(), String> {
+        let _mutation = self.identity_mutation.lock().await;
+        let sharing = {
+            let runtime = self.presence.lock().unwrap();
+            runtime.settings.enabled && runtime.task.is_some()
+        };
+        if !sharing {
+            return Ok(());
+        }
+        let Some(signal) = self.signal.lock().await.clone() else {
+            return Ok(());
+        };
+        self.refresh_presence_with(signal).await
+    }
+
     pub(crate) async fn refresh_presence_with(
         self: &Arc<Self>,
         signal: Arc<SignalService>,

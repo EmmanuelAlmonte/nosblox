@@ -1,23 +1,33 @@
-//! Native port commands for BO2Rust (docs/design/ports-m4.md, slice 1).
+//! Native port commands for BO2Rust (docs/design/ports-m4.md, slices 1 and 2).
 //!
 //! The same shell-free CLI transport as the SkyCraft commands, admitted separately:
-//! package `bo2rust` only, and only `port-status`, `prepare`, `launch` and `stop`
-//! with the exact arguments of the slice 1 contract. The two folders the CLI needs
-//! (`--source`, `--game-dir`) never come from the window per call: the player saves
-//! them once, they are admitted as absolute, existing local folders, stored in the
-//! desktop's own settings file under the data directory, and checked again at use.
-//! Native approval stays a separate explicit step: `--approve-native` is added only
-//! when the window sends back the exact outputs the player checked, and only if the
-//! CLI still reports exactly those outputs.
-use crate::{admit, bridge::CliBridge, spawn::Bound};
+//! package `bo2rust` only, and only `port-status`, `prepare`, `launch`, `stop`,
+//! `port-assets --import`, `port-invite` and `catalog` with the exact arguments of
+//! the slice 1 and slice 2 contracts. The two folders the CLI needs (`--source`,
+//! `--game-dir`) never come from the window per call: the player saves them once,
+//! they are admitted as absolute, existing local folders, stored in the desktop's
+//! own settings file under the data directory, and checked again at use. Native
+//! approval stays a separate explicit step: `--approve-native` is added only when
+//! the window sends back the exact outputs the player checked, and only if the CLI
+//! still reports exactly those outputs.
+//!
+//! Slice 2 (P4.6): hosting picks this PC's RFC1918 address itself; the join code
+//! lives only in `port-invite` output, the stored `port-lobby` descriptor and the
+//! joiner's stdin request. None of them is returned to the window or copied into an
+//! error: every port IPC body is rebuilt from the members the desktop types name.
+use crate::{admit, bridge::CliBridge, social::SocialHub, spawn, spawn::Bound};
+use nosblox_connect::{classify, AddressScope, Candidate, CandidateSource};
+use nosblox_social::signal::{InstalledPackage, Join};
 use std::{
     ffi::OsString,
+    fmt,
     fs::{self, OpenOptions},
     io::{Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex, PoisonError,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -25,18 +35,21 @@ use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse, Response};
 
 /// The only package these commands run.
 pub(crate) const PORT_PACKAGES: [&str; 1] = ["bo2rust"];
+/// The one runnable port (ports-m4.md); its invites get automatic join details.
+pub(crate) const PORT_PACKAGE: &str = "bo2rust";
 const SETTINGS_FILE: &str = "port-folders.json";
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 /// One output the player checked: (path, size, sha256), as `port-status` lists it.
 pub(crate) type Output = (String, u64, String);
 
 /// Upper bounds per command. `prepare` builds the runtime and can take many minutes;
-/// its whole process tree ends on timeout. `launch` returns once the server is ready
-/// and both clients have started; its session keeper must outlive the CLI.
+/// its whole process tree ends on timeout. `launch` returns once the session is up;
+/// its session host must outlive the CLI.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bounds {
     pub status: Bound,
     pub prepare: Bound,
+    pub import: Bound,
     pub launch: Bound,
     pub stop: Bound,
 }
@@ -50,7 +63,12 @@ impl Default for Bounds {
             status: bound(2, false),
             // A backstop just above the CLI's own 3 h build limit (slice 1A).
             prepare: bound(185, true),
-            launch: bound(5, false),
+            // The copy of a prepared folder (about 2 GiB) plus the CLI's own 300 s
+            // verify bound (JF1); nothing it starts may outlive it.
+            import: bound(30, true),
+            // Host and join: verify (at most 300 s) plus the joiner's identity build
+            // (at most 180 s), P4.6. Play runs the same verify first.
+            launch: bound(10, false),
             stop: bound(2, false),
         }
     }
@@ -148,6 +166,462 @@ pub(crate) fn stop_args(package: &str) -> Result<Vec<OsString>, String> {
         port_package(package)?.into(),
         "--json".into(),
     ])
+}
+
+/// `port-assets <package> --import <folder> [--game-dir <p>] --yes --json` (JF1).
+pub(crate) fn import_args(
+    package: &str,
+    source: &Path,
+    game_dir: Option<&Path>,
+    confirmed: bool,
+) -> Result<Vec<OsString>, String> {
+    let package = port_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the import first".into());
+    }
+    existing_dir(source)?;
+    let mut args: Vec<OsString> = vec![
+        "port-assets".into(),
+        package.into(),
+        "--import".into(),
+        source.into(),
+    ];
+    if let Some(dir) = game_dir {
+        existing_dir(dir)?;
+        args.extend(["--game-dir".into(), dir.into()]);
+    }
+    args.extend(["--yes".into(), "--json".into()]);
+    Ok(args)
+}
+
+fn no_lan_address() -> String {
+    "NO_LAN_ADDRESS: This PC has no home-network address, so friends can't reach it".into()
+}
+
+/// `launch <package> --host --lan-address <ip> --yes [--game-dir <p>] --json` (JF2).
+/// The desktop hosts only on an RFC1918 address; loopback is for the CLI and
+/// fixtures (SD5).
+pub(crate) fn host_args(
+    package: &str,
+    lan: Ipv4Addr,
+    game_dir: Option<&Path>,
+    confirmed: bool,
+) -> Result<Vec<OsString>, String> {
+    let package = port_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
+    }
+    if classify(IpAddr::V4(lan)) != AddressScope::Private {
+        return Err(no_lan_address());
+    }
+    let mut args: Vec<OsString> = vec![
+        "launch".into(),
+        package.into(),
+        "--host".into(),
+        "--lan-address".into(),
+        lan.to_string().into(),
+        "--yes".into(),
+    ];
+    if let Some(dir) = game_dir {
+        existing_dir(dir)?;
+        args.extend(["--game-dir".into(), dir.into()]);
+    }
+    args.push("--json".into());
+    Ok(args)
+}
+
+/// `launch bo2rust --join-stdin --yes [--game-dir <p>] --json` (JF3). The friend's
+/// request goes on stdin only, never into an argument (SD9).
+pub(crate) fn join_args(game_dir: Option<&Path>, confirmed: bool) -> Result<Vec<OsString>, String> {
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
+    }
+    let mut args: Vec<OsString> = vec![
+        "launch".into(),
+        PORT_PACKAGE.into(),
+        "--join-stdin".into(),
+        "--yes".into(),
+    ];
+    if let Some(dir) = game_dir {
+        existing_dir(dir)?;
+        args.extend(["--game-dir".into(), dir.into()]);
+    }
+    args.push("--json".into());
+    Ok(args)
+}
+
+/// `port-invite <package> --json` (JF2). Its output holds the join code; only this
+/// backend reads it (SD8).
+pub(crate) fn invite_args(package: &str) -> Result<Vec<OsString>, String> {
+    Ok(vec![
+        "port-invite".into(),
+        port_package(package)?.into(),
+        "--json".into(),
+    ])
+}
+
+/// `catalog <package>`: the port's manifest as written (version and repo).
+pub(crate) fn catalog_args(package: &str) -> Result<Vec<OsString>, String> {
+    Ok(vec!["catalog".into(), port_package(package)?.into()])
+}
+
+/// SD5: the address the lobby binds. Only the routing lookup's RFC1918 IPv4
+/// candidate counts (`nosblox_connect::lan_candidates`, the primary outbound
+/// interface): never loopback, CGNAT 100.64/10, link-local, IPv6 or an IPv4-mapped
+/// IPv6 address, and never another adapter found by other means.
+pub(crate) fn lan_address(candidates: &[Candidate]) -> Result<Ipv4Addr, String> {
+    candidates
+        .iter()
+        .find_map(|candidate| match candidate.addr.ip() {
+            IpAddr::V4(ip)
+                if candidate.source == CandidateSource::RoutingLookup
+                    && classify(IpAddr::V4(ip)) == AddressScope::Private =>
+            {
+                Some(ip)
+            }
+            _ => None,
+        })
+        .ok_or_else(no_lan_address)
+}
+
+/// The leading `CODE` of a CLI error (`CODE: message`), else a generic code.
+pub(crate) fn error_code(error: &str) -> &str {
+    let code = error.split_once(':').map_or("", |(code, _)| code);
+    let valid = (3..=64).contains(&code.len())
+        && code.starts_with(|c: char| c.is_ascii_uppercase())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if valid {
+        code
+    } else {
+        "CLI_FAILED"
+    }
+}
+
+/// Whether `text` holds the join code in any form the code scan knows: canonical,
+/// grouped in fives with `-`, and any letter case (ports-m4.md "Stop and cleanup").
+pub(crate) fn holds_code(text: &str, code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let code = code.to_ascii_uppercase();
+    let grouped = code
+        .as_bytes()
+        .chunks(5)
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join("-");
+    let text = text.to_ascii_uppercase();
+    text.contains(&code) || text.contains(&grouped)
+}
+
+/// An error from the run that carried the join request, without the code: the CLI
+/// never quotes its stdin, and this keeps that true even if it did.
+pub(crate) fn scrub(error: &str, code: &str) -> String {
+    if holds_code(error, code) {
+        format!(
+            "{}: Joining failed. The session log has the details",
+            error_code(error)
+        )
+    } else {
+        error.to_owned()
+    }
+}
+
+/// The friend's request for `launch --join-stdin` (`nosblox-port-join/v1`, JF3),
+/// built only from a stored `port-lobby` descriptor. It holds the join code: `Debug`
+/// shows neither, and errors of the run that carries it are scrubbed of the code.
+pub(crate) struct JoinRequest {
+    payload: Vec<u8>,
+    code: String,
+}
+impl fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinRequest { .. }")
+    }
+}
+impl JoinRequest {
+    pub(crate) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+    pub(crate) fn code(&self) -> &str {
+        &self.code
+    }
+}
+
+/// `{"schema":"nosblox-port-join/v1","rev","prepared","invite":{t6-join-invite/v1}}`,
+/// at most 4 KiB. Refusals never quote the descriptor.
+pub(crate) fn join_request(join: &Join) -> Result<JoinRequest, String> {
+    let damaged = || "INVITE_INVALID: This invite's join details are damaged".to_string();
+    join.validate().map_err(|_| damaged())?;
+    let Join::PortLobby {
+        host,
+        port,
+        code,
+        protocol,
+        rev,
+        prepared,
+    } = join
+    else {
+        return Err(damaged());
+    };
+    // `validate` admits only a dotted-quad IPv4 host, Crockford code characters and
+    // lowercase hex, so no value needs JSON escaping.
+    let payload = format!(
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{rev}","prepared":"{prepared}","invite":{{"schema":"t6-join-invite/v1","address":"{host}:{port}","code":"{code}","protocol":{protocol}}}}}"#
+    )
+    .into_bytes();
+    if payload.len() > spawn::MAX_STDIN_BYTES {
+        return Err(damaged());
+    }
+    Ok(JoinRequest {
+        payload,
+        code: code.clone(),
+    })
+}
+
+/// The running lobby host's join details from `port-invite` output (JF2) as the M3
+/// `port-lobby` join (D8). The output holds the code, so every refusal is one fixed
+/// message and nothing of it reaches an error string.
+pub(crate) fn lobby_join(output: &str) -> Result<Join, String> {
+    let refused = || "PORT_INVITE: the running lobby's join details could not be read".to_string();
+    let InvokeBody::Json(value) = parse(output.into()).map_err(|_| refused())? else {
+        return Err(refused());
+    };
+    let text = |pointer: &str| {
+        value
+            .pointer(pointer)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    if text("/schema").as_deref() != Some("nosblox-port-invite/v1")
+        || text("/invite/schema").as_deref() != Some("t6-join-invite/v1")
+    {
+        return Err(refused());
+    }
+    let address: SocketAddrV4 = text("/invite/address")
+        .and_then(|address| address.parse().ok())
+        .ok_or_else(refused)?;
+    let protocol = value
+        .pointer("/invite/protocol")
+        .and_then(|value| value.as_u64())
+        .and_then(|value| u16::try_from(value).ok())
+        .ok_or_else(refused)?;
+    let join = Join::PortLobby {
+        host: address.ip().to_string(),
+        port: address.port(),
+        code: text("/invite/code").ok_or_else(refused)?,
+        protocol,
+        rev: text("/rev").ok_or_else(refused)?,
+        prepared: text("/prepared").ok_or_else(refused)?,
+    };
+    // D8 admits only an RFC1918 host: a loopback lobby never enters a descriptor (SD5).
+    join.validate().map_err(|_| refused())?;
+    Ok(join)
+}
+
+/// This PC's BO2Rust for the port check (P4.6 `CliPackages::installed`): runtime
+/// built and approved, prepared folder imported and complete. The package entry
+/// carries the manifest version and no SHA-256; rev and digest are for SD7.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PortInstall {
+    pub package: InstalledPackage,
+    pub rev: String,
+    pub digest: String,
+}
+
+pub(crate) fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// From `port-status` JSON (receipt facts only) and the manifest version.
+pub(crate) fn port_install(status: &str, version: &str) -> Result<Option<PortInstall>, String> {
+    let InvokeBody::Json(value) = parse(status.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let flag = |pointer: &str| value.pointer(pointer).and_then(|v| v.as_bool()) == Some(true);
+    let hex = |pointer: &str, length: usize| {
+        value
+            .pointer(pointer)
+            .and_then(|v| v.as_str())
+            .filter(|v| lower_hex(v, length))
+            .map(str::to_owned)
+    };
+    let ready = flag("/runtime/built")
+        && flag("/runtime/approved")
+        && flag("/prepared/imported")
+        && flag("/prepared/complete");
+    let (Some(rev), Some(digest)) = (hex("/runtime/rev", 40), hex("/prepared/digest", 64)) else {
+        return Ok(None);
+    };
+    Ok(ready.then(|| PortInstall {
+        package: InstalledPackage {
+            package_id: PORT_PACKAGE.into(),
+            version: version.into(),
+            sha256: None,
+        },
+        rev,
+        digest,
+    }))
+}
+
+/// Copies only `members` (JSON pointers) of the CLI's `json` into `template`, so no
+/// other member the CLI prints reaches the window.
+fn project(json: &str, template: &str, members: &[&str]) -> Result<String, String> {
+    let InvokeBody::Json(cli) = parse(json.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let InvokeBody::Json(mut view) = parse(template.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    for member in members {
+        let value = cli
+            .pointer(member)
+            .ok_or_else(|| format!("CLI_JSON: the CLI result has no {member}"))?;
+        *view
+            .pointer_mut(member)
+            .ok_or_else(|| format!("CLI_JSON: no {member} in the view"))? = value.clone();
+    }
+    text_of(view)
+}
+
+fn text_of(value: impl IpcResponse) -> Result<String, String> {
+    match value.body() {
+        Ok(InvokeResponseBody::Json(text)) => Ok(text),
+        _ => Err("CLI_JSON: the result could not be encoded".into()),
+    }
+}
+
+/// What `port_status` acts on, read from its own view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionFacts {
+    pub running: bool,
+    pub id: Option<String>,
+    pub admitted: bool,
+}
+
+/// `port-status` as the desktop's `PortStatus` (`types.ts`): the lobby host's
+/// `host` and the ended session's `codeScan` stay in the CLI, and `session.join` is
+/// one of the three `PortJoinState` shapes or null.
+pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> {
+    let view = project(
+        json,
+        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null}}"#,
+        &[
+            "/package",
+            "/content/gameDir",
+            "/content/missing",
+            "/runtime/rev",
+            "/runtime/built",
+            "/runtime/approved",
+            "/runtime/outputs",
+            "/prepared/imported",
+            "/prepared/complete",
+            "/prepared/seeded",
+            "/prepared/digest",
+            "/prepared/dropped",
+            "/session/running",
+            "/session/id",
+            "/session/kind",
+            "/session/address",
+        ],
+    )?;
+    let InvokeBody::Json(cli) = parse(json.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let InvokeBody::Json(mut view) = parse(view)? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let state = cli.pointer("/session/join/state").and_then(|v| v.as_str());
+    // `<ID>[:<arg>]`: printable ASCII, bounded (the CLI keeps `arg` to 128 characters).
+    let failure = cli.pointer("/session/join/failure").filter(|failure| {
+        failure.as_str().is_some_and(|failure| {
+            (1..=256).contains(&failure.len()) && failure.bytes().all(|b| (0x20..0x7f).contains(&b))
+        })
+    });
+    let join = match (state, failure) {
+        (Some("joining"), _) => Some(r#"{"state":"joining"}"#),
+        (Some("admitted"), _) => Some(r#"{"state":"admitted"}"#),
+        (Some("failed"), Some(_)) => Some(r#"{"state":"failed","failure":""}"#),
+        _ => None,
+    };
+    if let Some(template) = join {
+        let InvokeBody::Json(mut join) = parse(template.into())? else {
+            return Err("CLI_JSON: missing result".into());
+        };
+        if let (Some(failure), Some(slot)) = (failure, join.get_mut("failure")) {
+            *slot = failure.clone();
+        }
+        view["session"]["join"] = join;
+    }
+    let facts = SessionFacts {
+        running: view["session"]["running"].as_bool() == Some(true),
+        id: view["session"]["id"].as_str().map(str::to_owned),
+        admitted: view["session"]["kind"] == "join"
+            && view["session"]["join"]["state"] == "admitted",
+    };
+    Ok((text_of(view)?, facts))
+}
+
+/// `launch --host --json`: `{package, sessionId, address}` (`PortHostResult`).
+pub(crate) fn host_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"sessionId":null,"address":null}"#,
+        &["/package", "/sessionId", "/address"],
+    )
+}
+
+/// `launch --join-stdin --json` → `PortJoinResult` `{package, sessionId, inviteId}`:
+/// the CLI does not know the invite; this backend does. Returns the session id too.
+pub(crate) fn join_view(json: &str, invite_id: &str) -> Result<(String, String), String> {
+    let view = project(
+        json,
+        r#"{"package":null,"sessionId":null,"inviteId":null}"#,
+        &["/package", "/sessionId"],
+    )?;
+    let InvokeBody::Json(mut view) = parse(view)? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let session = view["sessionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "CLI_JSON: the CLI result has no session id".to_string())?;
+    let InvokeBody::Json(invite) = parse(text_of(invite_id)?)? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    view["inviteId"] = invite;
+    Ok((text_of(view)?, session))
+}
+
+/// `stop --json`: `{package, stopped, exits}` (`PortStopResult`).
+pub(crate) fn stop_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"stopped":false,"exits":[]}"#,
+        &["/package", "/stopped", "/exits"],
+    )
+}
+
+/// `port-assets --import --json`: `{package, prepared}` (`PortImportResult`).
+pub(crate) fn import_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]}}"#,
+        &[
+            "/package",
+            "/prepared/imported",
+            "/prepared/complete",
+            "/prepared/seeded",
+            "/prepared/digest",
+            "/prepared/dropped",
+        ],
+    )
 }
 
 fn parse(text: String) -> Result<InvokeBody, String> {
@@ -353,6 +827,7 @@ impl Drop for Busy {
 
 /// The CLI bridge plus where this desktop keeps port folders and where the CLI keeps
 /// port assets (`D/ports/<id>/assets`, D = the CLI's data directory).
+#[derive(Clone)]
 pub(crate) struct Ports {
     pub bridge: CliBridge,
     pub data: PathBuf,
@@ -388,7 +863,7 @@ impl Ports {
     }
 
     /// `{"source","gameDir","assetsDir"}`: the saved folders (null when not chosen)
-    /// and where the player copies `profile.json` and `transform.json`.
+    /// and where nosblox keeps the imported prepared folder (JF1).
     pub(crate) fn folders(&self, package: &str) -> Result<String, String> {
         let package = port_package(package)?;
         let folders = self.saved()?;
@@ -482,24 +957,271 @@ impl Ports {
     }
 
     pub(crate) fn stop(&self, package: &str) -> Result<String, String> {
-        self.bridge
-            .run_bounded(stop_args(package)?, Some(self.bounds.stop))
+        stop_view(
+            &self
+                .bridge
+                .run_bounded(stop_args(package)?, Some(self.bounds.stop))?,
+        )
     }
+
+    /// Copies and verifies a prepared folder the player chose (JF1). The path is
+    /// admitted like a saved folder; the Black Ops 2 folder is the saved one.
+    pub(crate) fn import(
+        &self,
+        package: &str,
+        raw: &str,
+        confirmed: bool,
+    ) -> Result<String, String> {
+        port_package(package)?;
+        if !confirmed {
+            return Err("CONFIRMATION_REQUIRED: confirm the import first".into());
+        }
+        let source = port_folder(raw)?;
+        let game_dir = self.saved()?.game_dir;
+        let args = import_args(package, &source, game_dir.as_deref(), confirmed)?;
+        import_view(&self.bridge.run_bounded(args, Some(self.bounds.import))?)
+    }
+
+    /// Starts the lobby host on `lan` (JF2); returns `PortHostResult`.
+    pub(crate) fn host(
+        &self,
+        package: &str,
+        lan: Ipv4Addr,
+        confirmed: bool,
+    ) -> Result<String, String> {
+        port_package(package)?;
+        let game_dir = self.saved()?.game_dir;
+        let args = host_args(package, lan, game_dir.as_deref(), confirmed)?;
+        host_view(&self.bridge.run_bounded(args, Some(self.bounds.launch))?)
+    }
+
+    /// Starts the joiner with the request on stdin (JF3); returns the CLI's JSON.
+    /// Its errors never hold the join code.
+    pub(crate) fn join(&self, request: &JoinRequest, confirmed: bool) -> Result<String, String> {
+        let game_dir = self.saved()?.game_dir;
+        let args = join_args(game_dir.as_deref(), confirmed)?;
+        self.bridge
+            .run_with_input(args, Some(self.bounds.launch), Some(request.payload()))
+            .map_err(|error| scrub(&error, request.code()))
+    }
+
+    /// `catalog <package>`: the manifest JSON.
+    pub(crate) fn manifest(&self, package: &str) -> Result<String, String> {
+        self.bridge
+            .run_bounded(catalog_args(package)?, Some(self.bounds.status))
+    }
+
+    /// The running lobby host's `port-lobby` join, or None while none runs. Errors
+    /// keep only the CLI's error code.
+    pub(crate) fn lobby(&self) -> Result<Option<Join>, String> {
+        match self
+            .bridge
+            .run_bounded(invite_args(PORT_PACKAGE)?, Some(self.bounds.status))
+        {
+            Ok(output) => lobby_join(&output).map(Some),
+            Err(error) if error_code(&error) == "SESSION_NOT_RUNNING" => Ok(None),
+            Err(error) => Err(format!(
+                "{}: the running lobby's join details could not be read",
+                error_code(&error)
+            )),
+        }
+    }
+
+    /// This PC's BO2Rust facts for the port check, or None when it is not ready.
+    pub(crate) fn install(&self) -> Result<Option<PortInstall>, String> {
+        let status = self.status(PORT_PACKAGE)?;
+        if port_install(&status, "")?.is_none() {
+            return Ok(None);
+        }
+        let manifest = self.manifest(PORT_PACKAGE)?;
+        let version = crate::signal::catalog_package(PORT_PACKAGE, &manifest)?.version;
+        port_install(&status, &version)
+    }
+
+    /// `(bo2rust, title)` while any BO2Rust session runs (S5.3), else None.
+    pub(crate) fn playing(&self) -> Result<Option<(String, String)>, String> {
+        let status = self.status(PORT_PACKAGE)?;
+        let Some(id) = crate::signal::CliPackages::active_port(&status)? else {
+            return Ok(None);
+        };
+        let title = crate::signal::catalog_title(&id, &self.manifest(PORT_PACKAGE)?)?;
+        Ok(Some((id, title)))
+    }
+}
+
+/// What this desktop remembers about the port sessions it started. Nothing secret:
+/// session and invite ids only.
+#[derive(Default)]
+pub(crate) struct PortRuntime(Mutex<RuntimeState>);
+#[derive(Default)]
+struct RuntimeState {
+    /// The joiner session this desktop started and the invite it came from: the CLI
+    /// does not know the invite (P4.6).
+    join: Option<(String, String)>,
+    /// `session.running` at the last look, so a change refreshes presence once.
+    running: Option<bool>,
+}
+impl PortRuntime {
+    fn with<T>(&self, task: impl FnOnce(&mut RuntimeState) -> T) -> T {
+        task(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+    pub(crate) fn track_join(&self, session: String, invite: String) {
+        self.with(|state| state.join = Some((session, invite)));
+    }
+    /// The invite to mark joined once the tracked joiner session is admitted.
+    pub(crate) fn admitted(&self, facts: &SessionFacts) -> Option<String> {
+        self.with(|state| match &state.join {
+            Some((session, invite)) if facts.admitted && facts.id.as_deref() == Some(session) => {
+                Some(invite.clone())
+            }
+            _ => None,
+        })
+    }
+    pub(crate) fn forget_join(&self) {
+        self.with(|state| state.join = None);
+    }
+    pub(crate) fn set_running(&self, running: bool) {
+        self.with(|state| state.running = Some(running));
+    }
+    /// Records `running`; true when it changed since the last look, or on the first
+    /// look at a running session.
+    pub(crate) fn running_changed(&self, running: bool) -> bool {
+        self.with(|state| {
+            let changed = state.running.map_or(running, |before| before != running);
+            state.running = Some(running);
+            changed
+        })
+    }
+}
+
+/// Runs off the async runtime, so a long CLI step never blocks other commands.
+async fn off_runtime<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| format!("CLI_TASK: {e}"))?
 }
 
 /// Runs off the async runtime, so a long build never blocks other commands.
 async fn blocking(
     task: impl FnOnce() -> Result<String, String> + Send + 'static,
 ) -> Result<Response, String> {
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|e| format!("CLI_TASK: {e}"))?
-        .map(Response::new)
+    off_runtime(task).await.map(Response::new)
+}
+
+/// `port_assets_import` (JF1).
+pub(crate) async fn import(
+    ports: Ports,
+    package: String,
+    path: String,
+    confirmed: bool,
+) -> Result<String, String> {
+    off_runtime(move || ports.import(&package, &path, confirmed)).await
+}
+
+/// `port_host` (P4.6, SD5, SD10): the RFC1918 address, the CLI lobby host, then join
+/// details for accepted BO2Rust invites and presence. Signaling problems never undo
+/// the running lobby; the invite list shows them.
+pub(crate) async fn host(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+    confirmed: bool,
+    candidates: Vec<Candidate>,
+) -> Result<String, String> {
+    port_package(&package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
+    }
+    let lan = lan_address(&candidates)?;
+    let result = off_runtime(move || ports.host(&package, lan, confirmed)).await?;
+    runtime.set_running(true);
+    hub.send_port_sessions().await;
+    let _ = hub.refresh_presence_now().await;
+    Ok(result)
+}
+
+/// `port_join` (P4.6): only a current, joinable BO2Rust lobby invite whose port
+/// check passes; every refusal comes before any CLI call. The request is built from
+/// the stored descriptor and reaches the CLI on stdin only.
+pub(crate) async fn join(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    invite_id: String,
+    confirmed: bool,
+) -> Result<String, String> {
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
+    }
+    let request = hub.port_join_request(&invite_id).await?;
+    let output = off_runtime(move || ports.join(&request, confirmed)).await?;
+    let (view, session) = join_view(&output, &invite_id)?;
+    runtime.track_join(session, invite_id);
+    runtime.set_running(true);
+    let _ = hub.refresh_presence_now().await;
+    Ok(view)
+}
+
+/// `port_stop` (P4.6): as slice 1, then the host's session-sent BO2Rust invites are
+/// revoked (SD10) and presence returns to Online. A session that already ended
+/// (`SESSION_NOT_RUNNING`) revokes them too: that lobby is gone.
+pub(crate) async fn stop(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+) -> Result<String, String> {
+    port_package(&package)?;
+    let result = off_runtime(move || ports.stop(&package)).await;
+    let ended = match &result {
+        Ok(_) => true,
+        Err(error) => error_code(error) == "SESSION_NOT_RUNNING",
+    };
+    if ended {
+        runtime.set_running(false);
+        hub.revoke_port_sessions().await;
+        let _ = hub.refresh_presence_now().await;
+    }
+    result
+}
+
+/// `port_status` (P4.6): the desktop's `PortStatus`; a change of `session.running`
+/// refreshes presence, and the tracked joiner's admission marks its invite joined.
+pub(crate) async fn status(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+) -> Result<String, String> {
+    let cli = off_runtime(move || ports.status(&package)).await?;
+    let (view, facts) = status_view(&cli)?;
+    if let Some(invite) = runtime.admitted(&facts) {
+        match hub.invite_mark_joined(invite).await {
+            Ok(_) => runtime.forget_join(),
+            // Revoked, expired or gone: nothing to mark any more.
+            Err(error) if error_code(&error) == "SIGNAL_FLOW" => runtime.forget_join(),
+            // Kept for the next look.
+            Err(_) => {}
+        }
+    }
+    if runtime.running_changed(facts.running) {
+        let _ = hub.refresh_presence_now().await;
+    }
+    Ok(view)
 }
 
 #[tauri::command]
-pub(crate) async fn port_status(package: String) -> Result<Response, String> {
-    blocking(move || Ports::locate()?.status(&package)).await
+pub(crate) async fn port_status(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    runtime: tauri::State<'_, PortRuntime>,
+    package: String,
+) -> Result<Response, String> {
+    status(hub.inner(), runtime.inner(), Ports::locate()?, package)
+        .await
+        .map(Response::new)
 }
 #[tauri::command]
 pub(crate) async fn port_folders_get(package: String) -> Result<Response, String> {
@@ -527,16 +1249,82 @@ pub(crate) async fn port_prepare(
     .await
 }
 #[tauri::command]
-pub(crate) async fn port_launch(package: String, confirmed: bool) -> Result<Response, String> {
-    blocking(move || {
+pub(crate) async fn port_launch(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    runtime: tauri::State<'_, PortRuntime>,
+    package: String,
+    confirmed: bool,
+) -> Result<Response, String> {
+    let result = off_runtime(move || {
         let _busy = Busy::take()?;
         Ports::locate()?.launch(&package, confirmed)
     })
-    .await
+    .await?;
+    // Play is a running session too: "Playing BO2Rust" (S5.3).
+    runtime.set_running(true);
+    let _ = hub.refresh_presence_now().await;
+    Ok(Response::new(result))
 }
 #[tauri::command]
-pub(crate) async fn port_stop(package: String) -> Result<Response, String> {
-    blocking(move || Ports::locate()?.stop(&package)).await
+pub(crate) async fn port_stop(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    runtime: tauri::State<'_, PortRuntime>,
+    package: String,
+) -> Result<Response, String> {
+    stop(hub.inner(), runtime.inner(), Ports::locate()?, package)
+        .await
+        .map(Response::new)
+}
+#[tauri::command]
+pub(crate) async fn port_assets_import(
+    package: String,
+    path: String,
+    confirmed: bool,
+) -> Result<Response, String> {
+    let _busy = Busy::take()?;
+    import(Ports::locate()?, package, path, confirmed)
+        .await
+        .map(Response::new)
+}
+#[tauri::command]
+pub(crate) async fn port_host(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    runtime: tauri::State<'_, PortRuntime>,
+    package: String,
+    confirmed: bool,
+) -> Result<Response, String> {
+    let _busy = Busy::take()?;
+    let ports = Ports::locate()?;
+    // A routing lookup only: UDP connect selects a route and sends no packets.
+    let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
+    host(
+        hub.inner(),
+        runtime.inner(),
+        ports,
+        package,
+        confirmed,
+        candidates,
+    )
+    .await
+    .map(Response::new)
+}
+#[tauri::command]
+pub(crate) async fn port_join(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    runtime: tauri::State<'_, PortRuntime>,
+    invite_id: String,
+    confirmed: bool,
+) -> Result<Response, String> {
+    let _busy = Busy::take()?;
+    join(
+        hub.inner(),
+        runtime.inner(),
+        Ports::locate()?,
+        invite_id,
+        confirmed,
+    )
+    .await
+    .map(Response::new)
 }
 
 #[cfg(test)]

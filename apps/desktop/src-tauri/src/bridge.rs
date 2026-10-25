@@ -73,7 +73,19 @@ impl CliBridge {
         args: Vec<OsString>,
         bound: Option<spawn::Bound>,
     ) -> Result<String, String> {
+        self.run_with_input(args, bound, None)
+    }
+    /// `run_bounded` plus an optional stdin payload of at most 4 KiB, written and then
+    /// closed (`launch --join-stdin`, ports-m4.md SD9). The payload never enters an
+    /// argument; callers keep it out of their own errors (see `ports::scrub`).
+    pub fn run_with_input(
+        &self,
+        args: Vec<OsString>,
+        bound: Option<spawn::Bound>,
+        input: Option<&[u8]>,
+    ) -> Result<String, String> {
         refuse_elevated()?;
+        spawn::admit_input(input)?;
         for path in [&self.binary, &self.catalog]
             .into_iter()
             .chain(self.steam.iter())
@@ -99,9 +111,9 @@ impl CliBridge {
             argv.extend(["--data-dir".into(), data.clone().into()]);
         }
         argv.extend(args);
-        // Explicit argv, no shell, NUL stdin, no window; on Windows the child
-        // inherits only its stdio handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
-        let output = spawn::run_bounded(&self.binary, &argv, bound)?;
+        // Explicit argv, no shell, NUL stdin (or the one payload), no window; on
+        // Windows the child inherits only its stdio handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
+        let output = spawn::run_with_input(&self.binary, &argv, bound, input)?;
         if output.code != Some(0) {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(format!(

@@ -59,12 +59,105 @@ fn main() {
 }
 "##;
 
+/// The join code the slice 2 stand-in prints in `port-invite` (20 Crockford characters).
+const FAKE_CODE: &str = "7K3M9PQRSTVWXYZ0ABCD";
+const FAKE_REV: &str = "1111111111111111111111111111111111111111";
+const FAKE_DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// A stand-in `nosblox` for the slice 2 contract (MODLOG lanes A1 and A2): `catalog`,
+/// `port-status`, `launch --host`, `launch --join-stdin`, `port-invite`, `stop` and
+/// `port-assets --import`. Arguments are logged as in FAKE_CLI. Control files in its
+/// root: `leak` adds the join code to every JSON result except `port-invite` (as an
+/// extra member the desktop must drop), `other-rev` / `other-digest` change the
+/// runtime rev / prepared digest, `not-ready` reports an unapproved runtime and an
+/// incomplete folder, `admit` admits the joiner, `echo` makes the join fail with its
+/// stdin quoted in stderr, `host-gone` makes it fail with HOST_NOT_RUNNING. The
+/// join's stdin is saved as `stdin.json`; `hosting` / `joining` hold the address.
+const FAKE_PORT_CLI: &str = r##"
+use std::io::{Read, Write};
+use std::path::PathBuf;
+const REV: &str = "1111111111111111111111111111111111111111";
+const DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const CODE: &str = "7K3M9PQRSTVWXYZ0ABCD";
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let data = args.iter().position(|a| a == "--data-dir").map(|at| PathBuf::from(&args[at + 1])).unwrap();
+    let root = data.parent().unwrap().to_path_buf();
+    let command: Vec<String> = args.iter().skip(4).cloned().collect();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("calls.log")).unwrap();
+    writeln!(log, "{}", command.join("\u{1f}")).unwrap();
+    let on = |name: &str| root.join(name).exists();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let flag = |name: &str| command.iter().any(|a| a == name);
+    let value = |name: &str| command.iter().position(|a| a == name).map(|at| command[at + 1].clone());
+    let leak = if on("leak") { format!(r#","code":"{CODE}""#) } else { String::new() };
+    let rev = if on("other-rev") { "3".repeat(40) } else { REV.to_string() };
+    let digest = if on("other-digest") { "4".repeat(64) } else { DIGEST.to_string() };
+    match command.first().map(String::as_str) {
+        Some("catalog") => println!(r#"{{"id":"bo2rust","version":"0.2.0","repo":"https://github.com/MarniBands/BO2Rust.git","artifacts":[]{leak}}}"#),
+        Some("port-status") => {
+            let ready = !on("not-ready");
+            let session = match (read("hosting"), read("joining")) {
+                (Some(address), _) => format!(r#"{{"running":true,"id":"host-session","kind":"host","address":"{address}","host":{{"lobbyOpen":true{leak}}},"join":null,"codeScan":null}}"#),
+                (_, Some(address)) => format!(r#"{{"running":true,"id":"join-session","kind":"join","address":"{address}","host":null,"join":{{"state":"{}"}},"codeScan":null}}"#, if on("admit") { "admitted" } else { "joining" }),
+                _ => r#"{"running":false,"id":null,"kind":null,"address":null,"host":null,"join":null,"codeScan":"clean"}"#.to_string(),
+            };
+            println!(r#"{{"package":"bo2rust","content":{{"gameDir":null,"missing":[]}},"runtime":{{"rev":"{rev}","built":{ready},"approved":{ready},"outputs":[]}},"prepared":{{"imported":true,"complete":{ready},"seeded":true,"digest":"{digest}","dropped":[]}},"session":{session}{leak}}}"#);
+        }
+        Some("launch") if flag("--host") => {
+            let address = format!("{}:4567", value("--lan-address").unwrap());
+            std::fs::write(root.join("hosting"), &address).unwrap();
+            println!(r#"{{"package":"bo2rust","sessionId":"host-session","address":"{address}"{leak}}}"#);
+        }
+        Some("launch") if flag("--join-stdin") => {
+            let mut input = Vec::new();
+            std::io::stdin().read_to_end(&mut input).unwrap();
+            std::fs::write(root.join("stdin.json"), &input).unwrap();
+            let text = String::from_utf8_lossy(&input).into_owned();
+            if on("echo") { fail(&format!("INVITE_INVALID: refused {text}")) }
+            if on("host-gone") { fail("HOST_NOT_RUNNING: the host is not running") }
+            let address = text.split(r#""address":""#).nth(1).and_then(|rest| rest.split('"').next()).unwrap().to_string();
+            std::fs::write(root.join("joining"), &address).unwrap();
+            println!(r#"{{"package":"bo2rust","sessionId":"join-session","address":"{address}"{leak}}}"#);
+        }
+        Some("port-invite") => match read("hosting") {
+            Some(address) => println!(r#"{{"schema":"nosblox-port-invite/v1","sessionId":"host-session","rev":"{rev}","prepared":"{digest}","invite":{{"schema":"t6-join-invite/v1","address":"{address}","code":"{CODE}","protocol":7}}}}"#),
+            None => fail("SESSION_NOT_RUNNING: No bo2rust lobby-host session is running"),
+        },
+        Some("stop") => {
+            let role = if on("hosting") { "server-lobby-host" } else if on("joining") { "client-joiner" } else { fail("SESSION_NOT_RUNNING: No bo2rust session is running") };
+            let _ = std::fs::remove_file(root.join("hosting"));
+            let _ = std::fs::remove_file(root.join("joining"));
+            println!(r#"{{"package":"bo2rust","stopped":true,"exits":[{{"role":"{role}","code":0}}]{leak}}}"#);
+        }
+        Some("port-assets") => println!(r#"{{"package":"bo2rust","prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{digest}","dropped":["client.skate_board"]}}{leak}}}"#),
+        _ => fail(&format!("UNKNOWN_COMMAND: {}", command.join(" "))),
+    }
+}
+"##;
+
 struct Fake {
     root: PathBuf,
     ports: Ports,
 }
 impl Fake {
     fn new(label: &str) -> Self {
+        Self::compile(label, FAKE_CLI)
+    }
+    fn port(label: &str) -> Self {
+        Self::compile(label, FAKE_PORT_CLI)
+    }
+    fn set(&self, marker: &str) {
+        fs::write(self.root.join(marker), b"on").unwrap();
+    }
+    fn unset(&self, marker: &str) {
+        fs::remove_file(self.root.join(marker)).unwrap();
+    }
+    fn compile(label: &str, program: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "nosblox-desktop-ports-{label}-{}-{}",
             std::process::id(),
@@ -78,7 +171,7 @@ impl Fake {
         fs::create_dir_all(root.join("BO2Rust")).unwrap();
         fs::create_dir_all(root.join("Black Ops II")).unwrap();
         let source = root.join("fake-cli.rs");
-        fs::write(&source, FAKE_CLI).unwrap();
+        fs::write(&source, program).unwrap();
         let binary = root.join(if cfg!(windows) {
             "nosblox.exe"
         } else {
@@ -461,7 +554,11 @@ fn port_commands_are_registered_with_bounds() {
         "ports::port_folder_set,",
         "ports::port_prepare,",
         "ports::port_launch,",
-        "ports::port_stop",
+        "ports::port_stop,",
+        "ports::port_assets_import,",
+        "ports::port_host,",
+        "ports::port_join,",
+        ".manage(ports::PortRuntime::default())",
     ] {
         assert!(main.contains(command), "{command}");
     }
@@ -470,5 +567,1050 @@ fn port_commands_are_registered_with_bounds() {
     assert!(bounds.prepare.kill_tree && bounds.prepare.timeout > Duration::from_secs(3 * 3600));
     // The launch keeper must outlive the CLI, so launch never kills its tree.
     assert!(!bounds.launch.kill_tree);
+    // Host and join: verify (300 s) plus the identity build (180 s) fit (P4.6).
+    assert_eq!(bounds.launch.timeout, Duration::from_secs(10 * 60));
+    // Import copies, then verifies for at most 300 s; nothing it starts survives.
+    assert!(bounds.import.kill_tree && bounds.import.timeout > Duration::from_secs(300));
     assert!(bounds.status.timeout <= Duration::from_secs(120));
+}
+
+// ---- Slice 2 (ports-m4.md P4.6, JA13): host, invite, join, stop ----------------
+
+use crate::signal::{catalog_package, with_ports, Lookup, PackageLookup};
+use nosblox_social::signal::{
+    new_id, Compat, HostedInviteState, ReceivedInviteState, SignalMessage, SIGNAL_STATE_FILE,
+};
+use nosblox_social::{ContactPresenceState, LoadedIdentity, RelayEntry, SocialConfig};
+use nostr_sdk::{local_relay::LocalRelay, prelude::Keys};
+use std::net::SocketAddr;
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+/// The code in each form the CLI's code scan knows, written out independently of
+/// `holds_code`: canonical, grouped in fives, lower case, grouped lower case.
+fn code_forms() -> [String; 4] {
+    let grouped = "7K3M9-PQRST-VWXYZ-0ABCD";
+    [
+        FAKE_CODE.into(),
+        grouped.into(),
+        FAKE_CODE.to_ascii_lowercase(),
+        grouped.to_ascii_lowercase(),
+    ]
+}
+fn assert_no_code(text: &str, what: &str) {
+    for form in code_forms() {
+        assert!(!text.contains(&form), "{what} holds the join code: {text}");
+    }
+}
+
+fn body(response: impl IpcResponse) -> String {
+    match response.body().unwrap() {
+        InvokeResponseBody::Json(text) => text,
+        InvokeResponseBody::Raw(_) => panic!("JSON body expected"),
+    }
+}
+/// Both texts parse to the same JSON value (member order ignored).
+fn same_json(actual: &str, expected: &str) {
+    let (InvokeBody::Json(actual_value), InvokeBody::Json(expected_value)) = (
+        parse(actual.into()).unwrap(),
+        parse(expected.into()).unwrap(),
+    ) else {
+        panic!("JSON expected")
+    };
+    assert_eq!(actual_value, expected_value, "{actual}");
+}
+
+fn port_lobby() -> Join {
+    Join::PortLobby {
+        host: "10.0.0.197".into(),
+        port: 4567,
+        code: FAKE_CODE.into(),
+        protocol: 7,
+        rev: FAKE_REV.into(),
+        prepared: FAKE_DIGEST.into(),
+    }
+}
+fn expected_request() -> String {
+    format!(
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}}}}"#
+    )
+}
+
+fn routed(ip: &str) -> Candidate {
+    let ip: IpAddr = ip.parse().unwrap();
+    Candidate {
+        addr: SocketAddr::new(ip, 9),
+        scope: classify(ip),
+        source: CandidateSource::RoutingLookup,
+    }
+}
+
+#[test]
+fn slice2_arguments_are_exact_and_admitted() {
+    let dir = std::env::temp_dir();
+    let lan: Ipv4Addr = "10.0.0.197".parse().unwrap();
+    for package in ["skycraft", "BO2Rust", "", "../bo2rust"] {
+        assert!(import_args(package, &dir, None, true).is_err());
+        assert!(host_args(package, lan, None, true).is_err());
+        assert!(invite_args(package).is_err());
+        assert!(catalog_args(package).is_err());
+    }
+    let mut import = os(&["port-assets", "bo2rust", "--import"]);
+    import.extend([dir.clone().into(), "--yes".into(), "--json".into()]);
+    assert_eq!(import_args("bo2rust", &dir, None, true).unwrap(), import);
+    let mut with_game = os(&["port-assets", "bo2rust", "--import"]);
+    with_game.extend([
+        dir.clone().into(),
+        "--game-dir".into(),
+        dir.clone().into(),
+        "--yes".into(),
+        "--json".into(),
+    ]);
+    assert_eq!(
+        import_args("bo2rust", &dir, Some(&dir), true).unwrap(),
+        with_game
+    );
+    assert!(import_args("bo2rust", &dir, None, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert_eq!(
+        host_args("bo2rust", lan, None, true).unwrap(),
+        os(&[
+            "launch",
+            "bo2rust",
+            "--host",
+            "--lan-address",
+            "10.0.0.197",
+            "--yes",
+            "--json"
+        ])
+    );
+    assert!(host_args("bo2rust", lan, None, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    // Loopback hosting is for the CLI and fixtures only (SD5); CGNAT and link-local never.
+    for other in ["127.0.0.1", "100.64.0.1", "169.254.1.1", "8.8.8.8"] {
+        assert!(host_args("bo2rust", other.parse().unwrap(), None, true)
+            .unwrap_err()
+            .starts_with("NO_LAN_ADDRESS"));
+    }
+    // The join request never becomes an argument.
+    assert_eq!(
+        join_args(None, true).unwrap(),
+        os(&["launch", "bo2rust", "--join-stdin", "--yes", "--json"])
+    );
+    assert!(join_args(None, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert_eq!(
+        invite_args("bo2rust").unwrap(),
+        os(&["port-invite", "bo2rust", "--json"])
+    );
+    assert_eq!(
+        catalog_args("bo2rust").unwrap(),
+        os(&["catalog", "bo2rust"])
+    );
+}
+
+#[test]
+fn hosting_binds_only_the_routed_rfc1918_ipv4_candidate() {
+    for refused in [
+        vec![],
+        vec![routed("127.0.0.1")],
+        vec![routed("100.64.0.1")],
+        vec![routed("100.127.255.254")],
+        vec![routed("169.254.10.1")],
+        vec![routed("8.8.8.8")],
+        vec![routed("fd00::1")],
+        vec![routed("fe80::1")],
+        vec![routed("::ffff:10.0.0.197")],
+        vec![Candidate {
+            source: CandidateSource::UserEntered,
+            ..routed("10.0.0.197")
+        }],
+    ] {
+        assert_eq!(
+            lan_address(&refused).unwrap_err(),
+            no_lan_address(),
+            "{refused:?}"
+        );
+    }
+    for (candidates, chosen) in [
+        (
+            vec![routed("169.254.1.1"), routed("10.0.0.197")],
+            "10.0.0.197",
+        ),
+        (
+            vec![routed("fd00::1"), routed("192.168.1.20")],
+            "192.168.1.20",
+        ),
+        (vec![routed("172.16.0.1")], "172.16.0.1"),
+        (vec![routed("172.31.255.254")], "172.31.255.254"),
+    ] {
+        assert_eq!(lan_address(&candidates).unwrap().to_string(), chosen);
+    }
+    assert!(lan_address(&[routed("172.32.0.1")]).is_err());
+    assert!(lan_address(&[routed("172.15.255.255")]).is_err());
+}
+
+#[test]
+fn the_join_request_is_exact_bounded_and_never_shown() {
+    let request = join_request(&port_lobby()).unwrap();
+    assert_eq!(
+        String::from_utf8(request.payload().to_vec()).unwrap(),
+        expected_request()
+    );
+    assert!(request.payload().len() <= spawn::MAX_STDIN_BYTES);
+    assert_eq!(request.code(), FAKE_CODE);
+    assert_eq!(format!("{request:?}"), "JoinRequest { .. }");
+    let with = |change: &dyn Fn(&mut Join)| {
+        let mut join = port_lobby();
+        change(&mut join);
+        join
+    };
+    for damaged in [
+        Join::Address {
+            host: "10.0.0.197".into(),
+            port: 4567,
+        },
+        with(&|join| {
+            if let Join::PortLobby { code, .. } = join {
+                *code = FAKE_CODE.to_ascii_lowercase();
+            }
+        }),
+        with(&|join| {
+            if let Join::PortLobby { host, .. } = join {
+                *host = "127.0.0.1".into();
+            }
+        }),
+        with(&|join| {
+            if let Join::PortLobby { port, .. } = join {
+                *port = 0;
+            }
+        }),
+        with(&|join| {
+            if let Join::PortLobby { rev, .. } = join {
+                *rev = "1".repeat(39);
+            }
+        }),
+    ] {
+        let error = join_request(&damaged).unwrap_err();
+        assert_eq!(
+            error,
+            "INVITE_INVALID: This invite's join details are damaged"
+        );
+    }
+}
+
+#[test]
+fn errors_of_the_join_run_never_hold_the_code() {
+    let grouped = "7K3M9-PQRST-VWXYZ-0ABCD";
+    for form in [
+        FAKE_CODE.to_string(),
+        grouped.into(),
+        FAKE_CODE.to_ascii_lowercase(),
+        grouped.to_ascii_lowercase(),
+        "7k3M9pqRSTvwxyz0aBCD".into(),
+    ] {
+        let error = format!("INVITE_INVALID: refused {{\"code\":\"{form}\"}} (CLI exit 1)");
+        assert!(holds_code(&error, FAKE_CODE), "{form}");
+        assert_eq!(
+            scrub(&error, FAKE_CODE),
+            "INVITE_INVALID: Joining failed. The session log has the details"
+        );
+    }
+    // Errors without the code pass verbatim, so api/ports.ts still reads their codes.
+    for plain in [
+        "DIFFERENT_BUILD: protocol host=7 local=8 (CLI exit 1)",
+        "REV_MISMATCH: the host runs another rev (CLI exit 1)",
+        "HOST_NOT_RUNNING: the host is not running (CLI exit 1)",
+    ] {
+        assert_eq!(scrub(plain, FAKE_CODE), plain);
+    }
+    assert_eq!(
+        scrub(&format!("panicked at {FAKE_CODE}"), FAKE_CODE),
+        "CLI_FAILED: Joining failed. The session log has the details"
+    );
+    assert!(!holds_code("anything", ""));
+}
+
+#[test]
+fn port_invite_output_becomes_a_port_lobby_join_without_quoting_it() {
+    let good = format!(
+        r#"{{"schema":"nosblox-port-invite/v1","sessionId":"host-session","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}}}}"#
+    );
+    assert_eq!(lobby_join(&good).unwrap(), port_lobby());
+    for bad in [
+        // A loopback lobby (CLI fixtures) never enters a descriptor (SD5).
+        good.replace("10.0.0.197", "127.0.0.1"),
+        good.replace("10.0.0.197", "100.64.0.7"),
+        good.replace("10.0.0.197:4567", "10.0.0.197"),
+        good.replace(":4567", ":0"),
+        good.replace(FAKE_CODE, &FAKE_CODE.to_ascii_lowercase()),
+        good.replace(FAKE_CODE, "7K3M9-PQRST-VWXYZ-0ABCD"),
+        good.replace("nosblox-port-invite/v1", "nosblox-port-invite/v2"),
+        good.replace("t6-join-invite/v1", "t6-join-invite/v2"),
+        good.replace("\"protocol\":7", "\"protocol\":70000"),
+        good.replace("\"protocol\":7", "\"protocol\":0"),
+        good.replace(FAKE_REV, "short"),
+        good.replace(FAKE_DIGEST, "short"),
+        good[..good.len() - 1].to_string(),
+        "not json".into(),
+    ] {
+        assert_eq!(
+            lobby_join(&bad).unwrap_err(),
+            "PORT_INVITE: the running lobby's join details could not be read"
+        );
+    }
+}
+
+#[test]
+fn port_status_maps_into_the_desktop_types_only() {
+    let cli = format!(
+        r#"{{"package":"bo2rust","content":{{"gameDir":"C:\\BO2","missing":["zone/all/mp_raid.ff"]}},"runtime":{{"rev":"{FAKE_REV}","built":true,"approved":false,"outputs":[{{"path":"release/t6-client.exe","size":1,"sha256":"{FAKE_DIGEST}"}}]}},"prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{FAKE_DIGEST}","dropped":["client.skate_board"]}},"session":{{"running":false,"id":"s-1","kind":"join","address":"10.0.0.197:4567","host":{{"lobbyOpen":true}},"join":{{"state":"failed","failure":"BAD_CODE:19"}},"codeScan":"found: client-a.log"}},"extra":"{FAKE_CODE}"}}"#
+    );
+    let (view, facts) = status_view(&cli).unwrap();
+    same_json(
+        &view,
+        &format!(
+            r#"{{"package":"bo2rust","content":{{"gameDir":"C:\\BO2","missing":["zone/all/mp_raid.ff"]}},"runtime":{{"rev":"{FAKE_REV}","built":true,"approved":false,"outputs":[{{"path":"release/t6-client.exe","size":1,"sha256":"{FAKE_DIGEST}"}}]}},"prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{FAKE_DIGEST}","dropped":["client.skate_board"]}},"session":{{"running":false,"id":"s-1","kind":"join","address":"10.0.0.197:4567","join":{{"state":"failed","failure":"BAD_CODE:19"}}}}}}"#
+        ),
+    );
+    assert_eq!(
+        facts,
+        SessionFacts {
+            running: false,
+            id: Some("s-1".into()),
+            admitted: false,
+        }
+    );
+    let session = |join: &str| cli.replace(r#"{"state":"failed","failure":"BAD_CODE:19"}"#, join);
+    let (view, facts) = status_view(&session(r#"{"state":"admitted","extra":1}"#)).unwrap();
+    assert!(view.contains(r#""join":{"state":"admitted"}"#), "{view}");
+    assert!(facts.admitted);
+    for dropped in [
+        r#"{"state":"failed","failure":"BAD\u0007CODE"}"#.to_string(),
+        format!(r#"{{"state":"failed","failure":"{}"}}"#, "A".repeat(257)),
+        r#"{"state":"failed"}"#.to_string(),
+        r#"{"state":"lost"}"#.to_string(),
+        "7".to_string(),
+    ] {
+        let (view, facts) = status_view(&session(&dropped)).unwrap();
+        assert!(view.contains(r#""join":null"#), "{view}");
+        assert!(!facts.admitted);
+    }
+    // Admission counts only for a joiner session.
+    let (_, facts) = status_view(
+        &session(r#"{"state":"admitted"}"#).replace(r#""kind":"join""#, r#""kind":"host""#),
+    )
+    .unwrap();
+    assert!(!facts.admitted);
+    assert!(status_view(&cli.replace(r#""prepared""#, r#""other""#))
+        .unwrap_err()
+        .starts_with("CLI_JSON"));
+}
+
+#[test]
+fn port_install_needs_a_built_approved_runtime_and_a_complete_folder() {
+    let status = |built: bool, approved: bool, complete: bool, rev: &str, digest: &str| {
+        format!(
+            r#"{{"package":"bo2rust","runtime":{{"rev":"{rev}","built":{built},"approved":{approved}}},"prepared":{{"imported":true,"complete":{complete},"digest":"{digest}"}}}}"#
+        )
+    };
+    let ready = port_install(&status(true, true, true, FAKE_REV, FAKE_DIGEST), "0.2.0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ready.package,
+        InstalledPackage {
+            package_id: "bo2rust".into(),
+            version: "0.2.0".into(),
+            sha256: None,
+        }
+    );
+    assert_eq!(
+        (ready.rev.as_str(), ready.digest.as_str()),
+        (FAKE_REV, FAKE_DIGEST)
+    );
+    let upper = FAKE_DIGEST.replace('2', "A");
+    for not_ready in [
+        status(false, true, true, FAKE_REV, FAKE_DIGEST),
+        status(true, false, true, FAKE_REV, FAKE_DIGEST),
+        status(true, true, false, FAKE_REV, FAKE_DIGEST),
+        status(true, true, true, "short", FAKE_DIGEST),
+        status(true, true, true, FAKE_REV, &upper),
+        status(true, true, true, FAKE_REV, FAKE_DIGEST)
+            .replace(r#""imported":true"#, r#""imported":false"#),
+    ] {
+        assert_eq!(
+            port_install(&not_ready, "0.2.0").unwrap(),
+            None,
+            "{not_ready}"
+        );
+    }
+}
+
+#[test]
+fn the_runtime_tracks_the_join_and_running_changes() {
+    let runtime = PortRuntime::default();
+    // A first look at an idle port announces nothing; every change after does.
+    assert!(!runtime.running_changed(false));
+    assert!(runtime.running_changed(true));
+    assert!(!runtime.running_changed(true));
+    assert!(runtime.running_changed(false));
+    assert!(PortRuntime::default().running_changed(true));
+    let invite = "a".repeat(32);
+    let facts = |id: &str, admitted: bool| SessionFacts {
+        running: true,
+        id: Some(id.into()),
+        admitted,
+    };
+    assert_eq!(runtime.admitted(&facts("join-session", true)), None);
+    runtime.track_join("join-session".into(), invite.clone());
+    assert_eq!(runtime.admitted(&facts("join-session", false)), None);
+    assert_eq!(runtime.admitted(&facts("other-session", true)), None);
+    assert_eq!(runtime.admitted(&facts("join-session", true)), Some(invite));
+    runtime.forget_join();
+    assert_eq!(runtime.admitted(&facts("join-session", true)), None);
+}
+
+#[test]
+fn fixture_import_install_lobby_and_title_through_the_cli() {
+    let f = Fake::port("slice2-cli");
+    f.set("leak");
+    fs::create_dir_all(f.root.join("prepared raid")).unwrap();
+    let source = f.folder("prepared raid");
+    assert!(f
+        .ports
+        .import("bo2rust", &source, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert!(f
+        .ports
+        .import("bo2rust", "prepared raid", true)
+        .unwrap_err()
+        .starts_with("PATH_REQUIRED"));
+    assert!(f
+        .ports
+        .import("skycraft", &source, true)
+        .unwrap_err()
+        .starts_with("UNSUPPORTED_PACKAGE"));
+    assert!(f.calls().is_empty());
+    let view = f.ports.import("bo2rust", &source, true).unwrap();
+    same_json(
+        &view,
+        &format!(
+            r#"{{"package":"bo2rust","prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{FAKE_DIGEST}","dropped":["client.skate_board"]}}}}"#
+        ),
+    );
+    assert_eq!(
+        f.calls(),
+        vec![strings(&[
+            "port-assets",
+            "bo2rust",
+            "--import",
+            &source,
+            "--yes",
+            "--json"
+        ])]
+    );
+    // This PC's BO2Rust for the port check: manifest version, rev and digest.
+    let install = f.ports.install().unwrap().unwrap();
+    assert_eq!(install.package.version, "0.2.0");
+    assert_eq!(install.package.sha256, None);
+    assert_eq!(install.digest, FAKE_DIGEST);
+    f.set("not-ready");
+    assert_eq!(f.ports.install().unwrap(), None);
+    f.unset("not-ready");
+    // No lobby host: no join details and no error.
+    assert_eq!(f.ports.lobby().unwrap(), None);
+    assert_eq!(f.ports.playing().unwrap(), None);
+    fs::write(f.root.join("hosting"), "10.0.0.197:4567").unwrap();
+    assert_eq!(f.ports.lobby().unwrap(), Some(port_lobby()));
+    // Presence: "BO2Rust" from the manifest repo without ".git" (S5.3, P4.6).
+    assert_eq!(
+        f.ports.playing().unwrap(),
+        Some(("bo2rust".to_string(), "BO2Rust".to_string()))
+    );
+    fs::remove_file(f.root.join("hosting")).unwrap();
+    fs::write(f.root.join("joining"), "10.0.0.197:4567").unwrap();
+    assert_eq!(
+        f.ports.playing().unwrap(),
+        Some(("bo2rust".to_string(), "BO2Rust".to_string()))
+    );
+}
+
+/// The hub's CLI seam pointed at a stand-in CLI: the same `Ports` methods and the
+/// same catalog parsing as `CliPackages`, without `Ports::locate()`.
+struct PortLookup(Ports);
+impl PackageLookup for PortLookup {
+    fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
+        let ports = self.0.clone();
+        Box::pin(async move {
+            let manifest = with_ports(Ok(ports), |ports| ports.manifest(PORT_PACKAGE)).await?;
+            catalog_package(id, &manifest)
+        })
+    }
+    fn installed<'a>(&'a self, id: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        Box::pin(async move {
+            if id != PORT_PACKAGE {
+                return Ok(None);
+            }
+            Ok(self.port_install().await?.map(|port| port.package))
+        })
+    }
+    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
+        Box::pin(with_ports(Ok(self.0.clone()), Ports::playing))
+    }
+    fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
+        Box::pin(with_ports(Ok(self.0.clone()), Ports::install))
+    }
+    fn port_lobby(&self) -> Lookup<'_, Option<Join>> {
+        Box::pin(with_ports(Ok(self.0.clone()), Ports::lobby))
+    }
+}
+
+struct SocialDir(PathBuf);
+impl SocialDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-desktop-ports-social-{}-{}",
+            std::process::id(),
+            new_id()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(fs::canonicalize(path).unwrap())
+    }
+    fn config(&self, url: &str) -> SocialConfig {
+        let mut config = SocialConfig::production(self.0.clone());
+        config.default_relays = vec![RelayEntry::public(url, true, true)];
+        config.discovery_relays.clear();
+        config.allow_loopback_ws = true;
+        config.timeout = Duration::from_secs(3);
+        config
+    }
+}
+impl Drop for SocialDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).expect("remove synthetic social fixture");
+    }
+}
+
+async fn local_relay() -> (LocalRelay, String) {
+    // Reserve a loopback port first so a restricted sandbox fails promptly.
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .expect("LocalRelay fixtures require permission to bind a loopback socket");
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let relay = LocalRelay::builder().port(port).build();
+    relay.run().await.unwrap();
+    let url = relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    (relay, url)
+}
+
+/// A host (A) and a friend (B) who follow each other, each with its own stand-in
+/// CLI and data folder.
+struct Friends {
+    a: Arc<SocialHub>,
+    b: Arc<SocialHub>,
+    a_pk: String,
+    b_pk: String,
+    b_dir: SocialDir,
+    _a_dir: SocialDir,
+}
+impl Friends {
+    async fn new(url: &str, host_cli: &Fake, guest_cli: &Fake) -> Self {
+        let (a_dir, b_dir) = (SocialDir::new(), SocialDir::new());
+        let (a_keys, b_keys) = (Keys::generate(), Keys::generate());
+        let (a_pk, b_pk) = (a_keys.public_key().to_hex(), b_keys.public_key().to_hex());
+        let a = SocialHub::from_loaded(
+            a_dir.config(url),
+            LoadedIdentity::Local(a_keys),
+            Arc::new(PortLookup(host_cli.ports.clone())),
+        );
+        let b = SocialHub::from_loaded(
+            b_dir.config(url),
+            LoadedIdentity::Local(b_keys),
+            Arc::new(PortLookup(guest_cli.ports.clone())),
+        );
+        a.social_follow(b_pk.clone(), None).await.unwrap();
+        b.social_follow(a_pk.clone(), None).await.unwrap();
+        Self {
+            a,
+            b,
+            a_pk,
+            b_pk,
+            b_dir,
+            _a_dir: a_dir,
+        }
+    }
+    /// A invites B to BO2Rust and B accepts; returns the invite id.
+    async fn accepted_invite(&self) -> String {
+        let sent = self
+            .a
+            .invite_send(self.b_pk.clone(), PORT_PACKAGE.into(), None)
+            .await
+            .unwrap();
+        let id = sent.invite.0.invite_id;
+        self.b.invites_sync().await.unwrap();
+        self.b.invite_respond(id.clone(), true).await.unwrap();
+        id
+    }
+    async fn shutdown(self) {
+        self.a.shutdown().await;
+        self.b.shutdown().await;
+    }
+}
+
+/// Every IPC body and error the window could see, each scanned for the code the
+/// moment it arrives (before any other check on it).
+#[derive(Default)]
+struct Seen(usize);
+impl Seen {
+    fn push(&mut self, (what, text): (&str, String)) {
+        self.scan(what, text);
+    }
+    fn scan(&mut self, what: &str, text: String) -> String {
+        assert_no_code(&text, what);
+        self.0 += 1;
+        text
+    }
+}
+
+async fn sessions_sent(hub: &Arc<SocialHub>) -> usize {
+    hub.signal
+        .lock()
+        .await
+        .clone()
+        .unwrap()
+        .sent()
+        .iter()
+        .filter(|record| matches!(record.message, SignalMessage::Session { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn ja13_host_invite_join_admit_and_stop_through_the_backend() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("ja13-host"), Fake::port("ja13-guest"));
+    // A stand-in that also puts the code into every other result: only the members
+    // the desktop types name may pass.
+    host_cli.set("leak");
+    guest_cli.set("leak");
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let (host_runtime, guest_runtime) = (PortRuntime::default(), PortRuntime::default());
+    // Every IPC body and error the window could see in this journey.
+    let mut seen = Seen::default();
+
+    let sent = a
+        .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap();
+    // P4.7: packageVersion is the manifest version, with no packageSha256.
+    assert_eq!(sent.invite.0.package_version, "0.2.0");
+    assert_eq!(sent.invite.0.package_sha256, None);
+    let id = sent.invite.0.invite_id.clone();
+    seen.push(("invite_send", body(sent)));
+    seen.push(("guest invites_sync", body(b.invites_sync().await.unwrap())));
+    seen.push((
+        "invite_respond",
+        body(b.invite_respond(id.clone(), true).await.unwrap()),
+    ));
+
+    // Not hosting: the accept arrives, the backend asks the CLI, and nothing is sent.
+    let sync = a.invites_sync().await.unwrap();
+    assert_eq!(sync.invites.hosted[0].0.state, HostedInviteState::Accepted);
+    seen.push(("host invites_sync", body(sync)));
+    assert_eq!(sessions_sent(a).await, 0);
+    assert!(host_cli
+        .calls()
+        .contains(&strings(&["port-invite", "bo2rust", "--json"])));
+
+    // The window cannot send BO2Rust join details, even complete ones.
+    let error = a
+        .invite_send_session(id.clone(), port_lobby())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.starts_with("SIGNAL_INVALID:"), "{error}");
+    seen.push(("invite_send_session", error));
+    assert_eq!(sessions_sent(a).await, 0);
+
+    // No RFC1918 candidate: refused before any CLI call.
+    let before = host_cli.calls().len();
+    let error = host(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![
+            routed("100.64.0.7"),
+            routed("169.254.1.2"),
+            routed("fd00::1"),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(error.starts_with("NO_LAN_ADDRESS:"), "{error}");
+    seen.push(("port_host refused", error));
+    assert_eq!(host_cli.calls().len(), before);
+
+    // Hosting on the routed 10.0.0.197 sends exactly one session to the accepted invite.
+    let hosted = host(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("169.254.1.2"), routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    let hosted = seen.scan("port_host", hosted);
+    same_json(
+        &hosted,
+        r#"{"package":"bo2rust","sessionId":"host-session","address":"10.0.0.197:4567"}"#,
+    );
+    assert!(host_cli.calls().contains(&strings(&[
+        "launch",
+        "bo2rust",
+        "--host",
+        "--lan-address",
+        "10.0.0.197",
+        "--yes",
+        "--json"
+    ])));
+    assert_eq!(sessions_sent(a).await, 1);
+    // Later syncs and sweeps send no second session.
+    let sync = a.invites_sync().await.unwrap();
+    assert_eq!(
+        sync.invites.hosted[0].0.state,
+        HostedInviteState::SessionSent
+    );
+    seen.push(("host invites_sync hosting", body(sync)));
+    assert_eq!(a.send_port_sessions().await, 0);
+    assert_eq!(sessions_sent(a).await, 1);
+    let view = status(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    let view = seen.scan("host port_status", view);
+    assert!(view.contains(r#""kind":"host""#), "{view}");
+    assert!(
+        !view.contains("codeScan") && !view.contains("lobbyOpen"),
+        "{view}"
+    );
+
+    // Friend: joinable and ready; the window sees only where to join.
+    let sync = b.invites_sync().await.unwrap();
+    assert_eq!(sync.invites.received[0].compat, Some(Compat::Ready));
+    let ReceivedInviteState::Joinable { descriptor, .. } = &sync.invites.received[0].invite.state
+    else {
+        panic!("the accepted BO2Rust invite must be joinable")
+    };
+    // Positive control: the backend holds the full join, code included.
+    assert_eq!(descriptor.join, port_lobby());
+    let text = seen.scan("guest invites_sync joinable", body(sync));
+    let InvokeBody::Json(value) = parse(text).unwrap() else {
+        panic!("JSON")
+    };
+    same_json(
+        &value["received"][0]["state"]["descriptor"]["join"].to_string(),
+        r#"{"kind":"port-lobby","host":"10.0.0.197","port":4567}"#,
+    );
+    seen.push(("guest invites_get", body(b.invites_get().await.unwrap())));
+
+    // Join: the request reaches the CLI on stdin only.
+    let joined = join(b, &guest_runtime, guest_cli.ports.clone(), id.clone(), true)
+        .await
+        .unwrap();
+    let joined = seen.scan("port_join", joined);
+    same_json(
+        &joined,
+        &format!(r#"{{"package":"bo2rust","sessionId":"join-session","inviteId":"{id}"}}"#),
+    );
+    let stdin = fs::read_to_string(guest_cli.root.join("stdin.json")).unwrap();
+    assert_eq!(stdin, expected_request());
+    assert!(guest_cli.calls().contains(&strings(&[
+        "launch",
+        "bo2rust",
+        "--join-stdin",
+        "--yes",
+        "--json"
+    ])));
+    for call in host_cli.calls().iter().chain(guest_cli.calls().iter()) {
+        assert_no_code(&call.join(" "), "a CLI argument");
+    }
+
+    // Admission marks the invite joined (P4.6 port_status).
+    let view = status(
+        b,
+        &guest_runtime,
+        guest_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    let view = seen.scan("guest port_status joining", view);
+    assert!(view.contains(r#""join":{"state":"joining"}"#), "{view}");
+    assert!(matches!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Joinable { .. }
+    ));
+    guest_cli.set("admit");
+    let view = status(
+        b,
+        &guest_runtime,
+        guest_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    seen.push(("guest port_status admitted", view));
+    let lists = b.invites_get().await.unwrap();
+    assert!(matches!(
+        lists.received[0].invite.state,
+        ReceivedInviteState::Joined { .. }
+    ));
+    seen.push(("guest invites_get joined", body(lists)));
+
+    // Stop: the host's session-sent invite is revoked.
+    let stopped = stop(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    let stopped = seen.scan("port_stop", stopped);
+    same_json(
+        &stopped,
+        r#"{"package":"bo2rust","stopped":true,"exits":[{"role":"server-lobby-host","code":0}]}"#,
+    );
+    assert_eq!(
+        a.invites_get().await.unwrap().hosted[0].0.state,
+        HostedInviteState::Revoked
+    );
+    seen.push((
+        "guest port_stop",
+        stop(
+            b,
+            &guest_runtime,
+            guest_cli.ports.clone(),
+            PORT_PACKAGE.into(),
+        )
+        .await
+        .unwrap(),
+    ));
+
+    // The scan above covered every IPC body and error of this journey.
+    assert_eq!(seen.0, 17);
+    // Positive controls: the code is where it belongs, so the scan is not vacuous.
+    assert!(stdin.contains(FAKE_CODE));
+    let state = fs::read_to_string(friends.b_dir.0.join("signal").join(SIGNAL_STATE_FILE)).unwrap();
+    assert!(state.contains(FAKE_CODE));
+    friends.shutdown().await;
+}
+
+#[tokio::test]
+async fn ja13_port_join_refuses_a_revoked_invite_before_the_cli() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("revoke-host"), Fake::port("revoke-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let host_runtime = PortRuntime::default();
+    let guest_runtime = &PortRuntime::default();
+    // Hosting first: the accept then arrives while the lobby runs, and the host's
+    // next invite sync sends the join details by itself (SD10).
+    host(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    let id = friends.accepted_invite().await;
+    assert_eq!(sessions_sent(a).await, 0);
+    let sync = a.invites_sync().await.unwrap();
+    assert_eq!(
+        sync.invites.hosted[0].0.state,
+        HostedInviteState::SessionSent
+    );
+    assert_eq!(sessions_sent(a).await, 1);
+    let sync = b.invites_sync().await.unwrap();
+    assert_eq!(sync.invites.received[0].compat, Some(Compat::Ready));
+    let launches = |cli: &Fake| {
+        cli.calls()
+            .iter()
+            .filter(|call| call.first().map(String::as_str) == Some("launch"))
+            .count()
+    };
+    let run = || join(b, guest_runtime, guest_cli.ports.clone(), id.clone(), true);
+
+    // Negative control: the same invite before the revoke reaches the CLI. A CLI
+    // error without the code passes verbatim, so the window can read its code.
+    guest_cli.set("host-gone");
+    let error = run().await.unwrap_err();
+    assert_eq!(
+        error,
+        "HOST_NOT_RUNNING: the host is not running (CLI exit 1)"
+    );
+    guest_cli.unset("host-gone");
+    // A CLI that quoted its stdin: the window's error still has no code.
+    guest_cli.set("echo");
+    let before = launches(&guest_cli);
+    let error = run().await.unwrap_err();
+    assert_no_code(&error, "the join error");
+    assert_eq!(launches(&guest_cli), before + 1);
+    assert_eq!(
+        error,
+        "INVITE_INVALID: Joining failed. The session log has the details"
+    );
+    // Positive control: that CLI did receive the code on stdin.
+    assert!(fs::read_to_string(guest_cli.root.join("stdin.json"))
+        .unwrap()
+        .contains(FAKE_CODE));
+    guest_cli.unset("echo");
+
+    // The port check refuses before any launch (SD7).
+    guest_cli.set("other-digest");
+    let error = run().await.unwrap_err();
+    assert!(error.starts_with("PREPARED_MISMATCH:"), "{error}");
+    guest_cli.unset("other-digest");
+    guest_cli.set("other-rev");
+    let error = run().await.unwrap_err();
+    assert_eq!(
+        error,
+        "REV_MISMATCH: Your friend runs BO2Rust 11111111; you have 33333333. Use the same BO2Rust version."
+    );
+    guest_cli.unset("other-rev");
+    guest_cli.set("not-ready");
+    assert!(run().await.unwrap_err().starts_with("INSTALL_REQUIRED:"));
+    guest_cli.unset("not-ready");
+    assert_eq!(launches(&guest_cli), before + 1);
+
+    // The host stops: its session-sent invite is revoked, and port_join refuses the
+    // friend's copy before any CLI call.
+    stop(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    b.invites_sync().await.unwrap();
+    assert_eq!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Revoked
+    );
+    let calls = guest_cli.calls().len();
+    let error = run().await.unwrap_err();
+    assert_eq!(error, "SIGNAL_FLOW: Your friend cancelled this invite.");
+    assert_eq!(guest_cli.calls().len(), calls);
+    // Unknown invites and unconfirmed joins are refused before any CLI call too.
+    assert!(join(
+        b,
+        guest_runtime,
+        guest_cli.ports.clone(),
+        "f".repeat(32),
+        true
+    )
+    .await
+    .unwrap_err()
+    .starts_with("SIGNAL_FLOW:"));
+    assert!(
+        join(b, guest_runtime, guest_cli.ports.clone(), id.clone(), false)
+            .await
+            .unwrap_err()
+            .starts_with("CONFIRMATION_REQUIRED")
+    );
+    assert_eq!(guest_cli.calls().len(), calls);
+    friends.shutdown().await;
+}
+
+/// Polls B's presence view until A shows `state` (and the package, when given).
+async fn sees(
+    hub: &Arc<SocialHub>,
+    npub: &str,
+    state: ContactPresenceState,
+    package: Option<(&str, &str)>,
+) {
+    for _ in 0..300 {
+        let found = hub
+            .presence_get()
+            .await
+            .unwrap()
+            .contacts
+            .into_iter()
+            .find(|entry| entry.npub == npub);
+        if let Some(entry) = found {
+            if entry.state == state
+                && entry.package_id.as_deref() == package.map(|(id, _)| id)
+                && entry.package_title.as_deref() == package.map(|(_, title)| title)
+            {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("expected {state:?} {package:?} presence");
+}
+
+#[tokio::test]
+async fn ja13_presence_reads_playing_bo2rust_while_a_session_runs() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("presence-host"), Fake::port("presence-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let runtime = PortRuntime::default();
+    let a_npub = nosblox_social::npub(&nosblox_social::parse_public_key(&friends.a_pk).unwrap());
+    b.presence_set(true, vec![]).await.unwrap();
+    a.presence_set(true, vec![friends.b_pk.clone()])
+        .await
+        .unwrap();
+    sees(b, &a_npub, ContactPresenceState::Online, None).await;
+    // The receiving side keeps at most one status per sender every 10 s.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    host(
+        a,
+        &runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    sees(
+        b,
+        &a_npub,
+        ContactPresenceState::Playing,
+        Some(("bo2rust", "BO2Rust")),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    stop(a, &runtime, host_cli.ports.clone(), PORT_PACKAGE.into())
+        .await
+        .unwrap();
+    // After Stop it returns to Online at once (P4.7).
+    sees(b, &a_npub, ContactPresenceState::Online, None).await;
+    friends.shutdown().await;
 }

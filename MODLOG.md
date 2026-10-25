@@ -420,3 +420,91 @@ LAN bind and firewall, desktop wiring (lane C1), live JA18/JA19, `npm test` (no
 push. `%LOCALAPPDATA%\nosblox` was not written. Seven temp folders left by
 deliberately failing negative-control runs were removed; the older `nosblox-*`
 temp folders (2026-10-07 to 2026-10-14) predate this run and were left untouched.
+
+## 2026-10-25 - Slice 2 lane C1: desktop backend for join a friend (JF5)
+
+Work Mode: standard. Minimum Win: JA13 and JA15 fixture acceptance with a negative
+control for every JA13 check, required Cargo and npm checks, local commit on
+`slice2/join-a-friend`. Stop After: lane C1. Implemented by a Claude session (no
+Codex). Focused self-review only; no independent review claimed. All evidence is
+fixture-level (a stand-in `nosblox` compiled at test time, an in-process loopback
+relay, two hubs, a synthetic code); nothing ran against the real CLI, a real BO2Rust
+build, a real LAN address, a real relay or the native window.
+
+Changed files (all in `apps/desktop/src-tauri/src`):
+
+- `ports.rs`: commands `port_assets_import`, `port_host`, `port_join`; `port_status`,
+  `port_stop` and `port_launch` take the hub and the new `PortRuntime` (tracked
+  `inviteId`, last `session.running`). `lan_address` (routed RFC1918 IPv4 only);
+  `import_args`, `host_args`, `join_args`, `invite_args`, `catalog_args`;
+  `JoinRequest`/`join_request` (stdin payload, redacting `Debug`); `lobby_join`
+  (`port-invite` output to `Join::PortLobby`, one fixed refusal); `scrub`/`holds_code`;
+  `PortInstall`/`port_install`; projections `status_view`, `host_view`, `join_view`,
+  `stop_view`, `import_view`; `Bounds.import` 30 min, `Bounds.launch` 10 min.
+- `signal.rs`: `PackageLookup::{port_install, port_lobby}`; `CliPackages` `installed`,
+  `package` and `playing` for `bo2rust`, `active_port`; `catalog_package`,
+  `repo_title` (no `.git`); `PortCheck`/`port_check`; view redaction `lobby_view`;
+  `hosted_descriptor` refuses `port-lobby` and BO2Rust invites; `port_descriptor`;
+  `send_port_sessions(_with)` (after hosting and after each `invites_sync`),
+  `revoke_port_sessions`, `port_join_request`, `port_join_target`.
+- `presence.rs`: `refresh_presence_now` (starts nothing).
+- `spawn.rs`, `bridge.rs`: `run_with_input`, `admit_input`, `MAX_STDIN_BYTES` (4 KiB):
+  the payload goes through a pipe only the child inherits, written, then closed.
+- `main.rs`: three commands and the `PortRuntime` state.
+- Tests: `ports_tests.rs` (slice 2 stand-in CLI, 12 tests), `signal_tests.rs` (5),
+  `bridge_tests.rs` (1, Windows).
+- Docs: `ports-m4.md` (implementation note C1 under P4.6), `backlog.md` JF5.
+
+Deviations and interpretations (each in "Implementation note (C1, unreviewed)" in
+`ports-m4.md`):
+
+- One `Bounds.launch` (10 min) serves Play too; import has its own 30-min bound.
+- `invite_send_session` refuses every join for a BO2Rust invite.
+- The automatic send runs after `port_host` and after each `invites_sync`; it skips an
+  invite whose version is not the current manifest version.
+- Stop revokes every session-sent BO2Rust invite, also on `SESSION_NOT_RUNNING`.
+- Port IPC results keep only the members `types.ts` names; `types.ts` is unchanged.
+- `inviteId` tracking is memory-only; `port_join` refuses watch-only identities.
+- `CliPackages::package("bo2rust")` reads `catalog bo2rust` through the port bridge.
+
+Checks (Windows, offline, `CARGO_BUILD_JOBS=3`, below-normal priority, run serially):
+
+| Command | Result |
+|---|---|
+| Tauri: `cargo test --locked` | Exit 0: 117 passed, 0 failed, 1 ignored (99 before; 18 new) |
+| Tauri: `cargo clippy --all-targets --locked -- -D warnings` | Exit 0 |
+| Tauri: `cargo fmt -- --check` | Exit 0 |
+| `cargo test --workspace --locked` | First run exit 101: `nosblox-social` `default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals` saw 1334 of 1996 deliveries (a throughput-bound relay test; no crate changed). Alone: exit 0. Full rerun with `--no-fail-fast`: exit 0, 838 passed, 0 failed, 8 ignored |
+| `apps/desktop`: `npm test` | Exit 0: 881 passed in 33 files |
+| `npm run typecheck`; `npm run lint`; `npm run build` | Exit 0 each |
+| `git diff --check` | Exit 0 |
+
+Negative controls actually run (script mutates one check, runs each guarding test
+with `--exact`, requires a test failure rather than a build error, restores the
+original bytes; SHA-256 of every source rechecked; every guarding test passed again
+afterwards). 14 controls, 23 guarded runs, all failed:
+
+| Check broken | Guarding test | Result |
+|---|---|---|
+| JA13 scan: `port-lobby` view redaction off | `port_lobby_views_show_only_where_to_join`; `ja13_host_invite_join_admit_and_stop_through_the_backend` | Failed (scan found the code) |
+| JA13 scan: `port_host` result, `port_status` result not projected | e2e (2); `port_status_maps_into_the_desktop_types_only` | Failed (scan found the code) |
+| `invite_send_session` accepts `port-lobby` | `port_lobby_details_come_only_from_the_backend`; e2e | Failed each time |
+| No automatic send after hosting; none after an invite sync | e2e; `ja13_port_join_refuses_a_revoked_invite_before_the_cli` | Failed each time |
+| Stand-in CLI hands out an invite while not hosting (shows "none when not hosting" is observed) | e2e | Failed |
+| No revoke on Stop | e2e; revoke e2e | Failed each time |
+| `port_join` target ignores expiry | `port_join_takes_only_a_current_joinable_bo2rust_lobby` | Failed |
+| Port check ignores the prepared digest | `port_compatibility_locks_package_version_rev_and_digest`; revoke e2e | Failed each time |
+| Presence title keeps `.git` | `presence_titles_and_port_sessions_come_from_the_cli`; `fixture_import_install_lobby_and_title_through_the_cli`; `ja13_presence_reads_playing_bo2rust_while_a_session_runs` | Failed each time |
+| Join errors not scrubbed of the code | `errors_of_the_join_run_never_hold_the_code`; revoke e2e | Failed each time |
+| stdin bound doubled | `windows_spawn_writes_a_bounded_stdin_payload_then_closes_it` | Failed |
+| LAN pick takes any non-loopback IPv4 | `hosting_binds_only_the_routed_rfc1918_ipv4_candidate`; e2e | Failed each time |
+
+The spec's own negative control is a test step: before the revoke, the same invite
+reaches the CLI (`ja13_port_join_refuses_a_revoked_invite_before_the_cli`). A revoked
+state holds no descriptor, so no code change can send it to the CLI; expiry has its
+own control above.
+
+Skipped: ADR 0008 stdin paragraph (coordinator, Docs lane); real CLI and BO2Rust at
+`<PIN>`, real LAN bind, firewall, relay, native window and live JA18/JA19; downloads,
+installs and push. `%LOCALAPPDATA%\nosblox` was not written; the tests' temp folders
+were removed by their own guards.

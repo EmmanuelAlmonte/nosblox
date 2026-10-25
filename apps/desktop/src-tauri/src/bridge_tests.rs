@@ -1052,4 +1052,50 @@ fn main() {
         }));
         assert_eq!(received, expected);
     }
+
+    /// SD9: the one stdin payload (`launch --join-stdin`) is written, then closed,
+    /// through a pipe the child alone inherits. The probe reads stdin to its end, so
+    /// a pipe left open would stall it past the bound below.
+    #[test]
+    fn windows_spawn_writes_a_bounded_stdin_payload_then_closes_it() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        let probe = Probe::new("stdin");
+        let path = probe.root.join("sentinel.bin");
+        fs::write(&path, b"inheritable sentinel").unwrap();
+        let sentinel = fs::File::open(&path).unwrap();
+        let raw = sentinel.as_raw_handle();
+        assert_ne!(
+            unsafe { SetHandleInformation(raw, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
+            0
+        );
+        let args: Vec<OsString> = vec![
+            "--sentinel".into(),
+            path.clone().into(),
+            format!("{:x}", raw as usize).into(),
+        ];
+        let run = |payload: Vec<u8>| {
+            let (bridge, args) = (probe.bridge(), args.clone());
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                sender.send(bridge.run_with_input(args, None, Some(&payload)))
+            });
+            receiver
+                .recv_timeout(Duration::from_secs(120))
+                .expect("stdin was not closed after the payload")
+        };
+        for size in [1, 4095, spawn::MAX_STDIN_BYTES] {
+            let report = parse(run(vec![b'x'; size]).unwrap());
+            assert_eq!(report["stdin"], [size.to_string()]);
+            // The stdin pipe does not widen inheritance: the sentinel stays out.
+            assert_eq!(report["inherited"], ["false"]);
+        }
+        // Over 4 KiB: refused before any process starts, without quoting it.
+        let marker = "SECRETPAYLOAD";
+        let large = marker.repeat(spawn::MAX_STDIN_BYTES / marker.len() + 1);
+        let error = run(large.into_bytes()).unwrap_err();
+        assert!(error.starts_with("CLI_INPUT:"), "{error}");
+        assert!(!error.contains(marker), "{error}");
+        drop(sentinel);
+    }
 }

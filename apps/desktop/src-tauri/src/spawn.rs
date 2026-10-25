@@ -2,8 +2,9 @@
 //!
 //! Windows: `CreateProcessW` with an explicit application name and a
 //! `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, so the child inherits exactly its own
-//! stdin (NUL), stdout and stderr pipe ends and no other inheritable handle of
-//! the Tauri/WebView2 process. Elsewhere: `std::process::Command`.
+//! stdin (NUL, or the read end of a pipe carrying the one bounded payload),
+//! stdout and stderr pipe ends and no other inheritable handle of the
+//! Tauri/WebView2 process. Elsewhere: `std::process::Command`.
 //! Tests exercise the same spawn path that ships; there is no test-only spawn.
 use std::ffi::{OsStr, OsString};
 
@@ -19,6 +20,34 @@ pub(crate) const STRIPPED_ENV: [&str; 3] = [
 /// CreateProcessW's documented command-line limit, in UTF-16 units including NUL.
 #[cfg(any(windows, test))]
 const MAX_COMMAND_LINE: usize = 32_767;
+
+/// Upper bound for the one stdin payload the bridge may send (`launch --join-stdin`,
+/// ports-m4.md SD9). Every other run gets the NUL device as stdin.
+pub(crate) const MAX_STDIN_BYTES: usize = 4096;
+
+/// Checks a stdin payload before anything starts. The refusal never quotes it.
+pub(crate) fn admit_input(input: Option<&[u8]>) -> Result<(), String> {
+    match input {
+        Some(bytes) if bytes.len() > MAX_STDIN_BYTES => {
+            Err("CLI_INPUT: the request for the CLI is larger than 4 KiB".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Writes the payload on its own thread, then closes the pipe so the child sees EOF.
+/// A child that exits without reading breaks the pipe, which ends the thread; the
+/// child's own exit code reports that.
+fn feed(mut pipe: impl std::io::Write + Send + 'static, input: Vec<u8>) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("nosblox-cli-stdin".into())
+        .spawn(move || {
+            let _ = pipe.write_all(&input).and_then(|()| pipe.flush());
+            drop(pipe);
+        })
+        .map(drop)
+        .map_err(|e| format!("CLI_INPUT: {e}"))
+}
 
 pub(crate) struct Captured {
     pub code: Option<i32>,
@@ -57,7 +86,7 @@ pub(crate) fn run_captured(
     program: &std::path::Path,
     args: &[OsString],
 ) -> Result<Captured, String> {
-    run_bounded(program, args, None)
+    run_with_input(program, args, None, None)
 }
 
 type Drained = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
@@ -202,21 +231,30 @@ pub(crate) fn environment_block(vars: Vec<(Vec<u16>, Vec<u16>)>) -> Result<Vec<u
 }
 
 #[cfg(not(windows))]
-pub(crate) fn run_bounded(
+pub(crate) fn run_with_input(
     program: &std::path::Path,
     args: &[OsString],
     bound: Option<Bound>,
+    input: Option<&[u8]>,
 ) -> Result<Captured, String> {
     use std::process::{Command, Stdio};
+    admit_input(input)?;
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
         .envs(child_environment(std::env::vars_os()))
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("CLI_START: {}: {e}", program.display()))?;
+    if let (Some(input), Some(pipe)) = (input, child.stdin.take()) {
+        feed(pipe, input.to_vec())?;
+    }
     let stdout = drain(
         "nosblox-cli-stdout",
         child.stdout.take().expect("piped stdout"),
@@ -250,13 +288,13 @@ pub(crate) fn run_bounded(
 }
 
 #[cfg(windows)]
-pub(crate) use windows_transport::run_bounded;
+pub(crate) use windows_transport::run_with_input;
 
 #[cfg(windows)]
 mod windows_transport {
     use super::{
-        child_environment, collect, command_line, drain, environment_block, timeout_message, Bound,
-        Captured,
+        admit_input, child_environment, collect, command_line, drain, environment_block, feed,
+        timeout_message, Bound, Captured,
     };
     use std::{
         ffi::OsString,
@@ -402,11 +440,15 @@ mod windows_transport {
         Ok(job)
     }
 
-    pub(crate) fn run_bounded(
+    /// `input`: an optional stdin payload (at most MAX_STDIN_BYTES), written through
+    /// an anonymous pipe and then closed; without it the child's stdin is NUL.
+    pub(crate) fn run_with_input(
         program: &Path,
         args: &[OsString],
         bound: Option<Bound>,
+        input: Option<&[u8]>,
     ) -> Result<Captured, String> {
+        admit_input(input)?;
         let kill_tree = bound.is_some_and(|bound| bound.kill_tree);
         // Created before the child, so a failure here starts nothing.
         let job = kill_tree.then(job).transpose()?;
@@ -421,9 +463,20 @@ mod windows_transport {
                 .collect(),
         )?;
 
-        let stdin: OwnedHandle = File::open(r"\\.\NUL")
-            .map_err(|e| format!("CLI_START: NUL stdin: {e}"))?
-            .into();
+        // The child's stdin: the NUL device, or the read end of a pipe whose write
+        // end stays with this process (never inheritable) until the payload is written.
+        let (stdin, stdin_write): (OwnedHandle, Option<OwnedHandle>) = match input {
+            None => (
+                File::open(r"\\.\NUL")
+                    .map_err(|e| format!("CLI_START: NUL stdin: {e}"))?
+                    .into(),
+                None,
+            ),
+            Some(_) => {
+                let (read, write) = pipe()?;
+                (read, Some(write))
+            }
+        };
         let (stdout_read, stdout_write) = pipe()?;
         let (stderr_read, stderr_write) = pipe()?;
         let child_ends = [
@@ -506,6 +559,9 @@ mod windows_transport {
         };
         // Close the parent's copies of the child's ends so EOF arrives when the child exits.
         drop((stdin, stdout_write, stderr_write));
+        if let (Some(input), Some(write)) = (input, stdin_write) {
+            feed(File::from(write), input.to_vec())?;
+        }
 
         // Drain both pipes concurrently so a full stderr pipe cannot stall stdout,
         // while this thread waits for the process within the run's bound.

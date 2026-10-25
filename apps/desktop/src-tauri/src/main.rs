@@ -11,6 +11,7 @@ use tauri::Manager;
 fn main() {
     tauri::Builder::default()
         .manage(social::SocialHub::from_env())
+        .manage(ports::PortRuntime::default())
         .setup(|app| {
             app.state::<std::sync::Arc<social::SocialHub>>()
                 .set_app(app.handle().clone());
@@ -37,6 +38,9 @@ fn main() {
             ports::port_prepare,
             ports::port_launch,
             ports::port_stop,
+            ports::port_assets_import,
+            ports::port_host,
+            ports::port_join,
             social::identity_get,
             social::identity_create,
             social::identity_connect_remote,

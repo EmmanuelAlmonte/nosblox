@@ -1216,3 +1216,325 @@ fn signal_cli_environment_drops_the_downloads_fixture_override() {
         vec![(OsString::from("PATH"), OsString::from(r"C:\Windows"))]
     );
 }
+
+// ---- Slice 2 (ports-m4.md P4.6, P4.7, JA13) --------------------------------------
+
+const CODE: &str = "7K3M9PQRSTVWXYZ0ABCD";
+
+fn lobby() -> Join {
+    Join::PortLobby {
+        host: "10.0.0.197".into(),
+        port: 4567,
+        code: CODE.into(),
+        protocol: 7,
+        rev: "1".repeat(40),
+        prepared: "2".repeat(64),
+    }
+}
+fn hosted_port() -> HostedInvite {
+    HostedInvite {
+        package_id: "bo2rust".into(),
+        package_version: "0.2.0".into(),
+        package_sha256: None,
+        ..hosted()
+    }
+}
+fn received_port(state: ReceivedInviteState) -> ReceivedInvite {
+    ReceivedInvite {
+        package_id: "bo2rust".into(),
+        package_version: "0.2.0".into(),
+        package_sha256: None,
+        state,
+        ..received(game_link(), u64::MAX)
+    }
+}
+fn joinable_port(deadline: u64) -> ReceivedInvite {
+    received_port(ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: deadline,
+    })
+}
+fn port_install(rev: &str, digest: &str) -> PortInstall {
+    PortInstall {
+        package: InstalledPackage {
+            package_id: "bo2rust".into(),
+            version: "0.2.0".into(),
+            sha256: None,
+        },
+        rev: rev.into(),
+        digest: digest.into(),
+    }
+}
+
+#[test]
+fn port_lobby_details_come_only_from_the_backend() {
+    // The window may not send port-lobby details, nor any details for a BO2Rust invite.
+    for (entry, join) in [
+        (hosted(), lobby()),
+        (hosted_port(), lobby()),
+        (hosted_port(), game_link()),
+        (
+            hosted_port(),
+            Join::Address {
+                host: "10.0.0.197".into(),
+                port: 4567,
+            },
+        ),
+    ] {
+        let error = hosted_descriptor(&entry, join).unwrap_err();
+        assert_eq!(
+            error,
+            "SIGNAL_INVALID: BO2Rust join details are sent automatically while you host."
+        );
+    }
+    // The backend's own descriptor: the invite's package facts plus the lobby.
+    let descriptor = port_descriptor(&hosted_port(), lobby()).unwrap();
+    assert_eq!(descriptor.package_id, "bo2rust");
+    assert_eq!(descriptor.package_version, "0.2.0");
+    assert_eq!(descriptor.package_sha256, None);
+    assert_eq!(descriptor.join, lobby());
+    assert!(port_descriptor(&hosted(), lobby()).is_err());
+    assert!(port_descriptor(&hosted_port(), game_link()).is_err());
+    let mut damaged = lobby();
+    if let Join::PortLobby { code, .. } = &mut damaged {
+        *code = CODE.to_ascii_lowercase();
+    }
+    let error = port_descriptor(&hosted_port(), damaged).unwrap_err();
+    assert!(!error.to_ascii_uppercase().contains(CODE), "{error}");
+}
+
+#[test]
+fn port_lobby_views_show_only_where_to_join() {
+    let lists = InviteLists {
+        hosted: vec![],
+        received: vec![
+            ReceivedView {
+                invite: joinable_port(u64::MAX),
+                compat: Some(Compat::Ready),
+            },
+            ReceivedView {
+                invite: received_port(ReceivedInviteState::Joined {
+                    descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+                }),
+                compat: None,
+            },
+            ReceivedView {
+                invite: received(
+                    Join::Address {
+                        host: "127.0.0.1".into(),
+                        port: 25565,
+                    },
+                    u64::MAX,
+                ),
+                compat: Some(Compat::Ready),
+            },
+        ],
+    };
+    let InvokeResponseBody::Json(text) = lists.body().unwrap() else {
+        panic!("JSON")
+    };
+    for form in [
+        CODE.to_string(),
+        CODE.to_ascii_lowercase(),
+        "7K3M9-PQRST".into(),
+    ] {
+        assert!(!text.contains(&form), "{text}");
+    }
+    assert!(!text.contains(&"1".repeat(40)) && !text.contains(&"2".repeat(64)));
+    assert!(!text.contains("protocol"), "{text}");
+    let InvokeBody::Json(value) = InvokeBody::Json(
+        InvokeResponseBody::Json(text.clone())
+            .deserialize()
+            .unwrap(),
+    ) else {
+        panic!("JSON")
+    };
+    for index in [0, 1] {
+        let join = &value["received"][index]["state"]["descriptor"]["join"];
+        assert_eq!(join.as_object().unwrap().len(), 3, "{join}");
+        assert_eq!(join["kind"], "port-lobby");
+        assert_eq!(join["host"], "10.0.0.197");
+        assert_eq!(join["port"], 4567);
+    }
+    // Other join kinds are unchanged.
+    let address = &value["received"][2]["state"]["descriptor"]["join"];
+    assert_eq!(address.as_object().unwrap().len(), 3, "{address}");
+    assert_eq!(address["kind"], "address");
+    assert_eq!(address["host"], "127.0.0.1");
+    assert_eq!(address["port"], 25565);
+}
+
+#[test]
+fn port_compatibility_locks_package_version_rev_and_digest() {
+    let ReceivedInviteState::Joinable { descriptor, .. } = joinable_port(u64::MAX).state else {
+        unreachable!()
+    };
+    let (rev, digest) = ("1".repeat(40), "2".repeat(64));
+    let ready = port_install(&rev, &digest);
+    assert_eq!(port_check(&descriptor, Some(&ready)), PortCheck::Ready);
+    assert_eq!(
+        port_check(&descriptor, Some(&ready)).compat(),
+        Compat::Ready
+    );
+    assert!(port_check(&descriptor, Some(&ready)).ready().is_ok());
+    // Not built, approved and imported on this PC.
+    assert_eq!(
+        port_check(&descriptor, None).compat(),
+        Compat::InstallRequired
+    );
+    // Another manifest version.
+    let mut older = ready.clone();
+    older.package.version = "0.1.0".into();
+    assert_eq!(
+        port_check(&descriptor, Some(&older)).compat(),
+        Compat::UpdateRequired {
+            installed: "0.1.0".into(),
+            wanted: "0.2.0".into()
+        }
+    );
+    assert!(port_check(&descriptor, Some(&older))
+        .ready()
+        .unwrap_err()
+        .starts_with("INSTALL_REQUIRED:"));
+    // Another runtime rev: an update with short revs.
+    let other_rev = port_install(&"3".repeat(40), &digest);
+    assert_eq!(
+        port_check(&descriptor, Some(&other_rev)).compat(),
+        Compat::UpdateRequired {
+            installed: "33333333".into(),
+            wanted: "11111111".into()
+        }
+    );
+    assert_eq!(
+        port_check(&descriptor, Some(&other_rev)).ready().unwrap_err(),
+        "REV_MISMATCH: Your friend runs BO2Rust 11111111; you have 33333333. Use the same BO2Rust version."
+    );
+    // Another prepared digest: a hash mismatch.
+    let other_digest = port_install(&rev, &"4".repeat(64));
+    assert_eq!(
+        port_check(&descriptor, Some(&other_digest)).compat(),
+        Compat::HashMismatch
+    );
+    assert!(port_check(&descriptor, Some(&other_digest))
+        .ready()
+        .unwrap_err()
+        .starts_with("PREPARED_MISMATCH:"));
+    // Not a port lobby: no port check passes.
+    let skycraft = hosted_descriptor(&hosted(), game_link()).unwrap();
+    assert_eq!(
+        port_check(&skycraft, Some(&ready)).compat(),
+        Compat::InstallRequired
+    );
+}
+
+#[test]
+fn port_join_takes_only_a_current_joinable_bo2rust_lobby() {
+    let id = "2".repeat(32);
+    let book = |entries: Vec<ReceivedInvite>| InviteBook {
+        received: entries,
+        ..InviteBook::default()
+    };
+    // Negative control for the refusals below: a current invite is taken.
+    assert_eq!(
+        port_join_target(book(vec![joinable_port(100)]), &id, 99)
+            .unwrap()
+            .join,
+        lobby()
+    );
+    let refused = |entries: Vec<ReceivedInvite>, now: u64| {
+        port_join_target(book(entries), &id, now).unwrap_err()
+    };
+    // Expiry is inclusive.
+    assert_eq!(
+        refused(vec![joinable_port(100)], 100),
+        "SIGNAL_FLOW: This invite expired. Ask your friend for a new one."
+    );
+    assert_eq!(
+        refused(vec![received_port(ReceivedInviteState::Revoked)], 1),
+        "SIGNAL_FLOW: Your friend cancelled this invite."
+    );
+    for state in [
+        ReceivedInviteState::Pending,
+        ReceivedInviteState::Accepted,
+        ReceivedInviteState::Declined,
+        ReceivedInviteState::Joined {
+            descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        },
+    ] {
+        assert!(refused(vec![received_port(state)], 1).starts_with("SIGNAL_FLOW:"));
+    }
+    // A SkyCraft invite, or a port lobby under another package id, is not BO2Rust's.
+    assert!(refused(vec![received(game_link(), u64::MAX)], 1).starts_with("SIGNAL_FLOW:"));
+    let mut other = joinable_port(u64::MAX);
+    other.package_id = "skycraft".into();
+    assert!(refused(vec![other], 1).starts_with("SIGNAL_FLOW:"));
+    // Unknown or ambiguous ids.
+    assert_eq!(
+        refused(vec![], 1),
+        "SIGNAL_FLOW: This invite does not exist."
+    );
+    assert_eq!(
+        refused(vec![joinable_port(u64::MAX), joinable_port(u64::MAX)], 1),
+        "SIGNAL_FLOW: This invite does not exist."
+    );
+}
+
+#[test]
+fn presence_titles_and_port_sessions_come_from_the_cli() {
+    assert_eq!(
+        repo_title(Some("https://github.com/MarniBands/BO2Rust.git"), "bo2rust"),
+        "BO2Rust"
+    );
+    assert_eq!(
+        repo_title(Some("https://github.com/chasmlol/SkyCraft"), "skycraft"),
+        "SkyCraft"
+    );
+    assert_eq!(repo_title(Some("https://example.test/Game/"), "x"), "Game");
+    for fallback in [
+        None,
+        Some(""),
+        Some(".git"),
+        Some("https://example.test/.git"),
+    ] {
+        assert_eq!(repo_title(fallback, "bo2rust"), "bo2rust");
+    }
+    assert_eq!(
+        repo_title(
+            Some(&format!("https://example.test/{}", "a".repeat(100))),
+            "x"
+        )
+        .len(),
+        64
+    );
+    let manifest = r#"{"id":"bo2rust","version":"0.2.0","repo":"https://github.com/MarniBands/BO2Rust.git","artifacts":[]}"#;
+    assert_eq!(catalog_title("bo2rust", manifest).unwrap(), "BO2Rust");
+    assert_eq!(
+        catalog_package("bo2rust", manifest).unwrap(),
+        InstalledPackage {
+            package_id: "bo2rust".into(),
+            version: "0.2.0".into(),
+            sha256: None,
+        }
+    );
+    assert!(catalog_package("skycraft", manifest).is_err());
+    assert!(catalog_package("bo2rust", &manifest.replace("0.2.0", "UNRESOLVED")).is_err());
+    let status = |session: &str| format!(r#"{{"package":"bo2rust","session":{session}}}"#);
+    for kind in ["play", "host", "join"] {
+        assert_eq!(
+            CliPackages::active_port(&status(&format!(r#"{{"running":true,"kind":"{kind}"}}"#)))
+                .unwrap(),
+            Some("bo2rust".into())
+        );
+    }
+    for idle in [
+        r#"{"running":false,"kind":"host"}"#,
+        r#"{"running":"true"}"#,
+        r#"{}"#,
+    ] {
+        assert_eq!(CliPackages::active_port(&status(idle)).unwrap(), None);
+    }
+    assert!(
+        CliPackages::active_port(r#"{"package":"skycraft","session":{"running":true}}"#).is_err()
+    );
+    assert!(CliPackages::active_port(r#"{"package":"bo2rust"}"#).is_err());
+}

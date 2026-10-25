@@ -1,8 +1,12 @@
 //! Typed invite IPC. Package facts come from the CLI; connectivity sees no keys.
-use crate::{bridge, social::SocialHub};
+use crate::{
+    bridge,
+    ports::{self, JoinRequest, PortInstall, Ports, PORT_PACKAGE},
+    social::SocialHub,
+};
 use nosblox_social::signal::{
-    compat, new_id, Compat, HostedInvite, InstalledPackage, InviteBook, Join, ReceivedInvite,
-    ReceivedInviteState, SessionDescriptor, MAX_INVITE_TTL_SECS,
+    compat, new_id, Compat, HostedInvite, HostedInviteState, InstalledPackage, InviteBook, Join,
+    ReceivedInvite, ReceivedInviteState, SessionDescriptor, SignalService, MAX_INVITE_TTL_SECS,
 };
 use nosblox_social::{IdentityKind, InboxReport, SendReport};
 use std::{
@@ -19,10 +23,103 @@ pub(crate) trait PackageLookup: Send + Sync {
     fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
         Box::pin(async { Ok(None) })
     }
+    /// This PC's BO2Rust for the port check (SD7): None unless built, approved and
+    /// imported complete.
+    fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// The running lobby host's `port-lobby` join from `port-invite`; None while no
+    /// lobby host runs. Only the backend ever holds it (SD8).
+    fn port_lobby(&self) -> Lookup<'_, Option<Join>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// Runs a blocking CLI task with a port bridge, off the async runtime.
+pub(crate) async fn with_ports<T: Send + 'static>(
+    ports: Result<Ports, String>,
+    task: impl FnOnce(&Ports) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let ports = ports?;
+    tauri::async_runtime::spawn_blocking(move || task(&ports))
+        .await
+        .map_err(ipc_error)?
+}
+
+/// The CLI transport runs only on Windows, and only when the CLI exists.
+fn cli_available() -> Result<bool, String> {
+    Ok(cfg!(windows) && bridge::CliBridge::locate()?.binary.is_file())
+}
+
+fn json_value(text: &str) -> Result<InvokeBody, String> {
+    Ok(InvokeBody::Json(
+        InvokeResponseBody::Json(text.into())
+            .deserialize()
+            .map_err(ipc_error)?,
+    ))
+}
+
+/// A package id and version from `catalog <id>` JSON, plus its pinned artifact hash.
+pub(crate) fn catalog_package(id: &str, manifest: &str) -> Result<InstalledPackage, String> {
+    let InvokeBody::Json(value) = json_value(manifest)? else {
+        return Err("INTERNAL: Package details could not be read.".into());
+    };
+    let package_id = value["id"]
+        .as_str()
+        .filter(|value| *value == id)
+        .ok_or_else(|| "SIGNAL_INVALID: The package id does not match.".to_string())?;
+    let version = value["version"]
+        .as_str()
+        .filter(|value| !value.is_empty() && *value != "UNRESOLVED")
+        .ok_or_else(|| "SIGNAL_INVALID: The package version is unavailable.".to_string())?;
+    let sha256 = value["artifacts"]
+        .as_array()
+        .and_then(|artifacts| {
+            artifacts
+                .iter()
+                .find(|artifact| artifact["id"].as_str() == Some(id))
+        })
+        .and_then(|artifact| artifact["sha256"].as_str())
+        .map(str::to_owned);
+    Ok(InstalledPackage {
+        package_id: package_id.into(),
+        version: version.into(),
+        sha256,
+    })
+}
+
+/// The presence title: the manifest repo's last path segment without `.git`
+/// ("BO2Rust", "SkyCraft"), else the package id; at most 64 characters.
+pub(crate) fn repo_title(repo: Option<&str>, id: &str) -> String {
+    repo.and_then(|repo| repo.trim_end_matches('/').rsplit('/').next())
+        .map(|name| name.strip_suffix(".git").unwrap_or(name))
+        .filter(|title| !title.is_empty())
+        .unwrap_or(id)
+        .chars()
+        .take(64)
+        .collect()
+}
+
+/// The presence title read from `catalog <id>` JSON on the Rust side.
+pub(crate) fn catalog_title(id: &str, manifest: &str) -> Result<String, String> {
+    let InvokeBody::Json(value) = json_value(manifest)? else {
+        return Err(ipc_error("JSON required"));
+    };
+    Ok(repo_title(value["repo"].as_str(), id))
 }
 
 pub(crate) struct CliPackages;
 impl CliPackages {
+    /// `bo2rust` while `port-status` shows a running session of any kind (S5.3).
+    pub(crate) fn active_port(status: &str) -> Result<Option<String>, String> {
+        let InvokeBody::Json(value) = json_value(status)? else {
+            return Err(ipc_error("JSON required"));
+        };
+        if value["package"] != PORT_PACKAGE || !value["session"].is_object() {
+            return Err(ipc_error("port status required"));
+        }
+        Ok((value["session"]["running"].as_bool() == Some(true)).then(|| PORT_PACKAGE.into()))
+    }
     pub(crate) fn active_package(body: InvokeResponseBody) -> Result<Option<String>, String> {
         let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
         else {
@@ -70,83 +167,77 @@ impl CliPackages {
     }
 }
 
+fn body_text(body: InvokeResponseBody) -> Result<String, String> {
+    match body {
+        InvokeResponseBody::Json(text) => Ok(text),
+        InvokeResponseBody::Raw(_) => Err(ipc_error("JSON required")),
+    }
+}
+
 impl PackageLookup for CliPackages {
     fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
         Box::pin(async {
-            if !cfg!(windows) || !bridge::CliBridge::locate()?.binary.is_file() {
+            if !cli_available()? {
                 return Ok(None);
             }
-            let Some(id) =
+            if let Some(id) =
                 Self::active_package(bridge::status().await?.body().map_err(ipc_error)?)?
-            else {
-                return Ok(None);
-            };
-            // Read the title from the admitted manifest on the Rust side.
-            let body = bridge::package_get(id.clone())
-                .await?
-                .body()
-                .map_err(ipc_error)?;
-            let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
-            else {
-                return Err(ipc_error("JSON required"));
-            };
-            let title = value["repo"]
-                .as_str()
-                .and_then(|repo| repo.trim_end_matches('/').rsplit('/').next())
-                .filter(|title| !title.is_empty())
-                .unwrap_or(&id)
-                .chars()
-                .take(64)
-                .collect();
-            Ok(Some((id, title)))
+            {
+                // Read the title from the admitted manifest on the Rust side.
+                let body = bridge::package_get(id.clone())
+                    .await?
+                    .body()
+                    .map_err(ipc_error)?;
+                let title = catalog_title(&id, &body_text(body)?)?;
+                return Ok(Some((id, title)));
+            }
+            with_ports(Ports::locate(), Ports::playing).await
         })
     }
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
         Box::pin(async move {
+            if id == PORT_PACKAGE {
+                // The port's own admission (`catalog bo2rust`); SkyCraft's stays as is.
+                let manifest = with_ports(Ports::locate(), |ports| ports.manifest(PORT_PACKAGE));
+                return catalog_package(id, &manifest.await?);
+            }
             // Exactly the existing package_get bridge path and package admission.
             let body = bridge::package_get(id.to_owned())
                 .await?
                 .body()
                 .map_err(ipc_error)?;
-            let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
-            else {
-                return Err("INTERNAL: Package details could not be read.".into());
-            };
-            let package_id = value["id"]
-                .as_str()
-                .filter(|value| *value == id)
-                .ok_or_else(|| "SIGNAL_INVALID: The package id does not match.".to_string())?;
-            let version = value["version"]
-                .as_str()
-                .filter(|value| !value.is_empty() && *value != "UNRESOLVED")
-                .ok_or_else(|| "SIGNAL_INVALID: The package version is unavailable.".to_string())?;
-            let sha256 = value["artifacts"]
-                .as_array()
-                .and_then(|artifacts| {
-                    artifacts
-                        .iter()
-                        .find(|artifact| artifact["id"].as_str() == Some(id))
-                })
-                .and_then(|artifact| artifact["sha256"].as_str())
-                .map(str::to_owned);
-            Ok(InstalledPackage {
-                package_id: package_id.into(),
-                version: version.into(),
-                sha256,
-            })
+            catalog_package(id, &body_text(body)?)
         })
     }
 
     fn installed<'a>(&'a self, id: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
         Box::pin(async move {
             // The CLI transport is unavailable off Windows. This is not an install.
-            if !cfg!(windows) {
+            if !cli_available()? {
                 return Ok(None);
             }
-            if !bridge::CliBridge::locate()?.binary.is_file() {
-                return Ok(None);
+            if id == PORT_PACKAGE {
+                return Ok(self.port_install().await?.map(|port| port.package));
             }
             Self::installed_status(id, bridge::status().await?.body().map_err(ipc_error)?)
+        })
+    }
+
+    fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
+        Box::pin(async {
+            if !cli_available()? {
+                return Ok(None);
+            }
+            with_ports(Ports::locate(), Ports::install).await
+        })
+    }
+
+    fn port_lobby(&self) -> Lookup<'_, Option<Join>> {
+        Box::pin(async {
+            if !cli_available()? {
+                return Ok(None);
+            }
+            with_ports(Ports::locate(), Ports::lobby).await
         })
     }
 }
@@ -187,11 +278,36 @@ pub(crate) struct ReceivedView {
 impl IpcResponse for ReceivedView {
     fn body(self) -> tauri::Result<InvokeResponseBody> {
         let npub = nosblox_social::npub(&self.invite.host);
-        fields(
+        let body = fields(
             self.invite,
             vec![("hostNpub", npub.body()?), ("compat", self.compat.body()?)],
-        )
+        )?;
+        lobby_view(body)
     }
+}
+
+/// D8 / S4.1: the window sees a `port-lobby` join only as `{kind, host, port}`. Its
+/// code, protocol, rev and digest stay in the backend.
+fn lobby_view(body: InvokeResponseBody) -> tauri::Result<InvokeResponseBody> {
+    let InvokeBody::Json(mut value) = InvokeBody::Json(body.deserialize()?) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "JSON required").into());
+    };
+    if let Some(join) = value.pointer_mut("/state/descriptor/join") {
+        if join["kind"] == "port-lobby" {
+            let InvokeBody::Json(mut shown) = InvokeBody::Json(
+                InvokeResponseBody::Json(r#"{"kind":"port-lobby","host":null,"port":null}"#.into())
+                    .deserialize()?,
+            ) else {
+                return Err(
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "JSON required").into(),
+                );
+            };
+            shown["host"] = join["host"].take();
+            shown["port"] = join["port"].take();
+            *join = shown;
+        }
+    }
+    value.body()
 }
 
 #[derive(Debug, Default)]
@@ -270,19 +386,106 @@ fn install_required() -> String {
     "INSTALL_REQUIRED: Install or update this game on this PC to the invited version first.".into()
 }
 
-/// Ledger facts for one command: at most one CLI status run per package id.
-/// A failed lookup is kept as unknown, so it is not retried within the call.
+/// The port lock the desktop checks (SD7, P4.7) when invites are shown and before a
+/// join: package and version (M3 S3.4), then runtime rev and prepared digest,
+/// exactly. The CLI checks rev and digest again at launch, plus verify and protocol.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PortCheck {
+    Ready,
+    /// Not built, approved and imported, another package, or another version.
+    Install(Compat),
+    Rev {
+        local: String,
+        host: String,
+    },
+    Prepared,
+}
+
+fn short_rev(rev: &str) -> String {
+    rev.chars().take(8).collect()
+}
+
+pub(crate) fn port_check(
+    descriptor: &SessionDescriptor,
+    install: Option<&PortInstall>,
+) -> PortCheck {
+    let Join::PortLobby { rev, prepared, .. } = &descriptor.join else {
+        return PortCheck::Install(Compat::InstallRequired);
+    };
+    match compat(descriptor, install.map(|install| &install.package)) {
+        Compat::Ready => {}
+        other => return PortCheck::Install(other),
+    }
+    let Some(install) = install else {
+        return PortCheck::Install(Compat::InstallRequired);
+    };
+    if install.rev != *rev {
+        return PortCheck::Rev {
+            local: install.rev.clone(),
+            host: rev.clone(),
+        };
+    }
+    if install.digest != *prepared {
+        return PortCheck::Prepared;
+    }
+    PortCheck::Ready
+}
+
+impl PortCheck {
+    /// The invite list's `compat`: a rev difference is an update with short revs, a
+    /// digest difference a hash mismatch.
+    pub(crate) fn compat(&self) -> Compat {
+        match self {
+            Self::Ready => Compat::Ready,
+            Self::Install(compat) => compat.clone(),
+            Self::Rev { local, host } => Compat::UpdateRequired {
+                installed: short_rev(local),
+                wanted: short_rev(host),
+            },
+            Self::Prepared => Compat::HashMismatch,
+        }
+    }
+    /// `port_join` refuses anything but Ready, with the codes `api/ports.ts` knows.
+    pub(crate) fn ready(&self) -> Result<(), String> {
+        match self {
+            Self::Ready => Ok(()),
+            Self::Install(_) => Err(install_required()),
+            Self::Rev { local, host } => Err(format!(
+                "REV_MISMATCH: Your friend runs BO2Rust {}; you have {}. Use the same BO2Rust version.",
+                short_rev(host),
+                short_rev(local)
+            )),
+            Self::Prepared => Err("PREPARED_MISMATCH: Your prepared BO2Rust folder differs from your friend's. Import the same folder.".into()),
+        }
+    }
+}
+
+/// Ledger facts for one command: at most one CLI status run per package id, and
+/// one port lookup. A failed lookup is kept as unknown, so it is not retried
+/// within the call.
 #[derive(Default)]
-struct LedgerCache(BTreeMap<String, Option<Option<InstalledPackage>>>);
+struct LedgerCache {
+    packages: BTreeMap<String, Option<Option<InstalledPackage>>>,
+    port: Option<Option<Option<PortInstall>>>,
+}
 
 impl SocialHub {
     async fn ledger(&self, cache: &mut LedgerCache, id: &str) -> Option<Option<InstalledPackage>> {
-        if let Some(known) = cache.0.get(id) {
+        if let Some(known) = cache.packages.get(id) {
             return known.clone();
         }
         let installed = self.packages.installed(id).await.ok();
-        cache.0.insert(id.to_owned(), installed.clone());
+        cache.packages.insert(id.to_owned(), installed.clone());
         installed
+    }
+
+    async fn port_facts(&self, cache: &mut LedgerCache) -> Option<Option<PortInstall>> {
+        if let Some(known) = &cache.port {
+            return known.clone();
+        }
+        let install = self.packages.port_install().await.ok();
+        cache.port = Some(install.clone());
+        install
     }
 
     /// Never fails: a failed lookup reads as unknown compatibility (null), so it
@@ -294,6 +497,13 @@ impl SocialHub {
         cache: &mut LedgerCache,
     ) -> ReceivedView {
         let compatibility = match &invite.state {
+            ReceivedInviteState::Joinable { descriptor, .. }
+                if matches!(descriptor.join, Join::PortLobby { .. }) =>
+            {
+                self.port_facts(cache)
+                    .await
+                    .map(|install| port_check(descriptor, install.as_ref()).compat())
+            }
             ReceivedInviteState::Joinable { descriptor, .. } => self
                 .ledger(cache, &descriptor.package_id)
                 .await
@@ -341,7 +551,10 @@ impl SocialHub {
         let inbox = if kind == IdentityKind::ReadOnly {
             None
         } else {
-            Some(signal.sync_inbox().await.map_err(|e| e.to_string())?)
+            let inbox = signal.sync_inbox().await.map_err(|e| e.to_string())?;
+            // SD10: an accept that just arrived meets a running lobby host.
+            self.send_port_sessions_with(&signal).await;
+            Some(inbox)
         };
         Ok(InviteSyncReport {
             inbox,
@@ -502,6 +715,135 @@ impl SocialHub {
         .await
         .map_err(|_| "INTERNAL: The address check could not finish.".into())
     }
+
+    /// SD10: when an accepted BO2Rust invite meets a running lobby host, the backend
+    /// sends that lobby's join details itself, built only from `port-invite` output.
+    /// The flow moves each invite to sessionSent, so it is sent once. Returns how
+    /// many were sent; any failure leaves an invite accepted for the next try.
+    pub(crate) async fn send_port_sessions(self: &Arc<Self>) -> usize {
+        let _operation = self.identity_mutation.lock().await;
+        if self.writable_locked().await.is_err() {
+            return 0;
+        }
+        match self.signal_locked().await {
+            Ok(signal) => self.send_port_sessions_with(&signal).await,
+            Err(_) => 0,
+        }
+    }
+
+    /// The caller holds identity_mutation and has a writable identity.
+    pub(crate) async fn send_port_sessions_with(&self, signal: &SignalService) -> usize {
+        let mut book = signal.invites();
+        book.expire(nosblox_social::util::unix_now());
+        let due: Vec<HostedInvite> = book
+            .hosted
+            .into_iter()
+            .filter(|entry| {
+                entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::Accepted
+            })
+            .collect();
+        if due.is_empty() {
+            return 0;
+        }
+        // No lobby host (SESSION_NOT_RUNNING) or unreadable details: nothing is sent.
+        let Ok(Some(join)) = self.packages.port_lobby().await else {
+            return 0;
+        };
+        // Join details only for the version this PC runs now (as invite_send_session).
+        let Ok(Some(installed)) = self.packages.installed(PORT_PACKAGE).await else {
+            return 0;
+        };
+        let mut sent = 0;
+        for entry in due {
+            if entry.package_version != installed.version {
+                continue;
+            }
+            let Ok(descriptor) = port_descriptor(&entry, join.clone()) else {
+                continue;
+            };
+            if signal
+                .send_session(&entry.invite_id, descriptor)
+                .await
+                .is_ok()
+            {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// SD10: hosting stopped, so this host's session-sent BO2Rust invites are
+    /// revoked; the friend's invite then reads cancelled. Returns how many.
+    pub(crate) async fn revoke_port_sessions(self: &Arc<Self>) -> usize {
+        let _operation = self.identity_mutation.lock().await;
+        if self.writable_locked().await.is_err() {
+            return 0;
+        }
+        let Ok(signal) = self.signal_locked().await else {
+            return 0;
+        };
+        let mut book = signal.invites();
+        book.expire(nosblox_social::util::unix_now());
+        let mut revoked = 0;
+        for entry in book.hosted.iter().filter(|entry| {
+            entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::SessionSent
+        }) {
+            if signal.revoke(&entry.invite_id, None).await.is_ok() {
+                revoked += 1;
+            }
+        }
+        revoked
+    }
+
+    /// P4.6 `port_join`: the stdin request for one current, joinable BO2Rust lobby
+    /// invite whose port check passes. Every refusal comes before any CLI call.
+    pub(crate) async fn port_join_request(
+        self: &Arc<Self>,
+        invite_id: &str,
+    ) -> Result<JoinRequest, String> {
+        let _operation = self.identity_mutation.lock().await;
+        self.writable_locked().await?;
+        let book = self.signal_locked().await?.invites();
+        let descriptor = port_join_target(book, invite_id, nosblox_social::util::unix_now())?;
+        let install = self.packages.port_install().await?;
+        port_check(&descriptor, install.as_ref()).ready()?;
+        ports::join_request(&descriptor.join)
+    }
+}
+
+/// The descriptor of one current, joinable BO2Rust lobby invite; revoked, expired,
+/// unknown or other invites are refused.
+pub(crate) fn port_join_target(
+    mut book: InviteBook,
+    invite_id: &str,
+    now: u64,
+) -> Result<SessionDescriptor, String> {
+    book.expire(now);
+    let mut matches = book
+        .received
+        .into_iter()
+        .filter(|entry| entry.invite_id == invite_id);
+    let (Some(entry), None) = (matches.next(), matches.next()) else {
+        return Err("SIGNAL_FLOW: This invite does not exist.".into());
+    };
+    match entry.state {
+        ReceivedInviteState::Joinable { descriptor, .. }
+            if entry.package_id == PORT_PACKAGE
+                && descriptor.package_id == PORT_PACKAGE
+                && matches!(descriptor.join, Join::PortLobby { .. }) =>
+        {
+            Ok(descriptor)
+        }
+        ReceivedInviteState::Revoked => {
+            Err("SIGNAL_FLOW: Your friend cancelled this invite.".into())
+        }
+        ReceivedInviteState::Expired => {
+            Err("SIGNAL_FLOW: This invite expired. Ask your friend for a new one.".into())
+        }
+        _ => {
+            Err("SIGNAL_FLOW: Only a BO2Rust lobby invite with join details can be joined.".into())
+        }
+    }
 }
 
 fn address(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -517,7 +859,31 @@ fn address(host: &str, port: u16) -> Result<SocketAddr, String> {
     nosblox_connect::parse_user_address(&raw).map_err(|e| e.to_string())
 }
 
+/// Join details the window sends (`invite_send_session`). A `port-lobby` join, and
+/// any join for a BO2Rust invite, is refused: only the backend builds those, from
+/// `port-invite` output (P4.6), and BO2Rust has no address or link joins.
 fn hosted_descriptor(entry: &HostedInvite, join: Join) -> Result<SessionDescriptor, String> {
+    if matches!(join, Join::PortLobby { .. }) || entry.package_id == PORT_PACKAGE {
+        return Err(
+            "SIGNAL_INVALID: BO2Rust join details are sent automatically while you host.".into(),
+        );
+    }
+    descriptor_for(entry, join)
+}
+
+/// The backend's own `port-lobby` descriptor for one hosted BO2Rust invite (D8):
+/// the invite's package facts plus the running lobby's join.
+pub(crate) fn port_descriptor(
+    entry: &HostedInvite,
+    join: Join,
+) -> Result<SessionDescriptor, String> {
+    if !matches!(join, Join::PortLobby { .. }) || entry.package_id != PORT_PACKAGE {
+        return Err("SIGNAL_INVALID: Only a BO2Rust lobby join fits this invite.".into());
+    }
+    descriptor_for(entry, join)
+}
+
+fn descriptor_for(entry: &HostedInvite, join: Join) -> Result<SessionDescriptor, String> {
     join.validate().map_err(|e| e.to_string())?;
     if let Join::Address { host, port } = &join {
         address(host, *port)?;
