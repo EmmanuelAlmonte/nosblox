@@ -741,7 +741,7 @@ only through `LIBCLANG_PATH` or Visual Studio's bundled LLVM, and the error did 
 where to get it.
 
 - `resolve_libclang` now also finds the official LLVM installer's folder
-  (`%ProgramFiles%\LLVMin`), after the environment value and Visual Studio's copy.
+  (`%ProgramFiles%\LLVM\bin`), after the environment value and Visual Studio's copy.
 - `LIBCLANG_MISSING` says where to get it: the LLVM for Windows installer from
   https://github.com/llvm/llvm-project/releases, the Visual Studio Installer's "C++ Clang
   Compiler for Windows", or `LIBCLANG_PATH`. nosblox still installs nothing; tool
