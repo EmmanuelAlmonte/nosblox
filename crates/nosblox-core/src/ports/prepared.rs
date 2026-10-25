@@ -1227,7 +1227,7 @@ fn copy_tree(source: &Path, dest: &Path, entries: &[Entry]) -> Result<()> {
 }
 
 /// Directory rename with a bounded retry for transient sharing violations.
-fn rename_dir(from: &Path, to: &Path) -> Result<()> {
+pub(crate) fn rename_dir(from: &Path, to: &Path) -> Result<()> {
     let mut attempt = 0;
     loop {
         match fs::rename(from, to) {
@@ -1250,7 +1250,7 @@ fn rename_dir(from: &Path, to: &Path) -> Result<()> {
     }
 }
 
-fn remove_tree(path: &Path) -> Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> Result<()> {
     match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1273,7 +1273,7 @@ fn discard(path: &Path, error: Error) -> Error {
 }
 
 /// `.import-<id>`, `.ready-<id>` and `.trash-<id>` folders of earlier imports.
-fn import_leftovers(port_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub(crate) fn import_leftovers(port_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
     let entries = match fs::read_dir(port_dir) {
         Ok(entries) => entries,

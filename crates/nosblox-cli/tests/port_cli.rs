@@ -650,3 +650,89 @@ fn host_invite_and_join_through_the_cli_over_loopback() {
     let invite = error(&run(&host, &["port-invite", "bo2rust", "--json"]));
     assert!(invite.starts_with("SESSION_NOT_RUNNING:"), "{invite}");
 }
+
+/// The CLI prints its canonical data folder (`\\?\C:\...`); compare spellings only.
+fn spelled_path(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\");
+    text.strip_prefix("\\\\?\\")
+        .unwrap_or(&text)
+        .to_ascii_lowercase()
+}
+
+fn spelled(value: &Value) -> String {
+    spelled_path(Path::new(value.as_str().unwrap()))
+}
+
+#[test]
+fn remove_needs_confirmation_deletes_runtime_and_assets_and_keeps_saves() {
+    let setup = Setup::ready_to_launch("cli-port-remove");
+    let layout = setup.layout();
+    fs::create_dir_all(layout.saves_dir()).unwrap();
+    fs::write(layout.saves_dir().join("profile.bin"), b"save").unwrap();
+    let refused = error(&run(&setup, &["remove", "bo2rust", "--json"]));
+    assert!(refused.starts_with("CONFIRMATION_REQUIRED:"), "{refused}");
+    assert!(setup.runtime_dir().exists() && layout.assets_dir().exists());
+    let report = json(&run(&setup, &["remove", "bo2rust", "--yes", "--json"]));
+    let removed: Vec<&str> = report["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(removed, ["runtime", "assets"]);
+    assert_eq!(
+        spelled(&report["kept"][0]),
+        spelled_path(&layout.saves_dir())
+    );
+    assert_eq!(report["leftovers"], serde_json::json!([]));
+    assert!(!setup.runtime_dir().exists() && !layout.assets_dir().exists());
+    assert_eq!(
+        fs::read(layout.saves_dir().join("profile.bin")).unwrap(),
+        b"save"
+    );
+    // Ports have no game-folder deployment; other packages are not ports.
+    let uninstall = error(&run(&setup, &["uninstall", "bo2rust", "--yes", "--json"]));
+    assert!(uninstall.starts_with("UNSUPPORTED_PACKAGE:"), "{uninstall}");
+    assert!(uninstall.contains("nosblox remove bo2rust"), "{uninstall}");
+    let skycraft = error(&run(&setup, &["remove", "skycraft", "--yes", "--json"]));
+    assert!(skycraft.starts_with("UNSUPPORTED_PACKAGE:"), "{skycraft}");
+}
+
+#[test]
+fn plan_names_each_step_its_folders_and_the_next_one() {
+    let setup = Setup::new("cli-port-plan");
+    let next = |args: &[&str]| json(&run(&setup, args))["next"].clone();
+    assert_eq!(next(&["plan", "bo2rust", "--json"]), "game");
+    let with_game = ["plan", "bo2rust", "--game-dir", game(&setup), "--json"];
+    assert_eq!(next(&with_game), "prepare");
+    setup.build();
+    assert_eq!(next(&with_game), "prepare", "built but not approved");
+    setup.approve();
+    assert_eq!(next(&with_game), "import");
+    setup.assets();
+    let plan = json(&run(&setup, &with_game));
+    assert_eq!(plan["next"], "launch");
+    let layout = setup.layout();
+    assert_eq!(plan["steps"][1]["step"], "prepare");
+    assert_eq!(
+        spelled(&plan["steps"][1]["writes"][0]),
+        spelled_path(&setup.runtime_dir())
+    );
+    assert_eq!(
+        spelled(&plan["steps"][2]["writes"][0]),
+        spelled_path(&layout.assets_dir())
+    );
+    let removal: Vec<&str> = plan["remove"]["remove"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(removal, ["runtime", "assets"]);
+    // Read-only: planning changed nothing.
+    assert!(setup.runtime_dir().exists() && layout.assets_dir().exists());
+    let text = run(&setup, &["plan", "bo2rust", "--game-dir", game(&setup)]);
+    assert!(text.status.success());
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("Next: launch"), "{text}");
+}

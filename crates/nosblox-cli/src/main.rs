@@ -135,6 +135,17 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Deletes a port's runtime and prepared folder; saves stay unless
+    /// `--remove-saves` (ports-m4.md P4.4, P4.6).
+    Remove {
+        package: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        remove_saves: bool,
+        #[arg(long)]
+        json: bool,
+    },
     Uninstall {
         package: String,
         #[arg(long)]
@@ -391,6 +402,34 @@ fn run(cli: Cli) -> Result<()> {
         Action::Plan {
             package,
             game_dir,
+            json,
+            ..
+        } if package == ports::PORT_PACKAGE => {
+            let game_dir = port_game_dir(game_dir, engine.steam_roots())?;
+            ports::plan(
+                &catalog,
+                &engine.data_dir,
+                &package,
+                game_dir.as_deref(),
+                json,
+            )
+        }
+        Action::Remove {
+            package,
+            yes,
+            remove_saves,
+            json,
+        } => ports::remove(
+            &catalog,
+            &engine.data_dir,
+            &package,
+            yes,
+            remove_saves,
+            json,
+        ),
+        Action::Plan {
+            package,
+            game_dir,
             full_baseline,
             json,
         } => {
@@ -605,6 +644,12 @@ fn run(cli: Cli) -> Result<()> {
             remove_game_additions,
             json,
         } => {
+            if package == ports::PORT_PACKAGE {
+                return Err(Error::new(
+                    "UNSUPPORTED_PACKAGE",
+                    "A port has no game-folder deployment to restore; use `nosblox remove bo2rust`",
+                ));
+            }
             require_skycraft(&package)?;
             let ledger = engine.load(&package)?;
             if !json {

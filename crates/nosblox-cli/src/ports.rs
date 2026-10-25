@@ -1,5 +1,5 @@
-//! `launch`, `stop`, `port-status`, `port-assets` and `port-invite` for local-dev
-//! ports (ports-m4.md slice 1 and slice 2, JF1-JF3).
+//! `launch`, `stop`, `port-status`, `port-assets`, `port-invite`, `plan` and `remove`
+//! for local-dev ports (ports-m4.md P4.4, P4.6, slice 1 and slice 2, JF1-JF3).
 
 use crate::{confirm_output, print_json};
 use nosblox_core::{
@@ -7,7 +7,7 @@ use nosblox_core::{
     catalog::Package,
     ports::{
         join::{self, JoinRequest},
-        prepared,
+        prepared, remove,
         session::{self, HostProbe, Layout, SessionKind, SessionRequest, Timeouts},
     },
 };
@@ -92,6 +92,136 @@ pub fn status(
     }
     if let Some(scan) = &session.code_scan {
         println!("  codeScan: {scan}");
+    }
+    Ok(())
+}
+
+/// `plan <port> [--game-dir <BO2>] [--json]`: read-only. What each port command
+/// writes, which steps are done, the next one, and what `remove` would delete
+/// (ports-m4.md P4.6).
+pub fn plan(
+    catalog: &Path,
+    data: &Path,
+    package: &str,
+    game_dir: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    let package = load(catalog, package)?;
+    let status = session::port_status(&package, data, game_dir)?;
+    let removal = remove::plan(&package, data, false)?;
+    let layout = Layout::new(data, &package.id)?;
+    let id = &package.id;
+    let built = status.runtime.built && status.runtime.approved;
+    let imported = status.prepared.imported && status.prepared.complete;
+    let content = status.content.game_dir.is_some() && status.content.missing.is_empty();
+    let next = if status.session.running {
+        "stop"
+    } else if !content {
+        "game"
+    } else if !built {
+        "prepare"
+    } else if !imported {
+        "import"
+    } else {
+        "launch"
+    };
+    let steps = serde_json::json!([
+        {"step": "game", "command": format!("nosblox plan {id} --game-dir <Black Ops 2 folder>"),
+         "writes": [], "done": content},
+        {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout> --yes --approve-native"),
+         "writes": [layout.runtime_dir(&status.runtime.rev)], "done": built},
+        {"step": "import", "command": format!("nosblox port-assets {id} --import <prepared folder> --yes"),
+         "writes": [layout.assets_dir()], "done": imported},
+        {"step": "launch", "command": format!("nosblox launch {id} --yes"),
+         "writes": [layout.sessions_dir(), layout.saves_dir()], "done": false},
+    ]);
+    if json {
+        return print_json(serde_json::json!({
+            "package": id, "next": next, "steps": steps, "remove": removal,
+        }));
+    }
+    for step in steps.as_array().into_iter().flatten() {
+        let done = if step["done"] == true {
+            "done"
+        } else {
+            "to do"
+        };
+        println!("[{done}] {}", step["command"].as_str().unwrap_or_default());
+        for path in step["writes"].as_array().into_iter().flatten() {
+            println!("    writes {}", path.as_str().unwrap_or_default());
+        }
+    }
+    println!("Next: {next}");
+    println!("`nosblox remove {id} --yes` would delete:");
+    if removal.remove.is_empty() {
+        println!("    nothing");
+    }
+    for target in &removal.remove {
+        println!("    {} ({} files)", target.path.display(), target.files);
+    }
+    for path in &removal.keep {
+        println!("  and keep {}", path.display());
+    }
+    Ok(())
+}
+
+/// `remove <port> [--remove-saves] --yes [--json]` (ports-m4.md P4.4, P4.6): deletes
+/// the runtime and the prepared folder; saves stay unless `--remove-saves`.
+pub fn remove(
+    catalog: &Path,
+    data: &Path,
+    package: &str,
+    yes: bool,
+    remove_saves: bool,
+    json: bool,
+) -> Result<()> {
+    let package = load(catalog, package)?;
+    let plan = remove::plan(&package, data, remove_saves)?;
+    if !json {
+        if plan.remove.is_empty() {
+            println!("Nothing to remove for {}", package.id);
+        }
+        for target in &plan.remove {
+            println!(
+                "Delete {} ({} files, {} bytes): {}",
+                target.name,
+                target.files,
+                target.bytes,
+                target.path.display()
+            );
+        }
+        for path in &plan.keep {
+            println!("Keep: {}", path.display());
+        }
+        println!("Native approvals stay; a rebuild with the same hashes needs no new approval.");
+    }
+    confirm_output(
+        yes,
+        if remove_saves {
+            "Delete the runtime, the prepared folder and the saves?"
+        } else {
+            "Delete the runtime and the prepared folder? Saves stay."
+        },
+        !json,
+    )?;
+    let report = remove::remove(&package, data, remove_saves)?;
+    if json {
+        print_json(&report)?;
+    } else {
+        println!("Removed {} folders.", report.removed.len());
+        for path in &report.leftovers {
+            println!("Could not delete: {}", path.display());
+        }
+    }
+    if !report.leftovers.is_empty() {
+        return Err(Error::new(
+            "CLEANUP_FAILED",
+            format!(
+                "{} moved folders could not be deleted; run `nosblox remove {}` again",
+                report.leftovers.len(),
+                package.id
+            ),
+        ));
     }
     Ok(())
 }

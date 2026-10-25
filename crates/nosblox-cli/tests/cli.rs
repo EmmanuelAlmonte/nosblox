@@ -365,16 +365,20 @@ fn port_manifest_validates_but_cannot_launch() {
             .unwrap()
             .starts_with("GAME_MISSING:")
     );
-    for command in [&["plan", "bo2rust"][..], &["install", "bo2rust", "--yes"]] {
-        let result = f.run(command);
-        assert!(!result.status.success(), "{command:?}");
-        assert!(
-            String::from_utf8(result.stderr)
-                .unwrap()
-                .contains("UNSUPPORTED_PACKAGE"),
-            "{command:?}"
-        );
-    }
+    // `plan bo2rust` is the port's read-only plan (P4.6); `install` stays refused.
+    let result = f.run(&["plan", "bo2rust", "--json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result = f.run(&["install", "bo2rust", "--yes"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("UNSUPPORTED_PACKAGE")
+    );
     assert_untouched(&f);
 }
 #[test]

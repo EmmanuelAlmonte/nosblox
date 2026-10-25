@@ -56,6 +56,23 @@ nosblox uninstall skycraft
 nosblox verify skycraft [--full]
 ```
 
+The BO2Rust port (`execution: local-dev`, docs/design/ports-m4.md) has its own commands:
+
+```text
+nosblox plan bo2rust [--game-dir <Black Ops 2 folder>]
+nosblox prepare bo2rust --source <BO2Rust checkout> --approve-native
+nosblox port-assets bo2rust --import <prepared folder>
+nosblox launch bo2rust [--host --lan-address <ipv4>]
+nosblox port-status bo2rust
+nosblox stop bo2rust
+nosblox remove bo2rust [--remove-saves]
+```
+
+`plan bo2rust` is read-only: what each step writes, which are done and what
+`remove` would delete. `remove bo2rust` deletes the built runtime and the prepared
+folder after confirmation; saves stay unless `--remove-saves`, and session logs and
+native approvals always stay.
+
 --data-dir or NOSBLOX_DATA_DIR overrides LOCALAPPDATA/nosblox. Tests use temporary data roots. --catalog-dir selects the authored source catalog; its source-workspace location is the default. --steam-root adds explicit discovery roots. --game-dir selects a Skyrim copy whose version/hash must still match the registry and whose canonical root must be freshly detected before mutation.
 
 Install/uninstall/launch show their exact target and require YES (--yes is explicit CLI consent). A missing direct artifact requires separate --approve-download after its filename/URL/size are shown. Nexus never uses this path: Emma downloads both components manually.

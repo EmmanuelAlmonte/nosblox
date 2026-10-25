@@ -783,3 +783,28 @@ its test. Runs: nosblox-social all suites passed (auth 7, presence delivery 5), 
 crate 120 passed (1 ignored), npm 887 passed, typecheck; fmt and clippy `-D warnings`
 for the workspace and the Tauri crate. Open findings: backlog "S8.1 open findings".
 
+## 2026-10-25 - P4.4 and P4.6: remove and plan for bo2rust
+
+The backlog rows P4.4 and P4.6 were open because `plan bo2rust` and removal did not
+exist (both printed `UNSUPPORTED_PACKAGE`).
+
+- `nosblox remove bo2rust [--remove-saves] --yes [--json]` lists each folder it deletes
+  with file and byte counts and what it keeps, then asks for confirmation. It deletes
+  `runtime/` and `assets/`; saves stay unless `--remove-saves`; session logs and native
+  approvals always stay. It is refused while a session runs and when a declared folder
+  is a link. It moves each folder aside first, so a file in use stops it before anything
+  is deleted, and it puts back what it already moved. A folder it moved but could not
+  delete is reported (`CLEANUP_FAILED`) and retried by the next removal, as are import
+  leftovers.
+- `nosblox plan bo2rust [--json]` is read-only: each step's command and the folders it
+  writes, which steps are done, the next step, and what `remove` would delete.
+- `uninstall bo2rust` now says to use `remove`.
+
+Tests: `crates/nosblox-core/tests/port_remove.rs` (7) and two port_cli tests. Negative
+controls: always deleting saves, skipping the running-session check, skipping the
+put-back and skipping the link check each fail a named test. Runs: nosblox-core and
+nosblox-cli 382 passed, 0 failed, 8 ignored; fmt and clippy `-D warnings`; Tauri crate
+check. The old cli test that expected `plan bo2rust` to fail now expects a read-only
+success. Live: `plan bo2rust` on this PC's real data folder (next "launch"; removal would
+delete 3,073 runtime and 10,370 asset files). `remove` was not run on real data.
+
