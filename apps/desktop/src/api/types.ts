@@ -326,6 +326,8 @@ export interface PortApi {
     stopPort(id: string): Promise<PortStopResult>;
     /** The running or last finished long action for this port, if any. */
     portTask(id: string): PortTask | null;
+    /** Calls `listener` whenever a port action starts; returns the unsubscribe function. */
+    onPortTask(listener: (id: string, task: PortTask) => void): () => void;
     /** Forgets a finished action's result once the page has shown it. */
     clearPortTask(id: string): void;
 }

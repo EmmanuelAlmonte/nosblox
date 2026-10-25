@@ -369,6 +369,7 @@ export class TauriApi implements LauncherApi {
     }
     stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', () => this.invoke<PortStopResult>('port_stop', { package: id })); }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
+    onPortTask(listener: (id: string, task: PortTask) => void): () => void { return this.portTasks.onStart(listener); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }
     async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
     getInvites(): Promise<InviteLists> { return this.invoke('invites_get'); }

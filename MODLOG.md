@@ -642,3 +642,38 @@ Cleanup: relay, UI server and both desktops stopped; `%LOCALAPPDATA%\nosblox-dev
 test identities, runtimes, copies) removed after copying the session logs (236 KB) to
 the coordinator's scratch folder. Emma's own data folder keeps the approved `d60deaa7`
 runtime and the imported seeded folder from JF1P.
+
+## 2026-10-25 - Desktop page fixes from JF7 (JF6)
+
+Coordinator (Claude), at Emma's request ("fix the three desktop page issues here").
+Work Mode: standard; desktop UI only (`apps/desktop/src`).
+
+- The BO2Rust page stayed on Play after Join from the Invites panel. Cause: the page
+  adopted a running action only when it opened, and Invites only reopens the page.
+  Fix: `PortTasks.onStart` and `LauncherApi.onPortTask`; the open page adopts an action
+  it did not start. Test (DOM-free hook harness): an open page shows `joining`, then
+  the join session.
+- Saving only private relays said "Not saved: no relay accepted it". Cause: zero relays
+  asked was read as all relays refusing; nosblox-social `set_relays` saves locally and
+  publishes nothing in that case. Fix: `PublishResults` takes an `unsent` text, and the
+  relays panel passes `privateRelaysSaved` when the saved list is private-only; a
+  relay that refused is still an error. Tests for both cases and for the panel wiring.
+- The detected BO2 folder showed as `\\?\C:\…`. Fix: `plainPath` for display only
+  (drive and UNC verbatim forms; other forms unchanged); the value is not changed.
+
+Negative controls: without the subscription, without `unsent` and without `plainPath`,
+each new test fails. npm 886 passed; typecheck, lint and build clean.
+
+Live (real debug desktops, two fresh test identities, relay on 10.0.0.197:7777):
+private-only save reads "Saved on this PC. Private relays are never published, so no
+relay was asked."; the page reads "Found in C:\Program Files (x86)\Steam\…"; with the
+friend's BO2Rust page open, Join from Invites showed "Joining your friend…" after 1.5 s,
+then "Joined: … 10.0.0.197:57155" and Stop, then "Joined your friend's lobby", without
+reopening the page.
+
+Seen, not fixed: while joining, the page labels the line "Joined:" before admission
+("Joined: Joining your friend at …"); a host window still at the main menu ignores the
+orderly stop, so nosblox ends its Job after the grace period (exit 1, ended by
+nosblox; session `codeScan: clean`); "Not yet: Playing with friends on other PCs comes
+later" is still on the page. Cleanup: test desktops, relay and UI server stopped;
+`%LOCALAPPDATA%\nosblox-dev` (5.8 GB) removed after copying session logs.

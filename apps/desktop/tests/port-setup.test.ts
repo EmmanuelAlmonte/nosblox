@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
-import { PORT_ID, PortTasks, idleSession, joinFailureText, portError } from '../src/api/ports';
+import { PORT_ID, PortTasks, idleSession, joinFailureText, plainPath, portError } from '../src/api/ports';
 import { PortBuildDialog, PortChecklist, PortHostDialog, PortImportDialog, PortPlayDialog, droppedName, outputsKey, portOutcome, portReady, portSteps, sessionText, type PortPhase, type PortProblem, type PortView } from '../src/components/PortSetup';
 import type { PortScenario, PortStatus } from '../src/api/types';
 
@@ -225,6 +225,27 @@ describe('BO2Rust page rules', () => {
         expect(droppedName('client.skate_board')).toBe('Skate 3 board (not Black Ops 2 content)');
         expect(droppedName('new.thing')).toBe('new.thing');
         expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows.');
+    });
+    it('tells listeners about every action that starts, until they unsubscribe', async () => {
+        const tasks = new PortTasks();
+        const seen: string[] = [];
+        const stop = tasks.onStart((id, task) => seen.push(`${id}:${task.kind}:${task.running}`));
+        await tasks.run('bo2rust', 'joining', async () => 1);
+        tasks.reset();
+        await tasks.run('bo2rust', 'stopping', async () => 1);
+        stop();
+        await tasks.run('bo2rust', 'starting', async () => 1);
+        expect(seen).toEqual(['bo2rust:joining:true', 'bo2rust:stopping:true']);
+    });
+    it('shows Windows verbatim folders the way people write them', () => {
+        expect(plainPath(String.raw`\\?\C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops II`)).toBe(String.raw`C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops II`);
+        expect(plainPath(String.raw`\\?\UNC\nas\games\BO2`)).toBe(String.raw`\\nas\games\BO2`);
+        for (const path of [String.raw`D:\Games\Black Ops II`, String.raw`\\nas\games`, String.raw`\\.\C:\x`, String.raw`\\?\Volume{1}\x`, ''])
+            expect(plainPath(path)).toBe(path);
+        const html = render({ status: cliStatus({ gameDir: String.raw`\\?\C:\Games\BO2` }), folders });
+        expect(html).toContain(String.raw`Found in <code>C:\Games\BO2</code>`);
+        const missing = render({ status: cliStatus({ gameDir: String.raw`\\?\C:\Games\BO2`, missing: ['zone/all/mp_raid.ff'] }), folders });
+        expect(missing).toContain(String.raw`Missing in <code>C:\Games\BO2</code>`);
     });
     it('keeps long actions while the page is closed and lets Stop through', async () => {
         const tasks = new PortTasks();

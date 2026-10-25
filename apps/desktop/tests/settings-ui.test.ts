@@ -1,7 +1,7 @@
 import React, { isValidElement, useState, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IdentityPanel, ProfilePanel, PublishResults, RelaysPanel, SocialSettings } from '../src/components/SocialSettings';
+import { IdentityPanel, ProfilePanel, PublishResults, RelaysPanel, SocialSettings, privateRelaysSaved } from '../src/components/SocialSettings';
 import { Dialog } from '../src/components/shared';
 import { MockApi } from '../src/api/mock';
 import type { Identity, PublishReport, RelayEntry, SocialSnapshot } from '../src/api/types';
@@ -193,6 +193,21 @@ describe('publish results', () => {
         const html = renderToStaticMarkup(PublishResults({ report: report([], [{ url: 'wss://a.example.test', error: 'PUBLISH_FAILED: detail' }]) })!);
         expect(html).toContain('role="status"'); expect(html).toContain('<p class="error-text">Not saved: no relay accepted it.</p>');
         expect(html).not.toContain('Saved to');
+    });
+    it('a save that asked no relay is an error unless the caller says why (JF7: all-private relays read "Not saved")', () => {
+        expect(renderToStaticMarkup(PublishResults({ report: report([], []) })!)).toContain('Not saved: no relay accepted it.');
+        const html = renderToStaticMarkup(PublishResults({ report: report([], []), unsent: privateRelaysSaved })!);
+        expect(html).toContain(`<p>${privateRelaysSaved}</p>`); expect(html).not.toContain('error-text');
+        // A relay that refused is still a failure, whatever the caller says.
+        expect(renderToStaticMarkup(PublishResults({ report: report([], [{ url: 'wss://a.example.test', error: 'PUBLISH_FAILED: x' }]), unsent: privateRelaysSaved })!)).toContain('Not saved');
+    });
+    it('the relays panel explains a private-only save and nothing else', () => {
+        for (const privateOnly of [true, false]) {
+            const report: PublishReport = { snapshot: { ...snapshot, privateOnly }, acceptedBy: [], rejectedBy: [] };
+            mounted = mount(() => React.createElement(RelaysPanel, { api: new MockApi(0), initial: [relay], changed: () => {}, report, setReport: () => {} }));
+            expect(elements(mounted.tree()).find(el => el.type === PublishResults)!.props.unsent).toBe(privateOnly ? privateRelaysSaved : undefined);
+            mounted.unmount(); hooks.states = [];
+        }
     });
     it('renders nothing without a report', () => { expect(PublishResults({ report: null })).toBeNull(); });
 });

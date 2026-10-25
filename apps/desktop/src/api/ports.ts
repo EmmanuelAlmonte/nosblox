@@ -5,6 +5,16 @@ import type { PortFolders, PortPrepared, PortSession, PortStatus, PortTask, Port
 export const PORT_ID = 'bo2rust';
 export const hasPortPage = (id: string): boolean => id === PORT_ID;
 
+/**
+ * A folder as people write it: Windows canonical paths come back from the CLI in their
+ * verbatim form (`\\?\C:\…`, `\\?\UNC\server\…`). Display only; the value itself is kept.
+ */
+export function plainPath(path: string): string {
+    if (/^\\\\\?\\[A-Za-z]:\\/.test(path)) return path.slice(4);
+    if (/^\\\\\?\\UNC\\/i.test(path)) return '\\' + path.slice(7);
+    return path;
+}
+
 /** "CODE: message (CLI exit 1)" from the host, split into its code and plain text. */
 export function portError(error: unknown): { code: string | null; text: string } {
     const raw = (error instanceof Error ? error.message : typeof error === 'string' ? error : '').trim();
@@ -22,8 +32,16 @@ export function portError(error: unknown): { code: string | null; text: string }
  */
 export class PortTasks {
     private tasks = new Map<string, PortTask>();
+    private listeners = new Set<(id: string, task: PortTask) => void>();
     current(id: string): PortTask | null { return this.tasks.get(id) ?? null; }
     clear(id: string): void { if (!this.tasks.get(id)?.running) this.tasks.delete(id); }
+    /** Forgets every action; listeners stay (MockApi scenarios). */
+    reset(): void { this.tasks.clear(); }
+    /** Calls `listener` when an action starts, so an open page also sees one it did not start (a join from Invites). */
+    onStart(listener: (id: string, task: PortTask) => void): () => void {
+        this.listeners.add(listener);
+        return () => { this.listeners.delete(listener); };
+    }
     run<T>(id: string, kind: PortTaskKind, work: () => Promise<T>): Promise<T> {
         const current = this.tasks.get(id);
         // Stop may always run; everything else waits for the running action.
@@ -32,6 +50,7 @@ export class PortTasks {
         let finish!: () => void;
         const task: PortTask = { kind, running: true, error: null, done: new Promise<void>(resolve => { finish = resolve; }) };
         this.tasks.set(id, task);
+        for (const listener of this.listeners) listener(id, task);
         const result = (async () => work())();
         result.then(() => { if (this.tasks.get(id) === task) this.tasks.delete(id); }, error => {
             task.error = error instanceof Error ? error.message : String(error);

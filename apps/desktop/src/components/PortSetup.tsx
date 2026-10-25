@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTaskKind } from '../api/types';
-import { joinFailureText, portError } from '../api/ports';
+import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
+import { joinFailureText, plainPath, portError } from '../api/ports';
 import { Dialog, messageOf, type Notify } from './shared';
 import './ports.css';
 // The BO2Rust page (docs/design/ports-m4.md, slices 1 and 2): four checks, then Play, Host for
@@ -119,9 +119,9 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
         <p className="hint">nosblox only reads your Black Ops 2 folder. Play runs on this PC; Host for friends opens a lobby on your home network.</p>
         <ol className="port-steps">
             <li className="req"><StepIcon done={files} number={1}/><div className="req-text"><b>{steps[0]!.title}</b>
-                {files ? <p>Found in <code>{status.content.gameDir}</code></p> : <>
+                {files ? <p>Found in <code>{plainPath(status.content.gameDir ?? '')}</code></p> : <>
                     {status.content.gameDir === null ? <p>Choose your Black Ops 2 folder.</p>
-                        : <><p>Missing in <code>{status.content.gameDir}</code>:</p><ul className="list">{status.content.missing.map(file => <li key={file}><code>{file}</code></li>)}</ul></>}
+                        : <><p>Missing in <code>{plainPath(status.content.gameDir)}</code>:</p><ul className="list">{status.content.missing.map(file => <li key={file}><code>{file}</code></li>)}</ul></>}
                     <FolderField label="Black Ops 2 folder" kind="gameDir" initial={folders.gameDir ?? ''} save={saveFolder}/>
                 </>}
             </div></li>
@@ -215,6 +215,8 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
     const [approvedKey, setApprovedKey] = useState('');
     const [dialog, setDialog] = useState<{ kind: 'build' | 'play' | 'host' } | { kind: 'import'; path: string } | null>(null);
     const mounted = useRef(true);
+    // An action this page waits for, whether it started it or found it running.
+    const waiting = useRef(false);
     const refresh = () => setRevision(n => n + 1);
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
@@ -227,6 +229,7 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
         return () => { current = false; };
     }, [api, id, revision]);
     const finish = (kind: PortTaskKind, failure: string | null) => {
+        waiting.current = false;
         api.clearPortTask(id);
         const outcome = portOutcome(kind, failure);
         setPhase(null);
@@ -234,14 +237,23 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
         setProblem(outcome.problem);
         refresh();
     };
+    const adopt = (task: PortTask) => {
+        waiting.current = true;
+        setProblem(null);
+        setNotice('');
+        setPhase(task.kind);
+        void task.done.then(() => { if (mounted.current) finish(task.kind, task.error); });
+    };
     useEffect(() => {
         mounted.current = true;
         // An action started before this page opened (a join starts from Invites): wait for it, or show how it ended.
         const task = api.portTask(id);
-        if (task?.running) void task.done.then(() => { if (mounted.current) finish(task.kind, task.error); });
+        if (task?.running) adopt(task);
         else if (task) finish(task.kind, task.error);
-        return () => { mounted.current = false; };
-    // Runs once per page; finish only reads stable values.
+        // One that starts elsewhere while the page is open (a join from Invites) shows here too.
+        const unsubscribe = api.onPortTask((taskId, started) => { if (taskId === id && !waiting.current) adopt(started); });
+        return () => { mounted.current = false; unsubscribe(); };
+    // Runs once per page; finish and adopt only read stable values.
     }, []);
     const session = view?.status.session;
     const running = session?.running ?? false;
@@ -252,6 +264,7 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
         return () => clearInterval(timer);
     }, [running, joining]);
     const start = (kind: PortTaskKind, work: () => Promise<unknown>) => {
+        waiting.current = true;
         setProblem(null);
         setNotice('');
         setPhase(kind);

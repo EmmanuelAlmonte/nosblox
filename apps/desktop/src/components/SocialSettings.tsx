@@ -131,12 +131,14 @@ export function IdentityPanel({ api, identity, changed, corrupt = false }: {
 }
 
 const relayHost = (url: string) => { try { return new URL(url).host || url; } catch { return url; } };
-export function PublishResults({ report }: { report: PublishReport | null }) {
+/** `unsent`: the text for a save that went to no relay at all, when that is not a failure. */
+export function PublishResults({ report, unsent }: { report: PublishReport | null; unsent?: string }) {
     if (!report) return null;
     const accepted = report.acceptedBy.length;
     const total = accepted + report.rejectedBy.length;
     return <div role="status" className="settings-results">
-        {accepted === 0 ? <p className="error-text">Not saved: no relay accepted it.</p> : <p>{`Saved to ${accepted} of ${total} ${total === 1 ? 'relay' : 'relays'}.`}</p>}
+        {total === 0 && unsent ? <p>{unsent}</p>
+            : accepted === 0 ? <p className="error-text">Not saved: no relay accepted it.</p> : <p>{`Saved to ${accepted} of ${total} ${total === 1 ? 'relay' : 'relays'}.`}</p>}
         {report.rejectedBy.length > 0 && <ul>{report.rejectedBy.map((relay, i) => <li key={`${relay.url}-${i}`}>{`${relayHost(relay.url)}: ${socialErrorMessage(relay.error)}`}</li>)}</ul>}
     </div>;
 }
@@ -218,9 +220,11 @@ export function RelaysPanel({ api, initial, privateOnly = false, changed, remote
                 {dirty && <span className="hint">Unsaved changes</span>}
             </div>
         </fieldset></form>
-        {error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report}/>
+        {error && <p className="error-text" role="alert">{error}</p>}<PublishResults report={report} unsent={report?.snapshot.privateOnly ? privateRelaysSaved : undefined}/>
     </div></section>;
 }
+/** A list of only private relays is kept on this PC and never published (nosblox-social `set_relays`). */
+export const privateRelaysSaved = 'Saved on this PC. Private relays are never published, so no relay was asked.';
 export function SocialSettings({ api, revision, saved }: { api: SocialApi & SignerApi; revision: number; saved: () => void }) {
     const [retryRevision, setRetryRevision] = useState(0);
     const [load, setLoad] = useState<LoadState<{ identity: Identity | null; snapshot: SocialSnapshot | null; corrupt: boolean }>>({ status: 'loading' });

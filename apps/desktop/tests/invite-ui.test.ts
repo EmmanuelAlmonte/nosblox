@@ -5,6 +5,8 @@ import { Invites, JoinDetailsDialog, PortJoinDialog, joinText, syncIncomplete, v
 import { InviteDialog } from '../src/components/Friends';
 import { Sidebar } from '../src/components/Sidebar';
 import { PackageScreen } from '../src/screens/PackageScreen';
+import { PortChecklist, PortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
+import { PORT_ID } from '../src/api/ports';
 import { MockApi } from '../src/api/mock';
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
 import type { Compat, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ReceivedInvite } from '../src/api/types';
@@ -489,6 +491,21 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         expect(dialog()).toBeUndefined();
         expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
+    });
+    it('an open BO2Rust page follows a join started from Invites (JF7: it stayed on Play)', async () => {
+        const api = new MockApi(0, { now: () => 1_000_000 });
+        api.setPortScenario('ready');
+        const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
+        mounted = mount(() => React.createElement(PortSetup, { api, id: PORT_ID, notify: vi.fn() })); await settle(); mounted.render();
+        const page = () => elements(mounted!.tree()).find(el => el.type === PortChecklist)!.props as { phase: PortPhase; view: PortView };
+        expect(page().phase).toBeNull(); expect(page().view.status.session.running).toBe(false);
+        // Invites starts the join and opens this page, which is already open.
+        const joined = api.joinPort(invite.inviteId, { confirmed: true });
+        mounted.render();
+        expect(page().phase).toBe('joining');
+        await joined; await settle(); mounted.render(); await settle(); mounted.render();
+        expect(page().phase).toBeNull();
+        expect(page().view.status.session).toMatchObject({ running: true, kind: 'join' });
     });
     it('a lobby this PC cannot join yet offers setup, never Join', async () => {
         const { api, open } = await panel(lobbyBook({ status: 'installRequired' }));

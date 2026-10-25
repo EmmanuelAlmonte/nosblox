@@ -94,7 +94,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     /** Mock only: puts the BO2Rust page in one state. Saved folders follow the state. */
     setPortScenario(scenario: PortScenario): void {
         this.portScenario = scenario;
-        this.portTasks = new PortTasks();
+        this.portTasks.reset();
         const port = emptyPortStatus();
         const folders = copy(examplePortFolders);
         const order: PortScenario[] = ['missing-files', 'not-built', 'building', 'approval', 'prepared-missing', 'ready', 'running', 'hosting', 'joining', 'join-failed', 'error'];
@@ -234,6 +234,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         });
     }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
+    onPortTask(listener: (id: string, task: PortTask) => void): () => void { return this.portTasks.onStart(listener); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }
     async getProfile() { await this.read(); return identityProfile(await this.getIdentity(), await this.getSocial()); }
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
