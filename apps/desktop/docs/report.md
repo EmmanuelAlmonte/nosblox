@@ -536,4 +536,3 @@ slice 2 states); it now accepts every `PortScenario` through the exhaustive
 `portScenarioNames`. The joining and failed-join images were inspected: "Joining:
 Connecting to your friend ..." with Stop, and the plain firewall/network alert with Play
 and Host for friends. These are mock-data web captures, not native-window images.
-
