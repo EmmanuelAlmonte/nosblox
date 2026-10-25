@@ -347,7 +347,7 @@ Session host steps, all under one Job:
   while that session's server runs. It is the only command that prints the code.
 - When the host window closes, the session ends: nosblox writes the shutdown file, waits
   the grace period, then ends the Job.
-- Implementation note (A2, unreviewed): `launch --host --json` prints
+- Implementation note (A2; coordinator accepted 2026-10-25): `launch --host --json` prints
   `{"package","sessionId","address"}` (the desktop's `PortHostResult`). `port-invite`
   without `--json` is refused (`UNSUPPORTED_OPTION`); without a running lobby server it is
   `SESSION_NOT_RUNNING`. The host window's `client-a-userinfo.json` is created user-only
@@ -387,7 +387,7 @@ Session host steps:
      as `OTHER`. `arg` keeps at most 128 printable ASCII characters, else it is dropped.
    - nosblox reads the client's stdout log only to parse these lines.
 
-Implementation note (A2, unreviewed):
+Implementation note (A2; coordinator accepted 2026-10-25):
 - `launch --join-stdin --json` prints `{"package","sessionId","address"}`, `address` being
   the invite's. The desktop's `PortJoinResult.inviteId` is not known to the CLI; the
   backend (lane C1) adds it. With `--join-stdin` the CLI never prompts (stdin is the
@@ -421,7 +421,7 @@ Implementation note (A2, unreviewed):
   `windows` features already enabled (`Win32_Security`, `Win32_Storage_FileSystem`) are
   expected to cover it; any added feature gets an ADR 0005 line. Off Windows it returns
   `UnsupportedWindows`.
-- Implementation note (A2, unreviewed): no `windows` feature was added; the two winnt.h
+- Implementation note (A2; coordinator accepted 2026-10-25): no `windows` feature was added; the two winnt.h
   constants of the unenabled `Win32_System_SystemServices` feature are local. The joiner's
   `stop` writes nosblox's own stop flag `shutdown.json` (no port reads it), then ends the
   Job without a grace period. For the crash cleanup a session has ended when its state is
@@ -509,7 +509,7 @@ UI (a Claude session, `apps/desktop/src`):
 | core | `src/ports/prepared.rs` (new) | `import`, `Receipt` (reads only the listed members), `prepared_digest`, `expand_world`, `check_drift` |
 | core | `src/ports/secret.rs` (new) | `create_user_only`, `new_join_code`, `scan_for_code`, `remove_secrets` |
 | core | `src/ports/join.rs` (new) | `JoinInvite` (`t6-join-invite/v1`; `Debug` redacts), `JoinRequest` (`nosblox-port-join/v1`), `parse_client_line`, `FailureId`, `JoinOutcome` |
-| core | `src/ports/session.rs` | `SessionKind {Play, LobbyHost, Joiner}`; `plan_launch` → `plan_session`; `SessionPlan.kind`; `check_readiness` (bind address, world-v4); `read_identity`; `Host::run` per kind; `stop` cleanup; `port_status` (`prepared`, `session.kind`, `host`, `join`, `codeScan`); `check_assets` removed. Implementation note (A2, unreviewed): `SessionKind` serializes as `play`, `host`, `join` (the desktop's `PortSession.kind`); `session` gains `host: {lobbyOpen}` and `codeScan` (`clean` or `found: <files>`), and once a session ended it still shows that session (`running: false` with its id, kind, address, join and codeScan), so a joiner's final outcome stays readable; `start_joiner` writes the code file; `port_invite`, `remove_ended_secrets` and `read_connected` are new |
+| core | `src/ports/session.rs` | `SessionKind {Play, LobbyHost, Joiner}`; `plan_launch` → `plan_session`; `SessionPlan.kind`; `check_readiness` (bind address, world-v4); `read_identity`; `Host::run` per kind; `stop` cleanup; `port_status` (`prepared`, `session.kind`, `host`, `join`, `codeScan`); `check_assets` removed. Implementation note (A2; coordinator accepted 2026-10-25): `SessionKind` serializes as `play`, `host`, `join` (the desktop's `PortSession.kind`); `session` gains `host: {lobbyOpen}` and `codeScan` (`clean` or `found: <files>`), and once a session ended it still shows that session (`running: false` with its id, kind, address, join and codeScan), so a joiner's final outcome stays readable; `start_joiner` writes the code file; `port_invite`, `remove_ended_secrets` and `read_connected` are new |
 | core | `src/ports/runtime.rs` | `platform::run_captured` made `pub(crate)` for verify and the probe |
 | CLI | `src/main.rs`, `src/ports.rs` | `Launch {host, lan_address, join_stdin}`, `PortAssets`, `PortInvite`; stdin read ≤ 4 KiB |
 | social | `src/signal/message.rs`, `envelope.rs`, `store.rs` | `Join::PortLobby`, `Join::validate`, redacting `Debug` (multiplayer-m3.md D8) |
@@ -626,6 +626,10 @@ lobby, everything that failed.
 
 ### Slice 2 risks
 
+- Coordinator rulings on lane A2 questions (2026-10-25): BO2Rust also emits `ADDR_FORMAT`,
+  `GAME_ENDED` and `RULES_REJECTED`; slice 2 keeps the closed failure set and shows them as
+  `OTHER` (no new UI text yet). Tailscale 100.64/10 stays refused: WAN and Tailscale are out of
+  scope. The desktop backend (lane C1) supplies `inviteId` and maps `host` and `codeScan` itself.
 - The BO2Rust plans may change before merge; JF0 rechecks every argument and schema.
 - If one PC must re-prepare its folder, its digest changes → `PREPARED_MISMATCH` (fails
   closed; SD4).
