@@ -213,6 +213,11 @@ approved the private GitHub repository EmmanuelAlmonte/nosblox (remote `origin`;
 the coordinator pushes reviewed `main` there). No SKSE/Address Library agent
 download, agent-run real Skyrim write or game launch, account sign-in, toolchain
 installation or setting change has been approved; each new one still needs Emma.
+On 2026-10-25 Emma approved the coordinator launching BO2Rust through nosblox on her
+PC and running all slice 2 testing itself: the Play checkpoint, the one-PC join and
+the local native-hash approval of the repinned BO2Rust build those tests need. This
+covers gate 3 for slice 2 testing on this PC only. It does not cover downloads,
+firewall or other system changes, or the two-PC playtest, which needs her second PC.
 
 ## Required verification and delivery
 
