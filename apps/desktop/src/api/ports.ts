@@ -42,7 +42,7 @@ export class PortTasks {
 
 // EXAMPLE DATA for mock mode only: the pinned rev is real (manifests/bo2rust.json), the
 // sizes, hashes, folders and session ids are made up.
-export const exampleRev = '26e88487dbca1979eca1ad046da839a07d8988ef';
+export const exampleRev = 'd60deaa72f726455a36a8a252240f328b820aef7';
 export const exampleOutputs = [
     { path: 'release/t6-session.exe', size: 18_432_512, sha256: '5e1f0c3a9b7d2e4f6a8c0b1d3e5f7a9c2b4d6e8f0a1c3e5b7d9f2a4c6e8b0d1f' },
     { path: 'release/t6-client.exe', size: 41_287_680, sha256: '9a2c4e6f8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a9c2e4b6d8f0a3c5e7b9d1f2a' },

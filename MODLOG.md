@@ -508,3 +508,63 @@ Skipped: ADR 0008 stdin paragraph (coordinator, Docs lane); real CLI and BO2Rust
 `<PIN>`, real LAN bind, firewall, relay, native window and live JA18/JA19; downloads,
 installs and push. `%LOCALAPPDATA%\nosblox` was not written; the tests' temp folders
 were removed by their own guards.
+
+## 2026-10-25 - JF0 repin to BO2Rust d60deaa7, live import (JA17) and Play checkpoint (JF1P)
+
+Coordinator (Claude), on `slice2/join-a-friend`, under Emma's 2026-10-25 approval to run
+slice 2 testing on her PC (AGENTS.md "Approved so far"). Work Mode: standard.
+
+JF0 repin. `<PIN>` = BO2Rust `d60deaa72f726455a36a8a252240f328b820aef7` (local `main`
+merge of launcher-prepare P2 after its gate; not on BO2Rust `origin`). Changed:
+`manifests/bo2rust.json` `runtime.rev` and a provenance row (`checked_on` 2026-10-25);
+the catalog test; AGENTS.md pin line; the desktop mock rev and its test; ADR 0008
+gains the bounded stdin paragraph (SD9). JA1 recheck with `git show` only: a script
+compared all seven non-verify roles with `launch_with` in
+`crates/t6-prepare/src/recipe.rs` (`{session_dir}` = `{session}`): all equal; the
+`verify --out --bo2-root` subcommand exists; client-launch members match `LaunchManifest`
+(`deny_unknown_fields`) and the receipt template; schema names found at the pin.
+Negative controls: one changed joiner argument → DIFF, exit 1; the old rev 26e88487
+(no `t6-prepare`) → exit 1.
+
+C1 acceptance rerun (coordinator, on 6e18c1a before the repin edits): workspace 838
+passed, 0 failed, 8 ignored; clippy and fmt clean; npm 881 passed. Tauri: 116 passed,
+1 failed: `fixture_scan_and_import_any_explain_wrong_files_through_real_cli` hit
+`AlreadyExists` because two parallel fixtures got the same clock value (fixture name
+from pid + nanos since 2026-10-06). Fixed with a per-process counter in
+`bridge_tests.rs`; rerun 117 passed, 1 ignored; clippy and fmt clean. C1 accepted.
+
+JA17 (live, this PC):
+- Build: `nosblox prepare bo2rust --source <BO2Rust checkout> --yes --approve-native`.
+  First try refused with `LIBCLANG_MISSING` (no LLVM in Visual Studio Build Tools; the
+  only libclang on this PC is in the BO2Rust checkout's ignored `tools/llvm`). With
+  `LIBCLANG_PATH` set for that one process to that folder: exit 0 in 92 s. Approved
+  outputs: t6-session.exe 11,578,368 bytes `28b807f8…`, t6-client.exe 19,292,160
+  `00ac529c…`, t6-prepare.exe 2,677,248 `4d65b9f5…` (full hashes in `runtime.json`).
+- `t6-client --protocol-version` prints `T6_PROTOCOL 43`, the launcher-join value.
+- `port-assets bo2rust --import %LOCALAPPDATA%\BO2Rust-prepared\p2-seeded --yes`:
+  exit 0 in 64.5 s, again in 67.6 s (copy, verify on the copy, swap); digest
+  `1167dc4b…`, seeded, dropped `client.skate_board`. The slice 1 `assets/profile.json`
+  and `transform.json` it replaced were backed up outside the repository first.
+
+JF1P (live, the real debug desktop window, driven over the WebView2 DevTools port):
+BO2Rust page shows all four checks done; Play → confirm → "Running: 1 server and 2
+game windows" about 51 s after the click. Session log: `t6-prepare verify` exit 0
+(`status complete`, no mismatches); server READY on loopback; both clients
+`CLIENT_WEAPON_SOURCE kind=zone_install`, `CLIENT_SOURCE_ADS_ADMITTED`,
+`CLIENT_WINDOW_READY`, names Host and Guest, both connected; window titles showed
+players 1 and 2 in one match with advancing ticks. Drift check (SD2) runs for every
+role on launch and did not refuse. Stop → all four processes exit 0 within 5 s,
+"Stopped.", phase finished.
+Screenshots: player 1's window shows textured mp_raid with HUD, gun and minimap. Player
+2's window captured black every time (PrintWindow; the PC was locked, so screen
+capture failed); both processes were responsive with equal CPU, so this is unproven,
+not a confirmed render failure.
+
+Checks after the repin edits: workspace `cargo test --workspace --locked --no-fail-fast` 838
+passed, 0 failed, 8 ignored; workspace clippy `-D warnings` and fmt clean; Tauri 117 passed,
+1 ignored, clippy and fmt clean; npm 881 passed, typecheck and lint clean. The two npm
+tests that pin the shown rev failed before their update (they show the pin).
+
+Findings: the BO2 path shows with its `\?\` prefix on the setup page; "Not yet:
+Playing with friends on other PCs comes later" is stale next to Host for friends; the
+build needs a libclang that Emma's second PC must also have (JF8).

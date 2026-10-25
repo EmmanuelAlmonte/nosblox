@@ -45,9 +45,10 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   restore, clean, commit, tag or modify it.
 - BO2Rust is read-only reference material. Inspect private/environment/paths.json
   and scripts/mp/run-raid-slice.ps1 for shape only. Never copy private paths into
-  this repository. BO2Rust is pinned at 26e88487 (Emma, 2026-10-17); nosblox
-  builds and runs it only as ports-m4.md specifies, never from the BO2Rust
-  checkout's own scripts, and never writes to that checkout.
+  this repository. BO2Rust is pinned at d60deaa7 (ports-m4.md `<PIN>`, JF0
+  repin 2026-10-25; earlier 26e88487, Emma, 2026-10-17); nosblox builds and
+  runs it only as ports-m4.md specifies, never from the BO2Rust checkout's own
+  scripts, and never writes to that checkout.
 - The game or port owns its simulation and networking. The launcher never steps
   simulation, relays gameplay traffic, or owns game authority.
 - Keep identity/social, signaling, optional connectivity and game data separate.

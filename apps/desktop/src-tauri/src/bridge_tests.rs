@@ -3,6 +3,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 /// Parses JSON text into Tauri's own serde_json value, named by inference as the
@@ -27,13 +28,16 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        // Parallel tests can read the same clock value; the counter keeps names apart.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
-            "nosblox-desktop-{}-{}",
+            "nosblox-desktop-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let steam = root.join("steam");
         let data = root.join("data");

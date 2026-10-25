@@ -17,6 +17,12 @@ re-implement deploy, restore or launch. One code path serves the CLI and the app
   `CreateProcessW` with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` inherits only NUL
   stdin and the stdout/stderr pipes (`spawn.rs`), with `CREATE_NO_WINDOW`.
   `windows-sys` 0.61.2 is the only added dependency.
+- Bounded stdin payload (2026-10-25, ports-m4.md SD9): one command, `launch
+  bo2rust --join-stdin`, gets a stdin pipe instead of NUL. The host writes one
+  `nosblox-port-join/v1` JSON payload of at most 4 KiB, built from the stored
+  invite, then closes the pipe. The payload holds the join code, so it never
+  appears in arguments, logs or the webview, and the desktop writes no secret
+  file. The CLI refuses a larger or non-JSON payload, and never prompts in this mode.
 - CLI location: `NOSBLOX_CLI`, else next to the app, else (debug builds only) the
   workspace `target/debug/nosblox.exe`. `NOSBLOX_STEAM_ROOT` and
   `NOSBLOX_DATA_DIR` take effect only in debug builds, for fixtures.

@@ -36,6 +36,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/26e88487dbca1979eca1ad046da839a07d8988ef",
       "checked_on": "2026-10-17",
       "note": "Runtime pin named by Emma (ports-m4.md E2). This commit passed BO2Rust's own gate raid-full-play-67 and is on BO2Rust main and origin/main. Launch contract read with git show at this commit, without checkout, build or execution. NOTICE exists and assigns no project code licence; README has no licence grant."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "d60deaa72f726455a36a8a252240f328b820aef7",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/d60deaa72f726455a36a8a252240f328b820aef7",
+      "checked_on": "2026-10-25",
+      "note": "ports-m4.md <PIN> (JF0): the BO2Rust main merge of launcher-prepare P2 after its gate launcher-prepare-p2-1, with launcher-join and P1 already merged; local main only, not on origin. The eight roles, the client-launch members and the schema names were compared with git show at this commit (crates/t6-prepare/src/recipe.rs launch_with, t6-client launch.rs, t6-session main.rs), without checkout or script: all match. NOTICE exists and assigns no project code licence; README has no licence grant."
     }
   ],
   "status": {
@@ -84,7 +93,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "26e88487dbca1979eca1ad046da839a07d8988ef",
+      "rev": "d60deaa72f726455a36a8a252240f328b820aef7",
       "build": {
         "tool": "cargo",
         "args": [
