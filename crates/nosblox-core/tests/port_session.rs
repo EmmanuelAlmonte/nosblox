@@ -1469,6 +1469,51 @@ fn closing_the_host_window_ends_the_session() {
     no_secret_files(&plan.session_dir);
 }
 
+/// JF7: a host window left on its main menu never sees its server stop. Stop asks the
+/// session's windows to close, so it ends at once with code 0 instead of being ended
+/// with the Job after the grace period.
+#[cfg(windows)]
+#[test]
+fn stop_closes_a_host_window_that_never_saw_its_server_stop() {
+    let setup = Setup::ready_to_launch("host-menu-window");
+    setup.behave("menu-window");
+    let (plan, _) = start_host(&setup);
+    // The fixture writes its connected marker once its window exists.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !session::read_state(&plan.session_dir)
+        .unwrap()
+        .is_some_and(|state| state.lobby_open)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the window never opened"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let started = std::time::Instant::now();
+    session::stop(&setup.package, &setup.data).unwrap();
+    let elapsed = started.elapsed();
+    let state = final_state(&plan);
+    assert_eq!(state.phase, Phase::Finished, "{:?}", state.error);
+    let window = state
+        .processes
+        .iter()
+        .find(|process| process.role == "client-lobby-host")
+        .unwrap();
+    assert_eq!(window.exit_code, Some(0), "{:?}", state.notes);
+    assert!(!window.terminated, "{:?}", state.notes);
+    assert!(
+        elapsed < Duration::from_millis(plan.stop_grace_ms / 2),
+        "stop took {elapsed:?}"
+    );
+    assert!(
+        !state.notes.iter().any(|note| note.contains("grace period")),
+        "{:?}",
+        state.notes
+    );
+    no_secret_files(&plan.session_dir);
+}
+
 #[cfg(windows)]
 #[test]
 fn port_invite_needs_a_running_lobby_host() {

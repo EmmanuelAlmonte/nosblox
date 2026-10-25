@@ -677,3 +677,34 @@ orderly stop, so nosblox ends its Job after the grace period (exit 1, ended by
 nosblox; session `codeScan: clean`); "Not yet: Playing with friends on other PCs comes
 later" is still on the page. Cleanup: test desktops, relay and UI server stopped;
 `%LOCALAPPDATA%\nosblox-dev` (5.8 GB) removed after copying session logs.
+
+## 2026-10-25 - JF7 follow-ups: Stop closes a main-menu host window; join labels
+
+- A host window left on its main menu ignored Stop. Cause: Stop only writes the server's
+  shutdown file; the frontend window on its menu never connected, so it never sees the
+  server go, and nosblox ended the Job after the 15 s grace period (exit 1). Fix: `stop`
+  and the session host's own end also post `WM_CLOSE` (what the close button sends) to
+  every visible top-level window of the session's live processes, after checking each
+  PID is still in the session's Job (`IsProcessInJob`; a recorded PID may be reused). A
+  joiner whose window was asked to close now gets the grace period too; with no window
+  its Job still ends at once.
+- Test: the fixture host window gets a `menu-window` mode (a real user32 window with a
+  message loop that ignores the server). `stop` ends it with code 0 in under half the
+  grace period and no "grace period" note. Negative control: with `close_windows`
+  disabled the test fails (exit 1, "grace period expired").
+- The BO2Rust page labelled a join "Joined:" before admission. Now "Joining:
+  Connecting to your friend at ..." until the host admits it, then "Joined: Joined your
+  friend's lobby at ...". The test that asserted the old label now asserts both.
+- The page's "Not yet: Playing with friends on other PCs comes later" was stale. It now
+  describes Host for friends (invite, Ready to join, Join; no typing; same build and own
+  prepared folder) and says what is not yet supported: playing over the internet.
+
+Checks: cargo fmt, clippy `-D warnings`, `cargo test --workspace` 840 passed (8
+ignored); Tauri crate fmt, clippy, 118 passed (1 ignored); npm 887 passed (run with the
+next entry's poll test present), typecheck, lint and build clean.
+
+Live (real BO2Rust, CLI, loopback): `launch bo2rust --host` left the real host window on
+its main menu (lobby not open after 3 min; screenshot). `nosblox stop bo2rust` returned
+in 0.8 s: every exit 0, none ended by nosblox, no notes, `codeScan: clean`, no t6
+process left. Not live-tested: a joiner window's close request (the host window shows
+the real `t6-client` closes on `WM_CLOSE`).

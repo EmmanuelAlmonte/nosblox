@@ -2464,9 +2464,10 @@ fn write_shutdown(plan: &SessionPlan) -> Result<()> {
     util::atomic_write(&plan.shutdown_file, &serde_json::to_vec(&request)?)
 }
 
-/// Orderly stop from any process: the port's shutdown file and token first,
-/// then, after `stop_grace`, the Job Object is ended. A joiner has no stop file
-/// (`t6-client`), so its Job is ended at once and its window exits with code 1.
+/// Orderly stop from any process: the port's shutdown file and token, and a close
+/// request to the session's game windows (as their close button), then, after
+/// `stop_grace`, the Job Object is ended. A joiner has no stop file (`t6-client`):
+/// with no window to close, its Job is ended at once and its window exits with code 1.
 pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
     let layout = Layout::new(data_dir, &package.id)?;
     remove_ended_secrets(&layout);
@@ -2502,9 +2503,24 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
             return Err(not_running());
         }
         write_shutdown(&plan)?;
-        // The joiner's window has no stop file: no grace period helps it.
+        // A frontend window that never connected (a host still on its main menu)
+        // does not see its server stop, so it would wait out the grace period (JF7).
+        let pids: Vec<u32> = read_state(&dir)
+            .ok()
+            .flatten()
+            .map(|state| {
+                state
+                    .processes
+                    .iter()
+                    .filter(|p| p.exit_code.is_none())
+                    .map(|p| p.pid)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let asked = win::close_windows(&job, &pids).unwrap_or(0);
+        // The joiner has no stop file: only its window's close request helps it.
         let grace = Instant::now()
-            + if plan.kind == SessionKind::Joiner {
+            + if plan.kind == SessionKind::Joiner && asked == 0 {
                 Duration::ZERO
             } else {
                 Duration::from_millis(plan.stop_grace_ms)
@@ -2656,12 +2672,13 @@ mod win {
     use windows::{
         Win32::{
             Foundation::{
-                CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
-                ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+                BOOL, CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
+                ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, TRUE, WAIT_OBJECT_0,
+                WAIT_TIMEOUT, WPARAM,
             },
             System::{
                 JobObjects::{
-                    AssignProcessToJobObject, CreateJobObjectW,
+                    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
                     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
                     OpenJobObjectW, QueryInformationJobObject, TerminateJobObject,
                 },
@@ -2669,11 +2686,15 @@ mod win {
                     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED,
                     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
                     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
-                    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
-                    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-                    UpdateProcThreadAttribute, WaitForSingleObject,
+                    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+                    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
+                    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+                    WaitForSingleObject,
                 },
+            },
+            UI::WindowsAndMessaging::{
+                EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
             },
         },
         core::{PCWSTR, PWSTR},
@@ -2741,6 +2762,53 @@ mod win {
 
     pub(super) fn terminate(job: &Handle) -> Result<()> {
         unsafe { TerminateJobObject(job.0, TERMINATED_EXIT_CODE) }.map_err(api)
+    }
+
+    /// Asks every visible top-level window of `pids` to close (`WM_CLOSE`, as its
+    /// close button does). Only processes still in `job` count: a recorded PID may
+    /// belong to another program by now. Returns how many windows were asked.
+    pub(super) fn close_windows(job: &Handle, pids: &[u32]) -> Result<usize> {
+        let mut owned = Vec::new();
+        for &pid in pids {
+            let Ok(process) =
+                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+            else {
+                continue;
+            };
+            let process = Handle(process);
+            let mut inside = BOOL(0);
+            if unsafe { IsProcessInJob(process.0, job.0, &mut inside) }.is_ok() && inside.as_bool()
+            {
+                owned.push(pid);
+            }
+        }
+        if owned.is_empty() {
+            return Ok(0);
+        }
+        struct Search {
+            pids: Vec<u32>,
+            windows: Vec<HWND>,
+        }
+        unsafe extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: `data` is the `Search` below, alive for the whole EnumWindows call.
+            let search = unsafe { &mut *(data.0 as *mut Search) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            if search.pids.contains(&pid) && unsafe { IsWindowVisible(window) }.as_bool() {
+                search.windows.push(window);
+            }
+            TRUE
+        }
+        let mut search = Search {
+            pids: owned,
+            windows: Vec::new(),
+        };
+        unsafe { EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize)) }
+            .map_err(api)?;
+        for window in &search.windows {
+            unsafe { PostMessageW(*window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(api)?;
+        }
+        Ok(search.windows.len())
     }
 
     fn exit_code(process: &Handle) -> Result<Option<u32>> {
@@ -3328,15 +3396,29 @@ mod win {
             Ok(())
         }
 
-        /// Asks the server to stop through its own shutdown file, then ends the Job.
+        /// Asks the server to stop through its own shutdown file and the game windows
+        /// to close, then ends the Job.
         fn end(&mut self, reason: &str) -> Result<()> {
             if active(&self.job)? == 0 {
                 return Ok(());
             }
+            let mut asked = false;
             if self.server.is_some() && self.server_exit().is_none() {
                 if let Err(error) = write_shutdown(self.plan) {
                     self.note(format!("Shutdown request failed: {error}"));
                 }
+                asked = true;
+            }
+            // A window still on its main menu never sees its server go (JF7).
+            let pids: Vec<u32> = self
+                .state
+                .processes
+                .iter()
+                .filter(|process| process.exit_code.is_none())
+                .map(|process| process.pid)
+                .collect();
+            asked |= close_windows(&self.job, &pids).unwrap_or(0) > 0;
+            if asked {
                 let grace = Instant::now() + Duration::from_millis(self.plan.stop_grace_ms);
                 while active(&self.job)? > 0 && Instant::now() < grace {
                     self.poll()?;

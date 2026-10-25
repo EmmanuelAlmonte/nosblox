@@ -45,6 +45,13 @@ export function portOutcome(kind: PortTaskKind, failure: string | null): { notic
     return { notice: '', problem };
 }
 
+/** The running session's label: a join reads "Joined:" only once the host admitted it. */
+export function sessionLabel(session: PortSession): string {
+    if (session.kind === 'host') return 'Hosting:';
+    if (session.kind === 'join') return session.join?.state === 'admitted' ? 'Joined:' : 'Joining:';
+    return 'Running:';
+}
+
 /** One line for a running session, or for the join that ended last. */
 export function sessionText(session: PortSession): string {
     const address = session.address ?? 'an unknown address';
@@ -52,7 +59,7 @@ export function sessionText(session: PortSession): string {
     if (session.kind === 'join') {
         if (session.join?.state === 'admitted') return `Joined your friend's lobby at ${address}.`;
         if (session.join?.state === 'failed') return joinFailureText(session.join.failure);
-        return `Joining your friend at ${address}… Building the world can take 1–2 minutes.`;
+        return `Connecting to your friend at ${address}… Building the world can take 1–2 minutes.`;
     }
     return '1 server and 2 game windows.';
 }
@@ -157,7 +164,7 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
         {lastJoinFailed && !problem && <div className="notice error" role="alert"><p>{sessionText(session)}</p></div>}
         {notice && <p className="port-notice" role="status">{notice}</p>}
         <div className="actions port-actions">{running
-            ? <><p role="status"><b>{session.kind === 'host' ? 'Hosting:' : session.kind === 'join' ? 'Joined:' : 'Running:'}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></>
+            ? <><p role="status"><b>{sessionLabel(session)}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></>
             : <>
                 <button className="btn btn-play" disabled={!portReady(view) || busy} onClick={play}>{phase === 'starting' ? 'Starting…' : 'Play'}</button>
                 <button className="btn" disabled={!portReady(view) || busy} onClick={host}>{phase === 'hosting' ? 'Opening lobby…' : 'Host for friends'}</button>

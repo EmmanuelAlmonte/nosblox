@@ -147,10 +147,11 @@ describe('BO2Rust page: every state', () => {
     });
     it('joining, joined and a failed join', async () => {
         const joining = render(await mockView('joining'));
-        expect(joining).toContain('<b>Joined:</b> Joining your friend at 192.168.1.20:52144… Building the world can take 1–2 minutes.');
+        expect(joining).toContain('<b>Joining:</b> Connecting to your friend at 192.168.1.20:52144… Building the world can take 1–2 minutes.');
+        expect(joining).not.toContain('Joined:');
         const view = await mockView('joining');
         view.status.session.join = { state: 'admitted' };
-        expect(render(view)).toContain(html("Joined your friend's lobby at 192.168.1.20:52144."));
+        expect(render(view)).toContain(html("<b>Joined:</b> Joined your friend's lobby at 192.168.1.20:52144."));
         const failed = render(await mockView('join-failed'));
         expect(failed).toContain(html("Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall."));
         expect(failed).toContain('role="alert"');

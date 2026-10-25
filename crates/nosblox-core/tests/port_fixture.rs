@@ -248,11 +248,60 @@ fn lobby_window(args: &[String], text: &str, assets: &Path, session: &Path) {
     if behaves(assets, "client-leak-code") { println!("joining with {}", code.trim()); }
     thread::sleep(Duration::from_millis(200));
     let server = if behaves(assets, "host-marker-other") { "10.1.1.1:1".to_owned() } else { field(text, "server") };
+    // Like the real window left on its main menu: it never sees its server stop and
+    // ends only when its window is asked to close. The window exists before the marker.
+    if behaves(assets, "menu-window") {
+        std::process::exit(menu::run_until_closed(|| marker(&arg(args, "--connected").unwrap(), 0, &server)));
+    }
     marker(&arg(args, "--connected").unwrap(), 0, &server);
     if behaves(assets, "host-window-close") { thread::sleep(Duration::from_millis(300)); std::process::exit(0); }
     loop {
         if session.join("server-stopped").exists() { std::process::exit(0); }
         sleep();
+    }
+}
+/// A real top-level window with a message loop (user32 through raw FFI; std only).
+mod menu {
+    use std::{ffi::c_void, ptr::null_mut};
+    type Hwnd = *mut c_void;
+    #[repr(C)]
+    struct WndClass { style: u32, proc_: unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize, class_extra: i32, window_extra: i32, instance: *mut c_void, icon: *mut c_void, cursor: *mut c_void, brush: *mut c_void, menu: *const u16, name: *const u16 }
+    #[repr(C)]
+    struct Msg { hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, time: u32, point: [i32; 2] }
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(class: *const WndClass) -> u16;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: *mut c_void, instance: *mut c_void, param: *mut c_void) -> Hwnd;
+        fn DefWindowProcW(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+        fn PostQuitMessage(code: i32);
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetModuleHandleW(name: *const u16) -> *mut c_void; }
+    unsafe extern "system" fn window_proc(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize {
+        // WM_DESTROY follows the default WM_CLOSE handling (DestroyWindow).
+        if message == 0x0002 { PostQuitMessage(0); return 0; }
+        DefWindowProcW(hwnd, message, wparam, lparam)
+    }
+    pub fn run_until_closed(ready: impl FnOnce()) -> i32 {
+        let name: Vec<u16> = "nosbloxFixtureMenu\0".encode_utf16().collect();
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let class = WndClass { style: 0, proc_: window_proc, class_extra: 0, window_extra: 0, instance, icon: null_mut(), cursor: null_mut(), brush: null_mut(), menu: std::ptr::null(), name: name.as_ptr() };
+            if RegisterClassW(&class) == 0 { return 21; }
+            // WS_OVERLAPPEDWINDOW | WS_VISIBLE, small and off to the side.
+            let hwnd = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0x10CF_0000, 0, 0, 160, 90, null_mut(), null_mut(), instance, null_mut());
+            if hwnd.is_null() { return 22; }
+            ready();
+            let mut msg: Msg = std::mem::zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            msg.wparam as i32
+        }
     }
 }
 /// The joiner's window: `fixture-join-script.txt` in its prepared folder scripts its
