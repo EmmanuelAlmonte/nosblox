@@ -1385,15 +1385,16 @@ mod tests {
             "e2761bd9edd7ed4c399d6176106b977803686e89"
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
-        // ports-m4.md <PIN> (JF0): BO2Rust main with launcher-join and launcher-prepare P1 and P2.
-        assert_eq!(runtime.rev, "d60deaa72f726455a36a8a252240f328b820aef7");
+        // macos.md MP6: BO2Rust main with mac-native and mac-audio (after JF0's launcher-join and P1/P2).
+        assert_eq!(runtime.rev, "5211c776e89616b8694ce2e3301f390d29bb899d");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
-            && p.checked_on == "2026-10-25"));
-        // Earlier observations, including Emma's slice 1 pin (E2), stay on record.
+            && p.checked_on == "2026-10-26"));
+        // Earlier observations, including Emma's slice 1 pin (E2) and the JF0 pin, stay on record.
         for commit in [
             "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
             "26e88487dbca1979eca1ad046da839a07d8988ef",
+            "d60deaa72f726455a36a8a252240f328b820aef7",
         ] {
             assert!(port.provenance.iter().any(|p| p.commit == commit));
         }

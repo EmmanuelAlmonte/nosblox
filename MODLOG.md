@@ -964,4 +964,22 @@ Verified: Mac, rebuilt with the fix: the wrapper logged `catalog`, `games`,
 `components list --json` and `status --json` within the same second (before: `catalog`
 only). `npx vitest run tests/security.test.mjs` 19 passed; with the old
 `tauri.conf.json` the two CSP tests fail (negative control).
-Not verified: what the window shows (Emma looks).
+Emma, at the Mac: "The Mac app shows the Library now."
+
+## 2026-10-26 - MP5 done, MP6 repin to BO2Rust 5211c776
+
+Coordinator (Claude), docs/design/macos.md MP5 and MP6.
+
+- BO2Rust `main` 5211c776 = mac-native (adac19b6; gate mac-native-1 PASS) plus mac-audio
+  (Core Audio output; independent review ACCEPT WITH FIXES, fixes applied; gate
+  mac-audio-4 PASS after mac-audio-1 failed only its ledger step, -2 lost a client test
+  process to exception 0x87D and -3 hit a Dom script shadow divergence, both recorded
+  as open BO2Rust issues and not caused by the lane, whose Windows code is unchanged).
+- Since d60deaa7 the launch contract files (t6-prepare recipe.rs, t6-client launch.rs,
+  t6-session main.rs) are unchanged (`git diff` empty); T6_PROTOCOL 43.
+- Repin: manifest `runtime.rev` and a provenance row, the catalog test, the AGENTS pin
+  line, the desktop example rev and its setup test.
+
+Verified: `cargo test -p nosblox-core --lib catalog` 26 passed;
+`npx vitest run tests/port-setup.test.ts` 28 passed. Not yet: the builds and approvals
+of 5211c776 on the PC and the Mac (rest of MP6).

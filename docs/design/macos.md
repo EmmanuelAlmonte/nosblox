@@ -50,8 +50,9 @@ firewall prompt (E7), so it is the second run.
   round trip, and the desktop app built with its tests passing on the Mac. A Mac app
   built for use runs `cargo build --features tauri/custom-protocol` (a plain debug build
   loads the Vite dev server and shows a white page).
-- BO2Rust `claude/mac-audio`: an AudioQueue output; a windowed Mac Play session wrote
-  sound to the device (`audioqueue_result=0`, 0 starvations). Not yet merged.
+- BO2Rust `main` 5211c776 holds mac-native and mac-audio (AudioQueue sound: a windowed Mac
+  Play session wrote sound to the device, `audioqueue_result=0`, 0 starvations); MP6
+  repins nosblox to it.
 
 ## What is Windows-only today, and its macOS form
 

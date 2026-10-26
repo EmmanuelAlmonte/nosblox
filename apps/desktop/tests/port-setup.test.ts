@@ -8,7 +8,7 @@ import { PortBuildDialog, PortChecklist, PortHostDialog, PortImportDialog, PortP
 import type { PortScenario, PortStatus } from '../src/api/types';
 
 // Contract fixtures: the exact JSON of the slice 1 and slice 2 CLI commands (ports-m4.md).
-const rev = 'd60deaa72f726455a36a8a252240f328b820aef7';
+const rev = '5211c776e89616b8694ce2e3301f390d29bb899d';
 const outputs = [
     { path: 'release/t6-session.exe', size: 1234567, sha256: 'a'.repeat(64) },
     { path: 'release/t6-client.exe', size: 7654321, sha256: 'b'.repeat(64) },
@@ -128,7 +128,7 @@ describe('BO2Rust page: every state', () => {
         expect(html).toContain('Imported (seeded from your BO2Rust prepared files). It matches your Black Ops 2 files.');
         expect(html).toContain('Off in this folder: Skate 3 board (not Black Ops 2 content).');
         expect(html).not.toContain('Finish the steps above');
-        expect(html).toContain('BO2Rust <code>d60deaa7</code> is built.');
+        expect(html).toContain('BO2Rust <code>5211c776</code> is built.');
         expect(button(render(view, { phase: 'starting' }), 'Starting…')).toEqual({ disabled: true });
     });
     it('running: Stop instead of Play', async () => {
@@ -171,7 +171,7 @@ describe('BO2Rust page: every state', () => {
         expect(play).toContain('Starts 1 server and 2 game windows on this PC.');
         const build = renderToStaticMarkup(React.createElement(PortBuildDialog, { view: await mockView('not-built'), confirm: noop, cancel: noop }));
         expect(build).toContain('This runs BO2Rust’s build code on this PC. It can take many minutes.');
-        expect(build).toContain('<code>d60deaa7</code>');
+        expect(build).toContain('<code>5211c776</code>');
         expect(build).toContain('LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.');
         const host = renderToStaticMarkup(React.createElement(PortHostDialog, { confirm: noop, cancel: noop }));
         expect(host).toContain('Host BO2Rust for friends?');
