@@ -2372,6 +2372,15 @@ fn start_session(
     let sessions = layout.sessions_dir();
     fs::create_dir_all(&sessions)?;
     let sessions = layout.existing("sessions")?;
+    // Unix: user-only, like the secret files it holds (docs/design/macos.md).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(sessions.join(&plan.session_id))?;
+    }
+    #[cfg(not(unix))]
     fs::create_dir(sessions.join(&plan.session_id))?;
     let session_dir = layout.existing(&format!("sessions/{}", plan.session_id))?;
     if session_dir.canonicalize()? != plan.session_dir.canonicalize()? {
@@ -3390,6 +3399,8 @@ mod sys {
         inode: u64,
         size: u64,
         modified: (i64, i64),
+        /// A writer can put the modification time back; only the kernel sets this.
+        changed: (i64, i64),
     }
 
     fn stamp(metadata: &fs::Metadata) -> FileStamp {
@@ -3398,6 +3409,7 @@ mod sys {
             inode: metadata.ino(),
             size: metadata.size(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
         }
     }
 

@@ -20,6 +20,9 @@ pub enum ErrorCode {
     InvalidPassword,
     /// The OS secret protection (DPAPI) failed.
     ProtectFailed,
+    /// macOS: the login keychain is locked or refused the nosblox item (a denied
+    /// prompt, no user session). Retryable; the stored identity is kept.
+    KeychainUnavailable,
     /// Relay URL is not wss:// (or loopback ws:// when allowed), or is malformed.
     InvalidRelayUrl,
     /// Relay list empty, over the limit, or lacks a read or a write relay.
@@ -84,6 +87,7 @@ impl ErrorCode {
             Self::InvalidKey => "INVALID_KEY",
             Self::InvalidPassword => "INVALID_PASSWORD",
             Self::ProtectFailed => "PROTECT_FAILED",
+            Self::KeychainUnavailable => "KEYCHAIN_UNAVAILABLE",
             Self::InvalidRelayUrl => "INVALID_RELAY_URL",
             Self::InvalidRelayList => "INVALID_RELAY_LIST",
             Self::RelayUnreachable => "RELAY_UNREACHABLE",

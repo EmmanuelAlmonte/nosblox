@@ -78,6 +78,17 @@ fn corrupt() -> SocialError {
     )
 }
 
+/// A keychain that is locked or was refused is worth retrying, so it never reads as
+/// corrupt (whose only remedy is Remove); any other unlock failure means the stored
+/// blob does not open here.
+fn unlock_error(error: SocialError) -> SocialError {
+    if error.code == ErrorCode::KeychainUnavailable {
+        error
+    } else {
+        corrupt()
+    }
+}
+
 fn invalid_key() -> SocialError {
     SocialError::new(
         ErrorCode::InvalidKey,
@@ -254,8 +265,8 @@ const NONCE_LEN: usize = 24;
 #[cfg(target_os = "macos")]
 fn keychain_error(status: i32) -> SocialError {
     SocialError::new(
-        ErrorCode::ProtectFailed,
-        format!("macOS could not protect or unlock the key (keychain status {status})."),
+        ErrorCode::KeychainUnavailable,
+        format!("macOS did not let nosblox use its keychain item (keychain status {status})."),
     )
 }
 
@@ -412,9 +423,8 @@ impl SecretProtector for KeychainProtector {
         let Some((nonce, sealed)) = blob.split_at_checked(NONCE_LEN) else {
             return Err(unsealable());
         };
-        let key = self
-            .stored_key()?
-            .ok_or_else(|| keychain_error(ERR_SEC_ITEM_NOT_FOUND))?;
+        // No item: nothing this key was sealed under is left, so retrying cannot help.
+        let key = self.stored_key()?.ok_or_else(unsealable)?;
         let plain = Self::cipher(&key)?
             .decrypt(
                 XNonce::from_slice(nonce),
@@ -489,7 +499,7 @@ impl IdentityStore {
                         .protected_connect_secret
                         .map(|blob| -> Result<String> {
                             let blob = decode_hex(&blob).ok_or_else(corrupt)?;
-                            let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
+                            let plain = self.protector.unprotect(&blob).map_err(unlock_error)?;
                             let secret = std::str::from_utf8(&plain).map_err(|_| corrupt())?;
                             Ok(secret.to_owned())
                         })
@@ -655,7 +665,7 @@ impl IdentityStore {
 
     fn unlock_keys(&self, blob: &str) -> Result<Keys> {
         let blob = decode_hex(blob).ok_or_else(corrupt)?;
-        let plain = self.protector.unprotect(&blob).map_err(|_| corrupt())?;
+        let plain = self.protector.unprotect(&blob).map_err(unlock_error)?;
         if plain.len() != 32 {
             return Err(corrupt());
         }
@@ -1268,6 +1278,52 @@ mod tests {
         *item.key.lock().unwrap() = Some(vec![1; 16]);
         assert!(memory(&item).protect(&[2; 32]).is_err());
         assert_eq!(stored(&item).unwrap(), vec![1; 16]);
+    }
+
+    /// A login keychain that refuses every read (status -25293, a denied prompt).
+    #[cfg(target_os = "macos")]
+    struct DeniedItem;
+
+    #[cfg(target_os = "macos")]
+    impl WrapKeyItem for DeniedItem {
+        fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            Err(keychain_error(-25293))
+        }
+        fn add(&self, _key: &[u8]) -> Result<bool> {
+            Err(keychain_error(-25293))
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_keychain_is_retryable_and_a_missing_item_is_corrupt() {
+        let item = Arc::new(MemoryItem::default());
+        let dir = TestDir::new();
+        let summary = IdentityStore::new(dir.0.clone(), Arc::new(memory(&item)))
+            .create()
+            .unwrap();
+        let saved = fs::read(dir.identity_path()).unwrap();
+        let denied = KeychainProtector {
+            item: Box::new(DeniedItem),
+        };
+        let error = match IdentityStore::new(dir.0.clone(), Arc::new(denied)).load() {
+            Err(error) => error,
+            Ok(_) => panic!("a refused keychain opened the identity"),
+        };
+        assert_eq!(error.code, ErrorCode::KeychainUnavailable);
+        assert_eq!(fs::read(dir.identity_path()).unwrap(), saved);
+        let identity = IdentityStore::new(dir.0.clone(), Arc::new(memory(&item)))
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.summary(), summary);
+        let empty = Arc::new(MemoryItem::default());
+        let error = match IdentityStore::new(dir.0.clone(), Arc::new(memory(&empty))).load() {
+            Err(error) => error,
+            Ok(_) => panic!("an empty keychain opened the identity"),
+        };
+        assert_eq!(error.code, ErrorCode::IdentityCorrupt);
+        assert!(stored(&empty).is_none());
     }
 
     #[cfg(target_os = "macos")]

@@ -129,6 +129,16 @@ fn an_output_changed_after_the_host_hashed_it_is_refused_before_its_start() {
     );
 }
 
+/// The review's case: bytes rewritten in place with the size and modification time
+/// put back. Only the change time, which a process cannot set, records it.
+#[test]
+fn an_output_rewritten_in_place_with_its_old_mtime_is_refused() {
+    let setup = Setup::ready_to_launch("unix-in-place-output");
+    setup.behave("server-rewrites-client-in-place");
+    let plan = play(&setup);
+    assert_eq!(start(&setup, &plan).unwrap_err().code, "RUNTIME_CHANGED");
+}
+
 fn grandchildren(dir: &Path) -> Vec<u32> {
     port_fixture::session_files(dir, ".grandchild")
         .iter()
@@ -142,6 +152,11 @@ fn stop_ends_each_window_with_its_whole_process_group() {
     setup.behave("grandchild");
     let plan = play(&setup);
     start(&setup, &plan).unwrap();
+    let mode = fs::metadata(&plan.session_dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "session folder is user-only");
     wait_until("each window started a child", 10_000, || {
         grandchildren(&plan.session_dir).len() == plan.clients.len()
     });

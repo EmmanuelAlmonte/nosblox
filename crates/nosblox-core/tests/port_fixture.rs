@@ -165,6 +165,19 @@ fn server(args: &[String]) {
         let client = std::env::current_exe().unwrap().with_file_name(format!("t6-client{}", std::env::consts::EXE_SUFFIX));
         fs::OpenOptions::new().append(true).open(client).unwrap().write_all(&[1]).unwrap();
     }
+    // Unix tests: the same size and modification time, another last byte.
+    if behaves(&assets, "server-rewrites-client-in-place") {
+        use std::io::{Read, Seek, SeekFrom};
+        let client = std::env::current_exe().unwrap().with_file_name(format!("t6-client{}", std::env::consts::EXE_SUFFIX));
+        let modified = fs::metadata(&client).unwrap().modified().unwrap();
+        let mut file = fs::OpenOptions::new().read(true).write(true).open(&client).unwrap();
+        let mut last = [0u8];
+        file.seek(SeekFrom::End(-1)).unwrap();
+        file.read_exact(&mut last).unwrap();
+        file.seek(SeekFrom::End(-1)).unwrap();
+        file.write_all(&[last[0] ^ 1]).unwrap();
+        file.set_modified(modified).unwrap();
+    }
     let doc = doc.into_bytes();
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&ready).unwrap();
     if behaves(&assets, "partial") {

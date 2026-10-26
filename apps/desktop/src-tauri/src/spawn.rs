@@ -256,7 +256,9 @@ pub(crate) fn run_with_input(
         .stderr(Stdio::piped());
     // Unix stand-in for the Job Object: a `kill_tree` run leads its own process
     // group, ended as a whole on timeout. The tools the CLI starts in groups of their
-    // own (git, cargo, t6-prepare) have shorter limits of their own in the CLI.
+    // own (git, cargo, t6-prepare) are outside that group: the CLI's own limits end
+    // them, but a CLI killed here leaves a running one behind (docs/design/macos.md,
+    // "Open review findings").
     #[cfg(unix)]
     if kill_tree {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);

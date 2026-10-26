@@ -1007,3 +1007,41 @@ Coordinator (Claude), docs/design/macos.md MP6 and MP7.
   GAP-MAC-NATIVE-SIGTERM, not changed here.
 
 Not tested yet: the lobby host window started from the Mac app (MP8's first step).
+
+## 2026-10-26 - MP2/MP3 review fixes
+
+Coordinator (Claude), docs/design/macos.md: the one fresh review of MP2 and MP3 (a Claude
+reviewer, code only; no Codex) and its one fix round. Nothing signals the wrong process.
+Fixed:
+
+- A refused or locked login keychain (a denied prompt, -25293, -25308) read as
+  `IDENTITY_CORRUPT`, whose only remedy in Settings is Remove: an identity without a
+  backup could be thrown away. Keychain status errors are now `KEYCHAIN_UNAVAILABLE`
+  (the page's Retry, identity kept); a blob that does not open, or a missing item, stays
+  corrupt. Windows unchanged (no keychain).
+- Output stamps on Unix lacked the change time, so a same-size rewrite with the old
+  modification time put back passed the check before each start. The stamp now holds
+  `ctime`, which a writer cannot set.
+- The session folder was created with the umask (usually 0755); it is now 0700 as
+  macos.md states. Its secret files were 0600 already.
+- The desktop's comment on tool groups claimed the CLI's limits always end them; it now
+  says what happens when the desktop kills the CLI (open finding in macos.md).
+
+Open, with reasons, in macos.md "Open review findings": group-leader-only watching (no
+BO2Rust role forks today), the desktop backstop orphaning build tools (only when the CLI
+hangs; not Windows), and the lock file following `TMPDIR`.
+
+Verified on the Mac (separate worktree of this commit's parent plus the diff): fmt
+clean; clippy `-D warnings` on `nosblox-core` (lib, port_unix, port_session, port_join),
+`nosblox-social` and `nosblox-cli` clean; `nosblox-social` 132 passed 1 ignored,
+`port_unix` 6, `port_session` 43, `port_join` 26, `port_cli` 11; port_unix and
+port_session again twice in a row. Negative controls, each failing its new test:
+stamp without `ctime`, folder mode 0755, keychain errors mapped to corrupt. Real Play
+with the fixed CLI: both windows connected in 3 s, session folder 0700, no
+`RUNTIME_CHANGED` (running the real server leaves the planned outputs' change times
+alone). Windows: `nosblox-social` 128, `port_session` 43, `port_join` 28, clippy
+`-D warnings` on both crates, `social-api.test.ts` 39.
+
+Not tested: a real denied keychain prompt on the Mac (the logic runs against an
+in-memory item); the Mac app is still the build from 4f7fde4 and gets these fixes at
+its next build.

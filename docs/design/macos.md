@@ -120,6 +120,24 @@ MP8 (process control and the identity key). Iteration budget: one review, one fi
 round. Builds and tests on the Mac run over SSH (`nosblox-mac`, a key used only for
 this Mac); nothing is installed on either machine without Emma.
 
+## Open review findings
+
+The MP2/MP3 review (fresh Claude reviewer, 2026-10-26) found nothing that signals the
+wrong process. The fix round changed three findings (MODLOG.md 2026-10-26 "MP2/MP3
+review fixes"); these three stay open, each with why:
+
+- Only group leaders are watched. A role that forks and whose leader exits first leaves
+  the child running and the session counted as ended. No BO2Rust role does this today
+  (the manifest passes no `--watchdog`). Fix when one does: reap a leader only after
+  `kill(-pgid, 0)` reports the group gone.
+- A desktop backstop that kills the CLI (prepare 185 min, import 30 min) leaves git,
+  cargo or t6-prepare running in their own groups. The CLI's own limits (build 3 h,
+  tools 2 min) end them first unless the CLI itself hangs. Windows is not affected (Job
+  Object). Fix: a `SIGTERM` the CLI turns into ending its tool groups.
+- The installation lock file lives in the temp folder from `TMPDIR`. The app and SSH
+  sessions resolve the same per-user folder today; a caller with another `TMPDIR`
+  would lock a different file.
+
 ## Out of scope
 
 Code signing and notarization, an installer or DMG, Intel Macs, Linux (the `cfg(unix)`
