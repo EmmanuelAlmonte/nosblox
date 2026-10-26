@@ -180,7 +180,7 @@ identity, presence and several games in one client. Backlog rows JF0–JF8.
 
 The journey this slice delivers:
 
-1. **Host.** BO2Rust page → **Host for friends**. nosblox verifies the prepared folder,
+1. **Host.** BO2Rust page → **Play** (named **Host for friends** until 2026-10-26). nosblox verifies the prepared folder,
    starts BO2Rust's lobby server on this PC's LAN address and one host window. Friends
    who receive the host's presence see "Playing BO2Rust".
 2. **Invite.** The host invites a friend from the friends list (M3 invite flow). The
@@ -191,6 +191,21 @@ The journey this slice delivers:
    host's lobby, or in CHOOSE CLASS once the match runs. The friend types nothing.
 4. **Stop.** Either side stops. Logs stay in the session folder, secret files are gone,
    presence returns to Online.
+
+### Page: Play and Invite (Emma, 2026-10-26)
+
+Emma: players want to play with friends, not watch a test. The BO2Rust page shows only
+what a player needs:
+
+- **Play** hosts a lobby on this PC's network address and opens your one window (the
+  former Host for friends). **Invite** in the header asks a friend; they Join with no
+  typing. One short line says friends must be on the same network.
+- The one-PC run (1 server, 2 windows that join each other) is a test. It appears only
+  when **Developer mode** is on in Settings (per device, default off), as "Test on this
+  PC (2 windows)". The backend and CLI `launch` are unchanged.
+- No explainer panel. When setup is complete, the setup checklist and release details
+  (version, licence, hashes, paths) sit in one collapsed **Details**. An unfinished step
+  shows above Play with its fix, and Play stays disabled.
 
 ### Dependencies and pin
 
@@ -487,7 +502,9 @@ Implementation note (C1, unreviewed):
 
 UI (a Claude session, `apps/desktop/src`):
 - BO2Rust page (`PortSetup.tsx`): the step "Prepared folder imported and verified"
-  replaces "assets". **Play** (one PC, two windows) stays. **Host for friends** opens a
+  replaces "assets". Superseded on the page by Emma, 2026-10-26 (see "Page: Play and
+  Invite" below): the button **Play** is the lobby host described here, and the one-PC,
+  two-window run is a developer-mode test. **Host for friends** opens a
   confirmation listing the exact effects: LAN address, Windows may ask to allow
   t6-session, one window, two seats. While hosting: "Hosting on <address>, lobby open",
   and **Stop**.

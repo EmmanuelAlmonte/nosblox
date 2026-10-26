@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { PORT_ID, PortTasks, idleSession, joinFailureText, plainPath, portError } from '../src/api/ports';
-import { PortBuildDialog, PortChecklist, PortHostDialog, PortImportDialog, PortPlayDialog, droppedName, outputsKey, portOutcome, portReady, portSteps, sessionText, type PortPhase, type PortProblem, type PortView } from '../src/components/PortSetup';
+import { PortBuildDialog, PortChecklist, PortImportDialog, PortPlayDialog, PortTestDialog, droppedName, outputsKey, portOutcome, portReady, portSteps, sessionText, type PortPhase, type PortProblem, type PortView } from '../src/components/PortSetup';
 import type { PortScenario, PortStatus } from '../src/api/types';
+import { DEV_MODE_KEY, readDevMode, writeDevMode } from '../src/devMode';
+import { DeveloperSettings } from '../src/screens/SettingsScreen';
 
 // Contract fixtures: the exact JSON of the slice 1 and slice 2 CLI commands (ports-m4.md).
 const rev = '5211c776e89616b8694ce2e3301f390d29bb899d';
@@ -26,12 +28,16 @@ const cliStop = { package: 'bo2rust', stopped: true, exits: [{ role: 'server', c
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 
 const noop = () => {};
-function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; approved?: boolean } = {}): string {
+function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; approved?: boolean; devMode?: boolean; details?: React.ReactNode } = {}): string {
     return renderToStaticMarkup(React.createElement(PortChecklist, {
         view, phase: options.phase ?? null, problem: options.problem ?? null, notice: options.notice ?? '', approved: options.approved ?? false,
-        setApproved: noop, saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, host: noop, stop: noop,
+        setApproved: noop, saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop,
+        devMode: options.devMode ?? false, details: options.details,
     }));
 }
+const TEST = 'Test on this PC (2 windows)';
+/** The markup before and inside the collapsed Details. */
+const split = (html: string) => { const at = html.indexOf('<details'); return { main: html.slice(0, at), details: html.slice(at) }; };
 /** The button with exactly this label, and whether it is disabled. */
 function button(html: string, label: string): { disabled: boolean } | null {
     const match = new RegExp(`<button([^>]*)>${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</button>`).exec(html);
@@ -85,7 +91,7 @@ describe('BO2Rust page: every state', () => {
         expect(button(html, 'Build')).toBeNull();
         expect(button(html, 'Import')).toEqual({ disabled: true });
         expect(button(html, 'Play')).toEqual({ disabled: true });
-        expect(button(html, 'Host for friends')).toEqual({ disabled: true });
+        expect(button(html, 'Host for friends')).toBeNull();
     });
     it('approval needed: shows every file name, size and SHA-256, and approves only after the box is ticked', async () => {
         const view = await mockView('approval');
@@ -115,7 +121,7 @@ describe('BO2Rust page: every state', () => {
         expect(button(html, 'Play')).toEqual({ disabled: true });
         const incomplete = render({ status: cliStatus({ complete: false }), folders });
         expect(incomplete).toContain('The imported folder is incomplete. Import a complete one.');
-        expect(button(incomplete, 'Host for friends')).toEqual({ disabled: true });
+        expect(button(incomplete, 'Play')).toEqual({ disabled: true });
         expect(render(view, { phase: 'importing' })).toContain('Importing and checking against your Black Ops 2 files');
     });
     it('ready: four checks done and Play is on', async () => {
@@ -124,12 +130,13 @@ describe('BO2Rust page: every state', () => {
         expect(portReady(view)).toBe(true);
         expect(ticks(html)).toBe(4);
         expect(button(html, 'Play')).toEqual({ disabled: false });
-        expect(button(html, 'Host for friends')).toEqual({ disabled: false });
+        expect(button(html, 'Host for friends')).toBeNull();
         expect(html).toContain('Imported (seeded from your BO2Rust prepared files). It matches your Black Ops 2 files.');
         expect(html).toContain('Off in this folder: Skate 3 board (not Black Ops 2 content).');
         expect(html).not.toContain('Finish the steps above');
         expect(html).toContain('BO2Rust <code>5211c776</code> is built.');
-        expect(button(render(view, { phase: 'starting' }), 'Starting…')).toEqual({ disabled: true });
+        expect(button(render(view, { phase: 'hosting' }), 'Opening lobby…')).toEqual({ disabled: true });
+        expect(button(render(view, { phase: 'starting', devMode: true }), 'Starting…')).toEqual({ disabled: true });
     });
     it('running: Stop instead of Play', async () => {
         const html = render(await mockView('running'));
@@ -138,11 +145,11 @@ describe('BO2Rust page: every state', () => {
         expect(button(html, 'Play')).toBeNull();
         expect(button(render(await mockView('running'), { phase: 'stopping' }), 'Stopping…')).toEqual({ disabled: true });
     });
-    it('hosting: says where the lobby is and that friends get join details automatically', async () => {
+    it('in your lobby: a short line and Stop', async () => {
         const html = render(await mockView('hosting'));
-        expect(html).toContain('<b>Hosting:</b> Hosting on 192.168.1.20:52144, lobby open. Friends you invite get the join details automatically after they accept.');
+        expect(html).toContain('<b>In your lobby ·</b> friends can join with an invite.');
         expect(button(html, 'Stop')).toEqual({ disabled: false });
-        expect(button(html, 'Host for friends')).toBeNull();
+        expect(button(html, 'Play')).toBeNull();
         expect(html).not.toContain('Join code');
     });
     it('joining, joined and a failed join', async () => {
@@ -155,7 +162,7 @@ describe('BO2Rust page: every state', () => {
         const failed = render(await mockView('join-failed'));
         expect(failed).toContain(html("Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall."));
         expect(failed).toContain('role="alert"');
-        expect(button(failed, 'Host for friends')).toEqual({ disabled: false });
+        expect(button(failed, 'Play')).toEqual({ disabled: false });
     });
     it('error: shows the CLI message as plain text', async () => {
         const failure = 'SERVER_NOT_READY: the server did not say it was ready within 60 seconds. Its log is in the session folder (CLI exit 1)';
@@ -168,20 +175,74 @@ describe('BO2Rust page: every state', () => {
     it('confirm dialogs say exactly what happens', async () => {
         const play = renderToStaticMarkup(React.createElement(PortPlayDialog, { confirm: noop, cancel: noop }));
         expect(play).toContain('Play BO2Rust?');
-        expect(play).toContain('Starts 1 server and 2 game windows on this PC.');
+        expect(play).toContain('Opens your lobby and your game window.');
+        expect(play).toContain('Windows may ask to allow <code>t6-session</code> through the firewall.');
+        expect(play).not.toContain('2 game windows');
+        const test = renderToStaticMarkup(React.createElement(PortTestDialog, { confirm: noop, cancel: noop }));
+        expect(test).toContain('Test on this PC?');
+        expect(test).toContain('Starts 1 server and 2 game windows on this PC');
         const build = renderToStaticMarkup(React.createElement(PortBuildDialog, { view: await mockView('not-built'), confirm: noop, cancel: noop }));
         expect(build).toContain('This runs BO2Rust’s build code on this PC. It can take many minutes.');
         expect(build).toContain('<code>5211c776</code>');
         expect(build).toContain('LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.');
-        const host = renderToStaticMarkup(React.createElement(PortHostDialog, { confirm: noop, cancel: noop }));
-        expect(host).toContain('Host BO2Rust for friends?');
-        expect(host).toContain('The lobby has 2 seats.');
-        expect(host).toContain('Windows may ask to allow <code>t6-session</code> through the firewall.');
-        expect(host).toContain('Stop ends the lobby and cancels those invites.');
         const view = await mockView('prepared-missing');
         const importing = renderToStaticMarkup(React.createElement(PortImportDialog, { view, path: 'E:\\Prepared\\raid', confirm: noop, cancel: noop }));
         expect(importing).toContain(`nosblox copies <code>E:\\Prepared\\raid</code> into <code>${view.folders.assetsDir}</code>`);
         expect(importing).toContain('The folder you chose is not changed.');
+    });
+});
+
+describe('BO2Rust page: Play first, test behind Developer mode', () => {
+    it('Developer mode off: one Play, no two-window test and no Host for friends', async () => {
+        const html = render(await mockView('ready'));
+        expect(button(html, 'Play')).toEqual({ disabled: false });
+        expect(button(html, TEST)).toBeNull();
+        expect(html).not.toContain('Host for friends');
+        expect(html).toContain('Play opens your lobby. Invite friends on the same network to join.');
+    });
+    it('Developer mode on: the two-window test sits beside Play and follows the same rules', async () => {
+        expect(button(render(await mockView('ready'), { devMode: true }), TEST)).toEqual({ disabled: false });
+        expect(button(render(await mockView('prepared-missing'), { devMode: true }), TEST)).toEqual({ disabled: true });
+        expect(button(render(await mockView('hosting'), { devMode: true }), TEST)).toBeNull();
+    });
+    it('incomplete setup: only the unfinished steps lead the page, with their fix, and Play is off', async () => {
+        const { main, details } = split(render(await mockView('prepared-missing')));
+        expect(main).toContain('Finish setting up');
+        expect(main).toContain('Prepared folder imported and verified');
+        expect(main).toContain('Make a prepared folder with BO2Rust’s <code>t6-prepare</code>');
+        expect(button(main, 'Import')).toEqual({ disabled: true });
+        expect(main.indexOf('Prepared folder imported')).toBeLessThan(main.indexOf('>Play<'));
+        expect(main).not.toContain('Black Ops 2 files found');
+        expect(main).not.toContain('Runtime built');
+        expect(button(main, 'Play')).toEqual({ disabled: true });
+        expect(details).toContain('Black Ops 2 files found');
+        expect(details).toContain('Runtime approved');
+    });
+    it('complete setup: the checklist and release details sit in a collapsed Details', async () => {
+        const html = render(await mockView('ready'), { details: React.createElement('div', { className: 'panel metadata' }, 'Archive sha256 Not provided') });
+        const { main, details } = split(html);
+        expect(html).toContain('<details class="port-details"><summary>Details</summary>');
+        expect(html).not.toMatch(/<details[^>]*\bopen/);
+        expect(main).not.toContain('port-steps');
+        expect(main).not.toContain('Archive sha256');
+        expect(main).toContain('Play with friends');
+        for (const title of ['Black Ops 2 files found', 'Runtime built', 'Runtime approved', 'Prepared folder imported and verified', 'Off in this folder', 'Archive sha256 Not provided'])
+            expect(details).toContain(title);
+    });
+    it('keeps Developer mode per device, off by default and off when storage fails', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } });
+        expect(readDevMode()).toBe(false);
+        expect(writeDevMode(true)).toBe(true);
+        expect(store.get(DEV_MODE_KEY)).toBe('1');
+        expect(readDevMode()).toBe(true);
+        expect(renderToStaticMarkup(React.createElement(DeveloperSettings))).toMatch(/<input type="checkbox" checked=""\/>Show test controls/);
+        writeDevMode(false);
+        expect(readDevMode()).toBe(false);
+        expect(renderToStaticMarkup(React.createElement(DeveloperSettings))).toContain('Developer mode');
+        vi.stubGlobal('localStorage', { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => { throw new Error('denied'); } });
+        expect(readDevMode()).toBe(false);
+        expect(writeDevMode(true)).toBe(false);
     });
 });
 
@@ -227,6 +288,7 @@ describe('BO2Rust page rules', () => {
         expect(droppedName('client.skate_board')).toBe('Skate 3 board (not Black Ops 2 content)');
         expect(droppedName('new.thing')).toBe('new.thing');
         expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows.');
+        expect(sessionText({ ...idleSession(), running: true, kind: 'host', address: '192.168.1.20:52144' })).toBe('friends can join with an invite.');
     });
     it('tells listeners about every action that starts, until they unsubscribe', async () => {
         const tasks = new PortTasks();

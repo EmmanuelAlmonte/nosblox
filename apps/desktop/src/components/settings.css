@@ -12,3 +12,5 @@
 .settings-choices .settings-choice.is-primary { border-color: var(--accent); }
 
 .settings-stack .social-relay .relay-warning { flex-basis: 100%; margin: 0; }
+
+.panel.settings-developer { margin-top:16px; }

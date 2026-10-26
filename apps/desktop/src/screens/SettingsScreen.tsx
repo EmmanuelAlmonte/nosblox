@@ -5,13 +5,20 @@ import { useState } from 'react';
 import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
 import { messageOf, Status, useLoad, type Notify } from '../components/shared';
+import { useDevMode } from '../devMode';
 export function SettingsScreen({ api, revision, saved, notify }: {
     api: LauncherApi;
     revision: number;
     saved: () => void;
     notify: Notify;
 }) {
-    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}</section>;
+    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}</section>;
+}
+/** Per-device switch for test-only controls. Off by default. */
+export function DeveloperSettings() {
+    const [on, setOn] = useDevMode();
+    const [error, setError] = useState('');
+    return <div className="panel settings-developer"><h2>Developer mode</h2><label className="check"><input type="checkbox" checked={on} onChange={e => setError(setOn(e.target.checked) ? '' : 'This device could not save the setting. It lasts until nosblox closes.')}/>Show test controls</label><p className="hint">Off by default. Adds Test on this PC (2 windows) to the BO2Rust page. Only this device.</p>{error && <p className="error-text" role="alert">{error}</p>}</div>;
 }
 function MockSettingsScreen({ api, revision, saved, notify }: Parameters<typeof SettingsScreen>[0]) {
     const [load, retry] = useLoad(async () => ({ settings: await api.getSettings(), catalog: await api.listCatalog() }), revision);
