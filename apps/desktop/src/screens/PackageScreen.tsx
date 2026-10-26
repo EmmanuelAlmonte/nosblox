@@ -83,7 +83,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     refresh: () => void;
     notify: Notify;
 }) {
-    const [load, retry] = useLoad(() => api.getPackage(id), `${id}-${revision}`);
+    const [load, retry] = useLoad(() => api.getPackage(id), `${id}-${revision}`, { api, memo: `package:${id}` });
     const [identity] = useLoad(async () => { try { return await api.getIdentity(); } catch (e) { throw new Error(inviteErrorMessage(e)); } }, revision);
     const [plan, setPlan] = useState<InstallPlan | null>(null);
     const [planning, setPlanning] = useState(false);

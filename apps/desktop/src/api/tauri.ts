@@ -4,6 +4,7 @@ import type { ActionConfirmation, Component, ComponentScan, DeploymentState, Fil
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks } from './ports';
+import { ReadCache, type DataCache } from './cache';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
 interface ProgressEvent { event: 'start' | 'finished' | 'failed' }
@@ -115,7 +116,17 @@ function portPackage(m: Manifest): LauncherPackage {
         isLocal: true, state: 'fresh', components: [], runtimeDownloads: m.runtimeDownloads ?? false, recipients: [],
     };
 }
-export class TauriApi implements LauncherApi {
+export class TauriApi implements LauncherApi, DataCache {
+    /** Launcher reads (catalog, games, components, status, port status and folders); see cache.ts. */
+    private cache = new ReadCache();
+    dataGeneration(): number { return this.cache.dataGeneration(); }
+    onDataChange(listener: () => void): () => void { return this.cache.onDataChange(listener); }
+    private read<T>(command: string, args?: Record<string, unknown>, key = command): Promise<T> { return this.cache.read(key, () => this.invoke<T>(command, args)); }
+    /** After a SkyCraft or component action: its ledger, session and component state may have changed. */
+    private changedPackages(): void { this.cache.invalidate(key => key === 'status' || key === 'components_list' || key.startsWith('package_get:')); }
+    /** After a BO2Rust action: its port status (and folders, which a folder change or import can move). */
+    private changedPort(id: string): void { this.cache.invalidate(key => key === `port_status:${id}` || key === `port_folders:${id}`); }
+    private afterPort<T>(id: string, work: () => Promise<T>): () => Promise<T> { return () => work().finally(() => this.changedPort(id)); }
     private core(): TauriCore {
         const core = typeof window === 'undefined' ? undefined : window.__TAURI__?.core;
         if (!core) throw new Error('Tauri IPC is unavailable.');
@@ -165,21 +176,21 @@ export class TauriApi implements LauncherApi {
         return identityProfile(identity, identity ? await this.getSocial() : null);
     }
     async listCatalog(): Promise<LauncherPackage[]> {
-        const manifests = await this.invoke<Manifest[]>('catalog_list');
+        const manifests = await this.read<Manifest[]>('catalog_list');
         const skycraft = await Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
         return [...skycraft, ...manifests.filter(m => m.id === PORT_ID).map(portPackage)];
     }
     async getPackage(id: string): Promise<LauncherPackage> {
         // The host admits BO2Rust only for its four port commands, so its card comes from the catalog listing.
         if (id === PORT_ID) {
-            const manifest = (await this.invoke<Manifest[]>('catalog_list')).find(m => m.id === PORT_ID);
+            const manifest = (await this.read<Manifest[]>('catalog_list')).find(m => m.id === PORT_ID);
             if (!manifest) throw new Error('BO2Rust is not in the catalog.');
             return portPackage(manifest);
         }
-        return this.mapPackage(await this.invoke<Manifest>('package_get', { package: id }));
+        return this.mapPackage(await this.read<Manifest>('package_get', { package: id }, `package_get:${id}`));
     }
     private async mapPackage(m: Manifest): Promise<LauncherPackage> {
-        const [inventory, records, statuses] = await Promise.all([this.invoke<CliGames>('games_detect'), this.invoke<CliComponents>('components_list'), this.status()]);
+        const [inventory, records, statuses] = await Promise.all([this.read<CliGames>('games_detect'), this.read<CliComponents>('components_list'), this.status()]);
         const game = inventory.games.find(g => g.game_id === 'skyrim-se');
         const status = statuses.find(s => s.package === m.id);
         const interrupted = !!status && !settled.includes(status.state);
@@ -211,7 +222,7 @@ export class TauriApi implements LauncherApi {
         };
     }
     async detectGames(): Promise<Game[]> {
-        const report = await this.invoke<CliGames>('games_detect');
+        const report = await this.read<CliGames>('games_detect');
         const games: Game[] = report.games.map(g => ({ id: g.game_id === 'skyrim-se' ? 'skyrim' : g.game_id, title: names[g.game_id] ?? g.game_id, version: g.fingerprint?.file_version ?? 'Unknown', source: g.store === 'steam' ? 'Steam' : g.store, policy: g.policy.offline_modding_allowed && !g.policy.online_anti_cheat ? 'allowed' : 'mods-off', note: `${g.ownership_evidence} · ${g.path}` }));
         if (report.minecraft_java.registered) games.push({ id: 'minecraft', title: 'Minecraft Java', version: 'Not checked', source: 'Microsoft Store', policy: 'allowed', note: report.minecraft_java.note ?? 'Store registration is informational only.' });
         return games;
@@ -248,6 +259,7 @@ export class TauriApi implements LauncherApi {
             let result: CliImport;
             try { result = await this.invoke<CliImport>('component_import_any', id ? { path: file, component: id } : { path: file }); }
             catch (error) { throw componentError(error); }
+            finally { this.changedPackages(); }
             const records = await this.invoke<CliComponents>('components_list');
             const found = records.components.find(c => c.id === (result?.component ?? id));
             if (!found) throw new Error('The CLI did not report this component.');
@@ -256,7 +268,11 @@ export class TauriApi implements LauncherApi {
     }
     async scanComponents(options: ScanOptions = {}): Promise<ComponentScan> {
         const dirs = (options.dirs ?? []).filter(dir => typeof dir === 'string' && dir.trim()).map(dir => dir.trim());
-        return this.serial(async () => scan(await this.invoke<CliScan>('components_scan', { import: options.import === true, dirs })));
+        return this.serial(async () => {
+            try { return scan(await this.invoke<CliScan>('components_scan', { import: options.import === true, dirs })); }
+            // An importing scan may have cached files.
+            finally { if (options.import === true) this.changedPackages(); }
+        });
     }
     /** The host reads the page address from the CLI's component list; only the id leaves the window. */
     async openComponentPage(id: string): Promise<void> { await this.invoke<null>('component_open_page', { component: id }); }
@@ -297,9 +313,11 @@ export class TauriApi implements LauncherApi {
         if (!confirmed) throw new Error('Explicitly confirm repair first.');
         return this.stream('repair', { package: id, confirmed: true, rollback }, rollback ? 'restoring' : 'installing', rollback ? 'restored' : 'installed');
     }
-    status(): Promise<CliStatus[]> { return this.invoke<CliStatus[]>('status'); }
+    status(): Promise<CliStatus[]> { return this.read<CliStatus[]>('status'); }
     async verify(id: string): Promise<string> {
-        const v = await this.invoke<CliVerification>('verify', { package: id });
+        let v: CliVerification;
+        try { v = await this.invoke<CliVerification>('verify', { package: id }); }
+        finally { this.changedPackages(); }
         return `Verified ${v.state}: ${v.baseline_files} baseline files, ${v.touched_paths} touched paths${v.full ? ', full hash check' : ''}.`;
     }
     /**
@@ -327,7 +345,7 @@ export class TauriApi implements LauncherApi {
             const ledger = command === 'launch' ? undefined : value?.state;
             const state = ledger === 'restored' ? 'restored' : ledger === 'deployed' ? 'installed' : end;
             queue.push({ state, message: messages[command]?.end ?? `${command}: finished.`, percent: 100 });
-        }, error => { failure = { error }; }).finally(() => { complete = true; notify(); });
+        }, error => { failure = { error }; }).finally(() => { this.changedPackages(); complete = true; notify(); });
         while (!complete || queue.length) {
             if (queue.length) yield queue.shift()!;
             else await new Promise<void>(resolve => { wake = resolve; });
@@ -337,10 +355,10 @@ export class TauriApi implements LauncherApi {
     }
     // ---- BO2Rust (ports-m4.md slices 1 and 2). The host runs the CLI with the folders saved in its own settings. ----
     private portTasks = new PortTasks();
-    getPortStatus(id: string): Promise<PortStatus> { return this.invoke('port_status', { package: id }); }
-    getPortFolders(id: string): Promise<PortFolders> { return this.invoke('port_folders_get', { package: id }); }
+    getPortStatus(id: string): Promise<PortStatus> { return this.read('port_status', { package: id }, `port_status:${id}`); }
+    getPortFolders(id: string): Promise<PortFolders> { return this.read('port_folders_get', { package: id }, `port_folders:${id}`); }
     setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
-        return this.invoke('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' });
+        return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' }))();
     }
     preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the build first.'));
@@ -348,26 +366,26 @@ export class TauriApi implements LauncherApi {
         // Only the checked files' path, size and hash leave the window; the host compares them with the CLI's.
         const args = approve ? { package: id, confirmed: true, approveNative: true, approved: approve.map(o => [o.path, o.size, o.sha256]) }
             : { package: id, confirmed: true, approveNative: false };
-        return this.portTasks.run(id, approve ? 'approving' : 'building', () => this.invoke<PortPrepareResult>('port_prepare', args));
+        return this.portTasks.run(id, approve ? 'approving' : 'building', this.afterPort(id, () => this.invoke<PortPrepareResult>('port_prepare', args)));
     }
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm Play first.'));
-        return this.portTasks.run(id, 'starting', () => this.invoke<PortLaunchResult>('port_launch', { package: id, confirmed: true }));
+        return this.portTasks.run(id, 'starting', this.afterPort(id, () => this.invoke<PortLaunchResult>('port_launch', { package: id, confirmed: true })));
     }
     importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the import first.'));
-        return this.portTasks.run(id, 'importing', () => this.invoke<PortImportResult>('port_assets_import', { package: id, path: typeof path === 'string' ? path.trim() : '', confirmed: true }));
+        return this.portTasks.run(id, 'importing', this.afterPort(id, () => this.invoke<PortImportResult>('port_assets_import', { package: id, path: typeof path === 'string' ? path.trim() : '', confirmed: true })));
     }
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm hosting first.'));
-        return this.portTasks.run(id, 'hosting', () => this.invoke<PortHostResult>('port_host', { package: id, confirmed: true }));
+        return this.portTasks.run(id, 'hosting', this.afterPort(id, () => this.invoke<PortHostResult>('port_host', { package: id, confirmed: true })));
     }
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
     joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the join first.'));
-        return this.portTasks.run(PORT_ID, 'joining', () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true }));
+        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
     }
-    stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', () => this.invoke<PortStopResult>('port_stop', { package: id })); }
+    stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', { package: id }))); }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
     onPortTask(listener: (id: string, task: PortTask) => void): () => void { return this.portTasks.onStart(listener); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }

@@ -31,7 +31,7 @@ export function Sidebar({ api, revision, inviteRevision = revision, open, notify
     return mockMode ? <MockSidebar api={api} revision={revision} inviteRevision={inviteRevision} open={open} notify={notify} showPackages={showPackages}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed}/>{features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}</aside>;
 }
 function MockSidebar({ api, revision, inviteRevision = revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
-    const [load] = useLoad(() => api.listCatalog(), revision);
+    const [load] = useLoad(() => api.listCatalog(), revision, { api, memo: 'catalog' });
     return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open}/>
         {features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}
         {showPackages && load.status === 'ready' && <SidebarPackages catalog={load.data} open={open}/>}

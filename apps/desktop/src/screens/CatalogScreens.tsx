@@ -54,7 +54,7 @@ export function DiscoverHero({ pkg, open }: { pkg: LauncherPackage; open: Screen
     </div></article>;
 }
 export function Discover({ api, revision, open }: ScreenProps) {
-    const [load, retry] = useLoad(() => api.listCatalog(), revision);
+    const [load, retry] = useLoad(() => api.listCatalog(), revision, { api, memo: 'catalog' });
     return <DiscoverContent api={api} open={open} load={load} retry={retry}/>;
 }
 export function DiscoverContent({ api, open, load, retry }: Pick<ScreenProps, 'api' | 'open'> & {
@@ -77,7 +77,7 @@ export function DiscoverContent({ api, open, load, retry }: Pick<ScreenProps, 'a
   </section>;
 }
 export function Library({ api, revision, open }: ScreenProps) {
-    const [load, retry] = useLoad(async () => ({ catalog: await api.listCatalog(), games: await api.detectGames() }), revision);
+    const [load, retry] = useLoad(async () => { const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]); return { catalog, games }; }, revision, { api, memo: 'library' });
     return <LibraryContent load={load} retry={retry} open={open}/>;
 }
 export function LibraryContent({ load, retry, open }: Pick<ScreenProps, 'open'> & {

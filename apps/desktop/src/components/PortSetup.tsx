@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
 import { joinFailureText, plainPath, portError } from '../api/ports';
 import { Dialog, messageOf, type Notify } from './shared';
+import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
 import './ports.css';
 // The BO2Rust page (docs/design/ports-m4.md, slices 1 and 2): Play opens your lobby (the host
@@ -219,10 +220,14 @@ export const RUNNING_POLL_MS = 10_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
 
+/** Where PortSetup remembers its last checklist for a package. */
+export const portMemo = (id: string): string => `port:${id}`;
+
 export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: Notify }) {
     // Read when the page opens; the switch lives in Settings.
     const [devMode] = useState(readDevMode);
-    const [view, setView] = useState<PortView | null>(null);
+    // A revisit shows the last checklist at once; port-status refreshes it (src/api/cache.ts).
+    const [view, setView] = useState<PortView | null>(() => recall<PortView>(api, portMemo(id)) ?? null);
     const [loadError, setLoadError] = useState('');
     const [revision, setRevision] = useState(0);
     const [phase, setPhase] = useState<PortPhase>(() => { const task = api.portTask(id); return task?.running ? task.kind : null; });
@@ -237,13 +242,17 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
         let current = true;
+        const generation = dataCache(api)?.dataGeneration() ?? 0;
         void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(([status, folders]) => {
             if (!current) return;
+            remember(api, portMemo(id), { status, folders }, generation);
             setView({ status, folders });
             setLoadError('');
         }, error => { if (current) setLoadError(portError(error).text); });
         return () => { current = false; };
     }, [api, id, revision]);
+    // A background refresh that found different data, or an action that changed it, re-reads.
+    useEffect(() => dataCache(api)?.onDataChange(refresh), [api]);
     const finish = (kind: PortTaskKind, failure: string | null) => {
         waiting.current = false;
         api.clearPortTask(id);
