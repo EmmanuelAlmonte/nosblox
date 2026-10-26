@@ -1,11 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
 import { joinFailureText, plainPath, portError } from '../api/ports';
 import { Dialog, messageOf, type Notify } from './shared';
 import { readDevMode } from '../devMode';
 import './ports.css';
 // The BO2Rust page (docs/design/ports-m4.md, slices 1 and 2): Play opens your lobby (the host
-// command) and Stop ends it. Only unfinished setup steps show; the rest sit in Details. The one-PC
+// command) and Stop ends it. Only unfinished setup steps show, with their fix. The one-PC
 // two-window run is a test, shown only in Developer mode. Every fact comes from
 // `nosblox port-status`; every action runs one CLI command.
 
@@ -100,7 +100,7 @@ function StepIcon({ done, number }: { done: boolean; number: number }) {
     return <span className={`ico ${done ? 'ico-ok' : ''}`} aria-hidden="true">{done ? '✓' : number}</span>;
 }
 
-export function PortChecklist({ view, phase, problem, notice, approved, setApproved, saveFolder, build, approve, importFolder, play, test, stop, devMode = false, details }: {
+export function PortChecklist({ view, phase, problem, notice, approved, setApproved, saveFolder, build, approve, importFolder, play, test, stop, devMode = false }: {
     view: PortView;
     phase: PortPhase;
     problem: PortProblem | null;
@@ -119,8 +119,6 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
     test: () => void;
     stop: () => void;
     devMode?: boolean;
-    /** Release details, shown inside Details. */
-    details?: ReactNode;
 }) {
     const { status, folders } = view;
     const steps = portSteps(view);
@@ -166,9 +164,8 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
                 </>}
         </div></li>,
     ];
-    // Unfinished steps lead the page with their fix; finished ones move into Details.
+    // Only unfinished steps show, with their fix; finished ones are not shown.
     const open = items.filter((_, index) => !steps[index]!.done);
-    const finished = items.filter((_, index) => steps[index]!.done);
     return <div className="panel port-setup">
         {ready ? <h2>Play with friends</h2> : <><h2>Finish setting up</h2><ol className="port-steps">{open}</ol></>}
         {problem && <div className="notice error" role="alert"><p>{problem.text}</p></div>}
@@ -184,11 +181,6 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
             </>}
         </div>
         <p className="hint port-line">Play opens your lobby. Invite friends on the same network to join.</p>
-        <details className="port-details"><summary>Details</summary>
-            <p className="hint">nosblox only reads your Black Ops 2 folder. It never changes it and never starts the original game.</p>
-            {finished.length > 0 && <ol className="port-steps">{finished}</ol>}
-            {details}
-        </details>
     </div>;
 }
 
@@ -227,7 +219,7 @@ export const RUNNING_POLL_MS = 10_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
 
-export function PortSetup({ api, id, notify, details }: { api: LauncherApi; id: string; notify: Notify; details?: ReactNode }) {
+export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: Notify }) {
     // Read when the page opens; the switch lives in Settings.
     const [devMode] = useState(readDevMode);
     const [view, setView] = useState<PortView | null>(null);
@@ -305,7 +297,7 @@ export function PortSetup({ api, id, notify, details }: { api: LauncherApi; id: 
     const close = () => setDialog(null);
     return <>
         {loadError && <div className="notice error" role="alert"><p>{loadError}</p></div>}
-        <PortChecklist view={view} phase={phase} devMode={devMode} details={details} problem={problem} notice={notice} approved={approvedKey === key && key !== ''} setApproved={value => setApprovedKey(value ? key : '')}
+        <PortChecklist view={view} phase={phase} devMode={devMode} problem={problem} notice={notice} approved={approvedKey === key && key !== ''} setApproved={value => setApprovedKey(value ? key : '')}
             saveFolder={async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); refresh(); }}
             build={() => setDialog({ kind: 'build' })}
             approve={() => { const outputs = view.status.runtime.outputs; setApprovedKey(''); start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })); }}

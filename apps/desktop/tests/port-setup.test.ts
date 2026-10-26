@@ -28,16 +28,14 @@ const cliStop = { package: 'bo2rust', stopped: true, exits: [{ role: 'server', c
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 
 const noop = () => {};
-function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; approved?: boolean; devMode?: boolean; details?: React.ReactNode } = {}): string {
+function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; approved?: boolean; devMode?: boolean} = {}): string {
     return renderToStaticMarkup(React.createElement(PortChecklist, {
         view, phase: options.phase ?? null, problem: options.problem ?? null, notice: options.notice ?? '', approved: options.approved ?? false,
         setApproved: noop, saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop,
-        devMode: options.devMode ?? false, details: options.details,
+        devMode: options.devMode ?? false,
     }));
 }
 const TEST = 'Test on this PC (2 windows)';
-/** The markup before and inside the collapsed Details. */
-const split = (html: string) => { const at = html.indexOf('<details'); return { main: html.slice(0, at), details: html.slice(at) }; };
 /** The button with exactly this label, and whether it is disabled. */
 function button(html: string, label: string): { disabled: boolean } | null {
     const match = new RegExp(`<button([^>]*)>${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</button>`).exec(html);
@@ -77,7 +75,7 @@ describe('BO2Rust page: every state', () => {
     });
     it('not built: asks once for the BO2Rust folder, then builds from it', async () => {
         const first = render(await mockView('not-built'));
-        expect(ticks(first)).toBe(1);
+        expect(ticks(first)).toBe(0);
         expect(first).toContain('BO2Rust folder');
         expect(button(first, 'Build')).toBeNull();
         const html = render({ ...(await mockView('not-built')), folders });
@@ -112,7 +110,7 @@ describe('BO2Rust page: every state', () => {
     it('prepared folder missing: asks for the folder t6-prepare made and says where it goes', async () => {
         const view = await mockView('prepared-missing');
         const html = render(view);
-        expect(ticks(html)).toBe(3);
+        expect(ticks(html)).toBe(0);
         expect(html).toContain('Prepared folder imported and verified');
         expect(html).toContain('Make a prepared folder with BO2Rust’s <code>t6-prepare</code>, then import it.');
         expect(html).toContain(view.folders.assetsDir);
@@ -128,13 +126,11 @@ describe('BO2Rust page: every state', () => {
         const view = await mockView('ready');
         const html = render(view);
         expect(portReady(view)).toBe(true);
-        expect(ticks(html)).toBe(4);
+        expect(ticks(html)).toBe(0);
         expect(button(html, 'Play')).toEqual({ disabled: false });
         expect(button(html, 'Host for friends')).toBeNull();
-        expect(html).toContain('Imported (seeded from your BO2Rust prepared files). It matches your Black Ops 2 files.');
-        expect(html).toContain('Off in this folder: Skate 3 board (not Black Ops 2 content).');
+        expect(html).not.toContain('Off in this folder');
         expect(html).not.toContain('Finish the steps above');
-        expect(html).toContain('BO2Rust <code>5211c776</code> is built.');
         expect(button(render(view, { phase: 'hosting' }), 'Opening lobby…')).toEqual({ disabled: true });
         expect(button(render(view, { phase: 'starting', devMode: true }), 'Starting…')).toEqual({ disabled: true });
     });
@@ -206,7 +202,7 @@ describe('BO2Rust page: Play first, test behind Developer mode', () => {
         expect(button(render(await mockView('hosting'), { devMode: true }), TEST)).toBeNull();
     });
     it('incomplete setup: only the unfinished steps lead the page, with their fix, and Play is off', async () => {
-        const { main, details } = split(render(await mockView('prepared-missing')));
+        const main = render(await mockView('prepared-missing'));
         expect(main).toContain('Finish setting up');
         expect(main).toContain('Prepared folder imported and verified');
         expect(main).toContain('Make a prepared folder with BO2Rust’s <code>t6-prepare</code>');
@@ -215,19 +211,13 @@ describe('BO2Rust page: Play first, test behind Developer mode', () => {
         expect(main).not.toContain('Black Ops 2 files found');
         expect(main).not.toContain('Runtime built');
         expect(button(main, 'Play')).toEqual({ disabled: true });
-        expect(details).toContain('Black Ops 2 files found');
-        expect(details).toContain('Runtime approved');
     });
-    it('complete setup: the checklist and release details sit in a collapsed Details', async () => {
-        const html = render(await mockView('ready'), { details: React.createElement('div', { className: 'panel metadata' }, 'Archive sha256 Not provided') });
-        const { main, details } = split(html);
-        expect(html).toContain('<details class="port-details"><summary>Details</summary>');
-        expect(html).not.toMatch(/<details[^>]*\bopen/);
-        expect(main).not.toContain('port-steps');
-        expect(main).not.toContain('Archive sha256');
-        expect(main).toContain('Play with friends');
-        for (const title of ['Black Ops 2 files found', 'Runtime built', 'Runtime approved', 'Prepared folder imported and verified', 'Off in this folder', 'Archive sha256 Not provided'])
-            expect(details).toContain(title);
+    it('complete setup: no checklist, release details or Details section, only Play', async () => {
+        const html = render(await mockView('ready'));
+        expect(html).toContain('Play with friends');
+        expect(button(html, 'Play')).toEqual({ disabled: false });
+        for (const gone of ['<details', 'port-steps', 'Black Ops 2 files found', 'Runtime built', 'Runtime approved', 'Prepared folder imported', 'Off in this folder', 'Licence', 'sha256', 'only reads your Black Ops 2 folder'])
+            expect(html).not.toContain(gone);
     });
     it('keeps Developer mode per device, off by default and off when storage fails', () => {
         const store = new Map<string, string>();
@@ -306,8 +296,6 @@ describe('BO2Rust page rules', () => {
         expect(plainPath(String.raw`\\?\UNC\nas\games\BO2`)).toBe(String.raw`\\nas\games\BO2`);
         for (const path of [String.raw`D:\Games\Black Ops II`, String.raw`\\nas\games`, String.raw`\\.\C:\x`, String.raw`\\?\Volume{1}\x`, ''])
             expect(plainPath(path)).toBe(path);
-        const html = render({ status: cliStatus({ gameDir: String.raw`\\?\C:\Games\BO2` }), folders });
-        expect(html).toContain(String.raw`Found in <code>C:\Games\BO2</code>`);
         const missing = render({ status: cliStatus({ gameDir: String.raw`\\?\C:\Games\BO2`, missing: ['zone/all/mp_raid.ff'] }), folders });
         expect(missing).toContain(String.raw`Missing in <code>C:\Games\BO2</code>`);
     });
