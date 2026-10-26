@@ -113,7 +113,11 @@ fn runtime_must_exist_match_its_record_and_be_approved_and_not_revoked() {
     setup.build();
     let error = plan(&setup, quick()).unwrap_err();
     assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(error.message.contains("t6-session.exe"));
+    assert!(
+        error
+            .message
+            .contains(&port_fixture::exe_name("t6-session"))
+    );
     setup.approve();
     plan(&setup, quick()).unwrap();
 
@@ -129,13 +133,13 @@ fn runtime_must_exist_match_its_record_and_be_approved_and_not_revoked() {
     fs::remove_file(setup.data.join("blocklist.json")).unwrap();
 
     // Changed bytes on disk no longer match runtime.json.
-    let client = setup.runtime_dir().join("release/t6-client.exe");
+    let client = setup.runtime_dir().join(port_fixture::OUTPUTS[1]);
     let mut bytes = fs::read(&client).unwrap();
     bytes.push(0);
     fs::write(&client, &bytes).unwrap();
     let error = plan(&setup, quick()).unwrap_err();
     assert_eq!(error.code, "RUNTIME_CHANGED");
-    assert!(error.message.contains("release/t6-client.exe"));
+    assert!(error.message.contains(port_fixture::OUTPUTS[1]));
 
     // A record that does not list exactly the manifest's outputs is refused.
     let record = setup.runtime_dir().join("runtime.json");
@@ -152,15 +156,19 @@ fn a_new_unapproved_hash_after_rebuild_needs_approval_again() {
     let dir = setup.runtime_dir();
     let mut bytes = port_fixture::fixture_bytes().to_vec();
     bytes.extend_from_slice(b"rebuilt");
-    fs::write(dir.join("release/t6-client.exe"), &bytes).unwrap();
+    fs::write(dir.join(port_fixture::OUTPUTS[1]), &bytes).unwrap();
     let record = dir.join("runtime.json");
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
-    value["outputs"][1] = serde_json::json!({"path": "release/t6-client.exe", "size": bytes.len(), "sha256": util::sha256(&bytes)});
+    value["outputs"][1] = serde_json::json!({"path": port_fixture::OUTPUTS[1], "size": bytes.len(), "sha256": util::sha256(&bytes)});
     fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
     let error = plan(&setup, quick()).unwrap_err();
     assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(error.message.contains("t6-client.exe"));
-    assert!(!error.message.contains("t6-session.exe"));
+    assert!(error.message.contains(&port_fixture::exe_name("t6-client")));
+    assert!(
+        !error
+            .message
+            .contains(&port_fixture::exe_name("t6-session"))
+    );
 }
 
 #[test]
@@ -304,11 +312,11 @@ fn plan_is_exact_redacts_the_token_and_writes_nothing() {
             .iter()
             .any(|arg| arg.contains('{') && arg != "{shutdown_token}")
     );
-    assert!(plan.server.exe.ends_with("release/t6-session.exe"));
+    assert!(plan.server.exe.ends_with(port_fixture::OUTPUTS[0]));
     assert!(
         plan.clients
             .iter()
-            .all(|c| c.exe.ends_with("release/t6-client.exe"))
+            .all(|c| c.exe.ends_with(port_fixture::OUTPUTS[1]))
     );
     // Seats a and b, each with its own userinfo and connected file.
     for (client, slot) in plan.clients.iter().zip(["a", "b"]) {
@@ -324,7 +332,7 @@ fn plan_is_exact_redacts_the_token_and_writes_nothing() {
             .collect::<Vec<_>>(),
         ["Host", "Guest"]
     );
-    assert!(plan.verify.exe.ends_with("release/t6-prepare.exe"));
+    assert!(plan.verify.exe.ends_with(port_fixture::OUTPUTS[2]));
     assert_eq!(
         plan.verify.args,
         [
@@ -406,7 +414,7 @@ fn expectation() -> ReadinessExpectation {
 }
 
 fn check(document: &serde_json::Value) -> Result<std::net::SocketAddr> {
-    let dir = std::env::temp_dir().join(format!("nosblox-ready-{}", util::unique_id()));
+    let dir = port_fixture::temp_root().join(format!("nosblox-ready-{}", util::unique_id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("server-ready.json");
     fs::write(&path, serde_json::to_vec(document).unwrap()).unwrap();
@@ -558,7 +566,7 @@ fn only_a_lobby_server_may_report_the_default_held_kinds() {
 
 #[test]
 fn truncated_readiness_is_pending_and_oversize_or_links_are_refused() {
-    let dir = std::env::temp_dir().join(format!("nosblox-ready-{}", util::unique_id()));
+    let dir = port_fixture::temp_root().join(format!("nosblox-ready-{}", util::unique_id()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("server-ready.json");
     assert!(matches!(
@@ -590,7 +598,6 @@ fn truncated_readiness_is_pending_and_oversize_or_links_are_refused() {
 
 // --- supervised sessions on fixture processes ------------------------------
 
-#[cfg(windows)]
 #[test]
 fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     let setup = Setup::ready_to_launch("port-success");
@@ -612,8 +619,13 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
             .collect::<Vec<_>>()
     );
     // Both clients read their userinfo and the launch file nosblox wrote.
+    // Each client writes its userinfo copy after the launch file copy.
     wait_until("both clients read the launch file", 10_000, || {
-        port_fixture::session_files(&plan.session_dir, ".seen.json").len() == 2
+        let copies = port_fixture::session_files(&plan.session_dir, ".userinfo.txt");
+        copies.len() == 2
+            && copies
+                .iter()
+                .all(|path| fs::metadata(path).is_ok_and(|m| m.len() > 0))
     });
     let mut seen: Vec<serde_json::Value> =
         port_fixture::session_files(&plan.session_dir, ".userinfo.txt")
@@ -650,10 +662,10 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
             "{key}"
         );
     };
-    under("/render_scene_path", "mp_raid\\scene.json");
-    under("/authority_profile_path", "mp_raid\\profile.json");
-    under("/coordinate_transform_path", "mp_raid\\transform.json");
-    under("/weapon_source/cache_root", "cache\\zone-install");
+    under("/render_scene_path", "mp_raid/scene.json");
+    under("/authority_profile_path", "mp_raid/profile.json");
+    under("/coordinate_transform_path", "mp_raid/transform.json");
+    under("/weapon_source/cache_root", "cache/zone-install");
     assert_eq!(launch["weapon_source"]["kind"], "zone_install");
     assert_eq!(
         Path::new(launch["prepared_assets"]["root"].as_str().unwrap()),
@@ -674,9 +686,14 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     assert!(args.lines().any(|line| line == plan.shutdown_token));
     assert!(!args.contains("{shutdown_token}"));
     let env = fs::read_to_string(plan.session_dir.join("server-env.txt")).unwrap();
+    let allowlist = if cfg!(windows) {
+        nosblox_core::supervisor::GAME_ENVIRONMENT_ALLOWLIST.to_vec()
+    } else {
+        [nosblox_core::supervisor::UNIX_GAME_ENVIRONMENT, &["PATH"]].concat()
+    };
     for key in env.lines() {
         assert!(
-            nosblox_core::supervisor::GAME_ENVIRONMENT_ALLOWLIST
+            allowlist
                 .iter()
                 .any(|allowed| allowed.eq_ignore_ascii_case(key)),
             "unexpected variable {key}"
@@ -712,8 +729,8 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
         [
             ("prepare-verify", Some(0)),
             ("server", Some(0)),
-            ("client", Some(0)),
-            ("client", Some(0))
+            ("client", Some(port_fixture::stopped_window(0))),
+            ("client", Some(port_fixture::stopped_window(0)))
         ]
     );
     assert_eq!(
@@ -772,7 +789,6 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
 }
 
 /// A verify failure in the host starts no server, reports its paths and fails the launch.
-#[cfg(windows)]
 fn refused_by_verify(setup: &Setup, plan: &SessionPlan, expected: &str) -> String {
     let error = start(setup, plan).unwrap_err();
     assert_eq!(error.code, expected, "{}", error.message);
@@ -787,7 +803,6 @@ fn refused_by_verify(setup: &Setup, plan: &SessionPlan, expected: &str) -> Strin
 }
 
 /// JA2/JA6 negative control at launch: one flipped byte in an imported product.
-#[cfg(windows)]
 #[test]
 fn a_changed_product_fails_verify_before_the_server_starts() {
     let setup = Setup::ready_to_launch("port-verify-fail");
@@ -801,7 +816,6 @@ fn a_changed_product_fails_verify_before_the_server_starts() {
     assert!(!message.contains(&util::sha256(&bytes)), "paths only");
 }
 
-#[cfg(windows)]
 #[test]
 fn a_changed_black_ops_2_file_fails_verify() {
     let setup = Setup::ready_to_launch("port-verify-install");
@@ -811,7 +825,6 @@ fn a_changed_black_ops_2_file_fails_verify() {
     assert!(message.contains("zone/all/common_mp.ff"), "{message}");
 }
 
-#[cfg(windows)]
 #[test]
 fn verify_reporting_incomplete_fails_with_prepared_incomplete() {
     let setup = Setup::ready_to_launch("port-verify-incomplete");
@@ -821,7 +834,6 @@ fn verify_reporting_incomplete_fails_with_prepared_incomplete() {
     assert!(message.contains("fx.unsupported"), "{message}");
 }
 
-#[cfg(windows)]
 #[test]
 fn verify_that_does_not_finish_in_time_is_ended_and_fails_the_launch() {
     let setup = Setup::ready_to_launch("port-verify-hang");
@@ -839,7 +851,6 @@ fn verify_that_does_not_finish_in_time_is_ended_and_fails_the_launch() {
     assert!(final_state(&bounded).processes[0].terminated);
 }
 
-#[cfg(windows)]
 #[test]
 fn verify_output_over_the_bound_or_not_a_report_fails_the_launch() {
     let setup = Setup::ready_to_launch("port-verify-flood");
@@ -854,7 +865,6 @@ fn verify_output_over_the_bound_or_not_a_report_fails_the_launch() {
     refused_by_verify(&setup, &garbage, "PREPARED_VERIFY_FAILED");
 }
 
-#[cfg(windows)]
 #[test]
 fn a_receipt_changed_after_planning_is_refused_by_the_host() {
     let setup = Setup::ready_to_launch("port-receipt-change");
@@ -868,7 +878,6 @@ fn a_receipt_changed_after_planning_is_refused_by_the_host() {
     assert!(state.processes.is_empty(), "nothing started");
 }
 
-#[cfg(windows)]
 #[test]
 fn partially_written_readiness_waits_for_the_complete_document() {
     let setup = Setup::ready_to_launch("port-partial");
@@ -881,7 +890,6 @@ fn partially_written_readiness_waits_for_the_complete_document() {
 
 /// A readiness failure starts no client and stops the server through its own
 /// shutdown file.
-#[cfg(windows)]
 fn refused_readiness(prefix: &str, document: &[u8], expected: &str) {
     let setup = Setup::ready_to_launch(prefix);
     setup.set_ready(document);
@@ -904,7 +912,6 @@ fn refused_readiness(prefix: &str, document: &[u8], expected: &str) {
     assert!(!state.processes[1].terminated);
 }
 
-#[cfg(windows)]
 #[test]
 fn malformed_readiness_fails_the_launch() {
     refused_readiness(
@@ -914,7 +921,6 @@ fn malformed_readiness_fails_the_launch() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn oversized_readiness_fails_the_launch() {
     let mut bytes = serde_json::to_vec(&ready_doc()).unwrap();
@@ -922,7 +928,6 @@ fn oversized_readiness_fails_the_launch() {
     refused_readiness("port-oversize", &bytes, "READINESS_TOO_LARGE");
 }
 
-#[cfg(windows)]
 #[test]
 fn non_loopback_readiness_fails_the_launch() {
     let mut document = ready_doc();
@@ -934,7 +939,6 @@ fn non_loopback_readiness_fails_the_launch() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn wrong_world_kind_fails_the_launch() {
     let mut document = ready_doc();
@@ -946,15 +950,22 @@ fn wrong_world_kind_fails_the_launch() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn readiness_timeout_stops_the_server_and_fails_the_launch() {
     let setup = Setup::ready_to_launch("port-timeout");
     setup.behave("timeout");
+    // The server must reach its stale-shutdown check before the deadline. macOS
+    // assesses each new executable at its first start, which can take more than a
+    // second under a parallel test load.
+    let ready = if cfg!(target_os = "macos") {
+        5000
+    } else {
+        1500
+    };
     let plan = plan(
         &setup,
         Timeouts {
-            ready: Duration::from_millis(1500),
+            ready: Duration::from_millis(ready),
             ..quick()
         },
     )
@@ -971,7 +982,6 @@ fn readiness_timeout_stops_the_server_and_fails_the_launch() {
     assert!(plan.shutdown_file.is_file());
 }
 
-#[cfg(windows)]
 #[test]
 fn server_crash_before_readiness_is_reported_with_its_exit_code() {
     let setup = Setup::ready_to_launch("port-crash");
@@ -994,7 +1004,6 @@ fn server_crash_before_readiness_is_reported_with_its_exit_code() {
     assert!(!plan.launch_file.exists());
 }
 
-#[cfg(windows)]
 #[test]
 fn server_crash_after_readiness_ends_the_session_after_the_grace_period() {
     let setup = Setup::ready_to_launch("port-crash-late");
@@ -1023,7 +1032,6 @@ fn server_crash_after_readiness_ends_the_session_after_the_grace_period() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn client_crash_keeps_the_server_running_and_is_reported_at_stop() {
     let setup = Setup::ready_to_launch("port-client-crash");
@@ -1063,7 +1071,6 @@ fn client_crash_keeps_the_server_running_and_is_reported_at_stop() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     let setup = Setup::ready_to_launch("port-ignore");
@@ -1082,9 +1089,12 @@ fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     assert_eq!(report.exits[0].role, "prepare-verify");
     assert_eq!(report.exits[0].code, Some(0));
     assert!(
-        report.exits[1..]
-            .iter()
-            .all(|exit| exit.code == Some(session::TERMINATED_EXIT_CODE)),
+        report.exits[1..].iter().all(|exit| exit.code
+            == Some(if exit.role == "client" {
+                port_fixture::stopped_window(session::TERMINATED_EXIT_CODE)
+            } else {
+                session::TERMINATED_EXIT_CODE
+            })),
         "{:?} {:?}",
         report.exits,
         session::read_state(&plan.session_dir)
@@ -1092,10 +1102,11 @@ fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Finished);
     assert!(!state.processes[0].terminated);
+    // On Unix the windows' close request (SIGTERM) ended the clients first.
     assert!(
         state.processes[1..]
             .iter()
-            .all(|process| process.terminated)
+            .all(|process| process.terminated || (!cfg!(windows) && process.role == "client"))
     );
     assert!(
         state
@@ -1106,12 +1117,11 @@ fn stop_ends_the_job_when_the_port_ignores_its_shutdown_file() {
     assert!(!plan.session_dir.join("server-stopped").exists());
 }
 
-#[cfg(windows)]
 #[test]
 fn outputs_changed_after_planning_are_refused_by_the_host() {
     let setup = Setup::ready_to_launch("port-late-change");
     let plan = plan(&setup, quick()).unwrap();
-    let client = setup.runtime_dir().join("release/t6-client.exe");
+    let client = setup.runtime_dir().join(port_fixture::OUTPUTS[1]);
     let mut bytes = fs::read(&client).unwrap();
     bytes.push(1);
     fs::write(&client, bytes).unwrap();
@@ -1234,21 +1244,18 @@ fn a_receipt_whose_lobby_recipe_differs_is_drift() {
 }
 
 /// The lobby host's session as a thread; returns the plan and its launch report.
-#[cfg(windows)]
 fn start_host(setup: &Setup) -> (SessionPlan, LaunchReport) {
     let plan = plan_host(setup, Ipv4Addr::LOCALHOST).unwrap();
     let report = start(setup, &plan).unwrap();
     (plan, report)
 }
 
-#[cfg(windows)]
 fn no_secret_files(dir: &Path) {
     for name in secret::SECRET_FILES {
         assert!(!dir.join(name).exists(), "{name} left in {}", dir.display());
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
     let setup = Setup::ready_to_launch("host-run");
@@ -1361,7 +1368,7 @@ fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
             ("prepare-verify", Some(0)),
             ("protocol-probe", Some(0)),
             ("server-lobby-host", Some(0)),
-            ("client-lobby-host", Some(0))
+            ("client-lobby-host", Some(port_fixture::stopped_window(0)))
         ]
     );
     let state = final_state(&plan);
@@ -1384,7 +1391,6 @@ fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
 }
 
 /// JA7 negative control: a window that prints the code is found by the scan.
-#[cfg(windows)]
 #[test]
 fn a_host_window_that_prints_the_code_is_found_by_the_scan() {
     let setup = Setup::ready_to_launch("host-leak");
@@ -1399,7 +1405,6 @@ fn a_host_window_that_prints_the_code_is_found_by_the_scan() {
     no_secret_files(&plan.session_dir);
 }
 
-#[cfg(windows)]
 #[test]
 fn lobby_readiness_on_another_ip_or_port_0_is_refused() {
     for behavior in ["ready-wrong-ip", "ready-port-0"] {
@@ -1429,7 +1434,6 @@ fn lobby_readiness_on_another_ip_or_port_0_is_refused() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_bad_protocol_probe_stops_the_host_before_the_server() {
     let setup = Setup::ready_to_launch("host-probe");
@@ -1444,7 +1448,6 @@ fn a_bad_protocol_probe_stops_the_host_before_the_server() {
     no_secret_files(&plan.session_dir);
 }
 
-#[cfg(windows)]
 #[test]
 fn closing_the_host_window_ends_the_session() {
     let setup = Setup::ready_to_launch("host-close");
@@ -1472,7 +1475,6 @@ fn closing_the_host_window_ends_the_session() {
 /// JF7: a host window left on its main menu never sees its server stop. Stop asks the
 /// session's windows to close, so it ends at once with code 0 instead of being ended
 /// with the Job after the grace period.
-#[cfg(windows)]
 #[test]
 fn stop_closes_a_host_window_that_never_saw_its_server_stop() {
     let setup = Setup::ready_to_launch("host-menu-window");
@@ -1500,7 +1502,12 @@ fn stop_closes_a_host_window_that_never_saw_its_server_stop() {
         .iter()
         .find(|process| process.role == "client-lobby-host")
         .unwrap();
-    assert_eq!(window.exit_code, Some(0), "{:?}", state.notes);
+    assert_eq!(
+        window.exit_code,
+        Some(port_fixture::stopped_window(0)),
+        "{:?}",
+        state.notes
+    );
     assert!(!window.terminated, "{:?}", state.notes);
     assert!(
         elapsed < Duration::from_millis(plan.stop_grace_ms / 2),
@@ -1514,7 +1521,6 @@ fn stop_closes_a_host_window_that_never_saw_its_server_stop() {
     no_secret_files(&plan.session_dir);
 }
 
-#[cfg(windows)]
 #[test]
 fn port_invite_needs_a_running_lobby_host() {
     let setup = Setup::ready_to_launch("host-invite-refuse");
@@ -1534,7 +1540,6 @@ fn port_invite_needs_a_running_lobby_host() {
 
 /// "The next launch or stop deletes these files in any ended session a crash left
 /// behind"; a session folder that is still starting (no state) is left alone.
-#[cfg(windows)]
 #[test]
 fn the_next_launch_or_stop_deletes_secrets_a_crash_left_behind() {
     let setup = Setup::ready_to_launch("host-stale");
@@ -1593,7 +1598,6 @@ fn secret_files_have_fixed_names_in_the_session_folder() {
 
 /// `port-invite` answers only while the lobby server runs, not while its window
 /// outlives it.
-#[cfg(windows)]
 #[test]
 fn port_invite_refuses_once_the_lobby_server_exited() {
     let setup = Setup::ready_to_launch("host-server-gone");
@@ -1622,7 +1626,6 @@ fn port_invite_refuses_once_the_lobby_server_exited() {
 }
 
 /// The lobby opens only on a connected marker that names this session's server.
-#[cfg(windows)]
 #[test]
 fn a_host_window_marker_for_another_server_does_not_open_the_lobby() {
     let setup = Setup::ready_to_launch("host-marker-other");
@@ -1652,7 +1655,6 @@ fn a_host_window_marker_for_another_server_does_not_open_the_lobby() {
 }
 
 /// `port-invite` returns the invite file only when it names the running server.
-#[cfg(windows)]
 #[test]
 fn port_invite_refuses_an_invite_file_that_names_another_server() {
     let setup = Setup::ready_to_launch("host-invite-other");

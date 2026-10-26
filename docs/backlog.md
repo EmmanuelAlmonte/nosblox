@@ -112,8 +112,8 @@ Emma chose "port nosblox to the Mac first, then do the first game through nosblo
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
 | MP0 | Plan, AGENTS.md scope line, ADR 0011 | — | in-progress | `docs/design/macos.md`; BO2Rust builds and the lobby-host roles run on the Mac (plan "Evidence so far") |
-| MP1 | Core on macOS: secrets, installation lock, child paths, environment, elevation, runtime build, `{exe}` token | MP0 | todo | |
-| MP2 | Session host on macOS (Play, lobby host, joiner, stop, status) | MP1 | todo | |
+| MP1 | Core on macOS: secrets, installation lock, child paths, environment, elevation, runtime build, executable names | MP0 | done | Fixture-tested on both machines (MODLOG.md 2026-10-26 MP1 and MP2). Mac: `port_unix` secret mode, lock and output-stamp tests with negative controls; `port_runtime` builds the synthetic port with the Mac's git and cargo. Not tested: root refusal (needs root); the real BO2Rust build through nosblox (MP6) |
+| MP2 | Session host on macOS (Play, lobby host, joiner, stop, status) | MP1 | done | Mac: `port_session` 43, `port_join` 26, `port_prepared` 17, `port_remove` 5, `port_scan` 7, `port_cli` 11 and `port_unix` 5, three clean runs in a row; Windows unchanged (full workspace). Process-group and reused-PID tests with negative controls. Not tested: real BO2Rust windows through nosblox on the Mac (MP7) |
 | MP3 | Keychain identity protector; desktop social init | MP0 | todo | |
 | MP4 | Desktop app on the Mac | MP2, MP3 | todo | |
 | MP5 | BO2Rust `mac-native` merged (Metal, paths, data folder, sound) | — | in-progress | branch `claude/mac-native` 46a416a0 (Metal, paths, data folder); sound todo |

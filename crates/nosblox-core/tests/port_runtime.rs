@@ -2,7 +2,6 @@
 //! The fixture is a tiny git workspace whose packages are named like BO2Rust's
 //! (t6-session, t6-client, t6-prepare), so the real bo2rust recipe builds it. Real BO2Rust is
 //! never built here.
-#![cfg(windows)]
 use nosblox_core::catalog::Package;
 use nosblox_core::ports::runtime::{self, BuildTools, RuntimeRecord, WorkDir};
 use std::{
@@ -13,6 +12,20 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// The temp folder without links (macOS: `/var` is a link to `/private/var`).
+fn temp_root() -> PathBuf {
+    if cfg!(unix) {
+        std::env::temp_dir().canonicalize().unwrap()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// An output file name as this platform spells it.
+fn exe(stem: &str) -> String {
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+}
 
 struct Fixture {
     root: PathBuf,
@@ -50,7 +63,7 @@ fn write(path: &Path, text: &str) {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = temp_root().join(format!(
             "nosblox-runtime-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -134,9 +147,12 @@ impl Fixture {
     }
     fn tools(&self, package: &Package) -> BuildTools {
         let work = self.work(package);
+        #[cfg(windows)]
         let tools =
             BuildTools::discover_with(work.path(), Some(self.root.join("llvm").as_os_str()))
                 .unwrap();
+        #[cfg(not(windows))]
+        let tools = BuildTools::discover(work.path()).unwrap();
         work.remove().unwrap();
         tools
     }
@@ -169,7 +185,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(self.root.starts_with(std::env::temp_dir()));
+        assert!(self.root.starts_with(temp_root()));
         let _ = fs::remove_dir_all(&self.root);
     }
 }
@@ -297,14 +313,14 @@ fn build_record_approval_and_hash_changes() {
     assert_eq!(json["rev"], fixture.good.as_str());
     let outputs = json["outputs"].as_array().unwrap();
     assert_eq!(outputs.len(), 3);
-    for (output, name) in outputs.iter().zip([
-        "release/t6-session.exe",
-        "release/t6-client.exe",
-        "release/t6-prepare.exe",
-    ]) {
+    for (output, stem) in outputs
+        .iter()
+        .zip(["t6-session", "t6-client", "t6-prepare"])
+    {
+        let name = format!("release/{}", exe(stem));
         assert_eq!(output.as_object().unwrap().len(), 3);
-        assert_eq!(output["path"], name);
-        let bytes = fs::read(dir.join(name)).unwrap();
+        assert_eq!(output["path"], name.as_str());
+        let bytes = fs::read(dir.join(&name)).unwrap();
         assert_eq!(output["size"], bytes.len() as u64);
         assert_eq!(output["sha256"], nosblox_core::util::sha256(&bytes));
     }
@@ -314,7 +330,7 @@ fn build_record_approval_and_hash_changes() {
     let error = runtime::check_launch(&fixture.data(), &package).unwrap_err();
     assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
     assert!(
-        error.message.contains("t6-session.exe"),
+        error.message.contains(&exe("t6-session")),
         "{}",
         error.message
     );
@@ -324,7 +340,7 @@ fn build_record_approval_and_hash_changes() {
         missing[0].source,
         format!("https://github.com/MarniBands/BO2Rust.git#{}", fixture.good)
     );
-    assert_eq!(missing[0].name, "t6-session.exe");
+    assert_eq!(missing[0].name, exe("t6-session"));
     runtime::approve(&fixture.data(), &package, &record, false).unwrap_err();
     runtime::approve(&fixture.data(), &package, &record, true).unwrap();
     assert_eq!(
@@ -347,7 +363,7 @@ fn build_record_approval_and_hash_changes() {
     fs::remove_file(fixture.data().join("blocklist.json")).unwrap();
 
     // Bytes on disk must still match runtime.json.
-    let client = dir.join("release/t6-client.exe");
+    let client = dir.join("release").join(exe("t6-client"));
     let original = fs::read(&client).unwrap();
     let mut tampered = original.clone();
     tampered.push(0);
@@ -368,7 +384,7 @@ fn build_record_approval_and_hash_changes() {
     let error = runtime::check_launch(&fixture.data(), &changed).unwrap_err();
     assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
     assert!(
-        error.message.contains("t6-session.exe"),
+        error.message.contains(&exe("t6-session")),
         "{}",
         error.message
     );
@@ -415,6 +431,7 @@ fn recipe_admits_only_local_dev_cargo_with_runtime_dir() {
 }
 
 #[test]
+#[cfg(windows)]
 fn libclang_comes_from_env_then_visual_studio_then_llvm_else_a_plain_remedy() {
     let fixture = Fixture::new();
     let llvm = fixture.root.join("llvm");

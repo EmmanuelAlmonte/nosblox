@@ -32,7 +32,7 @@ fn quick() -> Timeouts {
 }
 
 fn temp(prefix: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("nosblox-{prefix}-{}", util::unique_id()));
+    let dir = port_fixture::temp_root().join(format!("nosblox-{prefix}-{}", util::unique_id()));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -761,7 +761,6 @@ fn joiner_rev_and_digest_must_match_before_anything_starts() {
 }
 
 /// A session host that cannot start leaves no join code behind.
-#[cfg(windows)]
 #[test]
 fn a_joiner_whose_host_cannot_start_leaves_no_code_file() {
     let setup = Setup::ready_to_launch("join-no-host");
@@ -783,7 +782,6 @@ fn a_joiner_whose_host_cannot_start_leaves_no_code_file() {
 }
 
 /// Starts a joiner that fails before its window; returns the final state.
-#[cfg(windows)]
 fn refused_joiner(setup: &Setup, timeouts: Timeouts, expected: &str) -> (SessionState, String) {
     let request = request_for(setup, "127.0.0.1:9", CODE, 43);
     let plan = plan_joiner(setup, &request, timeouts).unwrap();
@@ -799,7 +797,6 @@ fn refused_joiner(setup: &Setup, timeouts: Timeouts, expected: &str) -> (Session
     (state, error.message)
 }
 
-#[cfg(windows)]
 #[test]
 fn a_failing_verify_stops_the_joiner_before_the_probe() {
     let setup = Setup::ready_to_launch("join-verify");
@@ -811,7 +808,6 @@ fn a_failing_verify_stops_the_joiner_before_the_probe() {
     assert_eq!(roles(&state), ["prepare-verify"]);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_protocol_mismatch_stops_the_joiner_before_the_identity_build() {
     let setup = Setup::ready_to_launch("join-protocol");
@@ -821,7 +817,6 @@ fn a_protocol_mismatch_stops_the_joiner_before_the_identity_build() {
     assert_eq!(roles(&state), ["prepare-verify", "protocol-probe"]);
 }
 
-#[cfg(windows)]
 #[test]
 fn a_probe_that_hangs_or_prints_anything_else_fails_the_joiner() {
     let setup = Setup::ready_to_launch("join-probe-hang");
@@ -848,7 +843,6 @@ fn a_probe_that_hangs_or_prints_anything_else_fails_the_joiner() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn an_identity_timeout_failure_or_malformed_file_fails_the_joiner() {
     let setup = Setup::ready_to_launch("join-identity-hang");
@@ -888,7 +882,6 @@ fn an_identity_timeout_failure_or_malformed_file_fails_the_joiner() {
 }
 
 /// A scripted joiner window; returns its plan and final state after `finish`.
-#[cfg(windows)]
 fn scripted(prefix: &str, script: &[u8]) -> (Setup, SessionPlan, SessionState) {
     let setup = Setup::ready_to_launch(prefix);
     setup.join_script(script);
@@ -902,14 +895,12 @@ fn scripted(prefix: &str, script: &[u8]) -> (Setup, SessionPlan, SessionState) {
     (setup, plan, state)
 }
 
-#[cfg(windows)]
 fn failed(failure: &str) -> Option<JoinOutcome> {
     Some(JoinOutcome::Failed {
         failure: failure.into(),
     })
 }
 
-#[cfg(windows)]
 #[test]
 fn a_marker_admits_and_stop_ends_the_joiner_at_once() {
     let setup = Setup::ready_to_launch("join-admitted");
@@ -973,13 +964,21 @@ fn a_marker_admits_and_stop_ends_the_joiner_at_once() {
             ("prepare-verify", Some(0)),
             ("protocol-probe", Some(0)),
             ("server-identity-only", Some(0)),
-            ("client-joiner", Some(session::TERMINATED_EXIT_CODE))
+            (
+                "client-joiner",
+                Some(port_fixture::stopped_window(session::TERMINATED_EXIT_CODE))
+            )
         ]
     );
     let state = final_state(&plan);
     assert_eq!(state.phase, Phase::Finished);
     assert_eq!(state.join, Some(JoinOutcome::Admitted));
-    assert!(state.processes[3].terminated, "stopped by nosblox");
+    // Windows ends the Job; on Unix the window's close request (SIGTERM) ends it.
+    assert_eq!(
+        state.processes[3].terminated,
+        cfg!(windows),
+        "stopped by nosblox"
+    );
     assert!(
         state
             .notes
@@ -994,7 +993,6 @@ fn a_marker_admits_and_stop_ends_the_joiner_at_once() {
     assert_eq!(status.session.code_scan.as_deref(), Some("clean"));
 }
 
-#[cfg(windows)]
 #[test]
 fn a_failure_line_then_an_exit_without_a_marker_is_that_failure() {
     let (_, _, state) = scripted(
@@ -1004,7 +1002,6 @@ fn a_failure_line_then_an_exit_without_a_marker_is_that_failure() {
     assert_eq!(state.join, failed("BAD_CODE:19"));
 }
 
-#[cfg(windows)]
 #[test]
 fn a_failure_then_a_marker_is_admitted() {
     let (_, _, state) = scripted(
@@ -1014,7 +1011,6 @@ fn a_failure_then_a_marker_is_admitted() {
     assert_eq!(state.join, Some(JoinOutcome::Admitted));
 }
 
-#[cfg(windows)]
 #[test]
 fn an_exit_with_nothing_is_cancelled() {
     let (_, _, state) = scripted("join-cancel", b"exit 0\n");
@@ -1030,7 +1026,6 @@ fn an_exit_with_nothing_is_cancelled() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn an_unknown_id_reads_as_other() {
     let (_, _, state) = scripted(
@@ -1040,7 +1035,6 @@ fn an_unknown_id_reads_as_other() {
     assert_eq!(state.join, failed("OTHER"));
 }
 
-#[cfg(windows)]
 #[test]
 fn hostile_arguments_are_dropped() {
     let mut long = b"print CLIENT_JOIN FAILED HOST_LEFT:".to_vec();
@@ -1063,7 +1057,6 @@ fn hostile_arguments_are_dropped() {
 
 /// Negative control for the joiner's code scan and the argument filter: a window
 /// that prints the code in a failure line.
-#[cfg(windows)]
 #[test]
 fn a_window_that_prints_the_code_is_found_by_the_scan_and_kept_out_of_state() {
     let (_setup, plan, state) = scripted("join-leak", b"print-code\nexit 0\n");
@@ -1084,7 +1077,6 @@ fn a_window_that_prints_the_code_is_found_by_the_scan_and_kept_out_of_state() {
 
 // --- JA10: a lobby host and a joiner over real loopback sockets --------------------
 
-#[cfg(windows)]
 fn start_host(setup: &Setup) -> (SessionPlan, session::PortInvite) {
     let plan = plan_host(setup);
     session::start(&plan, &setup.data, in_thread(setup)).unwrap();
@@ -1092,14 +1084,12 @@ fn start_host(setup: &Setup) -> (SessionPlan, session::PortInvite) {
     (plan, invite)
 }
 
-#[cfg(windows)]
 fn join_with(setup: &Setup, request: &JoinRequest) -> SessionPlan {
     let plan = plan_joiner(setup, request, quick()).unwrap();
     start_joiner(setup, &plan, request).unwrap();
     plan
 }
 
-#[cfg(windows)]
 #[test]
 fn two_sessions_over_loopback_admit_the_joiner_with_the_hosts_code() {
     let host = Setup::ready_to_launch("ja10-host");
@@ -1136,7 +1126,6 @@ fn two_sessions_over_loopback_admit_the_joiner_with_the_hosts_code() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn a_wrong_code_is_refused_by_the_host_with_bad_code_19() {
     let host = Setup::ready_to_launch("ja10-bad-host");
@@ -1155,7 +1144,6 @@ fn a_wrong_code_is_refused_by_the_host_with_bad_code_19() {
     session::stop(&host.package, &host.data).unwrap();
 }
 
-#[cfg(windows)]
 #[test]
 fn a_host_that_stopped_first_reads_as_host_not_running() {
     let host = Setup::ready_to_launch("ja10-gone-host");

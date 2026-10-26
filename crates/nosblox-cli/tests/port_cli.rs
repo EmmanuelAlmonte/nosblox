@@ -109,7 +109,6 @@ fn port_assets_requires_confirmation_and_refuses_unknown_packages() {
     assert!(!setup.layout().assets_dir().exists());
 }
 
-#[cfg(windows)]
 #[test]
 fn port_assets_imports_verifies_and_prints_the_desktop_shape() {
     let setup = Setup::new("cli-port-assets");
@@ -256,7 +255,6 @@ fn unapproved_runtime_is_refused_by_launch() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn session_outlives_the_launching_cli_and_stops_from_a_new_cli() {
     let setup = Setup::ready_to_launch("cli-port-session");
@@ -325,8 +323,8 @@ fn session_outlives_the_launching_cli_and_stops_from_a_new_cli() {
             "exits": [
                 {"role": "prepare-verify", "code": 0},
                 {"role": "server", "code": 0},
-                {"role": "client", "code": 0},
-                {"role": "client", "code": 0}
+                {"role": "client", "code": port_fixture::stopped_window(0)},
+                {"role": "client", "code": port_fixture::stopped_window(0)}
             ]
         })
     );
@@ -499,7 +497,6 @@ fn launch_options_and_port_invite_are_refused_without_a_lobby_host() {
 }
 
 /// No `*.token` or `join-invite.json` anywhere below a data folder.
-#[cfg(windows)]
 fn no_secret_files_below(dir: &Path) {
     for path in port_fixture::all_files(dir) {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -512,7 +509,6 @@ fn no_secret_files_below(dir: &Path) {
 }
 
 /// JA11 goldens and the JF2/JF3 journey through two CLI data folders on loopback.
-#[cfg(windows)]
 #[test]
 fn host_invite_and_join_through_the_cli_over_loopback() {
     let host = Setup::ready_to_launch("cli-ja-host");
@@ -618,7 +614,7 @@ fn host_invite_and_join_through_the_cli_over_loopback() {
                 {"role": "prepare-verify", "code": 0},
                 {"role": "protocol-probe", "code": 0},
                 {"role": "server-identity-only", "code": 0},
-                {"role": "client-joiner", "code": 1}
+                {"role": "client-joiner", "code": port_fixture::stopped_window(1)}
             ]
         })
     );
@@ -632,7 +628,7 @@ fn host_invite_and_join_through_the_cli_over_loopback() {
                 {"role": "prepare-verify", "code": 0},
                 {"role": "protocol-probe", "code": 0},
                 {"role": "server-lobby-host", "code": 0},
-                {"role": "client-lobby-host", "code": 0}
+                {"role": "client-lobby-host", "code": port_fixture::stopped_window(0)}
             ]
         })
     );

@@ -196,17 +196,45 @@ pub const GAME_ENVIRONMENT_ALLOWLIST: &[&str] = &[
     "PATH",
 ];
 
-/// Explicit OS/game variables only. PATH comes from GetWindowsDirectoryW, not CLI PATH.
+/// The variables a Unix game environment copies from nosblox's own environment when
+/// set; `PATH` is always the fixed system path, never the CLI's.
+pub const UNIX_GAME_ENVIRONMENT: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"];
+pub const UNIX_GAME_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Explicit OS/game variables only. On Windows PATH comes from GetWindowsDirectoryW,
+/// on Unix it is [`UNIX_GAME_PATH`]; never the CLI's PATH.
 pub fn game_environment() -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
     #[cfg(windows)]
     {
         windows_job::environment(None)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let mut values = Vec::new();
+        for &key in UNIX_GAME_ENVIRONMENT {
+            if let Some(value) = std::env::var_os(key) {
+                if value
+                    .as_bytes()
+                    .iter()
+                    .any(|b| matches!(b, 0 | b'\n' | b'\r'))
+                {
+                    return Err(Error::new(
+                        "GAME_ENVIRONMENT",
+                        format!("Invalid OS environment value: {key}"),
+                    ));
+                }
+                values.push((key.into(), value));
+            }
+        }
+        values.push(("PATH".into(), UNIX_GAME_PATH.into()));
+        Ok(values)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         Err(Error::new(
-            "UnsupportedWindows",
-            "Game environment requires Windows",
+            "UNSUPPORTED_PLATFORM",
+            "Game environment requires Windows or Unix",
         ))
     }
 }
@@ -223,11 +251,16 @@ pub fn is_elevated() -> Result<bool> {
     {
         windows_job::is_elevated()
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        Ok(unsafe { libc::geteuid() } == 0)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         Err(Error::new(
-            "UnsupportedWindows",
-            "Token elevation check requires Windows",
+            "UNSUPPORTED_PLATFORM",
+            "Elevation check requires Windows or Unix",
         ))
     }
 }

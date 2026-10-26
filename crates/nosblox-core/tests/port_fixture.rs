@@ -160,6 +160,11 @@ fn server(args: &[String]) {
         doc = doc.replace("\"baseline\":{", "\"baseline\":{\"held\":[\"death_machine\",\"war_machine\"],");
         lobby = Some((listener, code.trim().to_owned()));
     }
+    // Unix tests: the client output changes after the session host hashed it.
+    if behaves(&assets, "server-changes-client") {
+        let client = std::env::current_exe().unwrap().with_file_name(format!("t6-client{}", std::env::consts::EXE_SUFFIX));
+        fs::OpenOptions::new().append(true).open(client).unwrap().write_all(&[1]).unwrap();
+    }
     let doc = doc.into_bytes();
     let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&ready).unwrap();
     if behaves(&assets, "partial") {
@@ -234,10 +239,22 @@ fn client(args: &[String]) {
     if has(args, "--join-only") { return joiner(args, &text, &assets, &session); }
     if has(args, "--lobby-host-token-file") { return lobby_window(args, &text, &assets, &session); }
     if behaves(&assets, "client-crash") { std::process::exit(5); }
+    // Unix tests: a child that only a signal to the window's process group reaches.
+    if behaves(&assets, "grandchild") {
+        let child = std::process::Command::new("/bin/sleep").arg("600").spawn().unwrap();
+        fs::write(session.join(format!("client-{}.grandchild", std::process::id())), child.id().to_string()).unwrap();
+    }
     loop {
-        if session.join("server-stopped").exists() { std::process::exit(0); }
+        if session.join("server-stopped").exists() { server_stopped(); }
         sleep();
     }
+}
+/// A window whose server stopped exits 0. On Unix `stop` sends `SIGTERM` right after
+/// its shutdown request; waiting for it keeps the exit code (143) from depending on
+/// which arrives first, and an exit 0 still shows a window `stop` never signalled.
+fn server_stopped() -> ! {
+    if cfg!(unix) { thread::sleep(Duration::from_secs(3)); }
+    std::process::exit(0)
 }
 /// The lobby host's one window: it reads both secret files, then (as the real window
 /// does once the player opens CUSTOM GAMES) writes its connected marker.
@@ -256,11 +273,12 @@ fn lobby_window(args: &[String], text: &str, assets: &Path, session: &Path) {
     marker(&arg(args, "--connected").unwrap(), 0, &server);
     if behaves(assets, "host-window-close") { thread::sleep(Duration::from_millis(300)); std::process::exit(0); }
     loop {
-        if session.join("server-stopped").exists() { std::process::exit(0); }
+        if session.join("server-stopped").exists() { server_stopped(); }
         sleep();
     }
 }
 /// A real top-level window with a message loop (user32 through raw FFI; std only).
+#[cfg(windows)]
 mod menu {
     use std::{ffi::c_void, ptr::null_mut};
     type Hwnd = *mut c_void;
@@ -302,6 +320,15 @@ mod menu {
             }
             msg.wparam as i32
         }
+    }
+}
+/// On Unix a window's close request is `SIGTERM`, whose default action ends the
+/// process; this stand-in just waits for it.
+#[cfg(not(windows))]
+mod menu {
+    pub fn run_until_closed(ready: impl FnOnce()) -> i32 {
+        ready();
+        loop { std::thread::sleep(std::time::Duration::from_millis(20)); }
     }
 }
 /// The joiner's window: `fixture-join-script.txt` in its prepared folder scripts its
@@ -409,11 +436,52 @@ pub fn package() -> Package {
     .unwrap()
 }
 
+/// The manifest's outputs as this platform names them (`Package::from_value`).
+#[cfg(windows)]
 pub const OUTPUTS: [&str; 3] = [
     "release/t6-session.exe",
     "release/t6-client.exe",
     "release/t6-prepare.exe",
 ];
+#[cfg(not(windows))]
+pub const OUTPUTS: [&str; 3] = [
+    "release/t6-session",
+    "release/t6-client",
+    "release/t6-prepare",
+];
+/// The temp folder without links: on macOS it is below `/var`, a link to
+/// `/private/var`, and nosblox refuses linked folders. Windows keeps TEMP as is:
+/// its canonical form is a `\\?\` path, which Steam roots refuse.
+pub fn temp_root() -> PathBuf {
+    if cfg!(unix) {
+        std::env::temp_dir().canonicalize().unwrap()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// A game window's exit code after `stop`. On Windows it is the fixture's own
+/// (`windows`): it exits by itself, on `WM_CLOSE`, or when the Job ends. On Unix the
+/// close request is `SIGTERM`, which ends every window at once (128 + 15).
+pub fn stopped_window(windows: u32) -> u32 {
+    if cfg!(windows) { windows } else { 143 }
+}
+
+/// Unix runs a file only with its execute bits; cargo's outputs have them.
+pub fn executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// An output file name as this platform spells it.
+pub fn exe_name(stem: &str) -> String {
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+}
 pub const MARKER: &[u8] = b"{\"schema\":\"t6-prepared-root/v1\"}\n";
 pub const TRANSFORM: &[u8] = br#"{"schema":"fixture-transform","scale":1}"#;
 
@@ -651,7 +719,7 @@ pub struct Setup {
 
 impl Setup {
     pub fn new(prefix: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-{prefix}-{}", util::unique_id()));
+        let root = temp_root().join(format!("nosblox-{prefix}-{}", util::unique_id()));
         let data = root.join("data");
         let game = root.join("Black Ops II");
         fs::create_dir_all(game.join("zone/all")).unwrap();
@@ -687,6 +755,7 @@ impl Setup {
         let mut outputs = vec![];
         for name in OUTPUTS {
             fs::write(dir.join(name), bytes).unwrap();
+            executable(&dir.join(name));
             outputs.push(serde_json::json!({"path": name, "size": bytes.len(), "sha256": util::sha256(bytes)}));
         }
         let record = serde_json::json!({

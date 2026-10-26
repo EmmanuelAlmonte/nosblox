@@ -18,5 +18,9 @@ sevenz-rust2 = { version = "=0.23.0", default-features = false, features = ["com
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+# ADR 0011: kill, geteuid and proc_pidpath for the macOS session host and secrets.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.190"
+
 [lints]
 workspace = true

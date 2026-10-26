@@ -125,7 +125,6 @@ fn runtime_ready(prefix: &str) -> Setup {
 
 // --- JA2: import ----------------------------------------------------------
 
-#[cfg(windows)]
 #[test]
 fn import_copies_verifies_and_replaces_the_previous_folder() {
     let setup = runtime_ready("prep-import");
@@ -326,7 +325,6 @@ fn import_needs_the_approved_t6_prepare_and_the_black_ops_2_folder() {
 }
 
 /// JA2: verify exit 1 removes the copy, keeps the old folder and reports paths.
-#[cfg(windows)]
 #[test]
 fn verify_failure_removes_the_copy_and_reports_the_paths() {
     let setup = runtime_ready("prep-verify-fail");
@@ -353,7 +351,6 @@ fn verify_failure_removes_the_copy_and_reports_the_paths() {
 
 /// JA2 negative control: one flipped byte in the copy makes the fake verify fail;
 /// the same import without the flip passes.
-#[cfg(windows)]
 #[test]
 fn a_flipped_byte_in_the_copy_fails_verify() {
     let setup = runtime_ready("prep-flip");
@@ -394,7 +391,6 @@ fn crash_at(at: &'static str) -> impl FnMut(&str) -> Result<()> {
 
 /// JA2: a crash between copy and swap leaves the old folder intact; the next
 /// import or recovery removes the leftovers and never mixes two folders.
-#[cfg(windows)]
 #[test]
 fn a_crash_leaves_the_old_folder_or_the_new_one_never_a_mix() {
     let setup = runtime_ready("prep-crash");
@@ -454,7 +450,6 @@ fn a_crash_leaves_the_old_folder_or_the_new_one_never_a_mix() {
     assert!(leftovers(&setup).is_empty());
 }
 
-#[cfg(windows)]
 #[test]
 fn import_is_refused_while_a_session_runs_from_the_folder() {
     let setup = Setup::ready_to_launch("prep-running");
@@ -1008,7 +1003,7 @@ fn the_shipped_manifest_wires_verify_and_every_receipt_role() {
         .iter()
         .find(|role| role.id == prepared::VERIFY_ROLE)
         .unwrap();
-    assert_eq!(verify.exe.path, "release/t6-prepare.exe");
+    assert_eq!(verify.exe.path, port_fixture::OUTPUTS[2]);
     assert_eq!(
         verify.args,
         [

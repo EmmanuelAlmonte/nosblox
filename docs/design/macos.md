@@ -33,21 +33,27 @@ they play it. Guide 05 report. Optional second run: the Mac hosts, the PC joins.
 - nosblox `main` de49959 on the Mac: `cargo check` fails only on
   `util::ordinary_child_path` (Windows-only, used by the runtime build). Everything that
   matters for ports refuses off Windows with `UnsupportedWindows`.
+- MP1 and MP2 (later the same day): the port fixture suites run on the Mac, three clean
+  runs in a row, plus `port_unix` (secret mode, lock, output stamps, process groups,
+  reused PIDs; each with a negative control) and `port_runtime` with the Mac's own git
+  and cargo. MODLOG.md 2026-10-26.
+- Emma played a match on the Mac with the `claude/mac-native` build (lobby, countdown,
+  match; no sound: audio output is Windows-only so far).
 
 ## What is Windows-only today, and its macOS form
 
 | Piece | Windows today | macOS |
 |---|---|---|
-| Session host (`ports/session.rs` `mod win`) | Named Job Object; suspended create, assign, resume; `WM_CLOSE` to windows; `TerminateJobObject`; job accounting | Same host logic, platform part split out. Each role is a child in its own process group (`process_group(0)`), explicit environment, stdin `/dev/null`, stdout/stderr to the session logs, no other inherited descriptors (Rust opens files close-on-exec). Close request: `SIGTERM` to unexited clients. End: `SIGKILL` to each recorded group. Active: any recorded group still has a member (`kill(-pgid, 0)`) |
+| Session host (`ports/session.rs` `mod win`) | Named Job Object; suspended create, assign, resume; `WM_CLOSE` to windows; `TerminateJobObject`; job accounting | Same host logic, platform part split out. Each role is a child in its own process group (`process_group(0)`), explicit environment, stdin `/dev/null`, stdout/stderr to the session logs, no other inherited descriptors (Rust opens files close-on-exec). Close request: `SIGTERM` to the groups of unexited clients. End: `SIGKILL` to each such group. Active: a recorded process with no recorded exit still runs a planned executable. The host signals a group only while it has not reaped its leader, so a PID is never reused under it. A window closed this way exits 143 (128 + `SIGTERM`), where Windows reports the window's own code; a connected window that sees its server stop first exits by itself |
 | Cross-process stop and status | Open the Job by name | The state file's recorded PIDs, each used only while its process still runs the planned runtime output (`proc_pidpath`), so a reused PID is never signalled |
 | Runtime output lock | Outputs opened deny-write/deny-delete for the whole session, then hashed | No mandatory locks on macOS. Hash at session start as now, then before every spawn check that file identity, size and modification time are unchanged (`RUNTIME_CHANGED` otherwise). Weaker than Windows against a same-user process racing the check; recorded as a known difference |
 | Secret files (`ports/secret.rs`) | New file, protected DACL with one full-access entry for the user | New file (`create_new`) with mode `0600` in a `0700` session folder; check: regular file, not a link, owner is the effective user, no group or other bits |
-| Installation lock (`util::installation_lock`) | Named mutex `Local\nosblox-installation-<hash>` | `File::try_lock` on `<temp>/nosblox-installation-<hash>.lock` (per-user `TMPDIR`); today it is a no-op off Windows |
+| Installation lock (`util::installation_lock`) | Named mutex `Local\nosblox-installation-<hash>` | `File::try_lock` on `<temp>/nosblox-installation-<hash>.lock` (per-user `TMPDIR`), keyed by the lower-cased canonical path |
 | Child paths (`util::ordinary_child_path`) | Strip the verbatim prefix, refuse UNC/device/long paths | The canonical absolute path as is |
 | Game environment (`supervisor::game_environment`) | Allowlist with Windows folders | `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` when set, and `PATH=/usr/bin:/bin:/usr/sbin:/sbin` |
 | Elevation (`supervisor::is_elevated`) | Token elevation | Effective user is root |
 | Runtime build (`ports/runtime.rs` `mod platform`) | MSVC environment from `vcvars64.bat`, libclang required | `git` and `cargo` found on `PATH`; no MSVC; libclang not needed (the Mac build above ran without it); linker from Xcode through `/usr/bin` |
-| Executable names in the manifest | `release/t6-session.exe` | A `{exe}` token in output and role paths: `.exe` on Windows, empty on macOS. Recorded and approved paths are the resolved ones, so Windows records do not change |
+| Executable names in the manifest | `release/t6-session.exe` | The manifest keeps the Windows names. When a manifest is loaded (`Package::from_value`), a trailing `.exe` on a build output or role executable becomes the platform's suffix (`std::env::consts::EXE_SUFFIX`: none on macOS). One place; a no-op on Windows, so Windows records and approvals do not change |
 | Session host start (`nosblox-cli` `spawn_host`) | `spawn_no_handles`, detached | `Command` with `process_group(0)`, null stdio, the game environment; it outlives the CLI and the desktop |
 | Nostr secret key at rest (`nosblox-social` `identity.rs`) | DPAPI, current user | Keychain: a random 256-bit wrapping key in the login keychain (generic password, service `nosblox`, account `identity-wrap-v1`); the key file holds XChaCha20-Poly1305 output with associated data `nosblox-identity-v1`. Unsigned rebuilds may make macOS ask once to allow keychain access; Emma answers |
 | Desktop app (`apps/desktop/src-tauri`) | WebView2, `ShellExecute` for links | WKWebView; identity store with the Keychain protector; `open` with an admitted URL for links (no shell); elevation refusal for root; the CLI bridge already looks for `nosblox` without `.exe` |
@@ -78,7 +84,7 @@ that rev. Windows needs a rebuild and a new approval after the repin, as with JF
 | ID | Criterion | Check |
 |---|---|---|
 | MP0 | This plan; AGENTS.md scope line; ADR 0011 | Review of the diff |
-| MP1 | Core: secrets, installation lock, child paths, environment, elevation, runtime build, `{exe}` token | Unit and fixture tests on both platforms; negative controls: a `0644` secret is refused, a second lock holder is refused, an output changed between plan and spawn is refused |
+| MP1 | Core: secrets, installation lock, child paths, environment, elevation, runtime build, executable names | Unit and fixture tests on both platforms; negative controls: a `0644` secret is refused, a second lock holder is refused, an output changed between plan and spawn is refused |
 | MP2 | Session host on macOS: Play, lobby host, joiner, stop, status | The existing `port_session` and `port_join` fixture suites (fake binaries) pass on the Mac and still on Windows; new tests: stop ends a process group including a grandchild; a recorded PID that now runs another program is not signalled |
 | MP3 | Keychain identity protector and the desktop social init | Round trip and tamper tests on the Mac; Windows unchanged |
 | MP4 | Desktop app builds and runs on the Mac | Tauri tests on the Mac; the app opens; Build, Approve, Import, Host and Join work in the real window |

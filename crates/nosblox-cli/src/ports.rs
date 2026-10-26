@@ -465,12 +465,37 @@ fn spawn_host(data: &Path, session_dir: &Path) -> Result<HostProbe> {
             Err(error) => Some(error.to_string()),
         }))
     }
-    #[cfg(not(windows))]
+    // Its own process group: no terminal signal reaches it when the CLI's terminal
+    // closes, and it outlives the CLI and the desktop.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe()?)
+            .arg("--data-dir")
+            .arg(data)
+            .arg("__port-host")
+            .arg("--session-dir")
+            .arg(session_dir.canonicalize()?)
+            .env_clear()
+            .envs(nosblox_core::supervisor::game_environment()?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()?;
+        Ok(Box::new(move || match child.try_wait() {
+            Ok(Some(status)) => Some(status.to_string()),
+            Ok(None) => None,
+            Err(error) => Some(error.to_string()),
+        }))
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (data, session_dir);
         Err(Error::new(
-            "UnsupportedWindows",
-            "Port sessions require Windows Job Objects",
+            "UNSUPPORTED_PLATFORM",
+            "Port sessions require Windows or Unix",
         ))
     }
 }

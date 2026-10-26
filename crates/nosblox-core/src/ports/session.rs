@@ -86,7 +86,11 @@ const MAX_PROBE_STDOUT: u64 = 1024;
 /// A joiner's stop request: nosblox's own flag in the session folder (no port reads it).
 const JOINER_STOP_FILE: &str = "shutdown.json";
 /// Exit code given to processes still running when nosblox ends the Job.
+#[cfg(not(unix))]
 pub const TERMINATED_EXIT_CODE: u32 = 1;
+/// On Unix: ended with `SIGKILL`, read as `128 + 9`.
+#[cfg(unix)]
+pub const TERMINATED_EXIT_CODE: u32 = 137;
 /// The manifest role that runs `t6-client --protocol-version`.
 pub const PROBE_ROLE: &str = "protocol-probe";
 pub const OWNERSHIP: &str = "t6-prepare verify, the protocol probe, the server and clients started by nosblox, and their Job-inherited descendants; nothing else";
@@ -533,7 +537,7 @@ fn presence(layout: &Layout) -> Result<SessionPresence> {
     };
     let state = read_state(&dir).ok().flatten();
     let running = !state.as_ref().is_some_and(SessionState::terminal)
-        && active_processes(&plan.job_name)?.unwrap_or(0) > 0;
+        && active_processes(&plan, &dir)?.unwrap_or(0) > 0;
     let state = state.unwrap_or_else(|| SessionState::starting(&plan));
     Ok(SessionPresence {
         running,
@@ -2026,6 +2030,8 @@ fn static_code(code: &str) -> &'static str {
         "SECRET_FILE",
         "TOKEN",
         "UnsupportedWindows",
+        "UNSUPPORTED_PLATFORM",
+        "PROCESS_WAIT",
         "ELEVATED_LAUNCH",
         "PROCESS_START",
         "PATH_ESCAPE",
@@ -2040,6 +2046,19 @@ fn static_code(code: &str) -> &'static str {
         .find(|known| **known == code)
         .copied()
         .unwrap_or("SESSION_FAILED")
+}
+
+/// A session that was up and has already ended (a joiner window that closed at
+/// once, say) finished without an error after starting every planned client; the
+/// host starts clients only after readiness. `start` reports it as up.
+fn came_up(plan: &SessionPlan, state: &SessionState) -> bool {
+    state.error.is_none()
+        && plan.clients.iter().all(|client| {
+            state
+                .processes
+                .iter()
+                .any(|process| process.role == client.role && process.instance == client.instance)
+        })
 }
 
 fn state_error(state: &SessionState) -> Error {
@@ -2186,7 +2205,7 @@ fn running(layout: &Layout) -> Result<Option<Running>> {
     if state.as_ref().is_some_and(SessionState::terminal) {
         return Ok(None);
     }
-    if active_processes(&plan.job_name)?.unwrap_or(0) == 0 {
+    if active_processes(&plan, &dir)?.unwrap_or(0) == 0 {
         return Ok(None);
     }
     Ok(Some(Running { id, plan, state }))
@@ -2232,7 +2251,7 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
         };
         let ended = state.terminal()
             || match load_plan(&layout.data_dir, &dir) {
-                Ok(plan) => active_processes(&plan.job_name)
+                Ok(plan) => active_processes(&plan, &dir)
                     .map(|count| count.unwrap_or(0) == 0)
                     .unwrap_or(false),
                 // A folder whose plan no longer loads has no session host.
@@ -2245,16 +2264,24 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
     left
 }
 
-fn active_processes(job: &str) -> Result<Option<u32>> {
+/// The session's running processes, seen from any process: on Windows its Job's
+/// accounting (`None` without a Job), on Unix its recorded processes still running
+/// the plan's executables.
+fn active_processes(plan: &SessionPlan, dir: &Path) -> Result<Option<u32>> {
     #[cfg(windows)]
     {
-        win::open_job(job)?
-            .map(|handle| win::active(&handle))
+        let _ = dir;
+        sys::Job::open(&plan.job_name)?
+            .map(|job| job.active())
             .transpose()
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = job;
+        Ok(Some(sys::recorded_alive(plan, dir)?.len() as u32))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (plan, dir);
         Ok(None)
     }
 }
@@ -2401,19 +2428,19 @@ fn start_session(
         + Duration::from_millis(plan.probe_timeout_ms)
         + Duration::from_millis(plan.ready_timeout_ms)
         + HOST_MARGIN;
+    let report = |state: SessionState| LaunchReport {
+        package: plan.package.clone(),
+        session_id: plan.session_id.clone(),
+        kind: Some(plan.kind),
+        server: state.server.unwrap_or_default(),
+        clients: plan.clients.len(),
+    };
     loop {
         // A state file mid-replacement is retried on the next poll.
         if let Ok(Some(state)) = read_state(&session_dir) {
             match state.phase {
-                Phase::Ready => {
-                    return Ok(LaunchReport {
-                        package: plan.package.clone(),
-                        session_id: plan.session_id.clone(),
-                        kind: Some(plan.kind),
-                        server: state.server.unwrap_or_default(),
-                        clients: plan.clients.len(),
-                    });
-                }
+                Phase::Ready => return Ok(report(state)),
+                Phase::Finished if came_up(plan, &state) => return Ok(report(state)),
                 Phase::Finished | Phase::Failed => return Err(state_error(&state)),
                 Phase::Starting => {}
             }
@@ -2422,6 +2449,7 @@ fn start_session(
             if let Ok(Some(state)) = read_state(&session_dir) {
                 match state.phase {
                     Phase::Ready => continue,
+                    Phase::Finished if came_up(plan, &state) => return Ok(report(state)),
                     Phase::Finished | Phase::Failed => return Err(state_error(&state)),
                     Phase::Starting => {}
                 }
@@ -2481,105 +2509,170 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
         return Err(not_running());
     };
     let plan = load_plan(data_dir, &dir)?;
-    #[cfg(windows)]
-    {
-        let terminal = || {
-            read_state(&dir)
-                .ok()
-                .flatten()
-                .is_some_and(|state| state.terminal())
-        };
-        let Some(job) = win::open_job(&plan.job_name)? else {
-            if terminal() {
-                return Err(not_running());
-            }
-            write_shutdown(&plan)?;
-            return Err(Error::new(
-                "SESSION_HOST",
-                "The session host is gone, so its Job cannot be ended or checked. The shutdown request was written; close any remaining BO2Rust windows yourself.",
-            ));
-        };
-        if win::active(&job)? == 0 || terminal() {
-            return Err(not_running());
-        }
-        write_shutdown(&plan)?;
-        // A frontend window that never connected (a host still on its main menu)
-        // does not see its server stop, so it would wait out the grace period (JF7).
-        let pids: Vec<u32> = read_state(&dir)
+    let terminal = || {
+        read_state(&dir)
             .ok()
             .flatten()
-            .map(|state| {
-                state
-                    .processes
-                    .iter()
-                    .filter(|p| p.exit_code.is_none())
-                    .map(|p| p.pid)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let asked = win::close_windows(&job, &pids).unwrap_or(0);
-        // The joiner has no stop file: only its window's close request helps it.
-        let grace = Instant::now()
-            + if plan.kind == SessionKind::Joiner && asked == 0 {
-                Duration::ZERO
-            } else {
-                Duration::from_millis(plan.stop_grace_ms)
-            };
-        while win::active(&job)? > 0 && Instant::now() < grace {
+            .is_some_and(|state| state.terminal())
+    };
+    end_session(&plan, &dir, terminal, not_running)?;
+    // The host records the exits it observed through its own handles.
+    let deadline = Instant::now() + TERMINATE_WAIT;
+    let state = loop {
+        match read_state(&dir) {
+            Ok(Some(state)) if state.terminal() => break Some(state),
+            _ if Instant::now() >= deadline => break read_state(&dir).ok().flatten(),
+            _ => std::thread::sleep(POLL),
+        }
+    };
+    let exits = state
+        .map(|state| {
+            state
+                .processes
+                .into_iter()
+                .map(|process| Exit {
+                    role: process.role,
+                    code: process.exit_code,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(StopReport {
+        package: package.id.clone(),
+        stopped: true,
+        exits,
+    })
+}
+
+/// Tells the host that exits from here on were caused by nosblox.
+fn write_job_ended(plan: &SessionPlan, dir: &Path) -> Result<()> {
+    util::atomic_write(
+        &dir.join(JOB_ENDED_MARKER),
+        if plan.kind == SessionKind::Joiner {
+            b"stopped by nosblox: t6-client has no stop file".as_slice()
+        } else {
+            b"stop grace period expired".as_slice()
+        },
+    )
+}
+
+/// `stop`'s shutdown request, close request and, after the grace period, the end
+/// of the Job, through the session's named Job Object.
+#[cfg(windows)]
+fn end_session(
+    plan: &SessionPlan,
+    dir: &Path,
+    terminal: impl Fn() -> bool,
+    not_running: impl Fn() -> Error,
+) -> Result<()> {
+    let Some(job) = sys::Job::open(&plan.job_name)? else {
+        if terminal() {
+            return Err(not_running());
+        }
+        write_shutdown(plan)?;
+        return Err(Error::new(
+            "SESSION_HOST",
+            "The session host is gone, so its Job cannot be ended or checked. The shutdown request was written; close any remaining BO2Rust windows yourself.",
+        ));
+    };
+    if job.active()? == 0 || terminal() {
+        return Err(not_running());
+    }
+    write_shutdown(plan)?;
+    // A frontend window that never connected (a host still on its main menu)
+    // does not see its server stop, so it would wait out the grace period (JF7).
+    let pids: Vec<u32> = read_state(dir)
+        .ok()
+        .flatten()
+        .map(|state| {
+            state
+                .processes
+                .iter()
+                .filter(|p| p.exit_code.is_none())
+                .map(|p| p.pid)
+                .collect()
+        })
+        .unwrap_or_default();
+    let asked = job.close_windows(&pids).unwrap_or(0);
+    // The joiner has no stop file: only its window's close request helps it.
+    let grace = Instant::now()
+        + if plan.kind == SessionKind::Joiner && asked == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(plan.stop_grace_ms)
+        };
+    while job.active()? > 0 && Instant::now() < grace {
+        std::thread::sleep(POLL);
+    }
+    if job.active()? > 0 {
+        write_job_ended(plan, dir)?;
+        job.terminate()?;
+        let deadline = Instant::now() + TERMINATE_WAIT;
+        while job.active()? > 0 && Instant::now() < deadline {
             std::thread::sleep(POLL);
         }
-        if win::active(&job)? > 0 {
-            // Tells the host that exits from here on were caused by nosblox.
-            util::atomic_write(
-                &dir.join(JOB_ENDED_MARKER),
-                if plan.kind == SessionKind::Joiner {
-                    b"stopped by nosblox: t6-client has no stop file".as_slice()
-                } else {
-                    b"stop grace period expired".as_slice()
-                },
-            )?;
-            win::terminate(&job)?;
-            let deadline = Instant::now() + TERMINATE_WAIT;
-            while win::active(&job)? > 0 && Instant::now() < deadline {
-                std::thread::sleep(POLL);
-            }
-        }
-        drop(job);
-        // The host records the exits it observed through its own handles.
-        let deadline = Instant::now() + TERMINATE_WAIT;
-        let state = loop {
-            match read_state(&dir) {
-                Ok(Some(state)) if state.terminal() => break Some(state),
-                _ if Instant::now() >= deadline => break read_state(&dir).ok().flatten(),
-                _ => std::thread::sleep(POLL),
-            }
+    }
+    Ok(())
+}
+
+/// The same steps on Unix, where the session's recorded processes that still run
+/// the plan's executables stand in for the Job (docs/design/macos.md). Unlike a
+/// Job, this also reaches processes whose session host is gone.
+#[cfg(unix)]
+fn end_session(
+    plan: &SessionPlan,
+    dir: &Path,
+    terminal: impl Fn() -> bool,
+    not_running: impl Fn() -> Error,
+) -> Result<()> {
+    let alive = || sys::recorded_alive(plan, dir);
+    if alive()?.is_empty() || terminal() {
+        return Err(not_running());
+    }
+    write_shutdown(plan)?;
+    // A frontend window that never connected does not see its server stop (JF7).
+    let windows: Vec<u32> = alive()?
+        .into_iter()
+        .filter(|(_, role)| plan.clients.iter().any(|client| &client.role == role))
+        .map(|(pid, _)| pid)
+        .collect();
+    for &pid in &windows {
+        sys::signal_recorded(pid, libc::SIGTERM);
+    }
+    let grace = Instant::now()
+        + if plan.kind == SessionKind::Joiner && windows.is_empty() {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(plan.stop_grace_ms)
         };
-        let exits = state
-            .map(|state| {
-                state
-                    .processes
-                    .into_iter()
-                    .map(|process| Exit {
-                        role: process.role,
-                        code: process.exit_code,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(StopReport {
-            package: package.id.clone(),
-            stopped: true,
-            exits,
-        })
+    while !alive()?.is_empty() && Instant::now() < grace {
+        std::thread::sleep(POLL);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = plan;
-        Err(Error::new(
-            "UnsupportedWindows",
-            "Port sessions require Windows Job Objects",
-        ))
+    let left = alive()?;
+    if !left.is_empty() {
+        write_job_ended(plan, dir)?;
+        for (pid, _) in left {
+            sys::signal_recorded(pid, libc::SIGKILL);
+        }
+        let deadline = Instant::now() + TERMINATE_WAIT;
+        while !alive()?.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
     }
+    Ok(())
+}
+
+#[cfg(not(any(windows, unix)))]
+fn end_session(
+    _plan: &SessionPlan,
+    _dir: &Path,
+    _terminal: impl Fn() -> bool,
+    _not_running: impl Fn() -> Error,
+) -> Result<()> {
+    Err(Error::new(
+        "UNSUPPORTED_PLATFORM",
+        "Port sessions require Windows or Unix",
+    ))
 }
 
 /// `port-invite` (JF2): `{"schema":"nosblox-port-invite/v1","sessionId","rev",
@@ -2645,27 +2738,54 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
 
 /// Session host entry point: owns the Job until it is empty.
 pub fn host_session(data_dir: &Path, session_dir: &Path) -> Result<()> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
-        win::host(data_dir, session_dir)
+        host::host(data_dir, session_dir)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (data_dir, session_dir);
         Err(Error::new(
-            "UnsupportedWindows",
-            "Port sessions require Windows Job Objects",
+            "UNSUPPORTED_PLATFORM",
+            "Port sessions require Windows or Unix",
         ))
     }
 }
 
+/// Exact bytes of one runtime output, read through `file` (both platforms' locks).
+fn check_output_bytes(file: &mut fs::File, output: &RuntimeOutput) -> Result<()> {
+    let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
+    let mut buffer = vec![0u8; 65536];
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        sha2::Digest::update(&mut hasher, &buffer[..n]);
+    }
+    let sha256 = format!("{:x}", sha2::Digest::finalize(hasher));
+    if size != output.size || sha256 != output.sha256 {
+        return Err(Error::new(
+            "RUNTIME_CHANGED",
+            format!(
+                "{} changed after the session was planned (now {size} bytes, sha256 {sha256}); rebuild and approve again",
+                output.path
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Windows: the session's processes live in one named Job Object with no
+/// kill-on-close limit. Other processes (`stop`, `port-status`) open it by name.
 #[cfg(windows)]
-mod win {
+mod sys {
     use super::*;
     use std::{
         ffi::OsString,
         fs::{File, OpenOptions},
-        io::{Seek, SeekFrom},
         mem::size_of,
         os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
     };
@@ -2703,7 +2823,7 @@ mod win {
     const JOB_OBJECT_QUERY: u32 = 0x0004;
     const JOB_OBJECT_TERMINATE: u32 = 0x0008;
 
-    pub(super) struct Handle(HANDLE);
+    struct Handle(HANDLE);
     impl Drop for Handle {
         fn drop(&mut self) {
             // Closing a handle never ends a process: the Job has no kill-on-close.
@@ -2717,6 +2837,10 @@ mod win {
         Error::new("SUPERVISOR_WINDOWS", error.to_string())
     }
 
+    fn abandoned(reason: &str, error: Error) -> Error {
+        Error::new(error.code, format!("{reason}: {}", error.message))
+    }
+
     fn wide(value: &std::ffi::OsStr) -> Result<Vec<u16>> {
         let mut wide: Vec<u16> = value.encode_wide().collect();
         if wide.contains(&0) {
@@ -2726,104 +2850,184 @@ mod win {
         Ok(wide)
     }
 
-    pub(super) fn open_job(name: &str) -> Result<Option<Handle>> {
-        let name = wide(name.as_ref())?;
-        match unsafe {
-            OpenJobObjectW(
-                JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE,
-                false,
-                PCWSTR(name.as_ptr()),
-            )
-        } {
-            Ok(handle) => Ok(Some(Handle(handle))),
-            Err(error)
-                if error.code() == windows::core::HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) =>
-            {
-                Ok(None)
+    pub(super) struct Job(Handle);
+
+    impl Job {
+        /// A new Job named `name`; an existing one is refused, never adopted.
+        pub(super) fn create(name: &str) -> Result<Self> {
+            let name = wide(name.as_ref())?;
+            match unsafe { CreateJobObjectW(None, PCWSTR(name.as_ptr())) } {
+                Ok(job) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
+                    drop(Handle(job));
+                    Err(Error::new(
+                        "SESSION_RECORD",
+                        "The session Job already exists; refusing to adopt it",
+                    ))
+                }
+                Ok(job) => Ok(Self(Handle(job))),
+                Err(error) => Err(api(error)),
             }
-            Err(error) => Err(api(error)),
         }
-    }
 
-    pub(super) fn active(job: &Handle) -> Result<u32> {
-        let mut value = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        unsafe {
-            QueryInformationJobObject(
-                job.0,
-                JobObjectBasicAccountingInformation,
-                (&mut value as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                None,
-            )
-            .map_err(api)?;
+        pub(super) fn open(name: &str) -> Result<Option<Self>> {
+            let name = wide(name.as_ref())?;
+            match unsafe {
+                OpenJobObjectW(
+                    JOB_OBJECT_QUERY | JOB_OBJECT_TERMINATE,
+                    false,
+                    PCWSTR(name.as_ptr()),
+                )
+            } {
+                Ok(handle) => Ok(Some(Self(Handle(handle)))),
+                Err(error)
+                    if error.code()
+                        == windows::core::HRESULT::from_win32(ERROR_FILE_NOT_FOUND.0) =>
+                {
+                    Ok(None)
+                }
+                Err(error) => Err(api(error)),
+            }
         }
-        Ok(value.ActiveProcesses)
-    }
 
-    pub(super) fn terminate(job: &Handle) -> Result<()> {
-        unsafe { TerminateJobObject(job.0, TERMINATED_EXIT_CODE) }.map_err(api)
-    }
+        pub(super) fn active(&self) -> Result<u32> {
+            let mut value = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            unsafe {
+                QueryInformationJobObject(
+                    self.0.0,
+                    JobObjectBasicAccountingInformation,
+                    (&mut value as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    None,
+                )
+                .map_err(api)?;
+            }
+            Ok(value.ActiveProcesses)
+        }
 
-    /// Asks every visible top-level window of `pids` to close (`WM_CLOSE`, as its
-    /// close button does). Only processes still in `job` count: a recorded PID may
-    /// belong to another program by now. Returns how many windows were asked.
-    pub(super) fn close_windows(job: &Handle, pids: &[u32]) -> Result<usize> {
-        let mut owned = Vec::new();
-        for &pid in pids {
-            let Ok(process) =
-                (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
-            else {
-                continue;
+        pub(super) fn terminate(&self) -> Result<()> {
+            unsafe { TerminateJobObject(self.0.0, TERMINATED_EXIT_CODE) }.map_err(api)
+        }
+
+        /// Asks every visible top-level window of `pids` to close (`WM_CLOSE`, as its
+        /// close button does). Only processes still in the Job count: a recorded PID
+        /// may belong to another program by now. Returns how many windows were asked.
+        pub(super) fn close_windows(&self, pids: &[u32]) -> Result<usize> {
+            let mut owned = Vec::new();
+            for &pid in pids {
+                let Ok(process) =
+                    (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+                else {
+                    continue;
+                };
+                let process = Handle(process);
+                let mut inside = BOOL(0);
+                if unsafe { IsProcessInJob(process.0, self.0.0, &mut inside) }.is_ok()
+                    && inside.as_bool()
+                {
+                    owned.push(pid);
+                }
+            }
+            if owned.is_empty() {
+                return Ok(0);
+            }
+            struct Search {
+                pids: Vec<u32>,
+                windows: Vec<HWND>,
+            }
+            unsafe extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
+                // SAFETY: `data` is the `Search` below, alive for the whole EnumWindows call.
+                let search = unsafe { &mut *(data.0 as *mut Search) };
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+                if search.pids.contains(&pid) && unsafe { IsWindowVisible(window) }.as_bool() {
+                    search.windows.push(window);
+                }
+                TRUE
+            }
+            let mut search = Search {
+                pids: owned,
+                windows: Vec::new(),
             };
-            let process = Handle(process);
-            let mut inside = BOOL(0);
-            if unsafe { IsProcessInJob(process.0, job.0, &mut inside) }.is_ok() && inside.as_bool()
-            {
-                owned.push(pid);
+            unsafe { EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize)) }
+                .map_err(api)?;
+            for window in &search.windows {
+                unsafe { PostMessageW(*window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(api)?;
             }
+            Ok(search.windows.len())
         }
-        if owned.is_empty() {
-            return Ok(0);
-        }
-        struct Search {
-            pids: Vec<u32>,
-            windows: Vec<HWND>,
-        }
-        unsafe extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
-            // SAFETY: `data` is the `Search` below, alive for the whole EnumWindows call.
-            let search = unsafe { &mut *(data.0 as *mut Search) };
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-            if search.pids.contains(&pid) && unsafe { IsWindowVisible(window) }.as_bool() {
-                search.windows.push(window);
-            }
-            TRUE
-        }
-        let mut search = Search {
-            pids: owned,
-            windows: Vec::new(),
-        };
-        unsafe { EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize)) }
-            .map_err(api)?;
-        for window in &search.windows {
-            unsafe { PostMessageW(*window, WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(api)?;
-        }
-        Ok(search.windows.len())
-    }
 
-    fn exit_code(process: &Handle) -> Result<Option<u32>> {
-        match unsafe { WaitForSingleObject(process.0, 0) } {
-            WAIT_TIMEOUT => Ok(None),
-            WAIT_OBJECT_0 => {
-                let mut code = 0;
-                unsafe { GetExitCodeProcess(process.0, &mut code) }.map_err(api)?;
-                Ok(Some(code))
+        /// `exe` created suspended and assigned to this Job; it runs no code until
+        /// [`Started::resume`]. Windows find their own windows, so `window` is unused.
+        pub(super) fn start(
+            &self,
+            exe: &Path,
+            args: &[OsString],
+            cwd: &Path,
+            environment: &Environment,
+            stdio: [&File; 3],
+            _window: bool,
+        ) -> Result<Started> {
+            let (process, thread, pid) = create_suspended(exe, args, cwd, environment, stdio)?;
+            if let Err(error) = unsafe { AssignProcessToJobObject(self.0.0, process.0) } {
+                // The suspended process has run no code yet; ending it is safe.
+                unsafe {
+                    let _ = TerminateProcess(process.0, TERMINATED_EXIT_CODE);
+                }
+                return Err(abandoned("Job assignment failed", api(error)));
             }
-            _ => Err(Error::new("SUPERVISOR_WINDOWS", "Process wait failed")),
+            Ok(Started {
+                process,
+                thread,
+                pid,
+            })
         }
     }
 
-    fn environment_block() -> Result<Vec<u16>> {
+    pub(super) struct Started {
+        process: Handle,
+        thread: Handle,
+        pub(super) pid: u32,
+    }
+
+    impl Started {
+        pub(super) fn resume(self) -> Result<Proc> {
+            if unsafe { ResumeThread(self.thread.0) } == u32::MAX {
+                let error = api(windows::core::Error::from_win32());
+                // Still suspended: it has run no code yet.
+                unsafe {
+                    let _ = TerminateProcess(self.process.0, TERMINATED_EXIT_CODE);
+                }
+                return Err(abandoned("Resume failed", error));
+            }
+            Ok(Proc(self.process))
+        }
+    }
+
+    pub(super) struct Proc(Handle);
+
+    impl Proc {
+        pub(super) fn exit_code(&mut self) -> Result<Option<u32>> {
+            match unsafe { WaitForSingleObject(self.0.0, 0) } {
+                WAIT_TIMEOUT => Ok(None),
+                WAIT_OBJECT_0 => {
+                    let mut code = 0;
+                    unsafe { GetExitCodeProcess(self.0.0, &mut code) }.map_err(api)?;
+                    Ok(Some(code))
+                }
+                _ => Err(Error::new("SUPERVISOR_WINDOWS", "Process wait failed")),
+            }
+        }
+
+        pub(super) fn kill(&mut self) {
+            unsafe {
+                let _ = TerminateProcess(self.0.0, TERMINATED_EXIT_CODE);
+            }
+        }
+    }
+
+    pub(super) type Environment = Vec<u16>;
+
+    pub(super) fn environment() -> Result<Environment> {
         let mut block = vec![];
         for (key, value) in crate::supervisor::game_environment()? {
             block.extend(key.encode_wide());
@@ -2836,6 +3040,10 @@ mod win {
             block.push(0);
         }
         Ok(block)
+    }
+
+    pub(super) fn null_input() -> Result<File> {
+        Ok(File::open("NUL")?)
     }
 
     /// An inheritable duplicate that exists only for one CreateProcessW call.
@@ -2967,9 +3175,18 @@ mod win {
         ))
     }
 
-    /// Opens each output so it cannot be written, renamed or deleted, then hashes
-    /// those exact bytes. The handles are kept for the whole session.
-    fn lock_outputs(plan: &SessionPlan) -> Result<Vec<File>> {
+    /// Each output opened so it cannot be written, renamed or deleted, then hashed;
+    /// the handles are kept for the whole session.
+    pub(super) struct OutputLocks(#[allow(dead_code)] Vec<File>);
+
+    impl OutputLocks {
+        /// Nothing to check: the open handles deny every change.
+        pub(super) fn check(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
         let mut locks = vec![];
         for output in &plan.outputs {
             let path = util::safe_join(&plan.runtime_dir, &output.path)?;
@@ -2986,31 +3203,313 @@ mod win {
                     "Runtime output must be a regular file",
                 ));
             }
-            let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-            let mut buffer = vec![0u8; 65536];
-            let mut size = 0u64;
-            loop {
-                let n = file.read(&mut buffer)?;
-                if n == 0 {
-                    break;
-                }
-                size += n as u64;
-                sha2::Digest::update(&mut hasher, &buffer[..n]);
-            }
-            let sha256 = format!("{:x}", sha2::Digest::finalize(hasher));
-            if size != output.size || sha256 != output.sha256 {
-                return Err(Error::new(
-                    "RUNTIME_CHANGED",
-                    format!(
-                        "{} changed after the session was planned (now {size} bytes, sha256 {sha256}); rebuild and approve again",
-                        output.path
-                    ),
-                ));
-            }
+            check_output_bytes(&mut file, output)?;
             locks.push(file);
         }
+        Ok(OutputLocks(locks))
+    }
+}
+
+/// Unix (docs/design/macos.md): each role process leads its own process group,
+/// and the session's container is the list of those groups. A group is signalled
+/// only while its leader is unreaped, so its ID cannot name another program's group.
+/// Other processes (`stop`, `port-status`) find the processes through `state.json`
+/// and use a recorded PID only while it still runs one of the plan's executables.
+#[cfg(unix)]
+mod sys {
+    use super::*;
+    use std::{
+        cell::RefCell,
+        ffi::OsString,
+        fs::File,
+        os::unix::{
+            fs::MetadataExt,
+            process::{CommandExt, ExitStatusExt},
+        },
+        process::{Child, Command},
+        rc::Rc,
+    };
+
+    /// A signal death reads as `128 + signal`, as a shell reports it.
+    fn exit_code(status: std::process::ExitStatus) -> u32 {
+        match (status.code(), status.signal()) {
+            (Some(code), _) => code as u32,
+            (None, Some(signal)) => 128 + signal as u32,
+            (None, None) => u32::MAX,
+        }
+    }
+
+    struct Member {
+        child: Child,
+        /// A game window: the target of a close request.
+        window: bool,
+        exit: Option<u32>,
+    }
+
+    impl Member {
+        fn poll(&mut self) -> Result<Option<u32>> {
+            if self.exit.is_none()
+                && let Some(status) = self
+                    .child
+                    .try_wait()
+                    .map_err(|error| Error::new("PROCESS_WAIT", error.to_string()))?
+            {
+                self.exit = Some(exit_code(status));
+            }
+            Ok(self.exit)
+        }
+
+        fn signal(&mut self, signal: libc::c_int) {
+            if matches!(self.poll(), Ok(None)) {
+                // SAFETY: kill has no memory preconditions. The leader is unreaped, so
+                // its process group ID is still this child's.
+                unsafe {
+                    libc::kill(-(self.child.id() as libc::pid_t), signal);
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    pub(super) struct Job {
+        members: RefCell<Vec<Rc<RefCell<Member>>>>,
+    }
+
+    impl Job {
+        pub(super) fn create(_name: &str) -> Result<Self> {
+            Ok(Self::default())
+        }
+
+        /// Members whose process has not exited.
+        pub(super) fn active(&self) -> Result<u32> {
+            let mut count = 0;
+            for member in self.members.borrow().iter() {
+                if member.borrow_mut().poll()?.is_none() {
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+
+        pub(super) fn terminate(&self) -> Result<()> {
+            for member in self.members.borrow().iter() {
+                member.borrow_mut().signal(libc::SIGKILL);
+            }
+            Ok(())
+        }
+
+        /// Asks the running game windows among `pids` to close (`SIGTERM`, as quitting
+        /// the app). Returns how many were asked.
+        pub(super) fn close_windows(&self, pids: &[u32]) -> Result<usize> {
+            let mut asked = 0;
+            for member in self.members.borrow().iter() {
+                let mut member = member.borrow_mut();
+                if member.window && pids.contains(&member.child.id()) && member.poll()?.is_none() {
+                    member.signal(libc::SIGTERM);
+                    asked += 1;
+                }
+            }
+            Ok(asked)
+        }
+
+        /// Starts `exe` in its own process group with exactly `environment` and the
+        /// three standard files. Rust opens every other descriptor close-on-exec.
+        pub(super) fn start(
+            &self,
+            exe: &Path,
+            args: &[OsString],
+            cwd: &Path,
+            environment: &Environment,
+            stdio: [&File; 3],
+            window: bool,
+        ) -> Result<Started> {
+            let child = Command::new(exe)
+                .args(args)
+                .env_clear()
+                .envs(environment.iter().map(|(key, value)| (key, value)))
+                .current_dir(cwd)
+                .stdin(stdio[0].try_clone()?)
+                .stdout(stdio[1].try_clone()?)
+                .stderr(stdio[2].try_clone()?)
+                .process_group(0)
+                .spawn()
+                .map_err(|error| {
+                    Error::new(
+                        "PROCESS_START",
+                        format!("Cannot start {}: {error}", exe.display()),
+                    )
+                })?;
+            let pid = child.id();
+            let member = Rc::new(RefCell::new(Member {
+                child,
+                window,
+                exit: None,
+            }));
+            self.members.borrow_mut().push(member.clone());
+            Ok(Started { member, pid })
+        }
+    }
+
+    pub(super) struct Started {
+        member: Rc<RefCell<Member>>,
+        pub(super) pid: u32,
+    }
+
+    impl Started {
+        /// There is no suspended start: the process already runs.
+        pub(super) fn resume(self) -> Result<Proc> {
+            Ok(Proc(self.member))
+        }
+    }
+
+    pub(super) struct Proc(Rc<RefCell<Member>>);
+
+    impl Proc {
+        pub(super) fn exit_code(&mut self) -> Result<Option<u32>> {
+            self.0.borrow_mut().poll()
+        }
+
+        pub(super) fn kill(&mut self) {
+            self.0.borrow_mut().signal(libc::SIGKILL);
+        }
+    }
+
+    pub(super) type Environment = Vec<(OsString, OsString)>;
+
+    pub(super) fn environment() -> Result<Environment> {
+        crate::supervisor::game_environment()
+    }
+
+    pub(super) fn null_input() -> Result<File> {
+        Ok(File::open("/dev/null")?)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct FileStamp {
+        device: u64,
+        inode: u64,
+        size: u64,
+        modified: (i64, i64),
+    }
+
+    fn stamp(metadata: &fs::Metadata) -> FileStamp {
+        FileStamp {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+
+    /// Unix has no deny-write open. Each output's identity is recorded with its
+    /// hash and checked again before every start (docs/design/macos.md).
+    pub(super) struct OutputLocks(Vec<(PathBuf, FileStamp)>);
+
+    impl OutputLocks {
+        pub(super) fn check(&self) -> Result<()> {
+            for (path, recorded) in &self.0 {
+                let now = fs::symlink_metadata(path).ok().map(|m| stamp(&m));
+                if now.as_ref() != Some(recorded) {
+                    return Err(Error::new(
+                        "RUNTIME_CHANGED",
+                        format!(
+                            "{} changed after the session was planned; rebuild and approve again",
+                            path.display()
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+        let mut locks = vec![];
+        for output in &plan.outputs {
+            let path = util::safe_join(&plan.runtime_dir, &output.path)?;
+            let mut file = File::open(&path)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || fs::symlink_metadata(&path)?.file_type().is_symlink() {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "Runtime output must be a regular file",
+                ));
+            }
+            check_output_bytes(&mut file, output)?;
+            let recorded = stamp(&metadata);
+            locks.push((path, recorded));
+        }
+        let locks = OutputLocks(locks);
+        // The bytes just hashed are the ones on disk now.
+        locks.check()?;
         Ok(locks)
     }
+
+    /// The executable `pid` runs now, if it can be read.
+    #[cfg(target_os = "macos")]
+    fn running_image(pid: u32) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the buffer is writable for its whole length, which is passed.
+        let length = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+            )
+        };
+        (length > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..length as usize])))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn running_image(pid: u32) -> Option<PathBuf> {
+        fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+
+    /// The recorded processes of `dir` that have no recorded exit and still run one
+    /// of the plan's executables, with their roles.
+    pub(super) fn recorded_alive(plan: &SessionPlan, dir: &Path) -> Result<Vec<(u32, String)>> {
+        let Some(state) = read_state(dir)? else {
+            return Ok(vec![]);
+        };
+        let images: Vec<PathBuf> = [Some(&plan.verify), plan.probe.as_ref(), Some(&plan.server)]
+            .into_iter()
+            .flatten()
+            .chain(&plan.clients)
+            .filter_map(|spec| spec.exe.canonicalize().ok())
+            .collect();
+        Ok(state
+            .processes
+            .into_iter()
+            .filter(|process| process.exit_code.is_none())
+            .filter(|process| {
+                running_image(process.pid)
+                    .and_then(|image| image.canonicalize().ok())
+                    .is_some_and(|image| images.contains(&image))
+            })
+            .map(|process| (process.pid, process.role))
+            .collect())
+    }
+
+    /// Signals the process group of a process [`recorded_alive`] just found.
+    pub(super) fn signal_recorded(pid: u32, signal: libc::c_int) {
+        // SAFETY: kill has no memory preconditions. Each role process leads its own
+        // group, and the caller found it running the plan's executable.
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), signal);
+        }
+    }
+}
+
+#[cfg(any(windows, unix))]
+mod host {
+    use super::*;
+    use std::{
+        ffi::OsString,
+        fs::{File, OpenOptions},
+        io::{Seek, SeekFrom},
+    };
+    use sys::{Environment, Job, OutputLocks, Proc};
 
     /// The receipt the plan was made from is still the imported one.
     fn check_prepared_unchanged(plan: &SessionPlan) -> Result<()> {
@@ -3026,21 +3525,21 @@ mod win {
 
     struct Process {
         record: usize,
-        handle: Handle,
+        handle: Proc,
     }
 
     struct Host<'a> {
         plan: &'a SessionPlan,
         state: SessionState,
-        job: Handle,
+        job: Job,
         processes: Vec<Process>,
         /// Index of the server in `processes`, once it has started (Play and lobby host).
         server: Option<usize>,
         /// Indexes of the clients in `processes`.
         clients: Vec<usize>,
-        environment: Vec<u16>,
+        environment: Environment,
         terminated: bool,
-        _locks: Vec<File>,
+        locks: Option<OutputLocks>,
         /// The join code, in memory only (lobby host and joiner), for the code scan
         /// and to keep it out of the recorded failure arguments.
         code: Option<String>,
@@ -3069,8 +3568,12 @@ mod win {
             }
         }
 
-        /// Starts one process in the Job; returns its index in `processes`.
-        fn spawn(&mut self, spec: &ProcessSpec) -> Result<usize> {
+        /// Starts one process in the Job; returns its index in `processes`. A game
+        /// `window` is the target of close requests.
+        fn spawn(&mut self, spec: &ProcessSpec, window: bool) -> Result<usize> {
+            if let Some(locks) = &self.locks {
+                locks.check()?;
+            }
             let logs = self.plan.session_dir.join("logs");
             fs::create_dir_all(&logs)?;
             let name = format!("{}-{}", spec.role, spec.instance);
@@ -3079,7 +3582,7 @@ mod win {
             let create = |path: &Path| OpenOptions::new().write(true).create_new(true).open(path);
             let stdout = create(&stdout_path)?;
             let stderr = create(&stderr_path)?;
-            let stdin = File::open("NUL")?;
+            let stdin = sys::null_input()?;
             let args: Vec<OsString> = spec
                 .args
                 .iter()
@@ -3091,42 +3594,28 @@ mod win {
                     }
                 })
                 .collect();
-            let (process, thread, pid) = create_suspended(
+            let started = self.job.start(
                 &spec.exe,
                 &args,
                 &self.plan.session_dir,
                 &self.environment,
                 [&stdin, &stdout, &stderr],
+                window,
             )?;
-            // The suspended process has run no code yet; ending it is safe.
-            let abandon = |reason: &str, error: Error| {
-                unsafe {
-                    let _ = TerminateProcess(process.0, TERMINATED_EXIT_CODE);
-                }
-                Error::new(error.code, format!("{reason}: {}", error.message))
-            };
-            if let Err(error) = unsafe { AssignProcessToJobObject(self.job.0, process.0) } {
-                return Err(abandon("Job assignment failed", api(error)));
-            }
             self.state.processes.push(ProcessRecord {
                 role: spec.role.clone(),
                 instance: spec.instance,
-                pid,
+                pid: started.pid,
                 exit_code: None,
                 terminated: false,
                 stdout: stdout_path,
                 stderr: stderr_path,
             });
             self.save();
-            if unsafe { ResumeThread(thread.0) } == u32::MAX {
-                return Err(abandon(
-                    "Resume failed",
-                    api(windows::core::Error::from_win32()),
-                ));
-            }
+            let handle = started.resume()?;
             self.processes.push(Process {
                 record: self.state.processes.len() - 1,
-                handle: process,
+                handle,
             });
             Ok(self.processes.len() - 1)
         }
@@ -3135,8 +3624,6 @@ mod win {
             self.state.processes[self.processes[index].record].exit_code
         }
 
-        /// `t6-prepare verify` under this Job, bounded; exit 0 and a complete,
-        /// install-checked report are required (prepared::verify_result).
         /// Waits for one process to exit within `timeout_ms`; a stop request ends the
         /// wait with `STOPPED`, the deadline ends the process with `timeout`.
         fn wait_exit(
@@ -3156,10 +3643,7 @@ mod win {
                     return Ok(code);
                 }
                 if Instant::now() >= deadline {
-                    unsafe {
-                        let _ =
-                            TerminateProcess(self.processes[index].handle.0, TERMINATED_EXIT_CODE);
-                    }
+                    self.processes[index].handle.kill();
                     let record = self.processes[index].record;
                     self.state.processes[record].terminated = true;
                     return Err(timeout);
@@ -3168,9 +3652,11 @@ mod win {
             }
         }
 
+        /// `t6-prepare verify` under this Job, bounded; exit 0 and a complete,
+        /// install-checked report are required (prepared::verify_result).
         fn verify_prepared(&mut self) -> Result<()> {
             let spec = self.plan.verify.clone();
-            let index = self.spawn(&spec)?;
+            let index = self.spawn(&spec, false)?;
             let timeout_ms = self.plan.verify_timeout_ms;
             let code = self.wait_exit(
                 index,
@@ -3249,7 +3735,7 @@ mod win {
             let spec = self.plan.probe.clone().ok_or_else(|| {
                 Error::new("PORT_CONTRACT", "The session plan has no protocol probe")
             })?;
-            let index = self.spawn(&spec)?;
+            let index = self.spawn(&spec, false)?;
             let timeout_ms = self.plan.probe_timeout_ms;
             let failed = |why: String| {
                 Error::new(
@@ -3280,7 +3766,7 @@ mod win {
         /// `identity.json` with the same world checks as readiness.
         fn build_identity(&mut self) -> Result<Identity> {
             let spec = self.plan.server.clone();
-            let index = self.spawn(&spec)?;
+            let index = self.spawn(&spec, false)?;
             let timeout_ms = self.plan.ready_timeout_ms;
             let code = self.wait_exit(
                 index,
@@ -3321,10 +3807,10 @@ mod win {
                     "Ended the Job Object: `stop` grace period expired".into()
                 });
             }
-            for process in &self.processes {
+            for process in &mut self.processes {
                 let record = &mut self.state.processes[process.record];
                 if record.exit_code.is_none()
-                    && let Some(code) = exit_code(&process.handle)?
+                    && let Some(code) = process.handle.exit_code()?
                 {
                     record.exit_code = Some(code);
                     record.terminated |= ended_by_stop && code == TERMINATED_EXIT_CODE;
@@ -3391,7 +3877,7 @@ mod win {
                 }
             }
             self.note(format!("Ended the Job Object: {reason}"));
-            terminate(&self.job)?;
+            self.job.terminate()?;
             self.save();
             Ok(())
         }
@@ -3399,7 +3885,7 @@ mod win {
         /// Asks the server to stop through its own shutdown file and the game windows
         /// to close, then ends the Job.
         fn end(&mut self, reason: &str) -> Result<()> {
-            if active(&self.job)? == 0 {
+            if self.job.active()? == 0 {
                 return Ok(());
             }
             let mut asked = false;
@@ -3417,15 +3903,15 @@ mod win {
                 .filter(|process| process.exit_code.is_none())
                 .map(|process| process.pid)
                 .collect();
-            asked |= close_windows(&self.job, &pids).unwrap_or(0) > 0;
+            asked |= self.job.close_windows(&pids).unwrap_or(0) > 0;
             if asked {
                 let grace = Instant::now() + Duration::from_millis(self.plan.stop_grace_ms);
-                while active(&self.job)? > 0 && Instant::now() < grace {
+                while self.job.active()? > 0 && Instant::now() < grace {
                     self.poll()?;
                     std::thread::sleep(POLL);
                 }
             }
-            if active(&self.job)? > 0 {
+            if self.job.active()? > 0 {
                 self.terminate_job(reason)?;
             }
             Ok(())
@@ -3438,10 +3924,10 @@ mod win {
                     "Port launch refused: nosblox is elevated. Run it from a normal, unelevated terminal.",
                 ));
             }
-            self._locks = lock_outputs(self.plan)?;
+            self.locks = Some(sys::lock_outputs(self.plan)?);
             check_approved(data_dir, &self.plan.artifacts)?;
             check_prepared_unchanged(self.plan)?;
-            self.environment = environment_block()?;
+            self.environment = sys::environment()?;
             fs::create_dir_all(&self.plan.save_dir)?;
             if let Some(join) = &self.plan.join {
                 // Written by `start_joiner`; kept in memory for the code scan.
@@ -3459,7 +3945,7 @@ mod win {
 
         fn start_clients(&mut self) -> Result<()> {
             for client in self.plan.clients.clone() {
-                let index = self.spawn(&client)?;
+                let index = self.spawn(&client, true)?;
                 self.clients.push(index);
             }
             Ok(())
@@ -3468,7 +3954,7 @@ mod win {
         fn run_play(&mut self) -> Result<()> {
             self.write_userinfo()?;
             let server = self.plan.server.clone();
-            self.server = Some(self.spawn(&server)?);
+            self.server = Some(self.spawn(&server, false)?);
             let ready = self.await_ready()?;
             self.state.server = Some(ready.address.to_string());
             self.write_launch(ready.address, &ready.baseline)?;
@@ -3492,7 +3978,7 @@ mod win {
             self.write_userinfo()?;
             let protocol = self.probe()?;
             let server = self.plan.server.clone();
-            self.server = Some(self.spawn(&server)?);
+            self.server = Some(self.spawn(&server, false)?);
             let ready = self.await_ready()?;
             let SocketAddr::V4(address) = ready.address else {
                 return Err(Error::new(
@@ -3585,7 +4071,7 @@ mod win {
                     }
                     self.save();
                 }
-                if active(&self.job)? == 0 {
+                if self.job.active()? == 0 {
                     return Ok(());
                 }
                 // `stop` normally ends the Job; this covers a stop process that died.
@@ -3659,7 +4145,7 @@ mod win {
                 self.poll()?;
                 let exited = self.clients_exited();
                 self.watch_join(exited)?;
-                if active(&self.job)? == 0 {
+                if self.job.active()? == 0 {
                     self.watch_join(true)?;
                     return Ok(());
                 }
@@ -3787,7 +4273,7 @@ mod win {
             let deadline = Instant::now() + TERMINATE_WAIT;
             loop {
                 let _ = self.poll();
-                match active(&self.job) {
+                match self.job.active() {
                     Ok(0) => break,
                     Ok(_) if Instant::now() < deadline => std::thread::sleep(POLL),
                     Ok(count) => {
@@ -3867,19 +4353,7 @@ mod win {
         let plan = load_plan(data_dir, session_dir)?;
         let mut state = SessionState::starting(&plan);
         write_state(&plan, &state)?;
-        let name = wide(plan.job_name.as_ref())?;
-        let job = match unsafe { CreateJobObjectW(None, PCWSTR(name.as_ptr())) } {
-            Ok(job) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
-                drop(Handle(job));
-                Err(Error::new(
-                    "SESSION_RECORD",
-                    "The session Job already exists; refusing to adopt it",
-                ))
-            }
-            Ok(job) => Ok(Handle(job)),
-            Err(error) => Err(api(error)),
-        };
-        let job = match job {
+        let job = match Job::create(&plan.job_name) {
             Ok(job) => job,
             Err(error) => {
                 state.phase = Phase::Failed;
@@ -3898,9 +4372,9 @@ mod win {
             processes: vec![],
             server: None,
             clients: vec![],
-            environment: vec![],
+            environment: Environment::default(),
             terminated: false,
-            _locks: vec![],
+            locks: None,
             code: None,
             stdout_offset: 0,
             line: vec![],

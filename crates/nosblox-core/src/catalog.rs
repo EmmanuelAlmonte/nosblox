@@ -727,9 +727,31 @@ impl Package {
     pub fn from_value(value: serde_json::Value) -> Result<Self> {
         reject_authored_claims(&value)?;
         strings_resolved(&value)?;
-        let package: Self = serde_json::from_value(value)?;
+        let mut package: Self = serde_json::from_value(value)?;
+        package.native_executables();
         package.validate()?;
         Ok(package)
+    }
+    /// Port manifests name build outputs and role executables with the Windows
+    /// `.exe`; elsewhere the same output has no suffix (docs/design/macos.md). A no-op
+    /// on Windows.
+    fn native_executables(&mut self) {
+        let Some(port) = self.port.as_mut() else {
+            return;
+        };
+        let native = |path: &mut String| {
+            if let Some(stem) = path.strip_suffix(".exe") {
+                *path = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+            }
+        };
+        port.runtime
+            .build
+            .outputs
+            .iter_mut()
+            .for_each(|output| native(&mut output.path));
+        port.roles
+            .iter_mut()
+            .for_each(|role| native(&mut role.exe.path));
     }
     pub fn validate(&self) -> Result<()> {
         let value = serde_json::to_value(self)?;

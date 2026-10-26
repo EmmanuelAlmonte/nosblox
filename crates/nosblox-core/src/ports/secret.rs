@@ -286,38 +286,112 @@ pub fn read_join_code(path: &Path) -> Result<String> {
     Ok(code.to_owned())
 }
 
-/// Creates `path` new (never replacing anything) with a protected DACL holding one
-/// full-access entry for the current user's SID, then writes `bytes` and flushes.
-/// Off Windows it returns `UnsupportedWindows`.
+/// Creates `path` new (never replacing anything), readable and writable by the
+/// current user alone, then writes `bytes` and flushes. On Windows: a protected DACL
+/// holding one full-access entry for the user's SID. On Unix: mode `0600`.
 pub fn create_user_only(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(windows)]
     {
         win::create_user_only(path, bytes)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        unix::create_user_only(path, bytes)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (path, bytes);
         Err(Error::new(
-            "UnsupportedWindows",
-            "User-only secret files need Windows ACLs",
+            "UNSUPPORTED_PLATFORM",
+            "User-only secret files need Windows ACLs or Unix modes",
         ))
     }
 }
 
-/// Checks that `path`'s DACL is protected and holds exactly one entry: full access
-/// for the current user's SID. Off Windows it returns `UnsupportedWindows`.
+/// Checks that `path` is user-only. On Windows: its DACL is protected and holds
+/// exactly one entry, full access for the user's SID. On Unix: a regular file owned
+/// by the effective user with no group or other permission bits.
 pub fn check_user_only(path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         win::check_user_only(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        unix::check_user_only(path)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = path;
         Err(Error::new(
-            "UnsupportedWindows",
-            "User-only secret files need Windows ACLs",
+            "UNSUPPORTED_PLATFORM",
+            "User-only secret files need Windows ACLs or Unix modes",
         ))
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::{
+        io::Write,
+        os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    };
+
+    fn shown_name(path: &Path) -> std::borrow::Cow<'_, str> {
+        path.file_name().unwrap_or_default().to_string_lossy()
+    }
+
+    pub(super) fn create_user_only(path: &Path, bytes: &[u8]) -> Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    Error::new(
+                        "SECRET_FILE",
+                        format!(
+                            "{} already exists; secret files are only created new",
+                            shown_name(path)
+                        ),
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
+        // The umask can only remove bits; this makes the mode exact.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub(super) fn check_user_only(path: &Path) -> Result<()> {
+        let unsafe_file = |why: String| {
+            Error::new(
+                "SECRET_UNSAFE",
+                format!("{} is not user-only: {why}", shown_name(path)),
+            )
+        };
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|_| Error::new("SECRET_FILE", "Cannot read the file's security"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(unsafe_file("it is not a regular file".into()));
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(unsafe_file("its owner is not the current user".into()));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            return Err(unsafe_file(format!(
+                "its mode is {:03o}",
+                metadata.mode() & 0o777
+            )));
+        }
+        Ok(())
     }
 }
 

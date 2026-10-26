@@ -115,7 +115,6 @@ fn earlier_leftovers_are_removed_too() {
     assert!(fs::read_dir(&port_dir).unwrap().next().is_none());
 }
 
-#[cfg(windows)]
 #[test]
 fn removal_is_refused_while_a_session_runs() {
     let setup = Setup::ready_to_launch("remove-running");

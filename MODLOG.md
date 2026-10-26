@@ -833,3 +833,45 @@ Not tested here: Join (JF7 covered it). Cleanup: desktops, relay and UI server s
 to the coordinator's scratch folder; an empty `nosblox-dev$n` folder from the JF7 recheck
 was removed too.
 
+
+## 2026-10-26 - MP1 and MP2: nosblox core and session host on macOS
+
+Coordinator (Claude), docs/design/macos.md MP1 and MP2. Mac: Emma's MacBook (Apple M5,
+macOS 26.6, Rust 1.95) over SSH; the PC tree mirrored to `~/dev/nosblox` for each run.
+
+- Core: user-only secret files (mode 0600, `O_NOFOLLOW`, owner and mode checked), the
+  installation lock (`flock` on a per-installation temp file), child paths, the game
+  environment allowlist, root refusal, the runtime build with `git` and `cargo` (no MSVC
+  or libclang) and executable names without `.exe` (mapped once at manifest load).
+- Session host: the Windows host logic shared; a Unix part with one process group per
+  role, `SIGTERM` as the close request and `SIGKILL` at the end, output stamps checked
+  before every start, and cross-process stop and status from the recorded PIDs, used
+  only while each still runs a planned executable (`proc_pidpath`).
+- Found and fixed: `start` failed a session that came up and ended before its first poll
+  (`came_up`); the fixtures' temp folder is canonical on Unix only (Windows' canonical
+  form is a `\\?\` path, which Steam roots refuse: 7 `port_cli` failures on the PC).
+- Fixture race fixed: a connected stand-in window whose server stopped exited 0 before
+  Stop's `SIGTERM` under load (2 failures in one Mac run); on Unix it now waits 3 s for
+  the signal, so a window Stop never signalled still fails with exit 0.
+
+Verified:
+- Mac: `port_session` 43, `port_join` 26, `port_prepared` 17, `port_remove` 5,
+  `port_scan` 7, `port_unix` 5 and `nosblox-cli` `port_cli` 11, three runs in a row with
+  no failure; `port_runtime` 5 (its libclang test is Windows-only). `cargo fmt --check`
+  clean; clippy `-D warnings` clean on `nosblox-core` (lib and those tests) and
+  `nosblox-cli` with `-A clippy::nonminimal_bool` (Rust 1.95 flags two existing
+  SkyCraft expressions, `deploy.rs` and `supervisor.rs`, that Rust 1.99 on the PC
+  accepts; not changed).
+- `port_unix` negative controls, each run on the Mac copy and restored: a signal to the
+  PID instead of its group leaves the window's child running (test failed); no
+  executable check signals an unrelated program (failed); ignoring group and other mode
+  bits accepts 0640 (failed); no lock lets a second holder in (failed); no stamp check
+  starts a changed client (failed).
+- PC: full workspace 846 passed before the fixes; after them `port_cli` 11, the port
+  suites 114 and `port_runtime` 6. `cargo fmt --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` clean.
+
+Not tested: root refusal on the Mac (needs root); SkyCraft, deploy, components and
+trust tests on the Mac (Windows-only, out of scope); a real BO2Rust session through
+nosblox on the Mac (MP7). Known difference: Stop ends Mac windows with `SIGTERM` (exit
+143); BO2Rust has no handler for it yet.

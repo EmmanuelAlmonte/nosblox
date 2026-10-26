@@ -49,6 +49,9 @@ pub fn file_identity(file: &File) -> Result<FileIdentity> {
 pub struct InstallationGuard {
     #[cfg(windows)]
     handle: windows::Win32::Foundation::HANDLE,
+    /// The locked file; closing it releases the lock.
+    #[cfg(unix)]
+    _file: File,
 }
 impl Drop for InstallationGuard {
     fn drop(&mut self) {
@@ -93,7 +96,35 @@ pub fn installation_lock(root: &Path) -> Result<InstallationGuard> {
         }
         Ok(InstallationGuard { handle })
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        // An advisory lock on a per-user temp file, keyed like the Windows mutex
+        // (lower case: the default macOS volume is case-insensitive too).
+        let key = sha256(
+            root.canonicalize()?
+                .to_string_lossy()
+                .to_lowercase()
+                .as_bytes(),
+        );
+        let path = std::env::temp_dir().join(format!("nosblox-installation-{key}.lock"));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(InstallationGuard { _file: file }),
+            Err(fs::TryLockError::WouldBlock) => Err(Error::new(
+                "INSTALLATION_BUSY",
+                "Another nosblox operation owns this installation",
+            )),
+            Err(fs::TryLockError::Error(error)) => {
+                Err(Error::new("INSTALLATION_BUSY", error.to_string()))
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = root;
         Ok(InstallationGuard {})
@@ -457,6 +488,17 @@ pub fn ordinary_child_path(path: &Path) -> Result<PathBuf> {
     }
     Ok(PathBuf::from(std::ffi::OsString::from_wide(ordinary)))
 }
+/// Off Windows there is no verbatim prefix: an absolute path is passed as is.
+#[cfg(not(windows))]
+pub fn ordinary_child_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(Error::new(
+            "LAUNCH_PATH",
+            format!("Cannot pass {path:?} to a child: an absolute path is required"),
+        ));
+    }
+    Ok(path.to_path_buf())
+}
 
 #[cfg(all(test, windows))]
 mod child_path_tests {
@@ -737,15 +779,31 @@ pub fn spawn_no_handles(
         handle: process.hProcess,
     })
 }
+/// The per-user folder for application data: `%LOCALAPPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS (docs/design/macos.md).
+pub fn local_data_root() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+}
 pub fn data_dir() -> Result<PathBuf> {
     let path = if let Some(value) = std::env::var_os("NOSBLOX_DATA_DIR") {
         PathBuf::from(value)
     } else {
-        PathBuf::from(
-            std::env::var_os("LOCALAPPDATA")
-                .ok_or_else(|| Error::new("DATA_DIR", "Set NOSBLOX_DATA_DIR or LOCALAPPDATA"))?,
-        )
-        .join("nosblox")
+        local_data_root()
+            .ok_or_else(|| {
+                Error::new(
+                    "DATA_DIR",
+                    if cfg!(target_os = "macos") {
+                        "Set NOSBLOX_DATA_DIR or HOME"
+                    } else {
+                        "Set NOSBLOX_DATA_DIR or LOCALAPPDATA"
+                    },
+                )
+            })?
+            .join("nosblox")
     };
     if !path.is_absolute() {
         return Err(Error::new("DATA_DIR", "Data directory must be absolute"));

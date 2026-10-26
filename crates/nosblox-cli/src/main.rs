@@ -1040,8 +1040,17 @@ fn prepare_port(
             eprintln!("Rev: {}", recipe.rev);
             eprintln!("Runtime folder: {}", runtime_dir.display());
             eprintln!("Command: cargo {command}");
-            eprintln!("Visual Studio: {}", tools.vs_install.display());
-            eprintln!("LIBCLANG_PATH: {}", tools.libclang.display());
+            #[cfg(windows)]
+            {
+                eprintln!("Visual Studio: {}", tools.vs_install.display());
+                eprintln!("LIBCLANG_PATH: {}", tools.libclang.display());
+            }
+            #[cfg(not(windows))]
+            eprintln!(
+                "Toolchain: {} ({})",
+                tools.cargo.display(),
+                runtime::RUSTUP_TOOLCHAIN
+            );
             eprintln!(
                 "The build runs the port's build scripts and proc macros as your user. This is consent, not a sandbox."
             );

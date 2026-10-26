@@ -2,7 +2,8 @@
 //!
 //! The manifest's pinned commit is exported from a local git checkout with
 //! `git archive` (read-only on the checkout), built with the manifest's cargo recipe
-//! plus `--offline` inside the Visual Studio x64 environment, measured into
+//! plus `--offline` (on Windows inside the Visual Studio x64 environment; on macOS
+//! with the Xcode tools on the system path), measured into
 //! `runtime.json` and approved through the local [`TrustStore`]. The build runs the
 //! port's build scripts as the current user: approval is consent, not a sandbox.
 //!
@@ -22,7 +23,13 @@ pub const SCHEMA: &str = "nosblox-port-runtime/v1";
 pub const RECORD_FILE: &str = "runtime.json";
 pub const BUILD_LOG: &str = "build.log";
 /// BO2Rust's own developer shell selects this toolchain (p40-pin.md G8).
+#[cfg(windows)]
 pub const RUSTUP_TOOLCHAIN: &str = "stable-x86_64-pc-windows-msvc";
+/// Apple Silicon Macs (docs/design/macos.md).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const RUSTUP_TOOLCHAIN: &str = "stable-aarch64-apple-darwin";
+#[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
+pub const RUSTUP_TOOLCHAIN: &str = "stable";
 const MAX_EXPORT_ENTRIES: usize = 200_000;
 const MAX_EXPORT_BYTES: u64 = 8 << 30;
 const MAX_CAPTURE_BYTES: u64 = 1024 * 1024;
@@ -390,8 +397,11 @@ pub struct BuildTools {
     pub cargo: PathBuf,
     pub cargo_home: PathBuf,
     pub rustup_home: Option<PathBuf>,
+    #[cfg(windows)]
     pub vs_install: PathBuf,
+    #[cfg(windows)]
     pub vcvars: PathBuf,
+    #[cfg(windows)]
     pub libclang: PathBuf,
 }
 
@@ -399,27 +409,68 @@ pub struct BuildTools {
 /// it is never passed on to the build.
 pub fn find_on_path(name: &str) -> Result<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(name);
-        if candidate.is_absolute()
-            && fs::symlink_metadata(&candidate).is_ok_and(|m| m.is_file())
-            && util::reject_link(&candidate).is_ok()
-        {
-            return Ok(candidate);
-        }
+    find_in(std::env::split_paths(&path), name).ok_or_else(|| {
+        Error::new(
+            "TOOL_MISSING",
+            format!("{name} was not found on PATH; install it yourself, nosblox installs nothing"),
+        )
+    })
+}
+
+fn find_in(dirs: impl IntoIterator<Item = PathBuf>, name: &str) -> Option<PathBuf> {
+    dirs.into_iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_absolute() && is_tool(candidate))
+}
+
+/// On Windows a tool must be a regular file, not a link. On Unix rustup's tools are
+/// links to `rustup` that select the tool by name, so a link to a regular file is
+/// accepted and its own path (not the target) is run.
+fn is_tool(candidate: &Path) -> bool {
+    if cfg!(windows) {
+        fs::symlink_metadata(candidate).is_ok_and(|m| m.is_file())
+            && util::reject_link(candidate).is_ok()
+    } else {
+        fs::metadata(candidate).is_ok_and(|m| m.is_file())
     }
-    Err(Error::new(
-        "TOOL_MISSING",
-        format!("{name} was not found on PATH; install it yourself, nosblox installs nothing"),
-    ))
 }
 
 impl BuildTools {
+    #[cfg(windows)]
     pub fn discover(work: &Path) -> Result<Self> {
         Self::discover_with(work, std::env::var_os("LIBCLANG_PATH").as_deref())
     }
 
+    /// git and cargo from PATH; cargo also from rustup's usual folder, because an app
+    /// started from the Dock or Finder has only the system PATH. No MSVC and no
+    /// libclang: BO2Rust's macOS build needs neither (docs/design/macos.md).
+    #[cfg(not(windows))]
+    pub fn discover(_work: &Path) -> Result<Self> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute());
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(".cargo")))
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .ok_or_else(|| Error::new("TOOL_MISSING", "CARGO_HOME was not found"))?;
+        let git = find_on_path("git")?;
+        let cargo = find_on_path("cargo")
+            .or_else(|error| find_in([cargo_home.join("bin")], "cargo").ok_or(error))?;
+        let rustup_home = std::env::var_os("RUSTUP_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(".rustup")))
+            .filter(|p| p.is_absolute() && p.is_dir());
+        Ok(Self {
+            git,
+            cargo,
+            cargo_home,
+            rustup_home,
+        })
+    }
+
     /// `work` is a nosblox-owned scratch folder for captured tool output.
+    #[cfg(windows)]
     pub fn discover_with(work: &Path, libclang_env: Option<&OsStr>) -> Result<Self> {
         let git = find_on_path("git.exe")?;
         let cargo = find_on_path("cargo.exe")?;
@@ -741,8 +792,13 @@ pub fn build(
     let export_dir = work.path().join("export");
     let files = export(&tools.git, &source, &recipe.rev, work.path(), &export_dir)?;
     progress(&format!("Exported {files} files"));
-    progress("Loading the Visual Studio x64 build environment");
-    let mut env = platform::msvc_environment(&tools.vcvars, work.path())?;
+    #[cfg(windows)]
+    let mut env = {
+        progress("Loading the Visual Studio x64 build environment");
+        platform::msvc_environment(&tools.vcvars, work.path())?
+    };
+    #[cfg(not(windows))]
+    let mut env = base_environment()?;
     set_var(&mut env, "CARGO_HOME", tools.cargo_home.as_os_str())?;
     if let Some(rustup) = &tools.rustup_home {
         set_var(&mut env, "RUSTUP_HOME", rustup.as_os_str())?;
@@ -752,6 +808,7 @@ pub fn build(
     set_var(&mut env, "CARGO_NET_OFFLINE", OsStr::new("true"))?;
     set_var(&mut env, "CARGO_TERM_COLOR", OsStr::new("never"))?;
     set_var(&mut env, "CARGO_TERM_PROGRESS_WHEN", OsStr::new("never"))?;
+    #[cfg(windows)]
     set_var(&mut env, "LIBCLANG_PATH", tools.libclang.as_os_str())?;
     let mut path = tools
         .cargo
@@ -759,7 +816,7 @@ pub fn build(
         .map(|dir| dir.as_os_str().to_owned())
         .unwrap_or_default();
     if let Some((_, existing)) = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
-        path.push(";");
+        path.push(if cfg!(windows) { ";" } else { ":" });
         path.push(existing);
     }
     set_var(&mut env, "PATH", &path)?;
@@ -1366,16 +1423,245 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+/// The Windows module's contract with a process group in place of the kill-on-close
+/// Job: each tool runs in its own group, which is ended if the tool is still running
+/// when its run is abandoned (timeout, error, drop).
+#[cfg(unix)]
+mod platform {
+    use super::read_capture;
+    use crate::util;
+    use crate::{Error, Result};
+    use std::ffi::OsString;
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
+
+    const BUILD_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
+    const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+    const PROGRESS_EVERY: Duration = Duration::from_secs(15);
+
+    /// A signal death reads as `128 + signal`, as a shell reports it.
+    pub(crate) fn exit_code(status: ExitStatus) -> u32 {
+        match (status.code(), status.signal()) {
+            (Some(code), _) => code as u32,
+            (None, Some(signal)) => 128 + signal as u32,
+            (None, None) => u32::MAX,
+        }
+    }
+
+    /// A child that leads its own process group.
+    struct GroupChild {
+        child: Child,
+        exited: bool,
+    }
+
+    impl GroupChild {
+        fn try_wait(&mut self) -> Result<Option<u32>> {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    self.exited = true;
+                    Ok(Some(exit_code(status)))
+                }
+                Ok(None) => Ok(None),
+                Err(error) => Err(Error::new("PROCESS_WAIT", error.to_string())),
+            }
+        }
+        /// Ends the whole group while its leader is unreaped, so the group ID cannot
+        /// name another program's group.
+        fn kill(&mut self) {
+            if !self.exited {
+                // SAFETY: kill has no memory preconditions; the group is this child's.
+                unsafe {
+                    libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+                }
+                let _ = self.child.wait();
+                self.exited = true;
+            }
+        }
+    }
+
+    impl Drop for GroupChild {
+        fn drop(&mut self) {
+            self.kill();
+        }
+    }
+
+    /// Starts `image` with `args`, exactly `environment`, stdin from /dev/null and the
+    /// two outputs. Rust opens every other descriptor close-on-exec, so nothing else
+    /// is inherited.
+    fn spawn(
+        image: &Path,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        cwd: &Path,
+        stdout: &File,
+        stderr: &File,
+    ) -> Result<GroupChild> {
+        if !image.is_absolute() {
+            return Err(Error::new(
+                "PROCESS_ARGUMENT",
+                "Executable must be absolute",
+            ));
+        }
+        for (key, value) in environment {
+            let (key, value) = (key.as_bytes(), value.as_bytes());
+            if key.is_empty() || key.contains(&0) || key.contains(&b'=') || value.contains(&0) {
+                return Err(Error::new(
+                    "PROCESS_ENVIRONMENT",
+                    "Invalid build environment",
+                ));
+            }
+        }
+        let child = Command::new(image)
+            .args(args)
+            .env_clear()
+            .envs(environment.iter().map(|(key, value)| (key, value)))
+            .current_dir(util::ordinary_child_path(cwd)?)
+            .stdin(Stdio::null())
+            .stdout(stdout.try_clone()?)
+            .stderr(stderr.try_clone()?)
+            .process_group(0)
+            .spawn()
+            .map_err(|error| {
+                Error::new(
+                    "PROCESS_START",
+                    format!("Cannot start {}: {error}", image.display()),
+                )
+            })?;
+        Ok(GroupChild {
+            child,
+            exited: false,
+        })
+    }
+
+    fn wait(
+        child: &mut GroupChild,
+        timeout: Duration,
+        timeout_code: &'static str,
+        mut tick: impl FnMut(Duration),
+    ) -> Result<u32> {
+        let start = Instant::now();
+        let mut last = Instant::now();
+        loop {
+            if let Some(code) = child.try_wait()? {
+                return Ok(code);
+            }
+            if start.elapsed() > timeout {
+                child.kill();
+                return Err(Error::new(
+                    timeout_code,
+                    format!("Stopped after {} seconds", timeout.as_secs()),
+                ));
+            }
+            if last.elapsed() >= PROGRESS_EVERY {
+                last = Instant::now();
+                tick(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn capture_file(work: &Path) -> Result<(PathBuf, File)> {
+        let path = work.join(format!("capture-{}.txt", util::unique_id()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok((path, file))
+    }
+
+    /// Runs a short tool to completion and returns its exit code and output.
+    pub fn run_captured(
+        exe: &Path,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        work: &Path,
+    ) -> Result<(u32, String)> {
+        let (path, file) = capture_file(work)?;
+        let code = spawn(exe, args, environment, work, &file, &file)
+            .and_then(|mut child| wait(&mut child, TOOL_TIMEOUT, "TOOL_TIMEOUT", |_| {}));
+        drop(file);
+        let output = read_capture(&path);
+        let _ = fs::remove_file(&path);
+        Ok((code?, output?))
+    }
+
+    /// See [`super::run_tool`].
+    pub fn run_tool(
+        exe: &Path,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        work: &Path,
+        timeout: Duration,
+        max_stdout: u64,
+    ) -> Result<super::ToolRun> {
+        let (out_path, out_file) = capture_file(work)?;
+        let (err_path, err_file) = capture_file(work)?;
+        let run = spawn(exe, args, environment, work, &out_file, &err_file)
+            .and_then(|mut child| wait(&mut child, timeout, "TOOL_TIMEOUT", |_| {}));
+        drop(out_file);
+        drop(err_file);
+        let stdout = (|| {
+            let mut bytes = Vec::new();
+            File::open(&out_path)?
+                .take(max_stdout + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > max_stdout {
+                return Err(Error::new(
+                    "TOOL_OUTPUT",
+                    format!("Tool output exceeds {max_stdout} bytes"),
+                ));
+            }
+            Ok(bytes)
+        })();
+        let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(&err_path);
+        Ok(super::ToolRun {
+            code: run?,
+            stdout: stdout?,
+        })
+    }
+
+    /// Runs the build with output into `log`, reporting progress periodically.
+    pub fn run_logged(
+        exe: &Path,
+        args: &[OsString],
+        environment: &[(OsString, OsString)],
+        cwd: &Path,
+        log: &Path,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<u32> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(log)?;
+        let mut child = spawn(exe, args, environment, cwd, &file, &file)?;
+        wait(&mut child, BUILD_TIMEOUT, "BUILD_TIMEOUT", |elapsed| {
+            let last = super::tail(log, 1);
+            progress(&format!(
+                "Still building ({}s): {}",
+                elapsed.as_secs(),
+                last.trim()
+            ));
+        })
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 mod platform {
     use crate::{Error, Result};
     use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     fn unsupported() -> Error {
         Error::new(
             "UNSUPPORTED_PLATFORM",
-            "Port runtime builds require Windows",
+            "Port runtime builds require Windows or Unix",
         )
     }
     pub fn run_captured(
@@ -1404,12 +1690,6 @@ mod platform {
         _timeout: std::time::Duration,
         _max_stdout: u64,
     ) -> Result<super::ToolRun> {
-        Err(unsupported())
-    }
-    pub fn visual_studio(_work: &Path) -> Result<PathBuf> {
-        Err(unsupported())
-    }
-    pub fn msvc_environment(_vcvars: &Path, _work: &Path) -> Result<Vec<(OsString, OsString)>> {
         Err(unsupported())
     }
 }
