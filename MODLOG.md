@@ -942,3 +942,26 @@ Coordinator (Claude), docs/design/macos.md MP4.
   was rebuilt that way at 08:00 and restarted from the same Terminal launcher.
 
 Not verified: what the window shows now; the SSH session cannot capture the screen.
+
+## 2026-10-26 - Mac app: stuck on Loading (CSP blocked Tauri's IPC replies)
+
+Coordinator (Claude), docs/design/macos.md MP4.
+
+- After the embedded-frontend rebuild Emma saw the app stay on Loading. Evidence: the
+  Rust side was idle (`sample` of the process: no command running) and a logging
+  wrapper around the CLI (`NOSBLOX_CLI`, debug builds only) recorded one `catalog` call
+  and none of the `games`, `components list` and `status` calls the page makes as soon
+  as that reply arrives. The page sent its command but never received the reply.
+- Cause: the production CSP had `connect-src 'none'`. Tauri's IPC needs its own origins
+  there (`ipc:` on macOS, `http://ipc.localhost` on Windows; Tauri CSP documentation).
+  Only the embedded build uses this CSP; Windows dev builds worked through Tauri's
+  postMessage fallback, which does not deliver replies under it on macOS.
+- Fix: `connect-src ipc: http://ipc.localhost` (dev CSP: the same plus the Vite origin
+  and HMR socket). No other origin. ADR 0007 amended; `security.test.mjs` now requires
+  exactly those origins.
+
+Verified: Mac, rebuilt with the fix: the wrapper logged `catalog`, `games`,
+`components list --json` and `status --json` within the same second (before: `catalog`
+only). `npx vitest run tests/security.test.mjs` 19 passed; with the old
+`tauri.conf.json` the two CSP tests fail (negative control).
+Not verified: what the window shows (Emma looks).

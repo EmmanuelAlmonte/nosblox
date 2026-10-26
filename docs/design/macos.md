@@ -14,10 +14,17 @@ here changes deploy, restore or the SkyCraft supervisor.
 ## Goal and first test (MP8)
 
 A Windows PC and Emma's MacBook (Apple M5, macOS 26.6, arm64) each run the nosblox
-desktop app with their own Nostr identity. The PC hosts a BO2Rust lobby through
-nosblox, invites the Mac player, the Mac player accepts and joins from the invite with
+desktop app with their own Nostr identity. The Mac hosts a BO2Rust lobby through
+nosblox, invites the PC player, the PC player accepts and joins from the invite with
 no typing, both are in the lobby before the match starts, the host starts the match and
-they play it. Guide 05 report. Optional second run: the Mac hosts, the PC joins.
+they play it. Guide 05 report. Optional second run: the PC hosts, the Mac joins.
+
+Why the Mac hosts first (coordinator, 2026-10-26): the Mac's application firewall is
+off, so its lobby server and the dev relay (`dev-relay --bind 10.0.0.32:7777`, private
+`ws://` per multiplayer-m3.md D5) accept the PC without a prompt. The PC's network is on
+the Windows Public profile and has no rule for the new `t6-session.exe`; a joining PC
+only opens outbound connections. A PC-hosted run needs Emma to answer the Windows
+firewall prompt (E7), so it is the second run.
 
 ## Evidence so far (2026-10-26, this session)
 

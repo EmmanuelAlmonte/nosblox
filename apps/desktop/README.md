@@ -80,8 +80,9 @@ retain its identity. Faint text is brighter to meet AA. No Melty assets or code.
 
 ## Network boundary
 
-Production CSP: default deny, same-origin script/style/font/image, `connect-src
-'none'`, no frames, objects or form submissions. Fonts are bundled. The Rust host
+Production CSP: default deny, same-origin script/style/font/image, `connect-src` only
+Tauri's own IPC origins (`ipc:`, `http://ipc.localhost`; ADR 0007), no frames, objects
+or form submissions. Fonts are bundled. The Rust host
 registers no plugins; its commands run the nosblox CLI without a shell. The window
 never sends a web address: Get <component> sends only a component id, and the host
 reads that component's page from `components list --json`, accepts it only if it
