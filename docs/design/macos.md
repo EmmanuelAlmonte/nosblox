@@ -53,6 +53,14 @@ firewall prompt (E7), so it is the second run.
 - BO2Rust `main` 5211c776 holds mac-native and mac-audio (AudioQueue sound: a windowed Mac
   Play session wrote sound to the device, `audioqueue_result=0`, 0 starvations); MP6
   repins nosblox to it.
+- The Mac has no Steam. nosblox finds Black Ops 2 there through a Steam-style library
+  folder, `~/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II` with a
+  minimal `appmanifest_202990.acf` (app id, name, install folder, build id; no account
+  data), passed as `--steam-root` / `NOSBLOX_STEAM_ROOT` (debug builds).
+- MP6 and MP7 Play: both machines built and approved 5211c776 and imported the same
+  prepared folder (digest 1167dc4b…). Play through the CLI on the Mac connected both
+  windows and wrote sound; Stop ends the windows with 143 and the server then exits 1
+  (connection reset), where Windows reports 0 for all: BO2Rust has no `SIGTERM` handler.
 
 ## What is Windows-only today, and its macOS form
 

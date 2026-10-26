@@ -983,3 +983,27 @@ Coordinator (Claude), docs/design/macos.md MP5 and MP6.
 Verified: `cargo test -p nosblox-core --lib catalog` 26 passed;
 `npx vitest run tests/port-setup.test.ts` 28 passed. Not yet: the builds and approvals
 of 5211c776 on the PC and the Mac (rest of MP6).
+
+## 2026-10-26 - MP6 done; MP7 Play on the Mac
+
+Coordinator (Claude), docs/design/macos.md MP6 and MP7.
+
+- MP6: `prepare bo2rust` built 5211c776 and approved its native outputs on the Mac
+  (t6-session 613ae4b8…, t6-client f05b0085…, t6-prepare 3f44387d…) and on a separate
+  PC test profile with its own data folder and Nostr identity (t6-session e9b68806…,
+  t6-client 9f78d749…, t6-prepare eb0eaee9…). Both imported a prepared folder with
+  digest 1167dc4b… (`client.skate_board` dropped), so a join cannot hit
+  `PREPARED_MISMATCH`.
+- The Mac has no Steam: Black Ops 2 sits in a Steam-style library folder with a minimal
+  `appmanifest_202990.acf` (no account data); `games` reports it content-complete with
+  `--steam-root`, and the Mac app's launcher sets `NOSBLOX_STEAM_ROOT`.
+- MP7 Play through the nosblox CLI on the Mac (`launch bo2rust --yes`): session running
+  and both windows' connected markers within 3 s of the launch returning; each window
+  logged `CLIENT_AUDIO_READY` and `CLIENT_AUDIO_DEVICE_WRITE`. `stop bo2rust` returned
+  `stopped: true`: prepare-verify 0, windows 143 (`SIGTERM`), server 1 (`PASS
+  cooperative shutdown requested`, then `FAIL session I/O: Connection reset by peer`).
+  On Windows the same Stop ends all with 0 (JF1P). Cause: BO2Rust has no `SIGTERM`
+  handler, so a window closes its socket without a goodbye; tracked as BO2Rust
+  GAP-MAC-NATIVE-SIGTERM, not changed here.
+
+Not tested yet: the lobby host window started from the Mac app (MP8's first step).
