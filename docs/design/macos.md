@@ -39,6 +39,12 @@ they play it. Guide 05 report. Optional second run: the Mac hosts, the PC joins.
   and cargo. MODLOG.md 2026-10-26.
 - Emma played a match on the Mac with the `claude/mac-native` build (lobby, countdown,
   match; no sound: audio output is Windows-only so far).
+- MP3 and MP4 (commit 9666a74): Keychain identity protector with a real login-keychain
+  round trip, and the desktop app built with its tests passing on the Mac. A Mac app
+  built for use runs `cargo build --features tauri/custom-protocol` (a plain debug build
+  loads the Vite dev server and shows a white page).
+- BO2Rust `claude/mac-audio`: an AudioQueue output; a windowed Mac Play session wrote
+  sound to the device (`audioqueue_result=0`, 0 starvations). Not yet merged.
 
 ## What is Windows-only today, and its macOS form
 

@@ -929,3 +929,16 @@ deadline under full-suite load); it passed 4 of 4 alone and is unrelated to this
 Not run: the app's window on the Mac. An SSH session has no access to Emma's desktop
 session (keychain status -25308, no window server), so Build, Approve, Import, Host and
 Join in the real window wait for Emma or a desktop-session run (MP7).
+
+## 2026-10-26 - Mac app: a debug build needs the embedded frontend
+
+Coordinator (Claude), docs/design/macos.md MP4.
+
+- Emma opened the Mac app from a Terminal window and saw only a white page. Cause: a
+  plain `cargo build` of a Tauri 2 app is a dev build, which loads `devUrl`
+  (`http://127.0.0.1:1420`, the Vite server), and no dev server runs on the Mac.
+- Fix (build command, no code change): `cargo build --features tauri/custom-protocol`
+  in `apps/desktop/src-tauri`, which embeds `../dist` as a release build does. The app
+  was rebuilt that way at 08:00 and restarted from the same Terminal launcher.
+
+Not verified: what the window shows now; the SSH session cannot capture the screen.

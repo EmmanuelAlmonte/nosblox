@@ -221,6 +221,10 @@ PC and running all slice 2 testing itself: the Play checkpoint, the one-PC join 
 the local native-hash approval of the repinned BO2Rust build those tests need. This
 covers gate 3 for slice 2 testing on this PC only. It does not cover downloads,
 firewall or other system changes, or the two-PC playtest, which needs her second PC.
+On 2026-10-26 Emma approved the coordinator launching BO2Rust through nosblox on her
+Mac, approving its native hashes there and opening a Terminal window on the Mac for
+the app check, and asked that the Windows + Mac work (docs/design/macos.md) be finished
+without further questions. Firewall, security and system settings stay Emma's.
 
 ## Required verification and delivery
 
