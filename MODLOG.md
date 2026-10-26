@@ -875,3 +875,57 @@ Not tested: root refusal on the Mac (needs root); SkyCraft, deploy, components a
 trust tests on the Mac (Windows-only, out of scope); a real BO2Rust session through
 nosblox on the Mac (MP7). Known difference: Stop ends Mac windows with `SIGTERM` (exit
 143); BO2Rust has no handler for it yet.
+
+## 2026-10-26 - MP3: Nostr identity key at rest on macOS (Keychain)
+
+Coordinator (Claude), docs/design/macos.md MP3.
+
+- `KeychainProtector` (`nosblox-social` `identity.rs`): XChaCha20-Poly1305 with the
+  associated data `nosblox-identity-v1` under a random 256-bit wrapping key, a generic
+  password in the login keychain (service `nosblox`, account `identity-wrap-v1`). The
+  item is only ever added (`SecItemAdd`), never replaced; a process that loses the race
+  to create it uses the existing key; an unlock never creates it. Random bytes from
+  `SecRandomCopyBytes`. The keychain access sits behind a small private trait so the
+  logic is tested with an in-memory item.
+- Desktop: `IdentityStore::macos` and the data folder `~/Library/Application Support/
+  nosblox/social` on macOS (`LOCALAPPDATA` on Windows, unchanged).
+- Dependencies (ADR 0011): `security-framework` 3.5.1 and `core-foundation` 0.10.1
+  (macOS only) and `chacha20poly1305` 0.10.1 (already locked). Both lockfiles resolved
+  with `--offline` on the Mac from its existing cargo cache; nothing was downloaded.
+  `cargo fmt` also reformatted one existing assertion in `presence_tests.rs`.
+
+Verified: Mac `nosblox-social` lib 131 passed, 1 ignored. Negative controls on the Mac
+copy, each restored: a fixed key instead of the item's (round trip failed); keeping
+its own key after losing the race (failed); an unlock that creates the item (failed);
+decrypting without the associated data (failed). PC: `nosblox-social` 128 passed with
+`--offline` (no macOS package fetched).
+
+Not tested: the real login keychain. From SSH, `SecItemAdd` returns -25308 (no user
+interaction in that session), so `login_keychain_round_trip` is `#[ignore]` and runs
+from a Terminal on the Mac; the Mac app's first identity (MP4) also exercises it.
+
+## 2026-10-26 - MP4: the desktop app builds and its tests pass on the Mac
+
+Coordinator (Claude), docs/design/macos.md MP4.
+
+- Data folder `~/Library/Application Support/nosblox` (ports) as the CLI uses; opening
+  official pages and signer approvals with `/usr/bin/open` and the admitted `https://`
+  address as its only argument (no shell); running as root is refused (effective user
+  0); a `kill_tree` CLI run leads its own process group, killed on timeout. The CLI's
+  own limits (build 3 h, tools 120 s, verify 300 s) are shorter than the desktop's, so
+  cargo and `t6-prepare`, which the CLI starts in groups of their own, stop first.
+- `icons/icon.png` (32x32, converted from `icon.ico` with macOS `sips`): Tauri needs a
+  PNG off Windows. Whitelisted in `.gitignore`.
+- Tests: SkyCraft bridge tests and their helpers are `#[cfg(windows)]` (SkyCraft is
+  Windows-only); the folder and social tests use each platform's paths and variable.
+
+Verified: Mac (offline, nothing downloaded; Tauri 2.12.1, wry 0.57.0 and tao 0.37.1
+were already in the Mac's cargo cache; the frontend `dist` came from `npm run build` on
+the PC): `cargo build`, Tauri tests 95 passed, 1 ignored, clippy `-D warnings` and fmt
+clean. One Windows run had a timing failure in
+`presence_offline_and_refresh_reach_second_friend_while_first_relay_stalls` (relay
+deadline under full-suite load); it passed 4 of 4 alone and is unrelated to this change.
+
+Not run: the app's window on the Mac. An SSH session has no access to Emma's desktop
+session (keychain status -25308, no window server), so Build, Approve, Import, Host and
+Join in the real window wait for Emma or a desktop-session run (MP7).

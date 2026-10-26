@@ -842,14 +842,13 @@ pub(crate) struct Ports {
 impl Ports {
     pub(crate) fn locate() -> Result<Self, String> {
         let bridge = CliBridge::locate()?;
-        // Same rule as the CLI: the debug fixture override, else LOCALAPPDATA/nosblox.
+        // Same rule as the CLI: the debug fixture override, else the local data
+        // folder (LOCALAPPDATA; macOS ~/Library/Application Support)/nosblox.
         let data = match &bridge.data {
             Some(data) => data.clone(),
-            None => PathBuf::from(
-                std::env::var_os("LOCALAPPDATA")
-                    .ok_or_else(|| "IO: the local app data folder is unavailable".to_string())?,
-            )
-            .join("nosblox"),
+            None => crate::social::local_data_root(&|name| std::env::var_os(name))
+                .map_err(|_| "IO: the local app data folder is unavailable".to_string())?
+                .join("nosblox"),
         };
         if !data.is_absolute() {
             return Err("PATH_REQUIRED: the data directory must be absolute".into());

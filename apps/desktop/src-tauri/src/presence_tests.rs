@@ -457,7 +457,10 @@ async fn presence_status_is_sent_when_no_relay_takes_the_subscription() {
     let result = hub.presence_set(true, vec![friend]).await.unwrap();
     let writers = peers.presence_writers.lock().unwrap().len();
     hub.shutdown().await;
-    assert!(result.status_error.is_some(), "the subscription failure is reported");
+    assert!(
+        result.status_error.is_some(),
+        "the subscription failure is reported"
+    );
     assert_eq!(writers, 1, "the status was sent anyway");
 }
 

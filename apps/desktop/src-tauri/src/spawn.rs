@@ -56,9 +56,11 @@ pub(crate) struct Captured {
 }
 
 /// Upper bound for one CLI run. On timeout the CLI is stopped and the run fails with
-/// CLI_TIMEOUT. `kill_tree` (Windows) starts the CLI inside a Job Object so a timeout
-/// also ends the processes it started, such as a cargo build. Never set it for
-/// `launch`: its session keeper must outlive the CLI.
+/// CLI_TIMEOUT. `kill_tree` starts the CLI inside a Job Object so a timeout also ends
+/// the processes it started, such as a cargo build. On Unix the CLI leads its own
+/// process group, ended on timeout; the tools it runs in groups of their own stop at
+/// the CLI's shorter limits. Never set it for `launch`: its session keeper must
+/// outlive the CLI.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bound {
     pub timeout: std::time::Duration,
@@ -81,7 +83,7 @@ pub(crate) fn timeout_message(timeout: std::time::Duration) -> String {
 }
 
 /// Unbounded run; the bridge passes `None` for every SkyCraft command.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn run_captured(
     program: &std::path::Path,
     args: &[OsString],
@@ -239,7 +241,9 @@ pub(crate) fn run_with_input(
 ) -> Result<Captured, String> {
     use std::process::{Command, Stdio};
     admit_input(input)?;
-    let mut child = Command::new(program)
+    let kill_tree = bound.is_some_and(|bound| bound.kill_tree);
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_clear()
         .envs(child_environment(std::env::vars_os()))
@@ -249,7 +253,15 @@ pub(crate) fn run_with_input(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Unix stand-in for the Job Object: a `kill_tree` run leads its own process
+    // group, ended as a whole on timeout. The tools the CLI starts in groups of their
+    // own (git, cargo, t6-prepare) have shorter limits of their own in the CLI.
+    #[cfg(unix)]
+    if kill_tree {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("CLI_START: {}: {e}", program.display()))?;
     if let (Some(input), Some(pipe)) = (input, child.stdin.take()) {
@@ -272,6 +284,15 @@ pub(crate) fn run_with_input(
                     break status;
                 }
                 if start.elapsed() >= bound.timeout {
+                    #[cfg(unix)]
+                    if kill_tree {
+                        extern "C" {
+                            fn kill(pid: i32, signal: i32) -> i32;
+                        }
+                        // SAFETY: kill has no memory preconditions. The child leads its
+                        // own group and is not yet reaped, so the group id is still its.
+                        unsafe { kill(-(child.id() as i32), 9) };
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(timeout_message(bound.timeout));

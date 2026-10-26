@@ -95,6 +95,28 @@ fn decide_auth_url(latest: Option<&str>, url: &str) -> Result<(), String> {
     }
 }
 
+/// `%LOCALAPPDATA%` on Windows; `~/Library/Application Support` on macOS.
+pub(crate) fn local_data_root(var: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
+    let root = if cfg!(target_os = "macos") {
+        var("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        var("LOCALAPPDATA").map(PathBuf::from)
+    };
+    root.ok_or_else(|| {
+        SocialError::new(ErrorCode::Io, "The local app data folder is unavailable.").to_string()
+    })
+}
+
+#[cfg(windows)]
+fn platform_store(dir: PathBuf) -> IdentityStore {
+    IdentityStore::windows(dir)
+}
+
+#[cfg(target_os = "macos")]
+fn platform_store(dir: PathBuf) -> IdentityStore {
+    IdentityStore::macos(dir)
+}
+
 fn config_from(
     var: impl Fn(&str) -> Option<OsString>,
     debug: bool,
@@ -102,11 +124,7 @@ fn config_from(
     let override_dir = debug.then(|| var("NOSBLOX_DATA_DIR")).flatten();
     let dir = match override_dir {
         Some(dir) => PathBuf::from(dir).join("social"),
-        None => PathBuf::from(var("LOCALAPPDATA").ok_or_else(|| {
-            SocialError::new(ErrorCode::Io, "The local app data folder is unavailable.").to_string()
-        })?)
-        .join("nosblox")
-        .join("social"),
+        None => local_data_root(&var)?.join("nosblox").join("social"),
     };
     if !dir.is_absolute() {
         return Err(SocialError::new(ErrorCode::Io, "data directory must be absolute").to_string());
@@ -142,18 +160,18 @@ impl SocialHub {
     }
 
     fn from_config(config: Result<SocialConfig, String>) -> Arc<Self> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let init = config.map(|config| Ready {
-            store: Some(IdentityStore::windows(config.data_dir.clone())),
+            store: Some(platform_store(config.data_dir.clone())),
             config,
             #[cfg(test)]
             loaded: None,
         });
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let init = config.and_then(|_| {
             Err(SocialError::new(
                 ErrorCode::ProtectFailed,
-                "Identity storage requires Windows.",
+                "Identity storage requires Windows or macOS.",
             )
             .to_string())
         });
@@ -231,10 +249,9 @@ impl SocialHub {
         self.ready()?;
         let hub = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
-            let store =
-                hub.ready()?.store.as_ref().ok_or_else(|| {
-                    "PROTECT_FAILED: Identity storage requires Windows.".to_string()
-                })?;
+            let store = hub.ready()?.store.as_ref().ok_or_else(|| {
+                "PROTECT_FAILED: Identity storage requires Windows or macOS.".to_string()
+            })?;
             job(store).map_err(|e| e.to_string())
         })
         .await

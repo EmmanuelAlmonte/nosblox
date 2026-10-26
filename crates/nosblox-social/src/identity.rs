@@ -24,6 +24,20 @@ use windows_sys::Win32::Security::Cryptography::{
 #[cfg(windows)]
 use zeroize::Zeroize;
 
+#[cfg(target_os = "macos")]
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
+#[cfg(target_os = "macos")]
+use core_foundation::data::CFData;
+#[cfg(target_os = "macos")]
+use security_framework::{
+    item::{ItemAddOptions, ItemAddValue, ItemClass, Location},
+    passwords::get_generic_password,
+    random::SecRandom,
+};
+
 const IDENTITY_FILE: &str = "identity.json";
 
 #[derive(Serialize, Deserialize)]
@@ -227,6 +241,193 @@ impl SecretProtector for DpapiProtector {
     }
 }
 
+/// `errSecDuplicateItem` and `errSecItemNotFound` (Security framework `SecBase.h`).
+#[cfg(target_os = "macos")]
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+#[cfg(target_os = "macos")]
+const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+#[cfg(target_os = "macos")]
+const WRAP_KEY_LEN: usize = 32;
+#[cfg(target_os = "macos")]
+const NONCE_LEN: usize = 24;
+
+#[cfg(target_os = "macos")]
+fn keychain_error(status: i32) -> SocialError {
+    SocialError::new(
+        ErrorCode::ProtectFailed,
+        format!("macOS could not protect or unlock the key (keychain status {status})."),
+    )
+}
+
+/// A blob that does not open with this Mac's wrapping key (tampered, or sealed under
+/// another item).
+#[cfg(target_os = "macos")]
+fn unsealable() -> SocialError {
+    SocialError::new(
+        ErrorCode::ProtectFailed,
+        "The key does not open with this Mac's nosblox keychain item.",
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn random(buffer: &mut [u8]) -> Result<()> {
+    SecRandom::default().copy_bytes(buffer).map_err(|_| {
+        SocialError::new(
+            ErrorCode::ProtectFailed,
+            "macOS could not generate random bytes.",
+        )
+    })
+}
+
+/// Where the wrapping key lives. Only ever read or added, never replaced.
+#[cfg(target_os = "macos")]
+trait WrapKeyItem: Send + Sync {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>>;
+    /// `Ok(false)` when the item already exists; it is left as it is.
+    fn add(&self, key: &[u8]) -> Result<bool>;
+}
+
+/// A generic password in the default file keychain (the login keychain).
+#[cfg(target_os = "macos")]
+struct LoginKeychainItem {
+    service: String,
+    account: String,
+}
+
+#[cfg(target_os = "macos")]
+impl WrapKeyItem for LoginKeychainItem {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        match get_generic_password(&self.service, &self.account) {
+            Ok(key) => Ok(Some(Zeroizing::new(key))),
+            Err(error) if error.code() == ERR_SEC_ITEM_NOT_FOUND => Ok(None),
+            Err(error) => Err(keychain_error(error.code())),
+        }
+    }
+
+    fn add(&self, key: &[u8]) -> Result<bool> {
+        let mut options = ItemAddOptions::new(ItemAddValue::Data {
+            class: ItemClass::generic_password(),
+            data: CFData::from_buffer(key),
+        });
+        options
+            .set_location(Location::DefaultFileKeychain)
+            .set_service(&self.service)
+            .set_account_name(&self.account)
+            .set_label("nosblox identity key");
+        match options.add() {
+            Ok(()) => Ok(true),
+            Err(error) if error.code() == ERR_SEC_DUPLICATE_ITEM => Ok(false),
+            Err(error) => Err(keychain_error(error.code())),
+        }
+    }
+}
+
+/// macOS: XChaCha20-Poly1305 with the associated data `b"nosblox-identity-v1"`,
+/// under a random 256-bit wrapping key kept as a generic password in the login
+/// keychain (service `nosblox`, account `identity-wrap-v1`). The blob is the 24-byte
+/// nonce followed by the ciphertext and tag. Without the keychain item no copy of
+/// `identity.json` unlocks the key, as with DPAPI on Windows.
+#[cfg(target_os = "macos")]
+pub struct KeychainProtector {
+    item: Box<dyn WrapKeyItem>,
+}
+
+#[cfg(target_os = "macos")]
+impl KeychainProtector {
+    pub fn new() -> Self {
+        Self::login_item("nosblox", "identity-wrap-v1")
+    }
+
+    /// Another login-keychain item; the keychain test uses its own and removes it.
+    pub fn login_item(service: &str, account: &str) -> Self {
+        Self {
+            item: Box::new(LoginKeychainItem {
+                service: service.to_owned(),
+                account: account.to_owned(),
+            }),
+        }
+    }
+
+    fn stored_key(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+        match self.item.get()? {
+            Some(key) if key.len() != WRAP_KEY_LEN => Err(SocialError::new(
+                ErrorCode::ProtectFailed,
+                "The nosblox keychain item is not a wrapping key.",
+            )),
+            key => Ok(key),
+        }
+    }
+
+    /// The wrapping key, created on first use. The item is only ever added, so a key
+    /// that protects a stored identity is never overwritten; a process that loses
+    /// the race to create it uses the winner's.
+    fn key(&self) -> Result<Zeroizing<Vec<u8>>> {
+        if let Some(key) = self.stored_key()? {
+            return Ok(key);
+        }
+        let mut key = Zeroizing::new(vec![0u8; WRAP_KEY_LEN]);
+        random(&mut key)?;
+        if self.item.add(&key)? {
+            return Ok(key);
+        }
+        self.stored_key()?
+            .ok_or_else(|| keychain_error(ERR_SEC_ITEM_NOT_FOUND))
+    }
+
+    fn cipher(key: &[u8]) -> Result<XChaCha20Poly1305> {
+        XChaCha20Poly1305::new_from_slice(key).map_err(|_| unsealable())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Default for KeychainProtector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl SecretProtector for KeychainProtector {
+    fn protect(&self, plain: &[u8]) -> Result<Vec<u8>> {
+        let cipher = Self::cipher(&self.key()?)?;
+        let mut blob = vec![0u8; NONCE_LEN];
+        random(&mut blob)?;
+        let sealed = cipher
+            .encrypt(
+                XNonce::from_slice(&blob),
+                Payload {
+                    msg: plain,
+                    aad: b"nosblox-identity-v1",
+                },
+            )
+            .map_err(|_| {
+                SocialError::new(ErrorCode::ProtectFailed, "macOS could not protect the key.")
+            })?;
+        blob.extend_from_slice(&sealed);
+        Ok(blob)
+    }
+
+    /// Never creates the item: without it, nothing opens.
+    fn unprotect(&self, blob: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let Some((nonce, sealed)) = blob.split_at_checked(NONCE_LEN) else {
+            return Err(unsealable());
+        };
+        let key = self
+            .stored_key()?
+            .ok_or_else(|| keychain_error(ERR_SEC_ITEM_NOT_FOUND))?;
+        let plain = Self::cipher(&key)?
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: sealed,
+                    aad: b"nosblox-identity-v1",
+                },
+            )
+            .map_err(|_| unsealable())?;
+        Ok(Zeroizing::new(plain))
+    }
+}
+
 pub struct IdentityStore {
     dir: PathBuf,
     protector: Arc<dyn SecretProtector>,
@@ -241,6 +442,11 @@ impl IdentityStore {
     #[cfg(windows)]
     pub fn windows(dir: PathBuf) -> Self {
         Self::new(dir, Arc::new(DpapiProtector))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn macos(dir: PathBuf) -> Self {
+        Self::new(dir, Arc::new(KeychainProtector::new()))
     }
 
     /// `Ok(None)` when no identity.json exists.
@@ -929,5 +1135,176 @@ mod tests {
         assert_eq!(identity.summary(), summary);
         assert_can_sign(&identity);
         assert_no_secret(&dir.identity_path(), identity.keys().unwrap());
+    }
+
+    /// A wrapping-key item in memory, shared with the test that inspects it.
+    #[cfg(target_os = "macos")]
+    #[derive(Default)]
+    struct MemoryItem {
+        key: std::sync::Mutex<Option<Vec<u8>>>,
+        /// Another process adds its key between this one's `get` and `add`.
+        racer: Option<Vec<u8>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl WrapKeyItem for Arc<MemoryItem> {
+        fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            Ok(self.key.lock().unwrap().clone().map(Zeroizing::new))
+        }
+        fn add(&self, key: &[u8]) -> Result<bool> {
+            let mut stored = self.key.lock().unwrap();
+            if let Some(racer) = &self.racer {
+                *stored = Some(racer.clone());
+            }
+            if stored.is_some() {
+                return Ok(false);
+            }
+            *stored = Some(key.to_vec());
+            Ok(true)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn memory(item: &Arc<MemoryItem>) -> KeychainProtector {
+        KeychainProtector {
+            item: Box::new(item.clone()),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stored(item: &MemoryItem) -> Option<Vec<u8>> {
+        item.key.lock().unwrap().clone()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn open_with(key: &[u8], blob: &[u8]) -> Vec<u8> {
+        let (nonce, sealed) = blob.split_at(NONCE_LEN);
+        XChaCha20Poly1305::new_from_slice(key)
+            .unwrap()
+            .decrypt(
+                XNonce::from_slice(nonce),
+                Payload {
+                    msg: sealed,
+                    aad: b"nosblox-identity-v1",
+                },
+            )
+            .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_protect_unprotect_round_trip() {
+        let item = Arc::new(MemoryItem::default());
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        let blob = memory(&item).protect(plain.as_ref()).unwrap();
+        assert_eq!(blob.len(), NONCE_LEN + 32 + 16);
+        assert!(!blob.windows(32).any(|window| window == plain.as_ref()));
+        let key = stored(&item).unwrap();
+        assert_eq!(key.len(), WRAP_KEY_LEN);
+        assert!(open_with(&key, &blob) == plain.as_ref());
+        assert!(memory(&item).unprotect(&blob).unwrap().as_slice() == plain.as_ref());
+        // A fresh nonce each time, under the same item.
+        let again = memory(&item).protect(plain.as_ref()).unwrap();
+        assert_ne!(again[..NONCE_LEN], blob[..NONCE_LEN]);
+        assert_eq!(stored(&item).unwrap(), key);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_tampered_or_short_blob_fails() {
+        let item = Arc::new(MemoryItem::default());
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        let blob = memory(&item).protect(plain.as_ref()).unwrap();
+        for index in [0, NONCE_LEN, blob.len() - 1] {
+            let mut tampered = blob.clone();
+            tampered[index] ^= 1;
+            let error = match memory(&item).unprotect(&tampered) {
+                Err(error) => error,
+                Ok(_) => panic!("byte {index} tampered and still opened"),
+            };
+            assert_eq!(error.code, ErrorCode::ProtectFailed);
+        }
+        assert!(memory(&item).unprotect(&blob[..NONCE_LEN - 1]).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_item_cannot_open_the_key_and_an_unlock_creates_nothing() {
+        let mine = Arc::new(MemoryItem::default());
+        let other = Arc::new(MemoryItem::default());
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        let blob = memory(&mine).protect(plain.as_ref()).unwrap();
+        assert!(memory(&other).unprotect(&blob).is_err());
+        assert!(stored(&other).is_none());
+        memory(&other).protect(b"other").unwrap();
+        assert!(memory(&other).unprotect(&blob).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_existing_key_is_used_and_never_replaced() {
+        let existing = vec![7u8; WRAP_KEY_LEN];
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        // Present before the first protect.
+        let item = Arc::new(MemoryItem::default());
+        *item.key.lock().unwrap() = Some(existing.clone());
+        let blob = memory(&item).protect(plain.as_ref()).unwrap();
+        assert_eq!(stored(&item).unwrap(), existing);
+        assert!(open_with(&existing, &blob) == plain.as_ref());
+        // Added by another process between this one's look and its add.
+        let raced = Arc::new(MemoryItem {
+            racer: Some(existing.clone()),
+            ..MemoryItem::default()
+        });
+        let blob = memory(&raced).protect(plain.as_ref()).unwrap();
+        assert_eq!(stored(&raced).unwrap(), existing);
+        assert!(open_with(&existing, &blob) == plain.as_ref());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_item_that_is_not_a_wrapping_key_is_refused() {
+        let item = Arc::new(MemoryItem::default());
+        *item.key.lock().unwrap() = Some(vec![1; 16]);
+        assert!(memory(&item).protect(&[2; 32]).is_err());
+        assert_eq!(stored(&item).unwrap(), vec![1; 16]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_create_load_round_trip() {
+        let item = Arc::new(MemoryItem::default());
+        let dir = TestDir::new();
+        let store = IdentityStore::new(dir.0.clone(), Arc::new(memory(&item)));
+        let summary = store.create().unwrap();
+        let identity = IdentityStore::new(dir.0.clone(), Arc::new(memory(&item)))
+            .load()
+            .unwrap()
+            .unwrap();
+        assert_eq!(identity.summary(), summary);
+        assert_can_sign(&identity);
+        assert_no_secret(&dir.identity_path(), identity.keys().unwrap());
+    }
+
+    /// The real login keychain, with an item of the test's own (service `nosblox-test`)
+    /// removed before and after. An SSH session cannot use the login keychain
+    /// (status -25308), so this runs only on request, from a Terminal on the Mac:
+    /// `cargo test -p nosblox-social --lib login_keychain -- --ignored`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs the login keychain of a desktop session"]
+    fn login_keychain_round_trip() {
+        use security_framework::passwords::delete_generic_password;
+        let account = format!("identity-wrap-test-{}", std::process::id());
+        let _ = delete_generic_password("nosblox-test", &account);
+        let protector = KeychainProtector::login_item("nosblox-test", &account);
+        let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
+        let result = protector.protect(plain.as_ref()).and_then(|blob| {
+            let key = get_generic_password("nosblox-test", &account).unwrap();
+            assert!(open_with(&key, &blob) == plain.as_ref());
+            KeychainProtector::login_item("nosblox-test", &account).unprotect(&blob)
+        });
+        let _ = delete_generic_password("nosblox-test", &account);
+        assert!(result.unwrap().as_slice() == plain.as_ref());
     }
 }

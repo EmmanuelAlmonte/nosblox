@@ -9,6 +9,7 @@ use std::path::{Component, Path};
 /// The manually acquired components. The window can name nothing else.
 pub(crate) const COMPONENT_IDS: [&str; 2] = ["skse64", "address-library"];
 /// Longest path accepted from the window, in UTF-16 units (the Windows maximum).
+#[cfg(any(windows, test))]
 const MAX_PATH_UNITS: usize = 32_767;
 /// Official Skyrim Special Edition component pages on Nexus Mods.
 const NEXUS_PAGE: &str = "https://www.nexusmods.com/skyrimspecialedition/mods/";
@@ -191,16 +192,47 @@ fn shell_open(target: String) -> Result<(), String> {
         .join()
         .map_err(|_| "OPEN_FAILED: the browser could not be opened".to_string())?
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
-    official_page(url)?;
-    Err("OPEN_UNSUPPORTED: opening the browser is available on Windows only".into())
+    mac_open(official_page(url)?)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
+    mac_open(signer_approval_url(url)?)
+}
+
+/// macOS: `/usr/bin/open` with the admitted `https://` address as its only argument
+/// (it cannot read as an option); no shell, no other input.
+#[cfg(target_os = "macos")]
+fn mac_open(target: &str) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let status = Command::new("/usr/bin/open")
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("OPEN_FAILED: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "OPEN_FAILED: macOS could not open your browser ({status}). Open the address yourself"
+        ))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
+    official_page(url)?;
+    Err("OPEN_UNSUPPORTED: opening the browser is available on Windows and macOS only".into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
     signer_approval_url(url)?;
-    Err("OPEN_UNSUPPORTED: opening the browser is available on Windows only".into())
+    Err("OPEN_UNSUPPORTED: opening the browser is available on Windows and macOS only".into())
 }
 
 #[cfg(test)]

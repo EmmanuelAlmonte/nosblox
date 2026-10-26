@@ -60,12 +60,26 @@ fn auth_url_requires_the_latest_secure_signer_url_and_is_consumed_after_opening(
     assert!(decide_auth_url(Some("https://"), "https://").is_err());
 }
 
+/// The variable the local data folder comes from, and that folder below it.
+const ROOT_VAR: &str = if cfg!(target_os = "macos") {
+    "HOME"
+} else {
+    "LOCALAPPDATA"
+};
+fn local_root(root: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        root.join("Library/Application Support")
+    } else {
+        root.to_path_buf()
+    }
+}
+
 #[test]
 fn release_ignores_environment_hooks() {
     let root = std::env::temp_dir();
     let config = config_from(
         |name| match name {
-            "LOCALAPPDATA" => Some(root.clone().into()),
+            name if name == ROOT_VAR => Some(root.clone().into()),
             "NOSBLOX_DATA_DIR" => Some("relative-override".into()),
             "NOSBLOX_SOCIAL_ALLOW_LOOPBACK" => Some("1".into()),
             "NOSBLOX_SOCIAL_RELAYS" => Some("ws://127.0.0.1:1234".into()),
@@ -74,7 +88,7 @@ fn release_ignores_environment_hooks() {
         false,
     )
     .unwrap();
-    let production = SocialConfig::production(root.join("nosblox/social"));
+    let production = SocialConfig::production(local_root(&root).join("nosblox/social"));
     assert_eq!(config.data_dir, production.data_dir);
     assert_eq!(config.default_relays, production.default_relays);
     assert_eq!(config.discovery_relays, production.discovery_relays);
@@ -117,11 +131,7 @@ fn relative_data_directory_is_rejected() {
 fn missing_or_relative_local_app_data_is_rejected() {
     assert!(config_from(|_| None, false).unwrap_err().starts_with("IO:"));
     assert_eq!(
-        config_from(
-            |name| (name == "LOCALAPPDATA").then(|| "relative".into()),
-            false,
-        )
-        .unwrap_err(),
+        config_from(|name| (name == ROOT_VAR).then(|| "relative".into()), false,).unwrap_err(),
         "IO: data directory must be absolute"
     );
 }

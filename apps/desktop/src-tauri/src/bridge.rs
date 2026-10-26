@@ -191,7 +191,21 @@ fn refuse_elevated() -> Result<(), String> {
     }
     Ok(())
 }
-#[cfg(not(windows))]
+#[cfg(unix)]
+fn refuse_elevated() -> Result<(), String> {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { geteuid() } == 0 {
+        return Err(
+            "ELEVATED_PROCESS: Run nosblox as your own user, not root; never elevate deployment or launch"
+                .into(),
+        );
+    }
+    Ok(())
+}
+#[cfg(not(any(windows, unix)))]
 fn refuse_elevated() -> Result<(), String> {
     Ok(())
 }

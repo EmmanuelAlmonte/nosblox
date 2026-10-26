@@ -291,7 +291,17 @@ fn folders_must_be_absolute_existing_local_directories() {
     let dir = f.display().to_string();
     assert_eq!(port_folder(&dir).unwrap(), f);
     let refused = |raw: &str| port_folder(raw).unwrap_err();
-    for raw in [
+    #[cfg(not(windows))]
+    let malformed = [
+        "",
+        "BO2Rust",
+        "./BO2Rust",
+        "../BO2Rust",
+        "/Games/../etc",
+        "/Games/BO2\nRust",
+    ];
+    #[cfg(windows)]
+    let malformed = [
         "",
         "BO2Rust",
         ".\\BO2Rust",
@@ -305,12 +315,14 @@ fn folders_must_be_absolute_existing_local_directories() {
         "C:\\Games\\CON",
         "C:\\Games\\BO2:stream",
         "C:\\Games\\BO2\nRust",
-    ] {
+    ];
+    for raw in malformed {
         assert!(refused(raw).starts_with("PATH_REQUIRED"), "{raw:?}");
     }
     assert!(refused(&format!(
-        "{dir}\\..\\{}",
-        f.file_name().unwrap().to_string_lossy()
+        "{dir}{sep}..{sep}{}",
+        f.file_name().unwrap().to_string_lossy(),
+        sep = std::path::MAIN_SEPARATOR
     ))
     .starts_with("PATH_REQUIRED"));
     assert!(refused(&file.display().to_string()).starts_with("FOLDER_REQUIRED"));
@@ -336,7 +348,7 @@ fn folders_must_be_absolute_existing_local_directories() {
 fn saved_folders_round_trip_and_bad_files_never_reach_the_cli() {
     let f = Fake::new("settings");
     let empty = f.ports.folders("bo2rust").unwrap();
-    let assets = f.ports.data.join("ports\\bo2rust\\assets");
+    let assets = f.ports.data.join("ports").join("bo2rust").join("assets");
     assert!(
         empty.starts_with(r#"{"source":null,"gameDir":null,"assetsDir":""#),
         "{empty}"

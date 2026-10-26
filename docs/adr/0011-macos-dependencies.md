@@ -17,9 +17,16 @@ secret key's protection at rest.
   (secret file owner, elevation check) and, on macOS, `proc_pidpath` (a recorded PID is
   signalled only while it still runs the planned executable). Already in both lockfiles
   as a transitive dependency.
-- `security-framework` in `nosblox-social`, `[target.'cfg(target_os = "macos")'.dependencies]`
+- `security-framework` `=3.5.1` in `nosblox-social`, `[target.'cfg(target_os = "macos")'.dependencies]`
   only: read and create one generic password item in the login keychain (the identity
-  wrapping key). New package; fetched on the Mac during its first build.
+  wrapping key), and `SecRandomCopyBytes` for the key and nonces. New to both
+  lockfiles; resolved offline from the Mac's existing cargo cache (3.5.1 and
+  `security-framework-sys` 2.15.0), so nothing was downloaded. Windows builds never
+  fetch it.
+- `core-foundation` `=0.10.1`, macOS only: the `CFData` value of that item. The item
+  is added with `SecItemAdd` alone (never "add or update"), so a wrapping key that
+  protects a stored identity is never overwritten. Already a dependency of
+  `security-framework` and in the desktop lockfile.
 - `chacha20poly1305` as a direct dependency of `nosblox-social`, macOS only: encrypt
   the secret key with the keychain's wrapping key (XChaCha20-Poly1305). Already locked
   through `nostr`; the same version is used.

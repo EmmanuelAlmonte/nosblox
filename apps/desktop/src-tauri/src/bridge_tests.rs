@@ -1,8 +1,9 @@
 use super::*;
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     fs,
     path::Path,
-    process::Command,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -73,6 +74,7 @@ impl Fixture {
     }
     /// `plan --json` through `bridge`: a structured preview of the fixture with no
     /// installable digest. Returns its missing requirements.
+    #[cfg(windows)]
     fn preview(&self, bridge: &CliBridge) -> Vec<String> {
         let text = bridge
             .run(["plan", "skycraft", "--json"].map(OsString::from).to_vec())
@@ -103,6 +105,7 @@ impl Fixture {
     }
     /// Even with every approval flag, a wrong confirmation digest refuses before any
     /// acquisition, approval or game write.
+    #[cfg(windows)]
     fn refuse_wrong_digest(&self, bridge: &CliBridge) {
         let wrong = "0".repeat(64);
         let error = bridge
@@ -148,6 +151,7 @@ impl Fixture {
     /// components returned to their pre-acquisition shape, as the CLI tests derive it:
     /// UNRESOLVED registry pin and package artifact, and neither the component
     /// operations nor the provenance entries that establishing a pin records.
+    #[cfg(windows)]
     fn unpinned_catalog(&self) -> PathBuf {
         let manifests = self.bridge.catalog.join("manifests");
         let read = |name: &str| fs::read_to_string(manifests.join(name)).unwrap();
@@ -193,6 +197,7 @@ impl Fixture {
         fs::write(catalog.join("manifests/skycraft.json"), package.to_string()).unwrap();
         catalog
     }
+    #[cfg(windows)]
     fn seed(&self) {
         // Production admission deliberately rejects synthetic executable fingerprints.
         // Seed via the already-built core fixture engine, then test the real CLI
@@ -276,6 +281,7 @@ impl Drop for Fixture {
     }
 }
 #[test]
+#[cfg(windows)]
 fn fixture_detect_plan_and_digest_refusal_through_real_cli() {
     let f = Fixture::new();
     assert!(f.run(&["games"]).unwrap().contains("skyrim-se"));
@@ -299,6 +305,7 @@ fn fixture_detect_plan_and_digest_refusal_through_real_cli() {
     f.refuse_wrong_digest(&f.bridge);
 }
 #[test]
+#[cfg(windows)]
 fn fixture_plan_shows_unresolved_pins_and_refuses_install_through_real_cli() {
     let f = Fixture::new();
     let bridge = CliBridge {
@@ -313,6 +320,7 @@ fn fixture_plan_shows_unresolved_pins_and_refuses_install_through_real_cli() {
     f.refuse_wrong_digest(&bridge);
 }
 #[test]
+#[cfg(windows)]
 fn fixture_status_verify_restore_roundtrip_through_real_cli() {
     let f = Fixture::new();
     f.seed();
@@ -334,6 +342,7 @@ fn fixture_status_verify_restore_roundtrip_through_real_cli() {
     assert!(!f.game.join(".nosblox-owner.json").exists());
 }
 #[test]
+#[cfg(windows)]
 fn fixture_launch_json_blocks_drift_without_spawning() {
     let f = Fixture::new();
     f.seed();
@@ -361,10 +370,12 @@ fn argument_admission_requires_confirmation_and_only_skycraft() {
         ]
     );
 }
+#[cfg(windows)]
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
 #[test]
+#[cfg(windows)]
 fn component_import_arguments_admit_a_local_file_and_an_optional_listed_id() {
     let file = "C:\\Users\\you\\Downloads\\Skyrim Script Extender (SKSE64) Steam (1).7z";
     assert_eq!(
@@ -404,6 +415,7 @@ fn component_import_arguments_admit_a_local_file_and_an_optional_listed_id() {
     }
 }
 #[test]
+#[cfg(windows)]
 fn component_scan_arguments_import_only_on_request_and_bound_extra_folders() {
     assert_eq!(
         scan_args(false, &[]).unwrap(),
@@ -530,6 +542,7 @@ fn fixture_component_listing_resolves_both_official_pages_through_real_cli() {
 /// Synthetic look-alike files in an added folder: scanned read-only and refused on
 /// import with a stable code; a dropped folder is refused before any CLI run.
 #[test]
+#[cfg(windows)]
 fn fixture_scan_and_import_any_explain_wrong_files_through_real_cli() {
     let f = Fixture::new();
     let drops = f.root.join("drops dir Zoë");

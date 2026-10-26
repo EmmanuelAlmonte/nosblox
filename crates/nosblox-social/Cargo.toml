@@ -33,6 +33,12 @@ zeroize = "1"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
+# The identity wrapping key in the login keychain and its cipher (ADR 0011).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "=3.5.1"
+core-foundation = "=0.10.1"
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+
 [dev-dependencies]
 nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "time", "sync"] }
