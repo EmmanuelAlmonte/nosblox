@@ -93,6 +93,8 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   Objects/version resources. Justify every added dependency in an ADR.
 - Windows is the target. Put platform code behind cfg(windows); preserve portable
   compilation where inexpensive. No toolchain/system installation without approval.
+  Exception (Emma, 2026-10-26): the BO2Rust port and the social features also target
+  macOS on Apple Silicon (docs/design/macos.md, ADR 0011); SkyCraft stays Windows-only.
 - Use LOCALAPPDATA/nosblox for content-addressed cache, ledgers, pre-images and
   session logs; expose an environment variable override.
 

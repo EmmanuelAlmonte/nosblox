@@ -105,6 +105,22 @@ Lanes B, A1 and A2 implemented 2026-10-25 (fixture scope); other lanes remain pl
 
 Open for Emma (each changes what is built): Q1 in-game names `Host`/`Guest` or nosblox profile names (V2); Q2 lock on runtime output hashes (default: no, shown only).
 
+### Mac play: Windows and Mac play BO2Rust together (Emma, 2026-10-26; `docs/design/macos.md`)
+
+Emma chose "port nosblox to the Mac first, then do the first game through nosblox on both machines". Mac: Emma's MacBook (Apple M5, macOS 26.6), reached over SSH as `nosblox-mac`.
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| MP0 | Plan, AGENTS.md scope line, ADR 0011 | — | in-progress | `docs/design/macos.md`; BO2Rust builds and the lobby-host roles run on the Mac (plan "Evidence so far") |
+| MP1 | Core on macOS: secrets, installation lock, child paths, environment, elevation, runtime build, `{exe}` token | MP0 | todo | |
+| MP2 | Session host on macOS (Play, lobby host, joiner, stop, status) | MP1 | todo | |
+| MP3 | Keychain identity protector; desktop social init | MP0 | todo | |
+| MP4 | Desktop app on the Mac | MP2, MP3 | todo | |
+| MP5 | BO2Rust `mac-native` merged (Metal, paths, data folder, sound) | — | in-progress | branch `claude/mac-native` 46a416a0 (Metal, paths, data folder); sound todo |
+| MP6 | Repin to that BO2Rust `main`; both machines build and approve | MP5, MP1 | todo | |
+| MP7 | Mac one-machine check through the Mac app | MP4, MP6 | todo | |
+| MP8 | First Windows + Mac game through nosblox | MP7 | needs-emma | |
+
 ### Later: Ready Player One direction (Emma, 2026-10-25)
 
 Saved for later; not started. Each overturns a current rule, so each needs Emma's go-ahead and a spec first.

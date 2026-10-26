@@ -1,0 +1,99 @@
+# nosblox on macOS: Windows and Mac play BO2Rust together
+
+Status: plan, 2026-10-26 (coordinator). Emma's request, 2026-10-26: "I want the OASIS
+but it's called Nosblox. I want to start with BO2Rust and have players from two
+different PCs, windows PC and mac should be able to play with eachother. The first test
+should be two different pcs joining lobby not in the middle of a match and play a
+game." Then: "Port nosblox to the Mac first, then do the first game through nosblox on
+both machines."
+
+This amends AGENTS.md "Windows is the target": the BO2Rust port and the social features
+also target macOS on Apple Silicon. SkyCraft (milestone 1) stays Windows-only; nothing
+here changes deploy, restore or the SkyCraft supervisor.
+
+## Goal and first test (MP8)
+
+A Windows PC and Emma's MacBook (Apple M5, macOS 26.6, arm64) each run the nosblox
+desktop app with their own Nostr identity. The PC hosts a BO2Rust lobby through
+nosblox, invites the Mac player, the Mac player accepts and joins from the invite with
+no typing, both are in the lobby before the match starts, the host starts the match and
+they play it. Guide 05 report. Optional second run: the Mac hosts, the PC joins.
+
+## Evidence so far (2026-10-26, this session)
+
+- BO2Rust `main` 4eaea946 compiles on the Mac (whole workspace, 0 errors) and builds
+  `t6-session`, `t6-client`, `t6-prepare` in release in 78 s. `T6_PROTOCOL 43`, the same
+  as the PC's pinned d60deaa7 runtime; between d60deaa7 and 4eaea946 only a client test
+  file changed.
+- With three small BO2Rust changes (branch `claude/mac-native` 46a416a0: Metal backend,
+  portable recorded-path check, Mac user data folder), the lobby-host roles ran on the
+  Mac from a copy of this PC's prepared folder: `t6-prepare verify` complete with no
+  mismatches, server `READY` in 21 s, host window `CLIENT_WINDOW_READY adapter=Apple M5`
+  with 5,279 of 5,281 surfaces textured. Not run: a join, a match, sound.
+- nosblox `main` de49959 on the Mac: `cargo check` fails only on
+  `util::ordinary_child_path` (Windows-only, used by the runtime build). Everything that
+  matters for ports refuses off Windows with `UnsupportedWindows`.
+
+## What is Windows-only today, and its macOS form
+
+| Piece | Windows today | macOS |
+|---|---|---|
+| Session host (`ports/session.rs` `mod win`) | Named Job Object; suspended create, assign, resume; `WM_CLOSE` to windows; `TerminateJobObject`; job accounting | Same host logic, platform part split out. Each role is a child in its own process group (`process_group(0)`), explicit environment, stdin `/dev/null`, stdout/stderr to the session logs, no other inherited descriptors (Rust opens files close-on-exec). Close request: `SIGTERM` to unexited clients. End: `SIGKILL` to each recorded group. Active: any recorded group still has a member (`kill(-pgid, 0)`) |
+| Cross-process stop and status | Open the Job by name | The state file's recorded PIDs, each used only while its process still runs the planned runtime output (`proc_pidpath`), so a reused PID is never signalled |
+| Runtime output lock | Outputs opened deny-write/deny-delete for the whole session, then hashed | No mandatory locks on macOS. Hash at session start as now, then before every spawn check that file identity, size and modification time are unchanged (`RUNTIME_CHANGED` otherwise). Weaker than Windows against a same-user process racing the check; recorded as a known difference |
+| Secret files (`ports/secret.rs`) | New file, protected DACL with one full-access entry for the user | New file (`create_new`) with mode `0600` in a `0700` session folder; check: regular file, not a link, owner is the effective user, no group or other bits |
+| Installation lock (`util::installation_lock`) | Named mutex `Local\nosblox-installation-<hash>` | `File::try_lock` on `<temp>/nosblox-installation-<hash>.lock` (per-user `TMPDIR`); today it is a no-op off Windows |
+| Child paths (`util::ordinary_child_path`) | Strip the verbatim prefix, refuse UNC/device/long paths | The canonical absolute path as is |
+| Game environment (`supervisor::game_environment`) | Allowlist with Windows folders | `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` when set, and `PATH=/usr/bin:/bin:/usr/sbin:/sbin` |
+| Elevation (`supervisor::is_elevated`) | Token elevation | Effective user is root |
+| Runtime build (`ports/runtime.rs` `mod platform`) | MSVC environment from `vcvars64.bat`, libclang required | `git` and `cargo` found on `PATH`; no MSVC; libclang not needed (the Mac build above ran without it); linker from Xcode through `/usr/bin` |
+| Executable names in the manifest | `release/t6-session.exe` | A `{exe}` token in output and role paths: `.exe` on Windows, empty on macOS. Recorded and approved paths are the resolved ones, so Windows records do not change |
+| Session host start (`nosblox-cli` `spawn_host`) | `spawn_no_handles`, detached | `Command` with `process_group(0)`, null stdio, the game environment; it outlives the CLI and the desktop |
+| Nostr secret key at rest (`nosblox-social` `identity.rs`) | DPAPI, current user | Keychain: a random 256-bit wrapping key in the login keychain (generic password, service `nosblox`, account `identity-wrap-v1`); the key file holds XChaCha20-Poly1305 output with associated data `nosblox-identity-v1`. Unsigned rebuilds may make macOS ask once to allow keychain access; Emma answers |
+| Desktop app (`apps/desktop/src-tauri`) | WebView2, `ShellExecute` for links | WKWebView; identity store with the Keychain protector; `open` with an admitted URL for links (no shell); elevation refusal for root; the CLI bridge already looks for `nosblox` without `.exe` |
+
+Not changed: Nostr relays, signaling, presence, invites, the join flow and every file
+format. A Windows host and a Mac joiner exchange the same `t6-join-invite/v1`.
+
+## BO2Rust side (BO2Rust repo, its own plan and gate)
+
+Lane `mac-native` in BO2Rust, `docs/designs/mac-native.md`: the three changes above,
+plus Mac sound (an AudioQueue output behind the same interface as `WindowsOutput`;
+today the Mac build reports `device audio is Windows-only` and plays nothing), then
+review, gate and merge into BO2Rust `main`. nosblox then repins to that `main`
+(manifest `runtime.rev`, provenance row, AGENTS.md pin line), and both machines build
+that rev. Windows needs a rebuild and a new approval after the repin, as with JF0.
+
+## Dependencies (ADR 0011)
+
+- `libc` (already in both lockfiles through other crates) for `kill`, `geteuid`,
+  `proc_pidpath` on macOS. Direct dependency of `nosblox-core`, `cfg(unix)` only.
+- `security-framework` for the Keychain (new; macOS only) and `chacha20poly1305`
+  (already locked through `nostr`) in `nosblox-social`, `cfg(target_os = "macos")` only.
+- No new Windows dependency. Downloads of the new crates happen on the Mac during its
+  first build.
+
+## Criteria
+
+| ID | Criterion | Check |
+|---|---|---|
+| MP0 | This plan; AGENTS.md scope line; ADR 0011 | Review of the diff |
+| MP1 | Core: secrets, installation lock, child paths, environment, elevation, runtime build, `{exe}` token | Unit and fixture tests on both platforms; negative controls: a `0644` secret is refused, a second lock holder is refused, an output changed between plan and spawn is refused |
+| MP2 | Session host on macOS: Play, lobby host, joiner, stop, status | The existing `port_session` and `port_join` fixture suites (fake binaries) pass on the Mac and still on Windows; new tests: stop ends a process group including a grandchild; a recorded PID that now runs another program is not signalled |
+| MP3 | Keychain identity protector and the desktop social init | Round trip and tamper tests on the Mac; Windows unchanged |
+| MP4 | Desktop app builds and runs on the Mac | Tauri tests on the Mac; the app opens; Build, Approve, Import, Host and Join work in the real window |
+| MP5 | BO2Rust `mac-native` merged (Metal, paths, data folder, sound) | BO2Rust gate; a Mac window with sound |
+| MP6 | Repin to that BO2Rust `main`; both machines build and approve it | Live build on each machine |
+| MP7 | Mac one-machine check: Play and a host window through the Mac app | Logs, markers; Emma looks at the window |
+| MP8 | First Windows + Mac game through nosblox (above) | Emma plays; guide 05 report |
+
+Work mode: standard, except MP2 and MP3 are reviewed once by a fresh reviewer before
+MP8 (process control and the identity key). Iteration budget: one review, one fix
+round. Builds and tests on the Mac run over SSH (`nosblox-mac`, a key used only for
+this Mac); nothing is installed on either machine without Emma.
+
+## Out of scope
+
+Code signing and notarization, an installer or DMG, Intel Macs, Linux (the `cfg(unix)`
+code may build there; untested), SkyCraft on macOS, firewall changes (the macOS and
+Windows firewall prompts are Emma's), WAN play.
