@@ -9,7 +9,7 @@ features."
   checked by a second agent) and the verification findings are applied here. An audit
   on 2026-11-15 then found 54 further gaps (13 that would block an implementer). They
   are not applied to this text: Emma asked for building, not more polishing. They are
-  in `%LOCALAPPDATA%\codex-bgeviewstudit-gaps.md`; where a fix there and this
+  in `%LOCALAPPDATA%\codex-bg\reviews\vt\audit-gaps.md`; where a fix there and this
   text disagree, the fix wins.
 - **Zap tips (sections 3 and 4, the ZT rows and ZA checks): build from this text plus
   the critics' zap findings.** The zap client is written in Rust in `nosblox-social`,
@@ -17,7 +17,7 @@ features."
   and after a comparison with the NDK, "Yes, use Rust"; 3.14 and ADR 0012). The editor
   that applied the findings was cut off part-way through these sections, and the ZA
   rows are still the first draft. The findings are in
-  `%LOCALAPPDATA%\codex-bgeviewst\critique\` (`index.md`, then `NN.md`; "Better
+  `%LOCALAPPDATA%\codex-bg\reviews\vt\critique\` (`index.md`, then `NN.md`; "Better
   fix", when present, replaces "Proposed fix"). Where a zap finding's fix and this text
   disagree, the fix wins, under these decisions: an anonymous zap names the configured
   default relays and its receipt watch runs on its own keyless relay client (finding

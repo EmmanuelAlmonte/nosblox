@@ -134,7 +134,7 @@ editor applied the verification findings and part of the zap findings before its
 was cut off. A later audit of the verification half found 54 more gaps (13 that block
 building); on Emma's instruction of 2026-11-15 ("implement changes quickly, correctly
 and get things done") they were handed to the implementers instead of another spec
-round. Findings and gaps: `%LOCALAPPDATA%\codex-bgeviewst\`.
+round. Findings and gaps: `%LOCALAPPDATA%\codex-bg\reviews\vt\`.
 
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
