@@ -1118,7 +1118,9 @@ Tested, on Windows, after the corrections (coordinator, one full run): root work
 with the corrected CLI), frontend 1,073, with clippy, formatting, typecheck, lint and
 build. The real-archive check (VA16 a) was run once, read-only, against the cached
 `SkyCraft-0.1.2.zip`: `full`, 3,630 members (37 PE, 2,556 class, 52 archives, 0
-skipped), as expected.
+skipped), as expected. The 7z guard is shared with the install path, so the cached
+SKSE 2.3.1 archive was read through it once as well, read-only: 129 members, loader
+present. No install ran with the corrected reader.
 
 Coordinator follow-ups after the fix round: the window has a fixed text for
 `ZAP_HISTORY_FAILED`; the SkyCraft plan dialog turns consent off, with the fixed

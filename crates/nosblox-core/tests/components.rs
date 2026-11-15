@@ -1221,3 +1221,40 @@ fn skse_never_substitutes_old_spec_or_fake_loader() {
         "UNSUPPORTED_RUNTIME"
     );
 }
+
+/// LOCAL REAL-ARTIFACT CHECK, read-only: no download, no game-folder write, no
+/// launch, and the real data folder is never read implicitly. The 7z guard is
+/// shared with the install path, so a change to it is checked against the
+/// pinned SKSE archive:
+///
+/// ```text
+/// NOSBLOX_TEST_SKSE_ARCHIVE=<path> cargo test --locked --offline -p nosblox-core \
+///     --test components real_skse -- --ignored
+/// ```
+///
+/// An explicit run fails, not skips, when the file is absent or is another file.
+#[test]
+#[ignore = "reads the real cached SKSE archive named by NOSBLOX_TEST_SKSE_ARCHIVE"]
+fn real_skse_archive_still_reads_through_the_seven_zip_guard() {
+    const SHA256: &str = "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250";
+    let path = std::env::var_os("NOSBLOX_TEST_SKSE_ARCHIVE")
+        .map(PathBuf::from)
+        .expect("set NOSBLOX_TEST_SKSE_ARCHIVE to the cached archive; nothing was checked");
+    assert!(
+        path.is_file(),
+        "{} is absent, so nothing was checked",
+        path.display()
+    );
+    assert_eq!(
+        sha256(&fs::read(&path).unwrap()),
+        SHA256,
+        "this is not the pinned SKSE archive"
+    );
+    let members = read_archive(&path, ArchiveFormat::SevenZip).unwrap();
+    println!("{} members", members.len());
+    assert!(
+        members
+            .iter()
+            .any(|member| member.path.ends_with("skse64_loader.exe"))
+    );
+}

@@ -29,7 +29,9 @@ does. It needs no other file to be read with it.
     already-cached path ran.
   - `inspect` on built BO2Rust outputs (VA16 b): this PC holds no build of the pinned
     revision. The real SkyCraft archive (VA16 a) was read once and gave the expected
-    report.
+    report, and the cached SKSE archive was read once through the changed 7z guard
+    (129 members; an `#[ignore]` test in core `tests/components.rs`). No install ran
+    with the corrected reader.
   - The UI in a running window: the dialogs are checked by markup tests only, and no
     command was called over real IPC.
   - Public and anonymous zaps through the desktop backend (they are tested in
