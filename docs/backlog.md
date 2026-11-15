@@ -120,7 +120,53 @@ Emma chose "port nosblox to the Mac first, then do the first game through nosblo
 | MP5 | BO2Rust `mac-native` merged (Metal, paths, data folder, sound) | — | done | BO2Rust main adac19b6 (mac-native, gate mac-native-1 PASS) and 5211c776 (mac-audio: AudioQueue sound, gate mac-audio-4 PASS); Mac game session wrote sound to the device, 0 starvations; hearing it is MP8 |
 | MP6 | Repin to that BO2Rust `main`; both machines build and approve | MP5, MP1 | done | pin 5211c776 (manifest rev and provenance, catalog test, AGENTS, desktop example rev). `prepare` built and approved 5211c776 on the Mac and on the PC test profile; both imported a prepared folder with digest 1167dc4b… (MODLOG.md 2026-10-26 MP6 and MP7) |
 | MP7 | Mac one-machine check through the Mac app | MP4, MP6 | in-progress | Play through the nosblox CLI on the Mac: server and 2 windows connected in 3 s, both wrote sound to the device, Stop ended all (windows 143, server 1: connection reset by the SIGTERM-ended windows). The host window through the Mac app is MP8's first step |
-| MP8 | First Windows + Mac game through nosblox | MP7 | needs-emma | |
+| MP8 | First Windows + Mac game through nosblox | MP7 | needs-emma | Not ready, 2026-11-14 (coordinator, over SSH): the Mac's nosblox checkout (`~/dev/nosblox`) and its Black Ops 2 library folder (`~/Games/SteamLibrary`) are missing, cause unknown; the Mac's nosblox data (5211c776 runtime, 2.1 GB assets, approvals, identity) is intact; its LAN address is now 10.0.0.118 (the plan says 10.0.0.32). Restore and recheck MP7 before MP8. No commit is lost (`mac/main` and `mac/fix-review` are in `main`). |
+
+### Mod verification and zap tips (Emma, 2026-11-14; `docs/design/verification-and-tips.md`)
+
+Emma's request, 2026-11-14: "focus on improving and implementing the Nosblox mods
+validation/verification and zaps tipping features." On 2026-11-15 she approved the
+`lightning-invoice` and `qrcode` download, considered the NDK, and chose the Rust
+libraries ("Yes, use Rust"; spec 3.14, ADR 0012). Acceptance checks (VA, ZA) are in the
+spec's section 6; `ZT9` is not used. Six read-only agents mapped the code and four
+critics reviewed the first draft (55 findings, each checked by a second agent). An
+editor applied the verification findings and part of the zap findings before its run
+was cut off. A later audit of the verification half found 54 more gaps (13 that block
+building); on Emma's instruction of 2026-11-15 ("implement changes quickly, correctly
+and get things done") they were handed to the implementers instead of another spec
+round. Findings and gaps: `%LOCALAPPDATA%\codex-bgeviewst\`.
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| VT0 | Spec, scope lines (AGENTS.md, ADR 0006), ADR 0012, zap dependency lines | — | in-progress | 2026-11-15: verification half revised; zap half partly revised (ZA rows still first draft). Dependency lines landed in `crates/nosblox-social/Cargo.toml`; both lockfiles gained exactly the nine approved crates (plus the SEC1 update); `ring` is the only crypto provider; with the nine crates and before SEC1, `nosblox-social` 453 tests passed, clippy and fmt clean, desktop backend check and clippy clean |
+| TV1 | Capability analyser in `nosblox-core` (`inspect`): PE imports, class files, nested archives, bounded | VT0 | todo | |
+| TV2 | Report store, lineage and capability diff | TV1 | todo | |
+| TV3 | Evidence and level computed by nosblox | TV1 | todo | |
+| TV4 | CLI: `plan`, `port-status`, `prepare`, `status` members; `inspect`; `fetch` (download before native consent) | TV2, TV3 | todo | |
+| TV5 | `blocklist add`, `remove`, `list` | VT0 | todo | |
+| TV6 | Content-based native rule replaces the id and extension rule (high risk: deploy approval gate) | TV1 reviewed | todo | not started on purpose; `SkyCraft-Minecraft.zip` (36 PE files, 51 JARs) is covered only by the outer archive hash today |
+| TV7 | Mach-O import analysis for the Mac's BO2Rust outputs | TV1 | todo | until then the Mac shows "not analysed" |
+| TV8 | Desktop: report, diff and evidence in the plan dialog and port checklist | TV4 | todo | |
+| TV9 | Antivirus scan at install | — | needs-emma | a real test trips Defender on her PC |
+| TV10 | Online revocation and malware reports (NIP-56) | — | todo (later) | needs events that hold the file |
+| TV11 | Curator attestations and reproducible-build evidence | — | todo (later) | needs a verifier service and curators |
+| TV12 | Authenticode verification | — | todo (later) | new `windows` feature and an ADR |
+| ZT1 | Address policy and HTTPS client for LNURL, in Rust | zap half of the spec finished and audited | todo | |
+| ZT2 | Pay request (`lud16`, `lud06`, LUD-06/12/16 rules) | ZT1 | todo | |
+| ZT3 | Zap request: public (identity or remote signer), anonymous (one-time key), private tip | ZT2 | todo | |
+| ZT4 | Invoice checks with `lightning-invoice` | ZT3 | todo | download approved by Emma and done on the PC, 2026-11-15 (nine crates, ADR 0012) |
+| ZT5 | Receipt validation and watch | ZT4 | todo | |
+| ZT6 | Local zap history | VT0 | todo | |
+| ZT7 | Desktop backend commands, wallet handoff sink, QR matrix (`qrcode`) | ZT3–ZT6 | todo | |
+| ZT8 | Desktop UI: tip a friend, real-mode dialog | ZT7 | todo | |
+| ZT11 | Package tips: recipients from the manifest and the split | ZT7 | todo | no real package has recipients yet |
+| ZT10 | Live: one small real tip to a friend by QR; the receipt appears | review of the zap work | needs-emma | approval gate 5: only Emma contacts a real provider or pays |
+| SEC1 | Update `rustls` 0.23.45 to 0.23.46 (relay transport and zap client) | — | done (fixture and build checks; no live relay check yet) | found 2026-11-15 in the OSV database: eight low or moderate advisories (four GHSA, RUSTSEC-2026-0346 to 0349), all fixed in 0.23.46. Emma approved the download on 2026-11-15; one crate, 386,227 bytes. Both lockfiles changed only that package; OSV lists no advisory for 0.23.46; `cargo check -p nosblox-social --offline --locked` passed with `ring` as the only provider. With the nine crates and the update: root workspace 853 tests passed, 0 failed, 8 ignored; desktop backend 120 passed, 0 failed, 1 ignored; clippy and fmt clean in both (coordinator, 2026-11-15). Not done: the Mac's cache, and a live relay connection with the new version |
+
+Not built in this work: NWC, a wallet vault, any wallet secret, any payment made by
+nosblox, and nothing from the NDK. No real package can be tipped yet: `tipRecipients`
+is empty in both manifests, and a real key is added only from the creator's official
+source with Emma's approval.
 
 ### Later: Ready Player One direction (Emma, 2026-10-25)
 
@@ -130,7 +176,7 @@ Saved for later; not started. Each overturns a current rule, so each needs Emma'
 |---|---|---|---|
 | V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | Overturns "avatars out of scope" (AGENTS.md) and "launcher never steps simulation" (architecture §3); needs new engine dependencies (download approval, gate 1); much larger |
 | V2 | Your identity in games: your nosblox name shows inside each game | todo (needs-emma) | Needs game-side changes: BO2Rust at 26e88487 has no player-name option; SkyCraft uses the Minecraft account |
-| M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | todo (starts after slice 2 merges) | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof; Emma reviews the vision wording before merge. Not started. |
+| M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | todo (starts after slice 2 merges) | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof; Emma reviews the vision wording before merge. Written 2026-10-25 on branch `docs/m5-vision` (8e955b7, on origin, not merged). On 2026-11-14 a merge of `main` into it conflicted in AGENTS.md and this file, and its status text predates the Mac work; Emma chose verification and tips first, so it is parked with the branch intact. |
 
 ## Decisions
 

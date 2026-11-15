@@ -23,12 +23,25 @@ nostr-connect = { version = "=0.45.2" }
 nostr = { version = "=0.45.5", features = ["nip49", "nip59"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-tokio = { version = "1.53.2", features = ["rt", "time", "sync"] }
+tokio = { version = "1.53.2", features = ["rt", "time", "sync", "net", "io-util"] }
 # Bounded native WebSocket connector (ADR 0009); already locked transitively.
 tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["handshake", "stream", "rustls-tls-webpki-roots"] }
 tokio-happy-eyeballs = "=0.1.0"
 tokio-socks = "=0.5.3"
 zeroize = "1"
+# Zap tips (ADR 0012, docs/design/verification-and-tips.md section 3 and 4).
+# LNURL HTTPS client and the lnurl tag: already locked before this change.
+# Never enable default features, aws-lc or tls12 on the TLS crates: features
+# unify with the relay transport (ADR 0012).
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std"] }
+webpki-roots = "=1.0.9"
+httparse = "=1.10.1"
+bech32 = "=0.12.0"
+sha2 = "=0.10.9"
+# Invoice checks and the QR matrix: downloaded with Emma's approval, 2026-11-15.
+lightning-invoice = { version = "=0.34.2", default-features = false, features = ["std"] }
+qrcode = { version = "=0.14.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

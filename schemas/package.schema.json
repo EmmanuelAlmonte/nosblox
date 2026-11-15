@@ -920,7 +920,7 @@
         "pubkey": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
-          "description": "Format-only public key; no cryptographic or attribution claim."
+          "description": "Public key, format-checked only; no cryptographic or attribution claim. Also the recipient of a package tip (docs/design/verification-and-tips.md 3.1)."
         },
         "weight": {
           "type": "integer",

@@ -29,6 +29,14 @@ private-relay/P2P multiplayer. docs/design/multiplayer-m3.md is that work's
 specification and phase plan; docs/backlog.md tracks every criterion's status,
 evidence and active Codex lanes. Keep the backlog current in each commit.
 
+On 2026-11-14 Emma requested mod verification and zap tips ("focus on improving
+and implementing the Nosblox mods validation/verification and zaps tipping
+features"). docs/design/verification-and-tips.md is that work's specification;
+docs/backlog.md tracks its rows. On 2026-11-15 she said "Use the NDK" for zaps (the
+Nostr Dev Kit, `@nostr-dev-kit/ndk`), asked for a comparison, and then chose the Rust
+libraries ("Yes, use Rust"): the zap client is written in Rust in `nosblox-social`
+(ADR 0012). Build only from spec sections whose status line says they are ready.
+
 ## Scope and specification
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
@@ -62,13 +70,17 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification. Presence, invites and private
   relays now follow multiplayer-m3.md. The NIP-46 remote signer (phase 2) follows
-  docs/design/social-m2-signer.md; DMs, zaps, NIP-05 verification and avatars
-  remain out of scope.
+  docs/design/social-m2-signer.md; DMs, NIP-05 verification and avatars remain
+  out of scope. Zap tips follow docs/design/verification-and-tips.md (Emma,
+  2026-11-14; in Rust, not the NDK, Emma, 2026-11-15). The first slice is the
+  coordinator's default, not Emma's wording: the player pays from their own wallet.
 
 ## Risk and execution bounds
 
-- Work Mode: high_risk for deploy/restore, because it writes real installations;
-  standard for the other milestone work.
+- Work Mode: high_risk for deploy/restore, because it writes real installations,
+  and for zap tips, because they sign with the player's identity and contact
+  third-party hosts (verification-and-tips.md section 5); standard for the other
+  milestone work.
 - Minimum Win: all fixture acceptance and required Cargo checks, followed by
   approved live install, Emma playtest and verified uninstall.
 - Stop After: the specified milestone. Harden only unresolved acceptance needs.
@@ -146,16 +158,24 @@ evidence and active Codex lanes. Keep the backlog current in each commit.
   installation requirement. Its Store placeholder is informational only.
 - Deployment networking only for approved artifact acquisition. Relay traffic
   and Nostr keys belong to `nosblox-social` only, never to manifests or deploy.
+  LNURL HTTPS requests for zap tips belong to `nosblox-social` only
+  (verification-and-tips.md 3.3), never to core, the CLI, manifests, deploy or the
+  desktop window.
 - Require repository/commit/licence/notices provenance and runtimeDownloads.
   True requires description/sources; SkyCraft's runtime code downloads escape
-  install-time checks. tipRecipients are format-only attribution data.
+  install-time checks. tipRecipients are attribution data and the recipients of
+  a package tip (verification-and-tips.md 3.1); a real key is added only from the
+  creator's official source with Emma's approval.
 - Reject payment/paywall/unlock/licence-key fields and self-declared trust/safety
   claims recursively. Approvals are consent, never malware-free verdicts.
 - Local native-hash approval is explicit before install/launch; new hashes require
   new approval. Check the local blocklist before install/replay and every launch.
   Revocations must leave the uninstall/restore path usable.
-- No payment, wallet, vault, NWC, LNURL, antivirus/capability scan or online
-  revocation implementation in M1. Preserve ADR 0006 boundaries for future work.
+- nosblox never pays an invoice and holds no funds or wallet secret: no wallet,
+  vault or NWC. No antivirus scan or online revocation. Exception (Emma,
+  2026-11-14; scope in verification-and-tips.md): static capability reports, and
+  zap tips that the player pays from their own wallet. Preserve ADR 0006
+  boundaries.
 
 ## Commands and transaction requirements
 
@@ -203,6 +223,8 @@ Stop and ask Emma before each:
 3. Real game launch: prepare the exact command; Emma playtests and reports per
    guide 05. Do not visually validate gameplay yourself.
 4. Installing toolchains/system components or changing system settings.
+5. Contacting a real Lightning provider, opening a real invoice in a wallet, or
+   any real payment: Emma only. Agents and tests never do these.
 
 Implementation and fixture tests may proceed while a gate is pending.
 Approval for one gate does not approve another.
@@ -225,6 +247,11 @@ On 2026-10-26 Emma approved the coordinator launching BO2Rust through nosblox on
 Mac, approving its native hashes there and opening a Terminal window on the Mac for
 the app check, and asked that the Windows + Mac work (docs/design/macos.md) be finished
 without further questions. Firewall, security and system settings stay Emma's.
+On 2026-11-15 Emma approved downloading `lightning-invoice` 0.34.2 and `qrcode`
+0.14.1 with their dependencies from crates.io (9 crates, 792,575 bytes; ADR 0012).
+The same day she considered the NDK and chose the Rust libraries instead; no NDK
+package was approved or downloaded. She also approved the `rustls` 0.23.46 security
+update (1 crate, 386,227 bytes). No other download is approved.
 
 ## Required verification and delivery
 

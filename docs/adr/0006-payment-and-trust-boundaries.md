@@ -2,6 +2,18 @@
 
 Status: accepted boundaries; only local admission controls implemented in M1.
 Date: 2026-10-05. Canonical design: sections 4.10, 4.11, 5, 6 and 8 items 7-8.
+
+Amended 2026-11-15 by ADR 0012 (Emma's request of 2026-11-14;
+docs/design/verification-and-tips.md). "M1 neither signs this metadata nor creates
+keys, invoices or payments" and the "Deferred work" list no longer exclude: LNURL
+requests, NIP-57 zap requests, invoices shown for payment from the player's own
+wallet, static capability reports and the trust UI that shows them. Everything else
+here stays in force, in particular: tips are voluntary and never gate anything; no
+payment or wallet API is reachable from games, mods, ports, port-sdk or deep links;
+nosblox holds no funds and no wallet secret (no NWC, no vault); zaps never affect
+ranking, trust, friends or invites; approval is consent and no level means
+malware-free. "Deferred work" is also stale about Nostr networking and port
+execution, which later milestones built.
 Reference SHA-256: ae47864fdac9032e3d73c32790bb945bc6767bf720ee74fabff61e368c1b77e0.
 
 ## Payments remain outside package execution
