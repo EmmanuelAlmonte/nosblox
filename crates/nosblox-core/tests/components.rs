@@ -558,6 +558,64 @@ fn seven_zip_member_and_total_limits_precede_decode() {
     }
 }
 
+/// Review finding analyser-1: a folder with a coder that declares no output
+/// stream made the size check index past the crate's unpack sizes and panic.
+/// The header guard refuses a coder without an input or an output stream.
+#[test]
+fn seven_zip_coder_without_an_output_or_input_stream_is_refused() {
+    let temp = Temp::new();
+    // One folder, one file `a`. `folder` is the coder count, the coders and
+    // what follows them; pack streams and unpack sizes are 1 byte each.
+    let header = |packs: u8, folder: &[u8], unpack_sizes: u8| {
+        let mut header = vec![1, 4, 6, 0, packs, 9];
+        header.extend(std::iter::repeat_n(1, packs as usize));
+        header.extend([0, 7, 11, 1, 0]);
+        header.extend(folder);
+        header.push(12);
+        header.extend(std::iter::repeat_n(1, unpack_sizes as usize));
+        header.extend([0, 8, 0, 0, 5, 1, 17, 5, 0, b'a', 0, 0, 0, 0, 0]);
+        header
+    };
+    for (name, bytes) in [
+        // 1 in / 1 out and 1 in / 0 out, then the two packed stream indexes.
+        (
+            "no-output.7z",
+            seven_raw_header(
+                &header(2, &[2, 0x11, 0, 1, 1, 0x11, 0, 1, 0, 0, 1], 1),
+                b"xy",
+            ),
+        ),
+        // 2 in / 1 out and 0 in / 1 out, then one bind pair.
+        (
+            "no-input.7z",
+            seven_raw_header(
+                &header(1, &[2, 0x11, 0, 2, 1, 0x11, 0, 0, 1, 0, 1], 2),
+                b"x",
+            ),
+        ),
+    ] {
+        let file = temp.file(name, &bytes);
+        assert_eq!(
+            read_archive(&file, ArchiveFormat::SevenZip)
+                .unwrap_err()
+                .code,
+            "INVALID_ARCHIVE",
+            "{name}"
+        );
+    }
+    // Control: one coder with the explicit counts 1 in / 1 out is read.
+    let file = temp.file(
+        "explicit.7z",
+        &seven_raw_header(&header(1, &[1, 0x11, 0, 1, 1], 1), b"x"),
+    );
+    let members = read_archive(&file, ArchiveFormat::SevenZip).unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(
+        (members[0].path.as_str(), &members[0].bytes[..]),
+        ("a", &b"x"[..])
+    );
+}
+
 #[test]
 fn seven_zip_entry_count_and_header_size_precede_metadata_allocation() {
     let temp = Temp::new();

@@ -1,10 +1,11 @@
 import { MockSocialApi } from './mockSocial';
 import { identityProfile, inviteCard } from './socialMapping';
-import { catalogFixtures, defaultSettings, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles } from './fixtures';
+import { catalogFixtures, defaultSettings, exampleDiffs, exampleReportFiles, exampleReports, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles, tipRecipientFixtures } from './fixtures';
+import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
 import type { ActionConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, emptyPortStatus, examplePortFolders, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
+import { PORT_ID, PortTasks, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -37,6 +38,12 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private portFolders: PortFolders = copy(examplePortFolders);
     private portScenario: PortScenario = 'missing-files';
     private portTasks = new PortTasks();
+    /** EXAMPLE DATA: the tip flow of the desktop app, with made-up recipients and codes no wallet can read. */
+    readonly zap = new MockZap({
+        wait: () => this.wait(), now: () => this.presenceNow(), identity: () => this.getIdentity(),
+        contacts: async () => (await this.getSocial())?.contacts ?? [],
+        recipients: id => { this.find(id); return this.review === 'empty' ? [] : copy(tipRecipientFixtures(id)); },
+    });
     constructor(private latency = 300, options?: { invites?: InviteLists; now?: () => number }) {
         super();
         if (options?.now) this.presenceNow = options.now;
@@ -71,6 +78,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         this.inviteApi.reset();
         this.tipTarget = null;
         this.prepared = null;
+        this.zap.reset();
         this.opened.clear();
         this.found.clear();
         const pkg = this.find('skycraft');
@@ -101,8 +109,9 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         const step = order.indexOf(scenario);
         if (step >= 1) { port.content = { gameDir: exampleGameDir, missing: [] }; folders.gameDir = exampleGameDir; }
         if (step >= 2) folders.source = exampleSource;
-        if (step >= 3) { port.runtime.built = true; port.runtime.outputs = copy(exampleOutputs); }
+        if (step >= 3) { port.runtime.built = true; port.runtime.outputs = copy(exampleOutputs); port.runtime.reports = examplePortReports(); port.runtime.diffs = examplePortDiffs(); }
         if (step >= 4) port.runtime.approved = true;
+        if (step >= 3) port.evidence = examplePortEvidence(port.runtime.approved);
         if (step >= 5) port.prepared = examplePrepared();
         if (scenario === 'running') port.session = { ...idleSession(), running: true, id: 'example-session-1', kind: 'play', address: '127.0.0.1:28960' };
         if (scenario === 'hosting') port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
@@ -149,10 +158,14 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             if (port !== this.port) throw new Error('The review scenario changed. Start this action again.');
             port.runtime.built = true;
             port.runtime.outputs = copy(exampleOutputs);
+            port.runtime.reports = examplePortReports();
+            port.runtime.diffs = examplePortDiffs();
+            port.evidence = examplePortEvidence(port.runtime.approved);
             if (approve) {
                 const same = approve.length === port.runtime.outputs.length && approve.every(o => port.runtime.outputs.some(p => p.path === o.path && p.size === o.size && p.sha256 === o.sha256));
                 if (!same) throw new Error('APPROVAL_CHANGED: the built files are not the ones you checked. Check the files again before approving');
                 port.runtime.approved = true;
+                port.evidence = examplePortEvidence(true);
             }
             else if (!port.runtime.approved) {
                 throw new Error('NATIVE_APPROVAL_REQUIRED: approve these new files before they can run: release/t6-session.exe, release/t6-client.exe (CLI exit 1)');
@@ -252,6 +265,8 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             overwrites: [], externalState: pkg.kind === 'passthrough' ? ['%LOCALAPPDATA%\\SkyCraft · worlds, account data and bundled Prism', 'Documents\\My Games\\Skyrim Special Edition · saves, configuration and SKSE logs'] : [pkg.port!.saveLocation],
             firstLaunch: pkg.kind === 'passthrough' ? ['Bundled Prism 11.1.1 asks for Microsoft sign-in.', 'Prism downloads Minecraft, Fabric and Java.'] : ['Prepare owned assets. Start the server role, then the client role.'],
             missing: pkg.components.filter(c => !c.verified).map(c => c.title), trustApprovalRequired: pkg.trust === 'Unverified',
+            // EXAMPLE DATA: what the capability reports of the real plan look like.
+            ...(id === 'skycraft' ? { reportFiles: copy(exampleReportFiles), capabilityReports: copy(exampleReports), capabilityDiffs: copy(exampleDiffs), evidence: copy(pkg.evidence) } : {}),
         };
     }
     async importManualFile(componentId: string, path: string): Promise<Component> {
@@ -433,7 +448,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         const book = await this.getInvites(); const social = await this.getSocial();
         return book.received.filter(entry => entry.state.state === 'pending').map(entry => inviteCard(entry, this.find(entry.packageId), this.packageJoinability(entry.packageId), social?.contacts.find(contact => contact.pubkey === entry.host)));
     }
-    async resolveTipRecipients(id: string): Promise<TipRecipient[]> { await this.read(); this.prepared = null; this.tipTarget = id; return this.review === 'empty' ? [] : copy(this.find(id).recipients); }
+    async resolveTipRecipients(id: string): Promise<TipRecipient[]> { await this.read(); this.prepared = null; this.tipTarget = id; this.find(id); return this.review === 'empty' ? [] : copy(tipRecipientFixtures(id)); }
     async prepareTip(input: TipInput): Promise<PreparedTip> {
         await this.read();
         this.prepared = null;
@@ -441,7 +456,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             throw new Error('Choose a package before preparing a tip.');
         if (input.comment.length > 280)
             throw new Error('Keep the comment to 280 characters.');
-        const recipients = splitTip(input.amount, this.find(this.tipTarget).recipients);
+        const recipients = splitTip(input.amount, tipRecipientFixtures(this.find(this.tipTarget).id));
         if (recipients.some(r => r.amount < 1))
             throw new Error('The amount is too small for this split. Increase it so each recipient gets at least 1 sat.');
         this.prepared = { ...input, packageId: this.tipTarget, recipients, visibilityText: visibilityText(input.visibility, { recipients: recipients.map(r => r.name).join(' and '), amount: input.amount, package: this.find(this.tipTarget).title }) };

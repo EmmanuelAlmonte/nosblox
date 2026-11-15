@@ -4,7 +4,7 @@ Milestone 1: **live acceptance passed on 2026-10-07** on Emma's Steam Skyrim SE 
 
 Unofficial fan project; not affiliated with Bethesda, Mojang, Microsoft, Valve, SKSE, Address Library or SkyCraft authors.
 
-The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust validates only; this milestone never builds or launches it.
+The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust is built and launched only as [docs/design/ports-m4.md](docs/design/ports-m4.md) specifies; every other port is manifest validation only.
 
 ## Implemented and checked on fixtures
 
@@ -16,8 +16,17 @@ The original game runs passthrough mods. Native Rust ports have separate content
 - Installation ownership and operation locks; conflicts preserve foreign bytes. The plan includes internal .nosblox-owner.json, removed after verified restore. Use the original data directory for uninstall/repair.
 - Fresh Steam discovery binds mutation to the package's canonical installation; edited ledger roots are refused. Absolute mutation targets prevent writes against the CLI's working directory.
 - Original transaction intent and the game owner's plan digest also bind touched paths, pre-images and cleanup; edited ledgers cannot redirect restoration within the game tree.
-- Required runtime-download declarations, source provenance and optional tip-recipient metadata. Prices/payment gates and self-declared trust/safety fields are rejected. No payment or signing behavior exists.
+- Required runtime-download declarations, source provenance and optional tip-recipient metadata. Prices/payment gates and self-declared trust/safety fields are rejected. A manifest cannot start a payment or a signature; tips are described in the next section.
 - Exact native-hash approval and a local blocklist at install/replay and every launch. Approval is consent, never a safety claim; revoked artifacts can still be uninstalled/restored.
+
+## Capability reports and zap tips (2026-11-15)
+
+Specification and the test status of every row: [docs/design/verification-and-tips.md](docs/design/verification-and-tips.md). Both features are tested with fixtures on Windows only. macOS is not tested.
+
+- Capability reports. nosblox reads the exact bytes of a package's native files and archives (Windows programs, Java classes, nested ZIP, JAR and 7z) and lists what the code can do: use the network, start other programs, and so on. It never runs the code. A report is not a safety result, and approval stays consent. Limits: it reads import tables and class references only, so code that is downloaded later, loaded while running or packed is not read; macOS and Linux programs are recognised and not analysed; the real SkyCraft archive has not been run through it yet.
+- Changes between versions. Before you approve a new version, `install` and `prepare` say which listed capabilities it adds compared with the version you approved before.
+- Local records, shown as "What nosblox checked on this PC": the pinned hash, your approval, your own blocklist and the capability report. The level is `unverified`, or `blocked` for a hash on your own blocklist. There is no antivirus scan and no reviewer statement.
+- Zap tips, in the desktop app. You can tip a friend, or a package's listed recipients, from your own Lightning wallet: nosblox finds the recipient's Lightning address, asks their provider for an invoice, checks it and shows it as a QR code. A provider is contacted only after you have seen its domain and pressed Continue. nosblox never pays, holds no funds or wallet secret, and cannot tell whether you paid. Limits: no real Lightning provider has been contacted and no real invoice or payment has been made yet (the first real tip is Emma's); no real package lists tip recipients, so today only friends can be tipped; there is no NWC, wallet vault or spending cap; the dialogs have not been checked in a running window.
 
 ## Tested on a real game (2026-10-07)
 
@@ -54,7 +63,18 @@ nosblox repair skycraft [--rollback]
 nosblox recover-sessions skycraft [--confirm-closed]
 nosblox uninstall skycraft
 nosblox verify skycraft [--full]
+nosblox inspect <package>
+nosblox fetch skycraft --expect-plan <digest> --approve-download
+nosblox blocklist add <sha256> --reason <text>
+nosblox blocklist remove <sha256>
+nosblox blocklist list
 ```
+
+`nosblox inspect <package>` shows what a package's code can do. It is not a safety result. It never downloads or approves, and it writes only its own reports under the data directory.
+
+`nosblox fetch <package> --expect-plan <digest> --approve-download` downloads the pinned archives and installs nothing, so the reports can be read before native approval. Only its refusals and the already-downloaded case are tested; a real download through it has not run yet.
+
+`nosblox blocklist add|remove|list` manages your own list of revoked hashes. `add` and `remove` ask for YES (or take `--yes`). A listed hash stops install and launch; uninstall and restore stay available.
 
 The BO2Rust port (`execution: local-dev`, docs/design/ports-m4.md) has its own commands:
 
@@ -119,8 +139,8 @@ LOCALAPPDATA/SkyCraft may contain worlds and Prism account state. Preserve it by
 
 ## Scope and evidence
 
-See [recon](docs/recon-m1.md), [tracker](docs/implementation-m1.md), [command/acceptance report](docs/report-m1.md), [review](docs/review-m1.md), [ADRs](docs/adr/0001-execution-models.md), and [notices](THIRD_PARTY_NOTICES.md). UI/Tauri, Nostr, multiplayer, port execution, extra stores/titles, publishing and virtual filesystems are outside this milestone.
+See [recon](docs/recon-m1.md), [tracker](docs/implementation-m1.md), [command/acceptance report](docs/report-m1.md), [review](docs/review-m1.md), [ADRs](docs/adr/0001-execution-models.md), and [notices](THIRD_PARTY_NOTICES.md). UI/Tauri, Nostr, multiplayer and port execution were outside milestone 1; that later work and its status are in [docs/backlog.md](docs/backlog.md). Extra stores/titles, publishing and virtual filesystems are not built.
 
 [Manual acquisition instructions](docs/manual-acquisition.md) identify both exact file-page choices. Five owned test/review folders remain outside Git because automatic approval review blocked cleanup; the report lists their paths and ownership.
 
-Unofficial fan project, unaffiliated with Bethesda, ZeniMax, Mojang, Microsoft or referenced authors. Players provide legitimate games/accounts. AI assisted implementation and review. Untested behavior is not described as working. Local repository only: no remote or push.
+Unofficial fan project, unaffiliated with Bethesda, ZeniMax, Mojang, Microsoft or referenced authors. Players provide legitimate games/accounts. AI assisted implementation and review. Untested behavior is not described as working. The repository is private.

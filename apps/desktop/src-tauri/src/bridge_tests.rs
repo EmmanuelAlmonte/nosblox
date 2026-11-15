@@ -370,6 +370,136 @@ fn argument_admission_requires_confirmation_and_only_skycraft() {
         ]
     );
 }
+/// VA18, bridge part: the download step is its own command with exactly the 2.7
+/// arguments. It never carries `--yes` or `--approve-native`, whatever it is sent.
+#[test]
+fn fetch_builds_exactly_the_download_step_arguments() {
+    let digest = "0123456789abcdef".repeat(4);
+    let built = fetch_args("skycraft".into(), digest.clone(), true).unwrap();
+    let expected: Vec<OsString> = [
+        "fetch",
+        "skycraft",
+        "--expect-plan",
+        digest.as_str(),
+        "--approve-download",
+        "--json",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    assert_eq!(built, expected);
+    for forbidden in ["--yes", "--approve-native", "install", "--game-dir"] {
+        assert!(!built.iter().any(|arg| arg == forbidden), "{forbidden}");
+    }
+    // The download consent is required; without it nothing is built.
+    assert!(fetch_args("skycraft".into(), digest.clone(), false)
+        .unwrap_err()
+        .starts_with("DOWNLOAD_APPROVAL_REQUIRED:"));
+    // The reviewed digest is always sent: one that is not a digest is refused.
+    for bad in [
+        String::new(),
+        digest[..63].to_string(),
+        format!("{digest}0"),
+        digest.to_uppercase(),
+        format!("{}g", &digest[..63]),
+        "--approve-native".into(),
+        format!("{} --yes", &digest[..58]),
+    ] {
+        assert!(
+            fetch_args("skycraft".into(), bad.clone(), true)
+                .unwrap_err()
+                .starts_with("PLAN_CHANGED:"),
+            "{bad:?}"
+        );
+    }
+    // Only SkyCraft, as for every other deploy command.
+    for package in ["bo2rust", "", "--yes", "skycraft --yes", "SkyCraft"] {
+        assert!(
+            fetch_args(package.into(), digest.clone(), true)
+                .unwrap_err()
+                .starts_with("UNSUPPORTED_PACKAGE:"),
+            "{package:?}"
+        );
+    }
+    // Registered beside the unchanged install command, which keeps its own flags.
+    let main = include_str!("main.rs");
+    assert!(main.contains("bridge::fetch,") && main.contains("bridge::install,"));
+    let source = include_str!("bridge.rs");
+    let fetch = source
+        .split("pub(crate) fn fetch_args(")
+        .nth(1)
+        .unwrap()
+        .split("#[tauri::command]")
+        .next()
+        .unwrap();
+    assert!(!fetch.contains("\"--yes\"") && !fetch.contains("\"--approve-native\""));
+    assert!(!fetch.contains("confirmed_args"));
+}
+/// The real CLI refuses a digest that is not the plan's before anything is acquired:
+/// the data folder stays empty and the fixture game tree is unchanged.
+#[test]
+#[cfg(windows)]
+fn fixture_fetch_refuses_a_wrong_digest_and_writes_nothing_through_real_cli() {
+    let f = Fixture::new();
+    let error = f
+        .bridge
+        .run(fetch_args("skycraft".into(), "0".repeat(64), true).unwrap())
+        .unwrap_err();
+    assert!(error.starts_with("PLAN_CHANGED:"), "{error}");
+    assert!(error.contains("CLI exit 1"), "{error}");
+    f.assert_untouched();
+}
+/// `evidence` as the real CLI prints it for a package with nothing of it on this PC
+/// yet. `apps/desktop/tests/capability-reports.test.ts` holds the same literal.
+#[cfg(windows)]
+const FRESH_EVIDENCE: &str = r#"{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"missing"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}"#;
+/// The verification members reach the window as the real CLI writes them: the
+/// bridge passes `plan --json` and `status --json` through unchanged, and the shapes
+/// are the ones `src/api/reports.ts` reads (verification-and-tips.md 2.4, 2.5).
+#[test]
+#[cfg(windows)]
+fn fixture_plan_carries_reports_diffs_reasons_and_evidence_through_real_cli() {
+    let f = Fixture::new();
+    let text = f.run(&["plan", "skycraft", "--json"]).unwrap();
+    let plan = json_value!(text);
+    // Nothing is cached in the fixture: no report, and a reason for each file.
+    assert!(plan["capability_reports"]
+        .as_object()
+        .is_some_and(|reports| reports.is_empty()));
+    assert!(plan["capability_diffs"].is_object());
+    let unavailable = plan["capability_unavailable"].as_array().unwrap();
+    assert!(!unavailable.is_empty());
+    for entry in unavailable {
+        assert_eq!(entry.as_object().unwrap().len(), 3, "{entry}");
+        assert!(!entry["name"].as_str().unwrap().is_empty());
+        assert_eq!(entry["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(entry["reason"], "archive-not-cached");
+    }
+    // The files the window names reports by: the plan's own lists.
+    assert!(plan["plan"]["source_artifacts"][0]["filename"].is_string());
+    assert!(plan["plan"]["source_artifacts"][0]["sha256"].is_string());
+    assert!(plan["plan"]["writes"][0]["path"].is_string());
+    assert!(plan["plan"]["writes"][0]["post_sha256"].is_string());
+    assert_eq!(
+        plan["required_approvals"]["native"][0]["sha256"],
+        plan["capability_unavailable"][0]["sha256"]
+    );
+    // The evidence of a package with nothing of it on this PC yet, pinned on both
+    // sides: the window test reads this same literal.
+    assert_eq!(plan["evidence"], json_value!(FRESH_EVIDENCE.to_string()));
+    let window = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/capability-reports.test.ts"),
+    )
+    .unwrap();
+    assert!(window.contains(&format!("'{FRESH_EVIDENCE}'")));
+    f.assert_untouched();
+    // A deployed fixture: each status item carries its evidence.
+    f.seed();
+    let status = json_value!(f.run(&["status", "--json"]).unwrap());
+    let item = &status.as_array().unwrap()[0];
+    assert_eq!(item["package"], "skycraft");
+    assert_eq!(item["evidence"]["level"], "unverified");
+    assert_eq!(item["evidence"]["checks"].as_array().unwrap().len(), 9);
+}
 #[cfg(windows)]
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
@@ -784,6 +914,39 @@ fn fixture_overrides_are_debug_only() {
     let expected = |leaf: &str| cfg!(debug_assertions).then(|| root.join(leaf));
     assert_eq!(bridge.steam, expected("steam"));
     assert_eq!(bridge.data, expected("data"));
+}
+/// No test reaches this PC through the real CLI: a bridge to the repository's own
+/// build with no fixture Steam root, or no data folder, is refused before anything
+/// starts. (`catalog` reads only the catalog, so a missing check fails here without
+/// a scan.) Every real-CLI test therefore names both, as `Fixture::new` does.
+#[test]
+fn real_cli_bridge_without_a_fixture_steam_root_and_data_folder_starts_nothing() {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap();
+    let binary = repository.join(if cfg!(windows) {
+        "target/debug/nosblox.exe"
+    } else {
+        "target/debug/nosblox"
+    });
+    // An absolute path that is only named: the refusal comes before any use of it.
+    let named = std::env::temp_dir().join("nosblox-desktop-never-created");
+    for (steam, data) in [
+        (None, Some(named.clone())),
+        (Some(named.clone()), None),
+        (None, None),
+    ] {
+        let bridge = CliBridge {
+            binary: binary.clone(),
+            catalog: repository.clone(),
+            steam,
+            data,
+        };
+        let error = bridge.run(vec!["catalog".into()]).unwrap_err();
+        assert!(error.starts_with("TEST_FIXTURE_REQUIRED:"), "{error}");
+    }
+    assert!(!named.exists());
 }
 
 /// Probes the shipped Windows transport with a small first-party program built

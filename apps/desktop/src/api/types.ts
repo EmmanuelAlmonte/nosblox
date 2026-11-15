@@ -116,7 +116,12 @@ export interface LauncherPackage {
     /** Real API only: files that were already installed (kept, not owned) and changed after install; launch refuses until they match again. */
     keptChanged?: string[];
     runtimeDownloads: boolean;
-    recipients: TipRecipient[];
+    /** The manifest's own words about what it downloads at run time. Manifest text: shown bounded, never as a result. */
+    runtimeDownloadDescription?: string;
+    /** How many tip recipients the manifest lists. Names, npubs and provider domains arrive only when a tip is opened. */
+    tipRecipientCount: number;
+    /** What nosblox checked on this PC (verification-and-tips.md 2.4), as the CLI sent it; read through `readEvidence`. */
+    evidence?: unknown;
     port?: {
         ownedContent: string;
         build: string;
@@ -151,7 +156,25 @@ export interface InstallPlan {
     keptInPlace?: string[];
     /** Real API only: what install does with each manual component's existing files, in plain words. */
     componentNotes?: { id: string; title: string; satisfiedInPlace: boolean; note: string }[];
+    /** Capability reports keyed by SHA-256, as the CLI sent them (2.5); read through `reportViews`. */
+    capabilityReports?: ReportMap;
+    /** Capability diffs against the version approved before, keyed by SHA-256 (2.3). */
+    capabilityDiffs?: ReportMap;
+    /** Files that have no report, each with a reason code (`{ name, sha256, reason }`). */
+    capabilityUnavailable?: unknown;
+    /** What nosblox checked for this plan (2.4). */
+    evidence?: unknown;
+    /** Every file the plan has a report or a no-report reason for, with the name the plan gives it. */
+    reportFiles?: ReportFile[];
 }
+/** Report, diff and evidence members cross the IPC boundary as the CLI wrote them and are parsed where they are shown. */
+export type ReportMap = Record<string, unknown>;
+/** One file a capability report belongs to: its plan name and exact hash. */
+export interface ReportFile { name: string; sha256: string; }
+/** Explicit consent for the download step alone (`fetch`): the reviewed digest and the download approval. */
+export interface DownloadConfirmation { confirmed: boolean; expectPlan: string; approveDownload: boolean; }
+/** `nosblox fetch <package> --expect-plan <digest> --approve-download --json`. */
+export interface DownloadResult { package: string; state: string; cached: { filename: string; size: number; sha256: string }[]; }
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; approveDownload: boolean; approveNative: boolean; }
 export interface ActionConfirmation { confirmed: boolean; }
@@ -227,6 +250,8 @@ export type PaymentResult = {
     exampleCode: string;
 };
 export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
+    /** Tips paid from the player's own wallet (verification-and-tips.md 3.9, 3.10). */
+    zap: TipApi;
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
@@ -241,6 +266,12 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     openComponentPage(id: string): Promise<void>;
     /** Files dropped on the window. Resolves to a function that stops listening. */
     onFileDrop(handlers: FileDropHandlers): Promise<() => void>;
+    /**
+     * The download step alone, so the capability reports can be shown before native consent.
+     * Never installs and never approves native code. Done only when it resolves and a fresh
+     * plan lists no download.
+     */
+    downloadFirst?(id: string, confirmation: DownloadConfirmation): Promise<DownloadResult>;
     install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep>;
     launch(id: string, confirmation?: ActionConfirmation): AsyncIterable<ProgressStep>;
     uninstall(id: string, options?: {
@@ -253,6 +284,7 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     verify?(id: string): Promise<string>;
     listFriends(): Promise<Friend[]>;
     listInvites(): Promise<Invite[]>;
+    // Mock-only preview of NWC, phone, caps and routing. The real API keeps stubs; real tips go through `zap`.
     resolveTipRecipients(id: string): Promise<TipRecipient[]>;
     prepareTip(input: TipInput): Promise<PreparedTip>;
     payTip(method: PaymentMethod): Promise<PaymentResult>;
@@ -273,10 +305,16 @@ export interface PortOutput { path: string; size: number; sha256: string; }
 export interface PortStatus {
     package: string;
     content: { gameDir: string | null; missing: string[] };
-    runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[] };
+    /**
+     * `reports` and `diffs` are keyed by output SHA-256 (verification-and-tips.md 2.5, 2.7);
+     * `unavailable` lists outputs with no report and why. The host admits only keys of `outputs`.
+     */
+    runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[]; reports: ReportMap; diffs: ReportMap; unavailable?: unknown };
     /** The imported prepared folder, read from its receipt only (slice 2, JF1). */
     prepared: PortPrepared;
     session: PortSession;
+    /** What nosblox checked on this PC (2.4); null until the CLI sends it. */
+    evidence: unknown;
 }
 /** `complete`: the receipt says every product is present; `dropped`: products the folder leaves out on purpose. */
 export interface PortPrepared { imported: boolean; complete: boolean; seeded: boolean; digest: string | null; dropped: string[]; }
@@ -479,4 +517,67 @@ export interface SignerApi {
     onSignerAuthUrl(handler: (request: SignerAuthRequest) => void): Promise<() => void>;
     /** Opens the most recent approval URL in the default browser; the backend refuses any other URL. */
     openSignerAuthUrl(url: string): Promise<void>;
+}
+
+// ---- Zap tips (docs/design/verification-and-tips.md 3.9 and 3.10) ----------
+// Mirrors the desktop backend's `zap_*` commands (serde camelCase). Change both together.
+// The window never holds a key and never supplies a URL, an address or a share.
+export type ZapTarget = { kind: 'contact'; pubkey: string } | { kind: 'package'; packageId: string };
+/** Public zap, anonymous zap or private tip (3.1). */
+export type ZapMode = 'public' | 'anonymous' | 'private';
+/** One recipient as `zap_open` returns it. `name`, `address` and `providerDomain` are remote text. */
+export interface ZapRecipient {
+    pubkey: string; npub: string; name: string; role: string; weight: number;
+    /** The Lightning address (`lud16`), or the decoded `lud06` address. */
+    address: string;
+    providerDomain: string;
+}
+export interface ZapSession { sessionId: string; recipients: ZapRecipient[]; }
+/** Per recipient after the pay-request step, in `zap_open` order. `callbackDomain` is remote text. */
+export interface ZapRange { canZap: boolean; minSat: number; maxSat: number; commentMax: number; callbackDomain: string; }
+export interface ZapResolved { recipients: ZapRange[]; modes: ZapMode[]; }
+export interface ZapReviewInput { sessionId: string; totalSat: number; comment: string; mode: ZapMode; }
+export interface ZapShare { recipientIndex: number; amountSat: number; }
+export interface ZapReview { shares: ZapShare[]; }
+/** Rows of `0` and `1` characters, `size` of them, each `size` long, without a quiet zone. */
+export interface QrMatrix { size: number; rows: string[]; }
+export interface ZapInvoice {
+    zapId: string; amountSat: number;
+    /** The invoice the backend checked; for display and copy only. */
+    invoice: string;
+    /** Null when the invoice does not fit a QR code; copy and the wallet handoff remain. */
+    qr: QrMatrix | null;
+    /** Unix seconds. */
+    expiresAt: number;
+    receiptExpected: boolean;
+    /** Mock only: example data, not a real invoice. */
+    example?: boolean;
+}
+/** nosblox never pays and never learns whether the player paid; no state is a payment result (3.7). */
+export type ZapReceiptState = 'waiting' | 'receipt-seen' | 'watch-ended' | 'invoice-expired' | 'no-receipt-expected';
+/** One invoice that was shown (3.8). No invoice string and no secret. */
+export interface ZapHistoryEntry {
+    /** Unix seconds. */
+    time: number;
+    targetKind: 'contact' | 'package';
+    /** The recipient's public key, hex. */
+    recipient: string;
+    amountSat: number; mode: ZapMode; providerDomain: string; paymentHash: string;
+    state: ZapReceiptState;
+}
+export interface TipApi {
+    /** Reads the recipients' profiles from the player's relays. Contacts no Lightning provider. */
+    open(target: ZapTarget): Promise<ZapSession>;
+    /** After Continue only: asks each provider for its pay request. */
+    resolve(sessionId: string): Promise<ZapResolved>;
+    /** Fixes total, comment and mode; the backend computes every share. No network. */
+    review(input: ZapReviewInput): Promise<ZapReview>;
+    /** One recipient at a time, in index order: signs the request, gets and checks the invoice. */
+    prepare(sessionId: string, recipientIndex: number): Promise<ZapInvoice>;
+    /** Hands the backend-held invoice to a wallet app on this PC. Only the id leaves the window. */
+    openWallet(zapId: string): Promise<void>;
+    status(zapId: string): Promise<ZapReceiptState>;
+    /** Ends the session and stops its receipt watches. */
+    close(sessionId: string): Promise<void>;
+    history(): Promise<ZapHistoryEntry[]>;
 }

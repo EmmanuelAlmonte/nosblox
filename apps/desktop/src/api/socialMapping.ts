@@ -12,6 +12,15 @@ export const boundedText = (text: string, max: number): string => {
     const chars = Array.from(text);
     return visibleText(chars.length > max ? `${chars.slice(0, max).join('')}…` : text);
 };
+// Control characters (C0, DEL, C1) and the line and paragraph separators: a file or a provider
+// can put them in a name, where they would break a line or hide what follows.
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
+/**
+ * `boundedText`, with control characters shown as escapes too. For strings that come from a
+ * file (DLL, class and member names) or from a Lightning provider, which have no other limit.
+ */
+export const untrustedText = (text: string, max: number): string =>
+    boundedText(text, max).replace(CONTROL, c => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`);
 /** Remote package ids and versions are limited only by the message size cap. */
 export const MAX_PACKAGE_TEXT = 64;
 export const shortNpub = (npub: string): string => `${npub.slice(0, 9)}…${npub.slice(-4)}`;

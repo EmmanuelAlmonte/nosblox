@@ -1,37 +1,45 @@
 # Mod verification and zap tips
 
-Status: specification, 2026-11-14 (coordinator). Emma's request, 2026-11-14: "focus on
-improving and implementing the Nosblox mods validation/verification and zaps tipping
-features."
+Status: the first slice of both features is built, 2026-11-15 (coordinator). Emma's
+request, 2026-11-14: "focus on improving and implementing the Nosblox mods
+validation/verification and zaps tipping features." This text states what the code
+does. It needs no other file to be read with it.
 
-- **Verification (sections 0 to 2, the TV rows and VA checks): build from this text
-  plus its corrections.** Four critics reviewed the first draft (55 findings, each
-  checked by a second agent) and the verification findings are applied here. An audit
-  on 2026-11-15 then found 54 further gaps (13 that would block an implementer). They
-  are not applied to this text: Emma asked for building, not more polishing. They are
-  in `%LOCALAPPDATA%\codex-bg\reviews\vt\audit-gaps.md`; where a fix there and this
-  text disagree, the fix wins.
-- **Zap tips (sections 3 and 4, the ZT rows and ZA checks): build from this text plus
-  the critics' zap findings.** The zap client is written in Rust in `nosblox-social`,
-  with the `lightning-invoice` and `qrcode` crates (Emma, 2026-11-15: "Yes, download",
-  and after a comparison with the NDK, "Yes, use Rust"; 3.14 and ADR 0012). The editor
-  that applied the findings was cut off part-way through these sections, and the ZA
-  rows are still the first draft. The findings are in
-  `%LOCALAPPDATA%\codex-bg\reviews\vt\critique\` (`index.md`, then `NN.md`; "Better
-  fix", when present, replaces "Proposed fix"). Where a zap finding's fix and this text
-  disagree, the fix wins, under these decisions: an anonymous zap names the configured
-  default relays and its receipt watch runs on its own keyless relay client (finding
-  09); the test dialer, resolver, clock and accepted network are constructor arguments
-  of the zap client, never configuration (finding 05), with one TLS config function
-  and no `dangerous()` verifier (finding 06); the invoice check uses
-  `lightning-invoice`, never an in-house parser; the history keeps the recipient for
-  every mode; source files are flat (`zap.rs`, `zap_*.rs`).
-- The lane that builds a section corrects its text to match what was built, in the
-  same change.
+- **Built, verification.** The analyser (TV1), the report store, lineage and diff
+  (TV2), evidence and level (TV3), the new CLI members and the `inspect` and `fetch`
+  commands (TV4), the `blocklist` commands (TV5) and the desktop surface (TV8). The
+  rows of 2.8 (TV6, TV7, TV9 to TV13) are not built.
+- **Built, zap tips.** Rows ZT1 to ZT8 and ZT11: a tip paid from the player's own
+  wallet, to a friend or to a package's recipients. The zap client is written in Rust
+  in `nosblox-social`, with the `lightning-invoice` and `qrcode` crates (Emma,
+  2026-11-15: "Yes, download", and after a comparison with the NDK, "Yes, use Rust";
+  3.14 and ADR 0012). Everything 3.1 lists under "Not built" is not built.
+- **Tested, on Windows only (2026-11-15).** One independent review of each area
+  followed the build, and its corrections are in the code this text describes. The
+  coordinator's full run on the corrected code passed: the root workspace (1,128
+  tests, 12 ignored), the desktop backend (144 tests, 1 ignored; it ran after the root
+  build, so it used the corrected CLI) and the frontend (1,073 tests), with clippy,
+  formatting, typecheck, lint and build. The run before the review had 1,097, 143 and
+  1,069.
+- **Not tested.**
+  - macOS: neither feature has been compiled or run there.
+  - Any real Lightning provider, and any real invoice or payment (row ZT10; Emma only,
+    approval gate 5). A TLS handshake against the bundled web roots has never run.
+  - A `fetch` that downloads (approval gate 1). Only its refusals and the
+    already-cached path ran.
+  - `inspect` on built BO2Rust outputs (VA16 b): this PC holds no build of the pinned
+    revision. The real SkyCraft archive (VA16 a) was read once and gave the expected
+    report.
+  - The UI in a running window: the dialogs are checked by markup tests only, and no
+    command was called over real IPC.
+  - Public and anonymous zaps through the desktop backend (they are tested in
+    `nosblox-social` only), and the wallet handoff with a real invoice.
+- Section 6 marks every acceptance row as tested, not tested or not built, and names
+  what was added with the review corrections. Section 8 lists what waits for Emma.
 
-## 0. Where the code stands (read-only map, 2026-11-14)
+## 0. Where the code stood before this work (2026-11-14)
 
-Six read-only agents mapped the code before this was written. What they found:
+The state of the code before the first slice was built, for reference:
 
 - Approval is by SHA-256 and size in `<data>/approvals/<sha256>.json`
   (`crates/nosblox-core/src/trust.rs`). The record is closed (`deny_unknown_fields`).
@@ -59,9 +67,10 @@ Six read-only agents mapped the code before this was written. What they found:
 - The desktop rebuilds `port-status` through `status_view`
   (apps/desktop/src-tauri/src/ports.rs), a fixed template: a member it does not name is
   dropped.
-- The archive readers in `components.rs` are private and fail the whole archive on the
-  first bad entry. `cache::read_local` refuses a file with more than one link, and
-  cargo hard-links every build output.
+- The in-memory archive readers in `components.rs` (`read_archive_bytes`, `read_zip`,
+  `read_seven_zip`) are private; the public `read_archive` takes a path. All fail the
+  whole archive on the first bad entry. `cache::read_local` refuses a file with more
+  than one link, and cargo hard-links every build output.
 - The desktop sets `allow_loopback_ws` from an environment variable in debug builds,
   and the Mac app in use is a debug build (docs/design/macos.md).
 
@@ -91,12 +100,19 @@ Six read-only agents mapped the code before this was written. What they found:
    gates, manifests are data, typed signing only (docs/design/social-m2.md), and ADR
    0007's dependency set (no new npm package; `package-lock.json` does not change).
    Every test and every agent run of the CLI passes `--data-dir` set to a temporary
-   folder (or a temporary `SocialConfig.data_dir`). No lane runs any nosblox command
+   folder (or a temporary `SocialConfig.data_dir`). No agent runs any nosblox command
    against the default data folder or a real game folder. Fixtures are synthetic bytes
    built in the test, hosts under `.test`, and keys generated in the test or taken from
    published specification test vectors (BOLT 11, NIP and LUD examples), plus the
    synthetic TLS test keys of ZA2b. No report made from a real artifact, no invoice
-   from a real provider and no real person's Lightning address is committed.
+   from a real provider and no real person's Lightning address is committed. The
+   NIP-57 `lnurl` example is kept only as its opaque bech32 string: the address it
+   decodes to is written in no file of `crates/nosblox-social`, and a test scans the
+   crate for it. In desktop backend tests the bridge refuses to start the repository's
+   CLI build (a binary in `target/debug`) unless a fixture Steam root and a data
+   folder are both set (`TEST_FIXTURE_REQUIRED`, test builds only), so a backend test
+   cannot reach this PC's Steam library or the default data folder through the real
+   CLI.
 
 ## 2. Verification
 
@@ -105,17 +121,25 @@ Six read-only agents mapped the code before this was written. What they found:
 A new portable module in `nosblox-core`, `inspect`, reads the exact bytes of an
 artifact and reports what the code is able to do. It never executes, loads, extracts to
 disk or shells out. It does no file IO: callers pass bytes (2.2). It has no dependency
-beyond those the crate already has. Section 5 fixes the file names.
+beyond those the crate already has. Section 5 lists the files.
 
-Entry point (names fixed so lanes can work in parallel):
+Entry point:
 
 ```rust
 pub fn analyze(name: &str, bytes: &[u8]) -> Report;          // never fails, never panics
 pub fn analyze_with(name: &str, bytes: &[u8], limits: &Limits) -> Report;
 ```
 
-`Limits` holds every numeric bound of this section (sizes, counts, the layer limit and
-the budgets), so tests can lower them.
+`analyze(name, bytes)` is `analyze_with(name, bytes, &Limits::default())`. `name` is
+only a label for the caller's messages: it never enters the report and never selects a
+parser. The analyser computes `sha256` and `size` from `bytes`.
+
+`Limits` holds the bounds that tests lower: the layer limit, the entries, bytes and
+member size of one archive, the two cross-layer budgets, the PE section, DLL and
+function caps, the name cut and the name scan length, the evidence count and length,
+and the smallest section whose entropy is measured. Its defaults are the values of this
+section. The 7z header, block and dictionary bounds are the constants of
+`components.rs`, and the entropy threshold is a constant; `Limits` does not hold them.
 
 A parse problem is a finding inside the report (`analysis: "partial"` or `"none"` with
 a `reason` code), never an error and never a reason to refuse an install by itself.
@@ -131,11 +155,24 @@ table order:
 | `elf` | `\x7fELF` | recognised, not analysed (`reason: "format-not-analysed"`) |
 | `sevenz` | 7z signature | members analysed, nested archives followed |
 | `zip` (includes JAR) | no start signature above, and a ZIP end record | members analysed, nested archives followed |
-| `unknown` | anything else | `analysis: "none"`, `reason: "format-not-analysed"`; empty input gives `reason: "empty"` |
+| `unknown` | anything else | `analysis: "none"`, `reason: "format-not-analysed"`; empty input gives `reason: "empty"`; a ZIP with bytes after its end record gives `reason: "malformed"` (below) |
 
-A ZIP end record means the signature `PK\x05\x06` in the last 65,557 bytes whose
-comment length ends exactly at the end of the file (the search in
-`components::guard_zip_directory`). A bare scan for the signature is not enough.
+A ZIP end record means the last signature `PK\x05\x06` in the final 65,557 bytes whose
+comment length ends exactly at the end of the file. A bare scan for the signature is
+not enough.
+
+A ZIP or JAR that has other bytes after its end record fails that test. Other readers
+may still open such a file (not measured here), so it must not pass as a plain file
+that holds no archive. nosblox recognises it when no end record passes the test above
+and a signature `PK\x05\x06` in the final 65,557 bytes has a directory-size field that
+leads back to a central-directory record (`PK\x01\x02`). Such a file is never opened.
+It is reported as holding an archive that could not be read: the note
+`archive-unreadable` is added with the reason `malformed`, `members` is present with
+every count 0, and `format` stays what the table gives. A file with no start format is
+therefore `format: unknown`, `analysis: none`, `reason: malformed`. A PE with such a
+tail stays `pe`, keeps its imports and is `partial`/`malformed`. A member in this state
+is counted in `skipped`. An end record that does not start in the final 65,557 bytes
+is not looked for.
 
 Every file and every member is also tested for a ZIP end record, whatever its
 `format`:
@@ -145,62 +182,102 @@ Every file and every member is also tested for a ZIP end record, whatever its
   `format` keeps the start format. The file's own analysis (PE imports, class constant
   pool, 7z members) still runs.
 - When an end record is present but the archive cannot be opened, the note
-  `archive-unreadable` is added and `analysis` is at most `partial` with
-  `reason: "malformed"`. A member in this state is also counted in `skipped`.
+  `archive-unreadable` is added and `analysis` is at most `partial`, with the reason
+  the archive was refused for (`malformed`, or `bounds` for the entry limit). A member
+  in this state is also counted in `skipped`. The same note is set for a 7z that cannot
+  be opened.
 - A member that is both a start format and a ZIP is counted once under its start format
   and once under `archives`.
 
 **PE.** Read the import directory (data directory 1) and the delay-load import
 directory (data directory 13) through the section table. No export directory is read
 (row TV13). Record each imported DLL (lower-cased ASCII) and function name; an import
-by ordinal is recorded as `<dll>#<ordinal>`. Record machine (`x64`, `x86`, `arm64`,
-`other`), `exe` or `dll`, and whether a certificate table is present (data directory
-4: "a signature block is present; nosblox does not check it").
+by ordinal is recorded as `<dll>#<ordinal>`, the ordinal in decimal. Record machine,
+`exe` or `dll`, and whether a certificate table is present (data directory 4: "a
+signature block is present; nosblox does not check it").
 
+- Header fields. `machine` is `x64` for 0x8664, `x86` for 0x014c, `arm64` for 0xaa64,
+  else `other`. `kind` is `dll` when `IMAGE_FILE_DLL` (0x2000) is set in the COFF
+  characteristics, else `exe`. A data directory is present when its index is below
+  `NumberOfRvaAndSizes` and its address field is not 0.
+- Once `format` is `pe`, a COFF header, an optional header (magic not 0x10b or 0x20b,
+  or too short for the directories it declares) or a section table that cannot be read
+  gives `analysis: none`, `reason: malformed` and `pe: null`. Any later failure is
+  `partial` with `pe` filled.
 - All RVA, size and offset maths is checked u64 arithmetic and every read uses `get`.
   A wrap or a range outside the file ends that walk as `partial`/`malformed`; what was
   read before is kept.
-- An RVA maps through the first section, in table order, whose virtual range holds it.
-  A directory or name RVA that maps to no section is `partial`/`malformed`.
-- A name longer than 256 bytes is cut to 256 bytes, matched on those bytes (every
-  table entry is shorter) and the walk continues; `analysis` stays `full`. A name with
-  no terminator inside the file ends the walk as `partial`/`malformed`.
-- Only a count cap (96 sections, 512 imported DLLs, 16,384 imported functions) ends
-  the walk as `partial`/`bounds`; imports read before the cap are kept.
+- An RVA maps through the first section, in table order, with
+  `VirtualAddress <= rva < VirtualAddress + SizeOfRawData`. A section with no raw data
+  holds no RVA. A directory or name RVA that maps to no section is
+  `partial`/`malformed`.
+- A section layout that a loader may map differently from the rule above is never
+  `full`. The report is `partial`/`malformed` when a section with raw data has
+  `VirtualAddress + SizeOfRawData` greater than the `VirtualAddress` of a section at a
+  higher address, or a `PointerToRawData` that is not a multiple of 512. Imports are
+  still read by the rule above and still reported. nosblox does not model the Windows
+  loader (how Windows maps such a file is not measured here): it only declines to call
+  the file `full`, because the imports it read may not be the ones that load.
+- Names are read through the import lookup table (`OriginalFirstThunk`); when that
+  field is 0, through `FirstThunk`. Thunks are 4 bytes for PE32 and 8 for PE32+; the
+  top bit marks an import by ordinal (the low 16 bits).
+- Delay-load descriptor fields are RVAs when attribute bit 0 is set. A descriptor
+  without that bit holds addresses and ends that walk as
+  `partial`/`format-not-analysed`. A delay-load descriptor with no name table is
+  `partial`/`malformed`.
+- A name's terminator is searched for at most 4,096 bytes; none within that ends the
+  walk as `partial`/`malformed`. A name longer than 256 bytes is cut to 256 bytes,
+  matched on those bytes (every table entry is shorter) and the walk continues;
+  `analysis` stays `full`.
+- `imported_dlls` is the number of descriptors read from the import directory and the
+  delay-load directory together (a DLL named twice counts twice). `imported_functions`
+  is the number of thunk entries read from both, by name or by ordinal. The caps of
+  512 and 16,384 apply to these two totals. A cap ends the walk as `partial`/`bounds`;
+  imports read before the cap are kept.
+- With more than 96 sections only the first 96 are used, the import walks still run,
+  and the report is `partial`/`bounds`.
 - A non-zero data directory 14 (CLR header) gives `partial`/`format-not-analysed` and
   the note `managed-code-not-analysed`. Native imports are still reported. The .NET
   analysis of architecture 4.11 is not built in this slice.
+- `no-imports` is set only when both walks ended normally with no thunk entry.
 - `high-entropy-section`: a section with `IMAGE_SCN_MEM_EXECUTE` set and at least
   4,096 bytes of raw data in the file, whose Shannon entropy over byte values is at
-  least 7.2 bits per byte (a nosblox threshold).
+  least 7.2 bits per byte (a nosblox threshold). Each byte of the file is measured at
+  most once; executable sections that overlap beyond that give `partial`/`bounds`.
 - `packer-section`: a section name, with trailing NULs removed, that equals exactly
   (case-sensitive) one entry of a closed list kept in the PE table file: `UPX0`,
   `UPX1`, `UPX2`, `.aspack`, `.themida`, `.vmp0`, `.vmp1`, `.MPRESS1`, `.MPRESS2`,
-  `.petite`. This list is not pinned from a source; the coordinator confirms it before
-  the TV1 lane starts.
+  `.petite`. This list is not pinned from a source and has not been checked against
+  one.
 
 **Class files and JARs.** Parse the constant pool only (bounded: at most 65,535
 entries, declared by the format). Collect class references and method references
-(class name plus method name).
+(class name plus method name). Bytes after the constant pool are not read.
 
 - Pool entries are numbered 1 to count-1. Sizes by tag (JVMS 4.4; no copy is pinned in
-  this repository, so the TV1 lane checks them against the published table): 1 = u2
-  length plus that many bytes; 3, 4 = 4 bytes; 5, 6 = 8 bytes and take two slots; 7, 8,
-  16, 19, 20 = 2 bytes; 9, 10, 11, 12, 17, 18 = 4 bytes; 15 = 3 bytes.
-- An unknown tag, an entry or length past the end of the file, an index that is 0,
-  past the pool or the second slot of a Long or Double, or a target with the wrong tag
-  ends the parse as `partial`/`malformed`, keeping what was read.
-- Method references are tags 10 and 11, resolved only as Methodref -> Class -> Utf8
-  and Methodref -> NameAndType -> Utf8, with the tag checked at each step. Nothing
-  else is followed.
+  this repository and the sizes have not been checked against the published table):
+  1 = u2 length plus that many bytes; 3, 4 = 4 bytes; 5, 6 = 8 bytes and take two
+  slots; 7, 8, 16, 19, 20 = 2 bytes; 9, 10, 11, 12, 17, 18 = 4 bytes; 15 = 3 bytes.
+- An unknown tag, an entry or length past the end of the file, a Long or Double with
+  no room for its second slot, or a pool count of 0 ends the sizing as
+  `partial`/`malformed`, keeping what was read.
+- Class references are the names of all tag 7 entries. Method references are tags 10
+  and 11, resolved only as Methodref -> Class -> Utf8 and Methodref -> NameAndType ->
+  Utf8, with the tag checked at each step. Nothing else is followed: String,
+  Fieldref, MethodHandle, Dynamic and the other entries are only sized.
+- On a followed path, an index that is 0, past the pool or the second slot of a Long
+  or Double, or a target with the wrong tag, drops that reference and makes the report
+  `partial`/`malformed`. The other pool entries are still read.
+- Class and method names are cut to 256 bytes, like PE names.
 
 **Containers.** `inspect` walks ZIP, JAR and 7z archives itself, in memory, member by
 member, with the numeric bounds of the guarded reader (`MAX_ENTRIES` 16,384 entries,
-`MAX_TOTAL_BYTES` 512 MiB per archive, `MAX_FILE_BYTES` 128 MiB per member). It may
-share those constants and `bounded_decode`, `guard_seven_header` and `guard_coder`
-(made `pub(crate)`). It does not call `read_archive`, `read_archive_bytes`, `read_zip`,
-`read_seven_zip`, `Admission` or `guard_zip_directory`: they return every member
-decoded, fail the whole archive on the first bad entry and apply path checks.
+`MAX_TOTAL_BYTES` 512 MiB per archive, `MAX_FILE_BYTES` 128 MiB per member). It shares
+those constants and `guard_seven_header` and `guard_coder` (made `pub(crate)`). It has
+its own decoder and does not use `bounded_decode`. It does not call `read_archive`,
+`read_archive_bytes`, `read_zip`, `read_seven_zip`, `Admission` or
+`guard_zip_directory`: they return every member decoded, fail the whole archive on the
+first bad entry and apply path checks.
 
 - Layers. The bytes passed to `analyze` are layer 1. Archives at layers 1 to 4 are
   opened and their members analysed. An archive found inside a layer-4 archive is
@@ -208,37 +285,91 @@ decoded, fail the whole archive on the first bad entry and apply path checks.
   and adds the note `nested-too-deep`.
 - Names are labels. Members are analysed by content and never selected by name.
   `inspect` applies no path check (`validate_rel`, device names, case or prefix
-  collisions, link attributes). An entry is a directory only when its declared size is
-  0; an entry with data is analysed whatever its name.
-- A member is skipped (counted in `skipped`, note `members-skipped`) only when it is
-  encrypted, its compression method is not supported by this build (the `zip`
-  dependency decodes stored and deflate only), its declared size is over 128 MiB, it
-  does not decode to exactly its declared size, it fails its checksum, or the
-  per-archive 512 MiB total or a cross-layer budget is spent. The rest of the archive
-  is still analysed.
+  collisions, link attributes). A directory is a ZIP entry whose name ends in `/` and
+  whose declared size is 0, or a 7z entry marked as a directory; it is not a member
+  and is in no count. Every other entry is a file member, including a 0-byte file, and
+  an entry with data is analysed whatever its name.
+- A member is skipped (counted in `skipped`) when it is encrypted, its compression
+  method is not supported by this build (the `zip` dependency decodes stored and
+  deflate only), its local header cannot be read, its size is over 128 MiB (for a ZIP
+  member, the larger of its declared size and its compressed size), it does not decode
+  to exactly its declared size, it fails its checksum, a duplicate name hides it, or
+  the per-archive 512 MiB total or a cross-layer budget is spent. A
+  member that holds an archive which was not opened (nested too deep, over a limit or
+  unreadable) is counted in `skipped` too. The rest of the archive is still analysed.
+  The note `members-skipped` is set whenever `skipped` is above 0, whatever the cause.
 - An archive is not opened when it has more than 16,384 entries, when a 7z header,
-  block or dictionary limit is broken, or when its directory is encrypted or
-  malformed. At layer 1 the report is `analysis: "none"` with `reason: "bounds"` or
-  `"malformed"`. When nested, the parent counts it in `skipped`.
-- ZIP: count the central-directory records with a walk that checks only structure, the
-  entry limit and encryption flags. If that count differs from `ZipArchive::len()`,
-  members share a name and the crate has collapsed them: add the note
-  `duplicate-member-names`.
+  block or dictionary limit is broken, or when its directory is encrypted, multi-disk
+  or malformed. Three more cases count as `malformed` and are set out below: a ZIP
+  record with a ZIP64 block the `zip` crate reads differently from other readers, a
+  ZIP whose directory the crate cannot parse within its read allowance, and a 7z coder
+  that declares 0 input or 0 output streams. At layer 1 the report is then
+  `analysis: "none"` with `reason: "bounds"` or `"malformed"`. When nested, the parent
+  counts it in `skipped`.
+- ZIP directory. A walk counts the central-directory records. It starts from the end
+  record found by the test above, requires the directory's offset plus its size to
+  equal that record's position (the ZIP64 record's position when ZIP64 is used), and
+  checks each record's signature and that its name, extra field and comment stay
+  inside the directory. General-purpose bit 13 on any record means the directory is
+  encrypted. Bit 0, bit 6 or method 99 marks that one member as encrypted. If the walk
+  fails, the archive is not opened.
+- ZIP64 blocks. The walk also refuses a record that the `zip` crate reads differently
+  from other readers. The crate takes both sizes and the header offset from a ZIP64
+  extra block (id 0x0001) of 24 data bytes or more, whatever the 32-bit fields hold,
+  and from the last such block. So the archive is not opened (`malformed`) when a
+  central-directory record holds more than one ZIP64 block, or holds one of 24 data
+  bytes or more while its 32-bit compressed size, uncompressed size or header offset
+  is not `0xFFFFFFFF`. The values are not compared: a block that repeats the real
+  32-bit fields is refused too. Go's ZIP writer is reported to write that shape for an
+  entry of 4 GiB or more (not measured here); such an archive is not opened.
+- ZIP members. The `zip` crate is opened at offset 0 with a known archive offset
+  (`ZipArchive::with_config`), never with `ZipArchive::new`, which accepts an archive
+  whose offsets do not match the file. The crate still searches the file for an end
+  record by its own looser rule, and after a directory it refuses it goes back to each
+  earlier end record in turn. So it reads through a byte allowance: at most twice the
+  bytes from the directory start to the end of the file, plus 128 KiB. Past that the
+  archive is not opened (`malformed`). The allowance is lifted once the crate's
+  archive is the one the walk counted. A crate error, another offset or directory
+  start than the walk's, or more members than the walk counted, means the archive is
+  not opened; this includes a record the crate refuses, such as method 99 without its
+  AE-x extra field. Fewer members than the walk counted means members share a name and
+  the crate has collapsed them: the note `duplicate-member-names` is added, and the
+  hidden records count in `total` and `skipped`.
+- 7z. `guard_seven_header` runs first; any error from it means the archive is not
+  opened (`bounds` for a limit, `malformed` for anything else). That includes an
+  archive with an AES-coded block, and a coder that declares 0 input or 0 output
+  streams. The guarded reader of `components.rs` runs the same guard, so on the
+  install path `read_archive` returns `INVALID_ARCHIVE` for such a coder. After the
+  guard passes, blocks are decoded one at a time. A block whose coder this
+  build cannot decode, or that fails while decoding, is abandoned: the member that
+  failed and every later member of that block count as `skipped`. A member over the
+  128 MiB size ends its block the same way.
 - Budgets across all layers: 65,536 members and 1 GiB of decoded bytes. Before a ZIP
-  member is decoded, its declared size is checked against the remaining byte budget.
-  Before a 7z block is decoded, the block's unpack size is checked the same way. A
-  member or block that does not fit is not decoded: its members count as `skipped` and
-  `truncated: true` is set. Decoded bytes are charged when decoded and stay charged.
-  The decoded bytes of one member are dropped before the next sibling is read.
-- A container is `full` only when no member was skipped, no budget was hit, no name
-  was duplicated, and every member recognised as `pe`, `class`, `macho` or `elf` is
-  itself `full`. Otherwise it is `partial`, never `full`. Members of `unknown` format
-  do not lower it.
+  member is decoded, the larger of its declared size and its compressed size is
+  checked against the 128 MiB member bound, the 512 MiB archive total and the
+  remaining byte budget, and that larger number is what is charged. Before a 7z block
+  is decoded, the block's whole unpack size is checked and charged the same way. A
+  member or block
+  that does not fit the cross-layer budget is not decoded: its members count as
+  `skipped` and `truncated: true` is set. Once the member budget is spent, the
+  remaining members of the current archive count as `skipped` and no further archive
+  is opened. Charged bytes stay charged. The decoded bytes of one member are dropped
+  before the next sibling is read.
+- A container is `full` only when no member was skipped, no budget was hit, no archive
+  was nested too deep or unreadable, no name was duplicated, and every member
+  recognised as `pe`, `class`, `macho` or `elf` is itself `full`. Otherwise it is
+  `partial`, never `full`. Members of `unknown` format do not lower it.
+- Reason of a `partial` container. It is `bounds` whenever a member was skipped, for
+  any cause, a budget was hit, an archive was nested too deep or names were
+  duplicated. No per-cause reason table is built: an encrypted member, a failed
+  checksum and a spent budget all give `bounds`. When a container is `partial` only
+  because a member is not `full`, it takes that member's reason, by the order in the
+  Report rules.
 - Nothing is written to disk.
 
-**Capabilities.** A closed set of ids. The mapping tables live in one file each for PE
-and JVM (`inspect_pe.rs`, `inspect_jvm.rs`, section 5), and every accepted name has a
-test.
+**Capabilities.** A closed set of eight ids. The mapping tables live in one file each
+for PE and JVM (`inspect_pe.rs`, `inspect_jvm.rs`, section 5), and every accepted name
+has a test.
 
 | Id | Plain text shown to the player | PE evidence (imports) | JVM evidence (references) |
 |---|---|---|---|
@@ -297,34 +428,47 @@ that class and that method name, any descriptor. Expansions:
 | `dynamic-code` | `java/net/URLClassLoader`, `java/lang/ClassLoader.defineClass`, `java/lang/invoke/MethodHandles$Lookup.defineClass`, `sun/misc/Unsafe.defineClass`, `sun/misc/Unsafe.defineAnonymousClass`, `jdk/internal/misc/Unsafe.defineClass`, `jdk/internal/misc/Unsafe.defineAnonymousClass`; prefix `javax/script/` |
 | `native-library` | `java/lang/System.load`, `java/lang/System.loadLibrary`, `java/lang/Runtime.load`, `java/lang/Runtime.loadLibrary`; prefixes `com/sun/jna/` and `java/lang/foreign/` |
 
-**Notes.** A second closed set, shown as limits of the analysis, not as capabilities:
+**Notes.** A second closed set of 15 ids, shown as limits of the analysis, not as
+capabilities. The CLI and the desktop show the same fixed text for each:
 
-| Id | Set when |
-|---|---|
-| `loads-libraries-at-runtime` | a PE imports a name of that expansion; the import list is then not the whole picture |
-| `delay-imports` | a PE has a delay-load import directory |
-| `ordinal-imports` | a PE imports by ordinal |
-| `no-imports` | a PE has no import and no delay-load import |
-| `high-entropy-section`, `packer-section` | the PE rules above |
-| `signature-block-present` | a PE has a certificate table; nosblox does not check it |
-| `managed-code-not-analysed` | a PE has a CLR header |
-| `uses-reflection` | JVM: any class reference under `java/lang/reflect/`, a method reference to `java/lang/Class.forName` or `java/lang/ClassLoader.loadClass`, or a method reference on `java/lang/invoke/MethodHandles$Lookup` whose method name starts with `find` (the one prefix rule on a method name). The reference list is then not the whole picture. This is the slice 1 form of architecture 4.11's "heavy reflection"; obfuscation detection is not built. |
-| `members-skipped` | a member was skipped |
-| `nested-too-deep` | an archive below layer 4 was not opened |
-| `duplicate-member-names` | ZIP members share a name |
-| `archive-appended` | a file of another format also holds a ZIP |
-| `archive-unreadable` | a ZIP end record is present but the archive cannot be opened |
-| `truncated` | a budget was hit |
-| `runtime-downloads-declared` | added by the caller from the manifest, not by the analyser |
+| Id | Set when | Shown as |
+|---|---|---|
+| `loads-libraries-at-runtime` | a PE imports a name of that expansion | "loads libraries while running, so the import list is not the whole picture" |
+| `delay-imports` | a PE has a delay-load import directory | "loads some imports only when first used" |
+| `ordinal-imports` | a PE imports by ordinal | "imports some functions by number, which nosblox cannot name" |
+| `no-imports` | both PE import walks ended normally with no entry | "lists no imports, which does not show what it can do" |
+| `high-entropy-section` | the PE rule above | "has code that looks compressed or encrypted" |
+| `packer-section` | the PE rule above | "has a section name that packers use" |
+| `signature-block-present` | a PE has a certificate table; nosblox does not check it | "has a signature block, which nosblox does not check" |
+| `managed-code-not-analysed` | a PE has a CLR header | "holds .NET code, which nosblox does not read yet" |
+| `uses-reflection` | JVM: any class reference under `java/lang/reflect/`, a method reference to `java/lang/Class.forName` or `java/lang/ClassLoader.loadClass`, or a method reference on `java/lang/invoke/MethodHandles$Lookup` whose method name starts with `find` (the one prefix rule on a method name). This is the slice 1 form of architecture 4.11's "heavy reflection"; obfuscation detection is not built. | "uses reflection, so the reference list is not the whole picture" |
+| `members-skipped` | `members.skipped` is above 0 | "some files inside could not be read" |
+| `nested-too-deep` | an archive below layer 4 was not opened | "an archive nested too deep was not opened" |
+| `duplicate-member-names` | ZIP members share a name | "files inside share a name and not all were read" |
+| `archive-appended` | a file of another format also holds a ZIP that was opened | "another archive is attached to this file and was read too" |
+| `archive-unreadable` | a ZIP end record (exact, or with bytes after it) or a 7z was found and the archive was not opened | "an attached or nested archive could not be read" |
+| `truncated` | the member budget or the byte budget across layers left something unread | "nosblox stopped at its size limit" |
+
+No caller edits a report. The manifest's runtime-download declaration is not a note:
+the desktop reads it from the manifest (2.7), and the CLI prints one fixed line before
+the first state sentence when it is true (2.5).
 
 These are signals for the player and for reviewers. SkyCraft legitimately uses the
 network. The report never ranks, scores or gives a verdict.
 
 **Strings from files.** Every string taken from a file (member path, DLL, function,
 class, method) is matched against the tables raw, then escaped before it enters the
-report: each byte outside 0x20-0x7E, and the backslash, becomes `\xNN`. Such strings
-are display data only: they are never used as a path, a command or a URL. The CLI
-prints report strings only in this escaped form.
+report: each byte outside 0x20-0x7E, and the backslash, becomes `\xNN` with two
+lower-case hex digits. Such strings are display data only: they are never used as a
+path, a command or a URL. The CLI prints report strings only in this escaped form.
+
+A member path is, for ZIP, the raw central-directory name bytes as the `zip` crate
+returns them (`name_raw()`); for 7z, the UTF-8 bytes of the name the crate returns.
+Each path is escaped on its own. An entry found at depth is prefixed with every
+enclosing member path, outermost first, each followed by ` > `, for example
+`SkyCraft-Minecraft.zip > mods/a.jar > com/x/Y.class > java/net/Socket`. A path is cut
+near 300 escaped bytes before entries are sorted, so very long paths that agree on
+those bytes give one entry.
 
 **Report.** Serialised with serde, snake_case, `deny_unknown_fields`:
 
@@ -339,7 +483,7 @@ prints report strings only in this escaped form.
   "reason": null,
   "pe": { "machine": "x64", "kind": "dll", "imported_dlls": 12, "imported_functions": 310 },
   "capabilities": [
-    { "id": "network", "count": 9, "evidence": ["ws2_32.dll!connect", "winhttp.dll!WinHttpOpen"] }
+    { "id": "network", "count": 2, "evidence": ["winhttp.dll!WinHttpOpen", "ws2_32.dll!connect"] }
   ],
   "notes": ["loads-libraries-at-runtime"],
   "members": null
@@ -349,19 +493,41 @@ prints report strings only in this escaped form.
 - `analysis`: `full`, `partial` or `none`. `reason` is a fixed code when it is not
   `full`: `format-not-analysed`, `malformed`, `bounds`, `too-large`, `empty`. When
   several apply, to a file or through a container's members, the first of `bounds`,
-  `malformed`, `format-not-analysed` wins.
-- `evidence` holds at most 8 entries per capability, sorted, each at most 300 bytes and
-  cut at an escape boundary: `<dll>!<function>` for PE, `<class>.<method>` or `<class>`
-  for JVM, prefixed with the member path and ` > ` when it comes from inside a
-  container.
-- `count` is the number of distinct evidence entries (member path plus import or
-  reference) before the cap of 8 and before the 300-byte cut.
-- `members` (any file in which an archive was opened or found):
-  `{ "total", "analysed", "pe", "class", "archives", "skipped", "truncated" }`.
-  `total` counts file members across all layers, inner archive files included.
+  `malformed`, `format-not-analysed` wins. `empty` is only the reason of empty input.
+  `too-large` is never produced by `analyze`: only the caller's report of a file over
+  its size cap carries it (2.2).
+- A file with members has one flat report. `capabilities` is the union over the file
+  itself and every analysed member, and `notes` is the union of their notes, without
+  paths. `pe` describes only the file itself and is null unless its `format` is `pe`
+  and its headers could be read.
+- `evidence` is the list of distinct escaped entries of that capability:
+  `<dll>!<function>` or `<dll>#<ordinal>` for PE, `<class>.<method>` or `<class>` for
+  JVM, prefixed with the member paths when it comes from inside a container. The
+  entries are sorted by the byte values of the whole entry, prefix included. The first
+  8 are kept, and each is then cut to at most 300 bytes at an escape boundary, with no
+  marker added.
+- `count` is the number of distinct entries, counted per file and summed, before the
+  cap of 8 and before the cut. Two members with the same path (possible in a 7z, or
+  with an appended ZIP) are counted separately.
+- `members` is an object whenever a ZIP end record (exact, or with bytes after it) or
+  the 7z signature was found in the file, else null:
+  `{ "total", "analysed", "pe", "class", "archives", "skipped", "truncated" }`. Every
+  field covers all layers below the file.
+  - `total`: file members listed by the directory of each opened archive, inner
+    archive files and records hidden by a duplicate name included. The members of an
+    archive that was not opened are counted nowhere.
+  - `skipped`: members that were not decoded, plus members that hold an archive which
+    was not opened.
+  - `analysed`: `total` minus `skipped`.
+  - `pe`, `class`: decoded members of that format. A member whose own code was read
+    but whose attached archive could not be opened counts here and in `skipped`, so
+    `pe` plus `class` can exceed `analysed`.
+  - `archives`: decoded members in which an archive was found and opened.
+  - `truncated`: true exactly when the note `truncated` is set. "A report is
+    truncated" in 2.3 and 2.4 means this field.
 - `capabilities` and `notes` are sorted by id. The same bytes always give the same
   report.
-- `analyzer` is bumped whenever a table or parser change can alter a report.
+- `analyzer` is bumped whenever a table or parser change can alter a report. It is 1.
 
 ### 2.2 Where the bytes come from, and storage (TV2)
 
@@ -376,57 +542,88 @@ the `capability-report` outcome is `not-available` and `hash-pin` is `mismatch` 
 | Passthrough file kept in place | the freshly detected game folder | `read_pinned`, cap `components::MAX_FILE_BYTES` (128 MiB) | when the file is present |
 | Port build output | `<data>/ports/<pkg>/runtime/<rev>/<path>` | `read_pinned`, same cap | after build |
 
-`read_pinned(root, rel, expected_sha256)` is a new function in `nosblox-core`, in the
-TV2 report-store module, so `inspect` stays free of file IO:
+**The report set.** Which files of a package get a report is decided from the plan or
+the runtime record alone, so every command computes the same set:
+
+- A passthrough plan: each native artifact (`deploy::native_artifacts`), source
+  archives first, then each written or kept container. A container is an entry of
+  `Plan.writes` or `Plan.verified_present` that is not a native artifact and whose
+  path ends, ignoring ASCII case, in `.zip`, `.jar` or `.7z`. It is decided by the
+  name, not by the content; TV6 would replace both rules.
+- A port: `RuntimeRecord.outputs`, in order. A port has no containers.
+- An empty set gives the `capability-report` outcome `ran` (2.4).
+
+`read_pinned(root, rel, expected_sha256, cap) -> PinnedRead` is in
+`crates/nosblox-core/src/reports.rs`, so `inspect` stays free of file IO. `PinnedRead`
+is `Bytes(Vec<u8>)`, `Missing`, `TooLarge { size }`, `Mismatch` or `Unreadable` (a
+link, a non-regular file, a path error or an I/O error). Production callers pass
+`components::MAX_FILE_BYTES` as the cap.
 
 1. Build the path with `util::safe_join(root, rel)`, where `root` is the freshly
    detected game root or `runtime::runtime_dir`. Then call `util::reject_link` on it.
-2. Open once. From the open handle's metadata, require a regular file. Link count is
-   not checked: cargo hard-links every build output, and `runtime::measure` and
-   `deploy::file_hash` do not check it either.
-3. If the length is over the cap, read nothing. The caller shows a report with
-   `analysis: "none"`, `reason: "too-large"`, the recorded sha256 and the on-disk size.
-   That report is never stored.
+2. Open once, without following a link. From the open handle's metadata, require a
+   regular file that is not a reparse point. Link count is not checked: cargo
+   hard-links every build output, and `runtime::measure` and `deploy::file_hash` do
+   not check it either. The default share mode is kept, so a file held open by a
+   running session still reads.
+3. If the length is over the cap, read nothing (`TooLarge`). The caller then shows a
+   report with `format: "unknown"`, `analysis: "none"`, `reason: "too-large"`, the
+   recorded sha256 and the on-disk size. That report is in `reports`, is never stored,
+   is not listed as unavailable, and counts as `not-analysed` (2.4).
 4. Otherwise read with `take(cap + 1)` in one pass. The SHA-256 of the bytes read must
    equal `expected_sha256` and the length must not exceed the cap. If not, the result
-   is the hash mismatch above.
+   is `Mismatch`.
 
-`cache::read_local`, which refuses any link count other than 1, is used by TV2 only for
+`cache::read_local`, which refuses any link count other than 1, is used here only for
 `<data>/cache/<sha256>`; its existing callers are unchanged. A cached archive over its
 cap is treated as too large in the same way.
 
-**Storage.** Reports are stored at `<data>/reports/<sha256>.json` (atomic write, at
-most 1 MiB; a larger report is not stored). Reports and lineage are local same-user
-records, not tamper-proof evidence.
+The plan-level read is also in `reports.rs`. It reads each cached archive once, checks
+its SHA-256, analyses that buffer, then decodes it with
+`components::read_archive_bytes` (made `pub(crate)`) and takes the bytes of each
+written file of the report set from the member whose SHA-256 is the planned one.
+`install` and the human `plan` use the member bytes they already hold.
+
+**Storage.** Reports are stored at `<data>/reports/<sha256>.json` as compact JSON
+(atomic write, at most 1 MiB; a larger report is not stored). Reports and lineage are
+local same-user records, not tamper-proof evidence.
 
 - Writers. `inspect`, `install` and `prepare` are the only writers of
-  `<data>/reports/`. `plan`, `port-status`, `status`, `launch` and `fetch` never write
-  there: they compute a report in memory when they hold the bytes, or read a stored
-  one. Uninstall, restore and repair never read reports or lineage.
+  `<data>/reports/`. `plan`, `port-status`, `status` and `fetch` never write there;
+  `plan`, `port-status` and `status` compute a report in memory when they hold the
+  bytes, or read a stored one under the rule below. `launch` computes, reads and
+  writes no report and no lineage. Uninstall, restore and repair never read reports or
+  lineage.
 - A command that holds the hash-checked bytes always computes the report from them. A
   writer then writes it over whatever is stored, so a planted or stale file is
-  replaced.
-- A stored report is read only when the bytes are not available (a diff baseline, an
-  archive that is no longer cached). It is used only when `schema_version` is known,
-  `sha256` equals the file name and `analyzer` equals the current value. A stored
-  report with another `analyzer` is never shown; as a diff baseline it gives
-  `reason: "analyzer-changed"` (2.3). Any other unreadable file is treated as missing
-  and shown as "not available".
-- On every `install` and `prepare`, including a run where every hash is already
-  approved, the report of each native artifact and of each written or kept container
-  is stored before the consent prompt. A report is therefore stored before its
-  approval and its lineage entry exist.
+  replaced. Only reports computed in that run from hash-checked bytes are written.
+- A stored report is read only (a) as a diff baseline, or (b) in place of a computed
+  one, for a hash that already has a lineage entry in its slot, by a command that does
+  not hold the bytes: `status --json`, and `plan --json` or `port-status --json` when
+  the archive is not cached or the output file is gone. A stored report is never shown
+  for a hash that still needs approval: without the bytes that file has no report.
+  `inspect` never uses a stored report.
+- A stored report is used only when `schema_version` is known, `sha256` equals the
+  file name and `analyzer` equals the current value. A stored report with another
+  `analyzer` is never shown; as a diff baseline it gives `reason: "analyzer-changed"`
+  (2.3). Any other unreadable file is treated as missing.
+- `install` and `prepare` store the reports of the whole report set before the consent
+  prompt, also on a run where every hash is already approved and also with `--json`.
+  A report is therefore stored before its approval and its lineage entry exist.
+  `prepare` stores them after its read of the blocklist and the approval records
+  succeeded, so a revoked hash stores nothing.
 - The `preview()` call made by `install --expect-plan` computes no report. The
   `plan --json` arm adds its reports after `preview` returns, from its own
   hash-checked read of the cached archive.
-- No command creates `<data>` or `<data>/reports/` except at the moment it writes a
-  report or lineage file. The store constructor creates no directory (unlike
-  `Cache::new`). `plan --json`, `status --json` and `port-status --json` leave the data
-  folder untouched.
+- The report and lineage code creates `<data>/reports/` only at the moment it writes a
+  file there and creates nothing else; the store constructor creates no directory.
+  (The engine itself still creates an empty `<data>` for most commands, as before.)
+  `plan --json`, `status --json` and `port-status --json` leave the data folder
+  byte-identical.
 - A report or lineage failure (I/O, link, size bound, corrupt or unknown-schema file)
   never fails or changes install, prepare, launch, uninstall or repair. The CLI prints
-  one warning on stderr (stdout stays JSON) and treats the file as missing; the next
-  successful write replaces it.
+  one `warning:` line on stderr (stdout stays JSON) and treats the file as missing;
+  the next successful write replaces it.
 - Reports are not part of `Plan`, the plan digest, the ledger or the approval record.
 
 ### 2.3 Lineage and capability diff (TV2, with 2.2)
@@ -447,7 +644,7 @@ The key is `<package id>|<slot>`:
 | Port output | `RuntimeOutput.path` from `RuntimeRecord.outputs`, not `NativeArtifact.name`, which is the bare file name |
 
 `NativeArtifact` and the approval record do not change. At most 8 entries per key,
-newest last (a ninth drops the oldest), at most 4,096 keys, 1 MiB.
+newest last (a ninth drops the oldest), at most 4,096 keys, 1 MiB, compact JSON.
 
 Appending:
 
@@ -455,22 +652,34 @@ Appending:
   success (`check_execution_approval` or `runtime::check_launch`), whether or not that
   run recorded a new approval. A declined or failed approval appends nothing. `plan`,
   `inspect`, `fetch` and `launch` never write lineage.
-- One entry is appended for every native artifact and every written or kept container
-  of that plan or runtime record (the same set as `capability_reports`), whether or
-  not a report could be computed. An entry is skipped when the newest entry under its
-  key already has that sha256. `approved_at` is the time the entry was appended.
+- One entry is appended for every file of the report set (2.2), whether or not a
+  report could be computed. An entry is skipped when the newest entry under its key
+  already has that sha256, so a hash approved before lineage existed gets its entry on
+  the next passing run. `approved_at` is `unix:<seconds>`, the time the entry was
+  appended.
 - The read-modify-write runs under its own lock file `<data>/reports/lineage.lock`
   (`File::try_lock`, retried for at most 2 s), never under `operation.lock`. The file
-  is written with `util::atomic_write`.
+  is written with `util::atomic_write`. When there is nothing to append, no folder and
+  no lock file are created.
 - The append is best effort (the failure rule of 2.2). On any failure, including a
-  lock that stays taken, the command prints one warning on stderr and still succeeds:
-  the exit code, the approval record, the plan digest and the install do not change.
-  When 4,096 keys exist or the file would pass 1 MiB, a new key is not added, with the
-  same warning.
+  lock that stays taken or a linked path, the command prints one warning on stderr and
+  still succeeds: the exit code, the approval record, the plan digest and the install
+  do not change. When 4,096 keys exist or the file would pass 1 MiB, a new key is not
+  added, with the same warning. A lineage file that is there but cannot be used is
+  replaced by the next append, with a warning.
+- A key the reader would refuse is never written: a key (`<package id>|<slot>`) over
+  4,096 bytes or with a control character. That entry is left out and the other
+  entries are appended, so one long file name cannot make the whole record
+  unreadable. The CLI prints one warning on stderr, also when nothing else was
+  appended: `the lineage record cannot hold a file name that is too long or has a
+  control character; N entries were not added`.
 
-**Diff.** `capability_diffs[<sha256>]` covers the same set and is always an object.
-The baseline is the newest earlier entry under the same key whose hash differs. An
-older entry is never used in place of a baseline whose report is missing.
+**Diff.** `capability_diffs` has an entry for exactly the hashes that have a report in
+the same output; a hash with no current report has no diff entry. Each entry is an
+object. The baseline is the newest entry under the same key whose hash differs from
+the file's. An older entry is never used in place of a baseline whose report is
+missing. When one hash fills more than one slot, its diff uses the first slot in
+report-set order.
 
 ```json
 { "baseline_sha256": "...", "reason": null,
@@ -486,17 +695,28 @@ CLI and the desktop show:
 | `not-fully-analysed` | both reports have the current `analyzer`, neither is `none`, and at least one is `partial` or `truncated` | `added` and `notes_added` computed; `removed` and `notes_removed` empty | the "can now" text when `added` is not empty, then "nosblox could not read all of one version. This comparison may be incomplete." |
 | `not-analysed` | either report has `analysis: none` | all empty | "nosblox could not compare this file with the version you approved before." |
 | `analyzer-changed` | the baseline's stored report has another `analyzer` | all empty | same as `not-analysed` |
-| `baseline-report-missing` | the baseline's report is not available | all empty | same as `not-analysed` |
+| `baseline-report-missing` | the baseline's stored report is missing or cannot be used | all empty | same as `not-analysed` |
 | `lineage-unreadable` | `lineage.json` could not be read | all empty; `baseline_sha256` is null | same as `not-analysed` |
-| `no-baseline` | no earlier entry under the key | all empty; `baseline_sha256` is null | "No earlier approved version of this file to compare with." |
+| `no-baseline` | no entry with another hash under the key | all empty; `baseline_sha256` is null | "No earlier approved version of this file to compare with." |
+
+The rows overlap, so they are tested in this order and the first that applies wins:
+`lineage-unreadable`, `no-baseline`, `baseline-report-missing`, `analyzer-changed`,
+`not-analysed`, `not-fully-analysed`, `null`. A first approval of a file nosblox cannot
+analyse is therefore `no-baseline`. The four lists hold ids sorted as in the report.
+
+When `notes_added` is not empty, the CLI and the desktop also show: "New notes since
+the version you approved before: <note texts>." `removed` and `notes_removed` are in
+the JSON only.
 
 `added` is computed even for a `partial` report, so an update cannot hide a new
 capability by making itself hard to read.
 
 The archive diff is the version-to-version comparison for everything inside the
-archive, including new, renamed and nested members that have no key of their own. The
-desktop shows a container's diff with the archive that carries it. No package-wide
-diff is built in this slice.
+archive, including new, renamed and nested members that have no key of their own. A
+written or kept container also has its own key and its own diff. The desktop shows
+each file's diff under that file; files of the report set that need no approval are
+listed under "Other files in this plan that nosblox read". No package-wide diff is
+built in this slice.
 
 ### 2.4 Evidence and level (TV3)
 
@@ -520,40 +740,61 @@ from a manifest.
 }
 ```
 
-Outcomes are a closed set per check, listed worst first. The package value is the
-worst value over its artifacts.
+`checks` always holds these nine ids in the order shown. Outcomes are a closed set per
+check, listed worst first. The package value is the worst value over its files. The
+desktop shows a fixed name and a fixed text per outcome:
 
-| Check | Outcomes, worst first |
+| Check, shown as | Outcomes, worst first, with the text shown |
 |---|---|
-| `hash-pin` | `mismatch`, `not-checked` (the bytes are not on this PC yet), `matches` |
-| `blocklist` | `listed`, `unreadable` (the blocklist file does not load), `not-listed`. Shown as "On your own blocklist", "Your blocklist file could not be read", "Not on your own blocklist". |
-| `local-approval` | `missing`, `present`, `not-needed` |
-| `capability-report` | `not-available` (at least one expected report is missing), `not-analysed` (at least one has `analysis: none`), `partial` (at least one is `partial` or `truncated`), `ran` (all are `full`). Computed over every report 2.5 expects for the package: each native artifact and each written or kept container. |
-| `built-from-pinned-source` | `recorded` (a port that nosblox built on this PC from the pinned commit), `not-applicable`. It is not `source-matched`, which needs an independent rebuild. |
-| `antivirus`, `dependency-scan`, `reproducible-build` | `not-run` |
-| `curator-attestation` | `none` |
+| `hash-pin`, "Pinned hash" | `mismatch` "A file does not match its pinned hash"; `not-checked` "Not compared on this PC yet"; `matches` "Every file matches its pinned hash" |
+| `local-approval`, "Your approval on this PC" | `missing` "Not every native file is approved"; `present` "You approved these exact file hashes"; `not-needed` "No native file to approve" |
+| `blocklist`, "Your own blocklist" | `listed` "On your own blocklist"; `unreadable` (the blocklist file does not load) "Your blocklist file could not be read"; `not-listed` "Not on your own blocklist" |
+| `capability-report`, "Capability report" | `not-available` (at least one file of the report set has no report) "A report is missing"; `not-analysed` (at least one has `analysis: none`, which includes a file over its size cap) "nosblox cannot read at least one file"; `partial` (at least one is `partial` or truncated) "At least one file was read only in part"; `ran` (all are `full`, or the report set is empty) "Every file was read" |
+| `built-from-pinned-source`, "Built on this PC from the pinned commit" | `recorded` (a port that nosblox built on this PC from the pinned commit) "Recorded by nosblox"; `not-applicable` "Does not apply". It is not `source-matched`, which needs an independent rebuild. |
+| `antivirus` "Antivirus scan", `dependency-scan` "Dependency scan", `reproducible-build` "Independent rebuild" | `not-run` "Not run" |
+| `curator-attestation`, "Reviewer statement" | `none` "None" |
+
+What each command sets:
+
+| Command | `hash-pin` | `local-approval` | `blocklist` | `built-from-pinned-source` |
+|---|---|---|---|---|
+| `plan <passthrough> --json` | `mismatch` when a cached archive, a member taken from it or a kept file does not have the planned hash, or a kept file is missing; else `not-checked` when a source archive is not cached; else `matches` | `not-needed` when the report set has no native file; `missing` when `required_approvals.native` is not empty; else `present` | `listed` when a hash `install` checks is on the blocklist (below); `unreadable` when that check fails for another reason; else `not-listed` | `not-applicable` |
+| `status --json` | `mismatch` when a kept file changed; else `not-checked`. Never `matches`: `status` hashes only kept files | `not-needed` when the recorded plan has no native file; `present` when `check_execution_approval` succeeds; else `missing` | `listed` when a hash of the recorded plan is on the blocklist; `unreadable` when the file does not load; else `not-listed` | `not-applicable` |
+| `port-status --json` | `not-checked` with no runtime record; `mismatch` when a record exists and `built` is false; else `matches` | `present` when `runtime.approved` is true; else `missing` | `TrustStore::check_hashes` on the recorded output hashes | `recorded` when a runtime record exists; else `not-applicable` |
+| `prepare --json`, on success | `matches` | `present` | `not-listed` | `recorded` |
+
+`status --json` computes `capability-report` from stored reports only (2.2), so a file
+with no lineage entry counts as missing there. `inspect` prints no `evidence`.
 
 - `level` is `blocked` only when `blocklist` is `listed`: a hash of the package is on
   the local blocklist (`REVOKED_HASH`). Everything else in this slice is `unverified`:
   nosblox has no antivirus, dependency, rebuild or reviewer evidence yet, so `scanned`,
-  `source-matched` and `reviewed` cannot be reached. They stay in the vocabulary for
-  later rows and the mock.
+  `source-matched` and `reviewed` cannot be reached. The CLI names only `blocked` and
+  `unverified`; the other levels stay in the mock's vocabulary. The desktop reads any
+  level other than `blocked` as `unverified`.
 - A pin mismatch, a corrupt cache entry, game drift, a changed kept file and a port
   whose outputs fail verification are not levels. They keep their existing errors and
   fields (`PIN_MISMATCH`, `CACHE_CORRUPT`, `game_drift`, `kept_changed`,
   `built: false`) and never set `level`.
 - `blocklist: unreadable` covers every other error of `TrustStore::check_hashes`
-  (`INVALID_BLOCKLIST`, `PATH_ESCAPE`, `INVALID_HASH`). The level stays `unverified`,
-  the command does not fail, and install and launch still refuse through the existing
-  gate.
+  (`INVALID_BLOCKLIST`, `PATH_ESCAPE`, `INVALID_HASH`). It appears in `status --json`
+  and `port-status --json`: the level stays `unverified`, the command does not fail,
+  and install and launch still refuse through the existing gate.
 - Where `blocked` can appear. `plan --json` (passthrough) and `prepare --json` keep
-  failing with `REVOKED_HASH`, `PIN_MISMATCH` and `CACHE_CORRUPT` exactly as today and
-  print no `evidence`; when they succeed, `level` is `unverified` and `blocklist` is
-  `not-listed`. `blocked` is reported only by `status --json` (when the existing
-  `check_execution_approval` result has code `REVOKED_HASH`; `native_approved` and
-  `approval_error` are unchanged) and by `port-status --json` (which calls
-  `TrustStore::check_hashes` on the recorded output hashes when a runtime record
-  exists; `runtime.approved` is unchanged).
+  failing with `REVOKED_HASH`, `INVALID_BLOCKLIST`, `PIN_MISMATCH` and `CACHE_CORRUPT`
+  exactly as before and then print no `evidence`. The plan's own check covers only the
+  archives the plan reads, its writes and its kept files. `install` checks more: every
+  hash the package pins (an archive kept in place and the `require-file` pins
+  included) and, at the approval step, the game executable. So a `plan --json` that
+  succeeds computes its `blocklist` outcome from all of these: the package's pinned
+  hashes, the plan's archives, writes and kept files, and the game executable. It can
+  succeed with `blocklist: listed` and `level: blocked` for a hash that only `install`
+  refuses, and the rest of its output is unchanged. `install` then fails with
+  `REVOKED_HASH`; `fetch` does too when the listed hash is one of the package's pins
+  (it does not check the game executable). `status --json` reports `blocked` when the
+  existing `check_execution_approval` result has code `REVOKED_HASH`
+  (`native_approved` and `approval_error` are unchanged), and `port-status --json`
+  when a recorded output hash is listed (`runtime.approved` is unchanged).
 - No timestamp in `evidence`: outcomes are computed when the command runs.
   Per-artifact detail stays in `required_approvals.native` and `capability_reports`.
 - The desktop titles the list "What nosblox checked on this PC. These are local
@@ -567,72 +808,114 @@ and `<data>/downloads`. `plan`, `status` and `port-status` write nothing.
 
 - `plan <package> --json` for a passthrough package (today only `skycraft`) gains
   top-level members next to `required_approvals`, outside `plan` and outside the
-  digest: `capability_reports` (object keyed by sha256, one report per native artifact
-  and per written or kept container), `capability_diffs` (keyed by sha256, value as
-  2.3) and `evidence` (2.4). When an archive is not cached yet, its artifacts have no
-  report and the `capability-report` outcome is `not-available`.
-  `plan bo2rust --json` (the port plan: `package`, `next`, `steps`, `remove`) is
-  unchanged.
+  digest: `capability_reports` (object keyed by sha256, one report per file of the
+  report set that has one), `capability_diffs` (keyed by sha256, value as 2.3),
+  `capability_unavailable` (array, as `unavailable` of `inspect --json` below) and
+  `evidence` (2.4). When an archive is not cached yet, its files have no report and
+  the `capability-report` outcome is `not-available`. `plan bo2rust --json` (the port
+  plan: `package`, `next`, `steps`, `remove`) is unchanged.
 - `port-status <package> --json` gains `runtime.reports` and `runtime.diffs` (objects
-  keyed by output sha256) and `evidence`. `prepare <package> --json` gains the same in
-  its success output only; it still prints nothing on `NATIVE_APPROVAL_REQUIRED`. A
-  port has no ledger and never appears in `status`: its reports, diffs and evidence
-  are only in these two commands.
+  keyed by output sha256), `runtime.unavailable` (array) and top-level `evidence`.
+  `prepare <package> --json` gains three top-level members in its success output only:
+  `reports` and `diffs` (keyed by output sha256, next to `outputs`) and `evidence`. It
+  still prints nothing on `NATIVE_APPROVAL_REQUIRED`. A port has no ledger and never
+  appears in `status`: its reports, diffs and evidence are only in these two commands.
 - `status --json` takes no package and stays an array with one item per ledger. Each
   item gains `evidence` (2.4), computed from that ledger's recorded plan
   (`ledger.plan`), the approval store, the blocklist and the stored reports. Plain
   `status` is unchanged.
-- New `inspect <package> [--json]`: prints every report nosblox can compute now, for
-  both kinds, and no `evidence`. It never downloads or approves and writes only
-  `<data>/reports/`. `inspect --json` prints `{ package, reports: {<sha256>: Report},
-  diffs: {<sha256>: Diff}, unavailable: [{ name, sha256, reason }] }`, where `reason`
-  is one of `archive-not-cached`, `runtime-not-built`, `file-missing`, `too-large`,
-  `hash-mismatch`.
-- New `fetch <package> --expect-plan <digest> --approve-download [--json]` (`skycraft`
-  only): the download step, apart from `install`.
+- New `inspect <package> [--game-dir <folder>] [--json]`: prints every report nosblox
+  can compute now, for both kinds, and no `evidence`. It never downloads or approves
+  and writes only `<data>/reports/`. `inspect skycraft` builds its set from the same
+  preview as `plan --json` and fails with the same errors. `inspect bo2rust` uses the
+  runtime record; with no record it lists each declared output as `runtime-not-built`.
+  `inspect --json` prints `{ package, reports: {<sha256>: Report}, diffs: {<sha256>:
+  Diff}, unavailable: [{ name, sha256, reason }] }`.
+  - `name` is the slot of 2.3 (`artifact:<id>`, the deployed path or the output path).
+    `sha256` is null only for a port that is not built.
+  - `reason` is one of `archive-not-cached`, `runtime-not-built`, `file-missing`,
+    `hash-mismatch`, `unreadable`. A file over its size cap is not unavailable: it has
+    the `too-large` report of 2.2.
+- New `fetch <package> --expect-plan <digest> [--approve-download] [--game-dir <folder>]
+  [--full-baseline] [--json]` (`skycraft` only): the download step, apart from
+  `install`. `--game-dir` and `--full-baseline` mean what they mean for `install`,
+  because the digest covers them.
   - It checks the digest against the preview exactly as `install` does
-    (`PLAN_CHANGED`), runs the same blocklist check on the package's known hashes
-    (`REVOKED_HASH` before any acquisition), then calls the existing `acquire` for
-    each `direct` artifact that is not kept in place.
+    (`PLAN_CHANGED`). The preview runs the plan's blocklist check and reads the
+    approval store. Then it runs the blocklist check on the package's known hashes
+    (`REVOKED_HASH` before any acquisition).
+  - For each `direct` artifact that is not kept in place it uses the cache entry when
+    there is one. An artifact that is not cached needs `--approve-download`; without
+    it the command returns `DOWNLOAD_APPROVAL_REQUIRED` and creates no file and no
+    folder. The cache folder is created only after the approval, and the download
+    itself is the existing `acquire`.
   - It never fetches a `manual` artifact, writes only under `<data>/cache` and
-    `<data>/downloads`, never touches the game folder, and neither reads nor writes
-    approvals, reports or lineage. It takes no `--yes` and no `--approve-native`.
-  - Without `--approve-download` it returns `DOWNLOAD_APPROVAL_REQUIRED` and writes
-    nothing. On success it prints
+    `<data>/downloads`, never touches the game folder, and writes no approval, report
+    or lineage file. It takes no operation lock, like the acquisition step of
+    `install`. `--yes` and `--approve-native` do not exist for it.
+  - On success it prints, with or without `--json`,
     `{"package":..,"state":"downloaded","cached":[{"filename","size","sha256"}]}` and
-    exits 0.
+    exits 0. `cached` lists every `direct` artifact handled, cached before or
+    downloaded now, and `state` is `downloaded` also when nothing had to be downloaded.
   - `install` is unchanged: in JSON mode a missing native approval still returns
     `CONFIRMATION_REQUIRED` (exit 1). No command uses that error as a success signal.
-  - No agent runs a real download: fixtures use a pre-cached archive.
+  - No agent runs a real download: fixtures use a pre-cached archive. A `fetch` that
+    downloads has never run (section 6, VA18).
 - Desktop flow for an archive that is not cached, so the report can be shown before
   native consent: `plan` -> download consent -> `fetch` -> `plan` again -> show the
   reports -> native consent -> `install --approve-native`. The download step counts as
   done only when `fetch` exits 0 and the fresh plan has an empty
   `required_approvals.download`; it is never inferred from an error code.
-- Human output. Before each `NATIVE APPROVAL:` line (`install` and port `prepare`) the
-  CLI prints the state of that artifact's report from the table below, then the diff
-  text of 2.3. It never prints a bare `can:` line. Human `plan` output prints only
-  closed-set text, counts and notes; file-derived strings appear only in `inspect`
-  output and in JSON, in the escaped form of 2.1.
+- Human output of the approval step. Before each `NATIVE APPROVAL:` line (`install`
+  and port `prepare`) the CLI prints the state of that file's report from the table
+  below, then the diff text of 2.3. The lines go to the stream of the
+  `NATIVE APPROVAL:` line: stdout for `install`, stderr for `prepare`.
+  `install --json` prints none of them and still stores the reports. When the manifest
+  declares runtime downloads, one line comes before the first state sentence: "This
+  package says it downloads more code when it runs." `launch` is unchanged: its
+  `NATIVE APPROVAL:` lines are printed as before, with no state sentence.
+- Human `plan` prints, after the write list, one block per file of the report set:
+  `REPORT <slot> | sha256 <hash>`, the state sentence and the diff text. It prints
+  only closed-set text, counts and notes. Human `inspect` prints the same blocks and
+  adds the escaped evidence lines (`    <capability id>: <entry>`); file-derived
+  strings appear only there and in JSON, in the escaped form of 2.1. A port that is
+  not built prints `REPORT <output> | not built`.
+- No output holds a bare `can:` line: a report with no capability gets none.
 
-State sentences, one per artifact, used by the CLI human output and by the desktop:
+State sentences, one per file, used by the CLI human output and by the desktop:
 
 | Report | Shown |
 |---|---|
-| `full` with capabilities | one line, for example `  can: use the network (9), start other programs (2)`, and one line of notes |
-| `full` with no capability | "None of the listed capabilities found in what nosblox read. This is not a safety result." |
-| `partial` | the `can:` line and notes, then "Only part of this file could be read (<reason>). The list may be incomplete." |
+| `full` with capabilities | one line, for example `  can: use the network (9), start other programs (2)`, then one line of notes when the report has any: `  notes: <text>; <text>`, in id order |
+| `full` with no capability | "None of the listed capabilities found in what nosblox read. This is not a safety result.", then the notes line when the report has any |
+| `partial` | the `can:` line when the report has a capability, the notes line when it has any, then "Only part of this file could be read (<reason>). The list may be incomplete." |
 | `none`, `reason: format-not-analysed` | "nosblox cannot read this kind of file yet (<format>). No capability list." |
 | `none`, any other reason | "nosblox could not read this file (<reason>). No capability list." |
-| no report | "No capability report: <unavailable reason>." |
+| no report | "No capability report: <text>." The text is "the archive is not downloaded yet" (`archive-not-cached`), "the port is not built yet" (`runtime-not-built`), "the file is not there" (`file-missing`), "the file does not match its recorded hash" (`hash-mismatch`) or "the file could not be opened" (`unreadable`). |
+
+The CLI prints `<reason>` and `<format>` as their ids. The desktop shows them in plain
+words, for example "its layout is damaged or unexpected" for `malformed` and "macOS
+program" for `macho`, and words `unreadable` as "the file could not be read".
 
 ### 2.6 Local blocklist commands (TV5)
 
-`blocklist add <sha256> --reason <text> --yes`, `blocklist remove <sha256> --yes` and
-`blocklist list [--json]`. They edit `<data>/blocklist.json` (schema in README.md). No
-writer exists today, and the reader fails the whole file on one bad entry, which
-blocks every install and launch. So:
+`blocklist add <sha256> --reason <text> [--yes]`, `blocklist remove <sha256> [--yes]`
+and `blocklist list [--json]`. They edit `<data>/blocklist.json` (schema in
+README.md). The reader fails the whole file on one bad entry, which blocks every
+install and launch, so the writer never publishes a file the reader would refuse. The
+entry checks are one function used by the reader and by both writers
+(`TrustStore::blocklist_entries`, `blocklist_add`, `blocklist_remove`).
 
+- Without `--yes`, `add` and `remove` print the entry and ask with the existing
+  confirmation prompt; anything but a typed YES is `CONFIRMATION_REQUIRED` and nothing
+  is written.
+- A hash that is not 64 lower-case hex is `INVALID_HASH`. A reason that fails the
+  bounds below, a candidate that fails validation and a file that does not load are
+  `INVALID_BLOCKLIST`.
+- `list` takes no lock and writes nothing. Its human form prints `<sha256>  <reason>`
+  per entry. `list --json` prints the file's own shape,
+  `{"schema_version":1,"revoked":[{"sha256","reason"}]}`, with an empty list when the
+  file is absent.
 - `add` and `remove` hold the data-directory operation lock (`Engine::lock`; `BUSY`
   when taken) for the whole read-modify-write.
 - They read the current file with the normal reader. A file that does not load is
@@ -645,8 +928,9 @@ blocks every install and launch. So:
 - Publishing uses `util::atomic_write` only (temp file, fsync, rename-replace), never a
   hard link: the reader refuses a file with more than one link on Windows and Unix.
 - `add` of a hash already listed succeeds and changes nothing (the stored reason is
-  kept). `remove` of a hash not listed changes nothing and says so. Removing the last
-  entry writes an empty `revoked` list.
+  kept). `remove` of a hash not listed changes nothing and says so. Both exit 0.
+  Removing the last entry writes an empty `revoked` list. The file is written as
+  pretty JSON with a new entry last.
 
 Adding a hash never deletes anything; uninstall and restore stay usable (existing
 rule). A removed entry needs the same confirmation.
@@ -656,37 +940,47 @@ rule). A removed entry needs the same confirmation.
 - The plan dialog (SkyCraft) and checklist step 3 (BO2Rust) show, per file to approve:
   the state sentence of 2.5 (with the capability list and counts for `full` and
   `partial`), the notes, and the diff text of 2.3. A report with `analysis: none` is
-  never drawn as an empty capability list. Approval stays possible in every state.
+  never drawn as an empty capability list.
 - Consent is disabled until a `full` report, or the fixed `partial`, `none` or
   no-report sentence, is shown for every file to approve. Consent text stays "Approval
-  is consent, not a safety verdict."
+  is consent, not a safety verdict." Approval stays possible in every report state,
+  including the no-report sentence. One exception: consent is off while
+  `evidence.level` is `blocked`, with a fixed notice, in checklist step 3 and in the
+  plan dialog. For SkyCraft a listed hash of the plan's own files makes the plan
+  itself fail with `REVOKED_HASH`, shown as before. When the plan succeeds and its
+  evidence says `blocked` (2.4: a hash that only `install` checks), the plan dialog
+  shows that in its list of checks and turns consent off; `install` would refuse with
+  `REVOKED_HASH`.
 - The evidence list (2.4) is reachable from the trust badge. The badge reads
-  `evidence.level` from `status --json` and `port-status --json`. A plan that fails
-  with `REVOKED_HASH` shows the error as today.
+  `evidence.level` from `status --json` and `port-status --json`.
 - The hard-coded SkyCraft capability prose is replaced by report data plus the
-  manifest's runtime-download declaration.
+  manifest's runtime-download declaration. The package page reads the reports when
+  the player presses "Show capability reports", not when the page opens.
 - When a report is not available because the archive is not cached, the dialog says
-  so and offers the download step first. That step is a separate desktop bridge
-  command `fetch`, which builds exactly
+  so and offers the download step first. It also offers it when a file to approve has
+  neither a report nor a reason and the plan lists a download. That step is a separate
+  desktop bridge command `fetch`, which builds exactly
   `fetch <package> --expect-plan <digest> --approve-download --json`. It requires the
   download consent, always sends `--expect-plan`, and never passes `--yes` or
-  `--approve-native`. The existing `install` bridge command is unchanged.
+  `--approve-native`. The existing `install` bridge command is unchanged. The members
+  of `install_plan` and `status` reach the window as the CLI printed them.
 - Port backend. `port-status` reaches the window only through `status_view`
-  (apps/desktop/src-tauri/src/ports.rs); TV8 extends it. The template gains
-  `"reports":{}` and `"diffs":{}` under `runtime` and a top-level `"evidence":null`.
-  The three members are optional: they are copied in a separate step after `project`
-  (as `session.join` is), not added to its pointer list, and an absent or malformed
-  member keeps the default and is never an error.
+  (apps/desktop/src-tauri/src/ports.rs). Its template has `"reports":{}`,
+  `"diffs":{}` and `"unavailable":[]` under `runtime` and a top-level
+  `"evidence":null`. These members are optional: they are copied in a separate step
+  after `project` (as `session.join` is), not added to its pointer list, and an absent
+  or malformed member keeps the default and is never an error.
 - The backend admits in `runtime.reports` and `runtime.diffs` only keys equal to a
-  `sha256` in `/runtime/outputs`, at most 16 entries, each at most 64 KiB of JSON.
-  Anything else is dropped and the window shows that file as "not available".
-  `evidence` is admitted only as an object of at most 16 KiB.
+  `sha256` in `/runtime/outputs`, at most 16 entries, each at most 64 KiB of JSON. A
+  report whose own `sha256` differs from its key is dropped. `runtime.unavailable` is
+  admitted as at most 16 entries, each rebuilt from `name`, `sha256` and a known
+  `reason`. Anything else is dropped and the window shows that file as "not
+  available". `evidence` is admitted only as an object of at most 16 KiB.
 - Checklist step 3 reads reports, diffs and evidence from `port_status` only. The
-  window never reads them from the `port_prepare` result, which returns only `package`,
-  `rev`, `runtimeDir`, `outputs` and `approved` to the window.
+  backend cuts the `port_prepare` result to exactly `package`, `rev`, `runtimeDir`,
+  `outputs` and `approved` (`prepare_view`), and the window keeps only those five too.
 - Frontend types: `PortStatus` (types.ts), `emptyPortStatus()` (ports.ts) and the mock
-  gain the same three members with the same defaults.
-  `port_status_maps_into_the_desktop_types_only` is updated in the same commit.
+  hold the same members with the same defaults.
 - Remote or file-derived strings (DLL names, class names, member paths) are untrusted
   text: bounded and rendered through the existing `visibleText` and `<bdi>` helpers.
 
@@ -704,22 +998,29 @@ rule). A removed entry needs the same confirmation.
 
 ### 2.9 Windows and macOS
 
-- The analyser is portable. Every VA and ZA fixture row runs on Windows and macOS,
-  including `plan` (`plan bo2rust --json` and the `plan skycraft` fixture tests are not
-  platform-gated). Only live SkyCraft checks are Windows-only.
+- Nothing in this document has been compiled or run on macOS yet. The analyser, the
+  report store and the zap modules of `nosblox-social` hold no platform code, apart
+  from the no-follow open in `reports.rs` (`O_NOFOLLOW` on Unix, the reparse-point
+  flag on Windows) and the wallet sink (3.9).
+- Tests that exist for Windows only: `crates/nosblox-cli/tests/reports_prepare.rs`
+  (the whole file, so the `prepare` cases of VA6, VA7, VA14 and VA15 have no macOS
+  test), the two real-CLI bridge tests of the desktop (`fetch` and the plan members),
+  the desktop's no-identity zap test and the locked-history-file test of
+  `nosblox-social` (`zt6_a_locked_history_file_keeps_its_entries`). Live SkyCraft
+  checks are Windows-only by design.
+- Link controls. The folder-link controls of VA5 and VA14 use a junction on Windows
+  and a symbolic link on Unix and run by default. The two file-symlink controls are
+  `#[ignore]` on Windows, which needs the create-symbolic-link privilege, and always
+  run on Unix.
 - On the Mac every BO2Rust output is Mach-O. Until TV7 its report is `analysis: none`,
-  the `capability-report` outcome is `not-analysed`, the diff reason is `not-analysed`,
-  and the dialog shows the fixed `none` sentence (2.5). Approval stays possible.
-- Golden files take port output names from the loaded package, never a hard-coded
-  `.exe`.
-- Zap backend tests build the hub with `SocialHub::from_loaded`, not the Windows-only
-  `new_for_tests`.
+  the `capability-report` outcome is `not-analysed`, the diff reason is `no-baseline`
+  on the first approval and `not-analysed` once an earlier entry exists, and the
+  dialog shows the fixed `none` sentence (2.5). Approval stays possible.
+- Port fixtures take output names from the loaded package, never a hard-coded `.exe`.
+- Zap backend tests build the hub with the test-only constructors `from_loaded` and
+  `from_loaded_with_zap_client`, not the Windows-only `new_for_tests`.
 
 ## 3. Zap tips
-
-> **Read the status block at the top first.** This section is the design to build, a
-> zap client in Rust, but the critics' findings are only partly applied to it and not
-> at all to the ZA rows. The findings win where they disagree with this text.
 
 ### 3.1 Scope
 
@@ -755,15 +1056,15 @@ Modes, chosen per tip:
 ### 3.2 Flow
 
 1. **Open.** The player opens the tip dialog. The desktop calls `zap_open(target)`.
-   nosblox reads each recipient's newest kind 0 from the player's read relays (on
-   demand, under the tip profile rules below; the profile cache is only read, never
-   written). It makes no HTTP request and no DNS lookup. It takes `lud16` or else
-   `lud06`, applies the 3.4 syntax rules and the 3.3 URL and host rules offline, and
-   returns per recipient: name, full npub, role, weight, Lightning address and provider
-   domain (the `lud16` domain, or the host of the decoded `lud06` URL). The dialog
-   lists every distinct provider domain with the fixed sentence "Continuing contacts
-   <provider domain>. It will see your IP address." and a Continue button. This applies
-   in private-only mode too.
+   nosblox reads each recipient's newest kind 0 from the relays the service reads
+   from, discovery relays included (on demand, under the tip profile rules below; the
+   profile cache is only read, never written). It makes no HTTP request and no DNS
+   lookup. It takes `lud16` or else `lud06`, applies the 3.4 syntax rules and the 3.3
+   URL and host rules offline, and returns per recipient: name, full npub, role,
+   weight, Lightning address and provider domain (the `lud16` domain, or the host of
+   the decoded `lud06` URL). The dialog lists every distinct provider domain with the
+   fixed sentence "Continuing contacts <provider domain>. It will see your IP
+   address." and a Continue button. This applies in private-only mode too.
 2. **Resolve.** On Continue the desktop calls `zap_resolve`. Only now are the
    pay-request GETs made (3.4). The dialog then shows the allowed amount range and the
    modes on offer.
@@ -777,7 +1078,8 @@ Modes, chosen per tip:
 4. **Confirm.** On confirm the desktop calls `zap_prepare` for one recipient at a time,
    in index order. nosblox builds and signs the zap request (3.5), calls the provider's
    callback, and verifies the invoice (3.6). An invoice that fails any check is never
-   shown.
+   shown. The first invoice request, failed or not, fixes the review (3.9), so from
+   then on the dialog has no Back: it offers Confirm again, or Cancel.
 5. **Pay.** The dialog shows the verified invoice as a QR code, with "Open in wallet"
    and "Copy invoice". nosblox does not pay and never learns whether the player paid.
 6. **Receipt.** For zap modes nosblox watches for a valid receipt (3.7) and shows
@@ -813,13 +1115,15 @@ LNURL requests are the only HTTP nosblox makes. They go through one small client
 these are nosblox rules, NIP-57 and the LUDs do not set them):
 
 - URL. Every URL (the `lud16` pay URL, a decoded `lud06`, a `callback`) is at most
-  2,048 bytes and is parsed once. Scheme `https` only. No userinfo and no fragment.
-  Port absent or 443. The parsed host is the only host resolved, validated, connected
-  to and used as the TLS server name.
-- Host. A DNS name: lower-cased, one trailing dot removed, at most 253 bytes, labels of
-  ASCII letters, digits and hyphens, last label not all digits. No IP literal, no
-  `localhost`, no single-label name, no name ending in `.local`, `.localhost`,
-  `.internal`, `.lan`, `.home.arpa` or `.onion`.
+  2,048 bytes of visible ASCII and is parsed once. Scheme `https` only, written
+  `https://` in lower case. No userinfo and no fragment. Port absent or 443. The
+  parsed host is the only host resolved, validated, connected to and used as the TLS
+  server name. The request target, with the query nosblox appends, is at most 16 KiB.
+- Host. A DNS name: lower-cased, one trailing dot removed, at most 253 bytes, at least
+  two labels of ASCII letters, digits and hyphens, no label starting or ending with a
+  hyphen, the last label starting with a letter. No IP literal, no `localhost`, no
+  single-label name, no name ending in `.local`, `.localhost`, `.internal`, `.lan`,
+  `.home.arpa` or `.onion`.
 - Addresses. Resolve the name, then refuse unless **every** returned address is public
   unicast. Refused IPv4 ranges: unspecified, loopback, RFC 1918, link-local, CGNAT
   `100.64.0.0/10`, `0.0.0.0/8`, `192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`,
@@ -828,40 +1132,57 @@ these are nosblox rules, NIP-57 and the LUDs do not set them):
   `2001:db8::/32` and `2002::/16`. Every other IPv6 address is refused, including
   `::`, `::1`, `fc00::/7`, `fe80::/10`, `ff00::/8`, `64:ff9b::/96` and IPv4-mapped
   addresses.
-- Connect to a validated address (never resolve a second time), then TLS with the
-  host as server name, the bundled web roots and the `ring` provider already in use.
-  TLS 1.3 only (section 4); a provider without it fails with
-  `ZAP_PROVIDER_UNREACHABLE`.
+- Connect to a validated address (the name is never resolved a second time), then TLS
+  with the host as server name, the bundled web roots and the `ring` provider already
+  in use. When the name has several addresses, at most four are tried one after
+  another. IPv4 and IPv6 addresses take turns, starting with the family of the
+  resolver's first answer, each family in resolver order, so a family that does not
+  answer cannot use up every attempt. Each attempt covers the TCP connect and the TLS
+  handshake. The attempts end at most 4 seconds after the request began (the connect
+  budget): what the lookup left of those 4 seconds is split equally between the
+  attempts. One address may use all of it; two get 2 seconds each, three 1.33 seconds
+  and four 1 second. That leaves at least one second of the deadline below for the
+  request and the reply. The lookup itself is bounded only by that deadline.
+- TLS 1.3 only (section 4), HTTP/1.1 by ALPN, no session resumption, no client
+  certificate. A host that is not a DNS name is refused before the TCP connect. A
+  provider without TLS 1.3 fails with `ZAP_PROVIDER_UNREACHABLE`.
 - One function builds the TLS client config and takes the root store as its only
   parameter; production passes the bundled web roots. `nosblox-social` contains no
   `dangerous()` call and no custom certificate verifier.
 - One `GET`, `Connection: close`, `Accept: application/json`, a fixed generic
   `User-Agent`, no `Accept-Encoding`. No cookies, no redirects (any 3xx is an error),
   status 200 only. A response with a `Content-Encoding` other than `identity` is
-  refused.
+  refused. A reply must carry exactly one of `Content-Length` and
+  `Transfer-Encoding: chunked`; a body ended only by the connection closing, and a
+  chunk extension, are refused. At most 64 header lines.
 - One 5-second deadline covers resolve, connect, TLS, headers and body. Headers at
   most 8 KiB, decoded body at most 64 KiB (`Content-Length` or chunked), at most 80 KiB
   read from the socket in total, a chunk-size line at most 32 bytes; then the
   connection is dropped.
 - The same policy applies to the callback host, which may differ from the first host.
-- Test seam. The client is behind a small trait so tests can substitute a loopback
+- Test seam. The client is behind small traits so tests can substitute a loopback
   plain-TCP dialer, a fake resolver and a fixed clock, and can accept a test-network
-  invoice prefix (3.6). These four parts are constructor arguments of the zap client
-  and nothing else.
+  invoice (3.6). These four parts are constructor arguments of the zap client and
+  nothing else.
   - `ZapClient::production()` takes none of them and hard-codes the TLS dialer, the
     system resolver, the system clock and mainnet.
   - `ZapClient::with_test_parts(..)` is `#[doc(hidden)] pub`, because the tests in
     `crates/nosblox-social/tests` and the desktop's `*_tests.rs` are outside the crate
     and cannot reach its `#[cfg(test)]` items. The loopback dialer and the fake
     resolver are defined only in test code.
+  - The test dialer for other roots is `TlsDialer::with_test_roots(roots)`. It takes a
+    root store, never a `ClientConfig`, so every dialer's configuration comes from
+    the one function above.
+  - The service's test constructor is
+    `SocialService::start_with_zap_client(config, identity, auth, client)`, also
+    `#[doc(hidden)]`. `start` and `start_with` always pass `ZapClient::production()`.
   - The parts are not `SocialConfig` fields. `allow_loopback_ws`, every `NOSBLOX_*`
     variable and `cfg!(debug_assertions)` never reach the zap client, and `config_from`
-    reads no new variable.
-  - `allow_loopback_ws` is not the pattern to copy: debug builds set it from
-    `NOSBLOX_SOCIAL_ALLOW_LOOPBACK`, and the Mac app in use is a debug build.
+    reads no new variable. (`allow_loopback_ws` is set from an environment variable in
+    debug builds, and the Mac app in use is a debug build, so it must not reach here.)
   - `SocialHub::from_env` and `from_config` always use `ZapClient::production()`.
-    Desktop tests install a test client only through a `#[cfg(test)]` hub constructor
-    (the pattern of `SocialHub::from_loaded`).
+    Desktop tests install a test client only through the `#[cfg(test)]` hub
+    constructor `from_loaded_with_zap_client`.
 
 ### 3.4 Pay request (ZT2)
 
@@ -878,7 +1199,9 @@ Pinned from the LNURL documents on 2026-11-14:
   `CheckedHrpstring::new::<Bech32>` (Bech32 only; `bech32::decode` is not used because
   it also accepts Bech32m). The prefix must equal `lnurl` ignoring case, mixed case is
   refused, and the decoded bytes must be an ASCII URL. A string over 1,023 characters
-  is refused.
+  is refused. The string must be the canonical Bech32 encoding of its URL: encoding
+  the decoded URL again must give the same string. A `lud16` that is present and
+  refused never falls back to `lud06`.
 - The response (LUD-06 step 3) must be a JSON object with `tag` equal to `payRequest`,
   a `callback` URL that passes 3.3, `minSendable` and `maxSendable` as JSON integers
   that fit u64, in millisatoshi, with `1 <= minSendable <= maxSendable`, and `metadata`
@@ -886,8 +1209,8 @@ Pinned from the LNURL documents on 2026-11-14:
 - An error reply is `{"status": "ERROR", "reason": ...}` (LUD-06). The reason is remote
   text: it is not shown; the player sees a fixed message (`ZAP_PROVIDER_ERROR`).
 - Zap support (NIP-57, `../nips/57.md` line 15): `allowsNostr` is `true` and
-  `nostrPubkey` is a valid 32-byte hex public key. Otherwise only a private tip is
-  offered.
+  `nostrPubkey` is a 32-byte hex public key (either case) that is a point on the
+  curve. Otherwise only a private tip is offered.
 - Whole-sat range per recipient, in u64 with no addition that can overflow:
   `minSat = max(1, minSendable.div_ceil(1000))` and
   `maxSat = min(1_000_000, maxSendable / 1000)` (1 to 1,000,000 is the existing
@@ -902,11 +1225,11 @@ Pinned from the LNURL documents on 2026-11-14:
 
 From NIP-57 (`../nips/57.md` lines 29-40 and 109-116):
 
-- Kind 9734, never published to a relay. Tags: exactly one `p` (the recipient), one
-  `relays` tag, `amount` (millisatoshi, as a string) and `lnurl` (the pay URL,
-  bech32-encoded with prefix `lnurl`). `content` is the comment. No `e`, `a`, `k` or `P`
-  tag (57.md contradicts itself on `P`; it is never sent). So the public record names
-  no package.
+- Kind 9734, never published to a relay. Tags, in this order: one `relays` tag,
+  `amount` (millisatoshi, as a string), `lnurl` (the pay URL, bech32-encoded with
+  prefix `lnurl`) and exactly one `p` (the recipient). `content` is the comment. No
+  `e`, `a`, `k` or `P` tag (57.md contradicts itself on `P`; it is never sent). So the
+  public record names no package.
 - `relays`, public zap: the entries of `StoredSocial::effective_relays(config, privacy)`
   with `read && !private`, in list order, the first 6. This includes the default
   relays when the player has no list. It is never built from the service's `urls`
@@ -950,13 +1273,14 @@ From NIP-57 (`../nips/57.md` lines 29-40 and 109-116):
 
 ### 3.6 Invoice checks (ZT4)
 
-The reply must be a JSON object with a string `pr`. The checker takes `now` and the
-accepted network as parameters. Before anything is shown (architecture 4.10; BOLT 11
-pinned 2026-11-14 from
+The reply must be a JSON object with a string `pr`. The invoice is parsed, and its
+signature verified, by the `lightning-invoice` crate (section 4); nosblox adds the
+checks below. The checker takes `now` and the accepted network as parameters. Before
+anything is shown (architecture 4.10; BOLT 11 pinned 2026-11-14 from
 `https://github.com/lightning/bolts/blob/master/11-payment-encoding.md`):
 
-1. At most 4,096 characters (a nosblox pre-check, applied before any parser on either
-   path of section 4), Bech32 checksum (not Bech32m). Mixed case is refused. An
+1. At most 4,096 characters of ASCII (a nosblox pre-check, applied before the parser
+   runs), Bech32 checksum (not Bech32m). Mixed case is refused. An
    all-uppercase string is lower-cased once, and only the lower-case form is kept,
    compared and shown. The network is read from the parsed human-readable part, never
    by a string-prefix test: it must be `lnbc` followed by the amount, so the currency
@@ -964,9 +1288,10 @@ pinned 2026-11-14 from
    refused. A test network is accepted only by a client built with `with_test_parts`
    (3.3); the production client accepts `bc` alone.
 2. The signature is valid: against the `n` field when present, otherwise by public-key
-   recovery (BOLT 11 reader rules).
+   recovery (BOLT 11 reader rules). The crate also requires a payment secret.
 3. An amount is present and equals the requested millisatoshi exactly, whatever
-   multiplier it is written with.
+   multiplier it is written with. The crate refuses an amount that is not a whole
+   number of millisatoshi.
 4. Zap modes: the `h` field is present and equals SHA-256 of the exact zap request
    bytes sent. A `d` description instead of `h` is refused.
 5. Not expired: timestamp plus expiry (3600 s when `x` is absent) is at least 60 s in
@@ -980,8 +1305,7 @@ the window receives it only for display and copy. The checks do not bind the pay
 TLS to the provider (3.3) is the only link between the invoice and the recipient.
 
 Tests sign invoices with a fixed synthetic node key. The published BOLT 11 vectors are
-used only with an injected `now`. The invoice test builder ships with ZT4 (step 4 of
-section 5), not with step 1.
+used only with an injected `now`.
 
 ### 3.7 Receipt (ZT5)
 
@@ -994,17 +1318,21 @@ The watch:
 - Start. The watch starts when the invoice passes 3.6, before `zap_prepare` returns
   it. A relay that fails to subscribe leaves the watch and never delays or fails
   `zap_prepare`.
+- Both zap modes watch on a relay client built for that one invoice, without keys,
+  limited to the relays named in the request and shut down when the watch ends. It
+  never answers NIP-42 AUTH and sends no filter that names the owner's key. A relay
+  that demands sign-in leaves the watch.
 - Public zap: the watch reads exactly the URLs it put in `relays`, all of them the
-  player's own relays.
-- Anonymous zap: the watch runs on its own relay client, built without keys
-  (`RelayAuth` with `keys: None`), limited to the relays named in the request and shut
-  down when the watch ends. It never answers NIP-42 AUTH and sends no filter that
-  names the owner's key. A relay that demands sign-in counts as no answer. The relays
-  still see the player's IP address; the disclosure says so (3.10).
+  player's own relays. Because the watch has no keys, a relay of the player's that
+  demands sign-in never delivers a public receipt.
+- Anonymous zap: the relays still see the player's IP address; the disclosure says so
+  (3.10).
 - Caps. Each relay has its own stream and its own cap of 50 delivered events
-  (duplicates count). Every received event is re-matched against the filter locally;
-  one that fails is ignored and still counts. A relay that reaches its cap, closes or
-  fails leaves the watch; the others continue. There is no shared cap.
+  (duplicates count). Every received event is re-matched against the filter locally,
+  the `p` tag and `since` included; one that fails is ignored and still counts. A
+  relay that reaches its cap, closes or fails leaves the watch; the others continue.
+  There is no shared cap. The watch client reads at most 20 relay messages per second
+  from one connection.
 - End. The watch ends at the first valid receipt, at the invoice expiry time, after
   10 minutes, when no relay is left, or when the dialog closes. It never holds the
   service state lock or the hub lock.
@@ -1044,18 +1372,43 @@ assumed a payment signal that only NWC gives.
 ### 3.8 History (ZT6)
 
 `<social data>/zaps.json`, bound to the identity, at most 500 entries (a 501st drops
-the oldest) and 1 MiB, atomic write, closed schema: time, target kind, recipient public
-key, amount, mode, provider domain, payment hash, state. No invoice string, no secret.
-Local only. Removed with the identity.
+the oldest) and 1 MiB, atomic write, closed schema. The file is
+`{ version: 1, owner, entries[] }`; an entry has `time`, `targetKind`, `recipient`,
+`amountSat`, `mode`, `providerDomain`, `paymentHash` and `state`. No invoice string,
+no comment, no secret. Local only. Removed with the identity: the desktop's
+`identity_remove` deletes the file.
 
 - One entry per invoice shown, in every mode. Every mode stores the recipient, the
   provider domain and the payment hash. Whether anonymous and private entries should
   store less is open for Emma (section 8).
-- `state` is the 3.7 set. History never keeps `waiting`: it is written as `watch-ended`
-  when the dialog closes or the session ends, and a `waiting` entry found on load is
-  read as `watch-ended`.
-- The store takes `payment_hash` (64 hex) and `state` as caller inputs. ZT4 and ZT5
-  produce them and ZT7 wires them, so the store can be built before them (section 5).
+- `state` is the 3.7 set. History never shows `waiting`: the last state of a watch is
+  written when the watch ends, and a `waiting` entry found on load is read as
+  `watch-ended`. That last write is best effort and is not tried again. When it fails
+  or is skipped (below), the entry stays `waiting` in the file, and a `receipt-seen`
+  that could not be written is lost. `receipt-seen` is final.
+- The store takes `payment_hash` (64 hex) and `state` as caller inputs. A recipient
+  must be a point on the curve. The store has no lock of its own: the flow makes its
+  writes one at a time.
+- An invoice whose history entry cannot be written is not shown. The error is
+  `ZAP_HISTORY_FAILED` with a fixed sentence, never the operating system's text:
+  "Your tip history could not be saved, so no invoice is shown. Try again." The
+  provider has made the invoice by then; it is dropped unseen. The session stays
+  open, so Confirm can be pressed again, and the failed request counts toward the
+  limit of 3 (3.9).
+- A history file that was read and whose content cannot be used (corrupt, over 1 MiB,
+  or another identity's) is replaced by the next entry, so a damaged file never
+  stands in the way of a tip. A file that is there and cannot be opened or read (in
+  use by another program, no access, a disk error) is different: it may be whole, so
+  it is never taken for an empty history and never replaced. Recording then fails
+  with `ZAP_HISTORY_FAILED`, a state update fails with the same code ("Your tip
+  history could not be updated."; no caller shows it), and the list in Settings shows
+  a fixed sentence under the existing code `IO`.
+- Shutdown. Once the service has begun to shut down, no invoice is recorded: the
+  request answers `ZAP_SESSION_EXPIRED`. Shutdown ends the session, which writes the
+  last state of its watches, then waits for a history write that is in progress, so
+  it can take as long as a slow write. After it nothing is written to the history, so
+  the file cannot come back after the identity was removed. A watch that ends only
+  after shutdown writes nothing; its entry stays `waiting` in the file.
 
 ### 3.9 Desktop backend (ZT7)
 
@@ -1063,22 +1416,31 @@ Commands on the social hub; the window never sees a key and supplies no URL:
 
 | Command | Input | Output |
 |---|---|---|
-| `zap_open` | `{ kind: "contact", pubkey }` or `{ kind: "package", packageId }` | `{ sessionId, recipients[] }`; each recipient: `pubkey`, `npub`, `name`, `role`, `weight`, `address`, `providerDomain`. No HTTP request and no DNS lookup |
+| `zap_open` | one argument `target`: `{ kind: "contact", pubkey }` or `{ kind: "package", packageId }` | `{ sessionId, recipients[] }`; each recipient: `pubkey`, `npub`, `name`, `role`, `weight`, `address`, `providerDomain`. `name` may be null; a contact has `role` null and `weight` 1. No HTTP request and no DNS lookup |
 | `zap_resolve` | `{ sessionId }` | `{ recipients[], modes[] }`; each recipient: `canZap`, `minSat`, `maxSat`, `commentMax`, `callbackDomain`. Makes the pay-request GETs |
 | `zap_review` | `{ sessionId, totalSat, comment, mode }` | `{ shares: [{ recipientIndex, amountSat }] }`. No network |
 | `zap_prepare` | `{ sessionId, recipientIndex }` | `{ zapId, amountSat, invoice, qr: { size, rows[] } or null, expiresAt, receiptExpected }` |
 | `zap_open_wallet` | `{ zapId }` | nothing; opens `lightning:<invoice>` from the backend-held invoice |
 | `zap_status` | `{ zapId }` | `{ state }`, one of the 3.7 states |
 | `zap_close` | `{ sessionId }` | nothing; stops the watches |
-| `zap_history` | none | entries of 3.8 |
+| `zap_history` | none | an array of the entries of 3.8; an empty array when there is no identity |
 
-- One open session at a time; a second `zap_open` ends the first. A session ends after
-  15 minutes, on close, or when the identity changes (`ZAP_SESSION_EXPIRED`). Every
-  step checks the identity is still the session's. A command without a live session
-  returns the same code.
-- A contact target must be in the follow list (`ZAP_TARGET_REFUSED` otherwise). A
-  package target's recipients are read by the backend, never supplied by the window
-  (3.12).
+- One open session at a time. Every `zap_open` ends the earlier session first, also
+  when the new open is then refused. When two opens overlap, the older one loses: it
+  returns `ZAP_SESSION_EXPIRED` and never replaces the session of the open that
+  started after it. A session ends after 15 minutes, on close, when the relay list is
+  saved, or when the identity changes (`ZAP_SESSION_EXPIRED`). An identity change
+  stops the service, which ends the session. A command without a live session returns
+  the same code, and so does a session or zap id that is not 32 lower-case hex.
+- Only `zap_open` and `zap_history` start the social service. The other commands
+  answer `ZAP_SESSION_EXPIRED` when none runs. `zap_open` with no identity returns
+  the existing `IDENTITY_MISSING`.
+- A contact target must be in the follow list (`ZAP_TARGET_REFUSED` otherwise; the
+  same for a key that is not a point on the curve). A package target's recipients are
+  read by the backend, never supplied by the window (3.12).
+- `zap_resolve` contacts providers at most 3 times per session; one more call ends the
+  session with `ZAP_SESSION_EXPIRED`. A session that is already resolved returns its
+  ranges again without a request.
 - Order. `zap_review` and `zap_prepare` refuse a session that has not been resolved
   (`ZAP_NOT_RESOLVED`). `zap_prepare` refuses without a successful `zap_review`, or out
   of index order (`ZAP_NOT_REVIEWED`). These refusals make no connection.
@@ -1089,27 +1451,39 @@ Commands on the social hub; the window never sees a key and supplies no URL:
   - `mode` is in the session's `modes[]`. Otherwise the code is `ZAP_PRIVATE_ONLY` in
     private-only mode, `ZAP_NO_RELAYS` when 3.5 left that mode's `relays` empty, and
     `ZAP_MODE_UNAVAILABLE` in every other case (a provider without zap support, an
-    identity that cannot sign);
+    identity that cannot sign, a mode word the backend does not know);
   - `comment` is at most 280 characters and, for a private tip, at most every
     recipient's `commentMax` (`ZAP_COMMENT_TOO_LONG`).
 
   On success it fixes total, comment, mode and shares for the session. It may be
-  called again only until the first `zap_prepare`.
+  called again only until the first `zap_prepare`: that call, failed or not, fixes the
+  review, and a later `zap_review` is `ZAP_NOT_REVIEWED`.
 - `zap_prepare` uses the fixed values only: the window cannot change an amount, a mode
-  or a comment there. At most 3 `zap_prepare` calls per recipient per session
-  (`ZAP_PREPARE_LIMIT`).
-- `zap_open_wallet` takes its opener as a parameter internally. It refuses an expired
-  invoice (`ZAP_INVOICE_EXPIRED`) and rechecks at the sink: lower-case letters and
-  digits only, `lnbc` followed by a digit (the parsed-currency rule of 3.6), at most
-  4,096 characters; then `lightning:` plus that string and nothing else.
-- The sink is a new admission function in `admit.rs` beside `open_in_browser`:
-  `ShellExecuteW` on Windows, `/usr/bin/open` with the one argument on macOS, no shell.
-  Any sink failure returns `ZAP_OPEN_FAILED` with the fixed text "No wallet app opened.
-  Scan the QR code or copy the invoice." The browser error texts are not reused. A
-  successful call does not prove a wallet opened; QR and Copy stay on screen.
-- Network steps do not hold the hub's identity lock.
-- QR: the backend encodes the upper-cased invoice and returns the matrix as rows of
-  `0` and `1` characters. `null` when the invoice does not fit; copy and handoff remain.
+  or a comment there. It accepts only the next recipient that has no invoice yet; an
+  invoice that was shown cannot be asked for again. At most 3 `zap_prepare` calls per
+  recipient per session, failed ones included (`ZAP_PREPARE_LIMIT`). An invoice whose
+  history entry cannot be written is not returned (`ZAP_HISTORY_FAILED`, 3.8).
+- Numbers from the window are narrowed before the flow sees them: a total that is not
+  a whole number in range is `ZAP_AMOUNT_RANGE`, a bad recipient index is
+  `ZAP_NOT_REVIEWED`.
+- `zap_open_wallet` takes its opener as a parameter internally, and its invoice from
+  the backend-held one (`SocialService::zap_wallet_invoice(zapId)`), never from the
+  window. It refuses an expired invoice (`ZAP_INVOICE_EXPIRED`). The whole
+  `lightning:<invoice>` string is checked in the hub and again at the sink: the
+  invoice is lower-case letters and digits only, `lnbc` followed by a digit (the
+  parsed-currency rule of 3.6), at most 4,096 characters, and nothing else follows.
+- The sink is an admission function in `admit.rs` beside `open_in_browser`
+  (`wallet_uri`, `open_wallet`): `ShellExecuteW` on Windows, `/usr/bin/open` with the
+  one argument on macOS, no shell. A refused string and a sink failure both return
+  `ZAP_OPEN_FAILED` with the fixed text "No wallet app opened. Scan the QR code or
+  copy the invoice." The browser error texts are not reused. A successful call does
+  not prove a wallet opened; QR and Copy stay on screen.
+- Network steps hold neither the hub's identity lock nor a service lock, and closing a
+  session never waits for a step. A step whose session was closed, replaced or expired
+  while it was on the network returns `ZAP_SESSION_EXPIRED` and shows nothing.
+- QR: the backend encodes the upper-cased invoice at error-correction level L and
+  returns `{ size, rows[] }`, rows of `0` and `1` characters with no quiet zone.
+  `null` when the invoice does not fit; copy and handoff remain.
 
 ### 3.10 Frontend (ZT8)
 
@@ -1139,6 +1513,21 @@ Commands on the social hub; the window never sees a key and supplies no URL:
 - The dialog follows 3.2: the provider domains with the fixed sentence before
   Continue; then the review step with each share, the full npub, the Lightning
   address, the provider domain and a differing callback domain.
+- Before Continue the dialog shows "nosblox has contacted no Lightning provider yet.
+  Check who gets this tip and where it goes." Once Continue is pressed, also while the
+  request is out and after a refused Continue, it shows only "Check who gets this tip
+  and where it goes." with the fixed error text: a provider may have been contacted
+  by then.
+- The review step offers Back only until the first `zap_prepare` request (3.9: the
+  review is fixed from then on). While that request is out and after it is refused,
+  the step offers "Confirm and get invoice", which asks again for the same recipient,
+  and Cancel, which closes the dialog and stays enabled while the request is out.
+- Choosing a mode whose comment limit is 0 clears the comment typed so far, without a
+  notice. The comment box is off only when the limit is 0.
+- An `open` result that arrives after its dialog closed is closed at once and never
+  shown. While an invoice is on screen the dialog asks `zap_status` every 3 seconds;
+  when that returns `ZAP_SESSION_EXPIRED` it shows the `watch-ended` text and stops
+  asking.
 - Disclosure texts in real mode. They name no package, because the 3.5 request carries
   no `e` or `a` tag, and make no friendship claim. The mock may keep its package
   wording (`visibilityText`, pinned by `tests/tips.test.ts`).
@@ -1152,27 +1541,31 @@ Commands on the social hub; the window never sees a key and supplies no URL:
 - A split that stops early lists which recipients were shown an invoice and which were
   not ("n of m invoices shown; the rest were not created"). The dialog never says "tip
   complete" or "done" for a package; each part shows its own state.
-- History is titled "Invoices shown". No row says "paid" or "sent". Only
+- History is in Settings, titled "Invoices shown". No row says "paid" or "sent". Only
   `receipt-seen` rows add "Receipt reported by the provider".
 - Every string that comes from a profile or a provider (name, Lightning address,
   provider domain, callback domain) is untrusted text: rendered through `visibleText`
   or `boundedText` and `<bdi>`.
 - Copy uses `navigator.clipboard` in the tip dialog only, with the select-to-copy
   fallback; the source scan in `tests/security.test.mjs` is widened to that one file.
-- The QR is drawn as SVG shapes from the matrix (the CSP forbids inline styles), with a
-  quiet zone, `role="img"`, and the invoice as selectable text beside it.
-- Tests: add `zapTips` to the mocked flags in `tests/untrusted-text.test.ts` and
-  `tests/invite-ui.test.ts`. Add a real-mode case to `tests/production-ui.test.ts`:
-  the Header has no "Tip payments" entry and `modal: 'tip'` renders no dialog while
-  `features.zapTips` is true.
+- The QR is drawn as SVG shapes from the matrix (the CSP forbids inline styles), black
+  on white whatever the theme, 280 px wide, with a quiet zone, `role="img"`, and the
+  invoice as selectable text beside it.
+- Tests: `zapTips` is among the mocked flags in `tests/untrusted-text.test.ts` and
+  `tests/invite-ui.test.ts`. A real-mode case in `tests/production-ui.test.ts` checks
+  that the Header has no "Tip payments" entry and `modal: 'tip'` renders no dialog
+  while `features.zapTips` is true.
 
 ### 3.11 Not checked by fixtures
 
 The TLS handshake to a real provider, a real wallet scanning the QR, and a real
 `lightning:` handler are not covered by fixtures. ZA2b covers the production TLS
-configuration against a synthetic CA only. The first real tip is Emma's (row ZT10),
-with a small amount, after everything else is reviewed: one tip to a friend whose
-provider supports zaps, by QR.
+configuration against a synthetic CA only: a handshake against the bundled web roots
+needs a real host and has never run, and a TLS 1.2 refusal cannot be staged because
+no TLS 1.2 server can be built with that feature off. Through the desktop backend only
+the private tip is tested; public and anonymous zaps are tested in `nosblox-social`.
+The first real tip is Emma's (row ZT10), with a small amount, after everything else is
+reviewed: one tip to a friend whose provider supports zaps, by QR.
 
 The ZT10 report records the machine it ran on (the other machine is reported as not
 tested live) and two results: "invoice shown and paid from her wallet" (tested or
@@ -1183,19 +1576,21 @@ shows instead, the receipt part is recorded as not tested and ZT10 stays open.
 
 Recipients:
 
-- `PackageLookup::tip_recipients(id)` is added (apps/desktop/src-tauri/src/signal.rs;
-  the hub already holds `packages: Arc<dyn PackageLookup>`, and tests substitute it).
-  `CliPackages` implements it with the same dispatch as `CliPackages::package`:
-  `Ports::manifest` for `bo2rust`, the `package_get` bridge path for `skycraft`. Any
-  other id is refused (`ZAP_TARGET_REFUSED`).
+- `PackageLookup::tip_recipients(id)` (apps/desktop/src-tauri/src/signal.rs; the hub
+  holds `packages: Arc<dyn PackageLookup>`, and tests substitute it). `CliPackages`
+  reads the manifest of `bo2rust` or `skycraft` from the CLI's `catalog` output,
+  through `Ports`, with the 2-minute bound of a status read. Any other id is refused
+  (`ZAP_TARGET_REFUSED`). The lookup runs before the social service starts.
 - The CLI's `catalog` output is not validated, and the desktop backend does not depend
-  on `nosblox-core`, so the reader checks it itself: the JSON `id` equals the requested
-  id; an absent `tipRecipients` is an empty list; otherwise an array of 1 to 8 objects
-  with exactly `pubkey`, `weight`, `role`; `pubkey` is 64 lowercase hex and parses as a
-  public key; `weight` is an integer from 1 to 10,000; `role` is one of `author`,
-  `porter`, `upstream`, `component`; no duplicate `pubkey`. Anything else is
-  `ZAP_RECIPIENTS_INVALID` and no relay or provider is contacted. An empty list is
-  `ZAP_NO_RECIPIENTS`.
+  on `nosblox-core`, so the reader (`zap::tip_recipients`) checks it itself: the JSON
+  `id` equals the requested id; an absent or empty `tipRecipients` is
+  `ZAP_NO_RECIPIENTS`; otherwise an array of 1 to 8 objects with exactly `pubkey`,
+  `weight`, `role`; `pubkey` is 64 lowercase hex and a point on the curve; `weight` is
+  an integer from 1 to 10,000; `role` is one of `author`, `porter`, `upstream`,
+  `component`; no duplicate `pubkey`. Anything else, a `null` list included, is
+  `ZAP_RECIPIENTS_INVALID`, and so is any failure to read the manifest (a missing CLI
+  included). No relay or provider is contacted. The flow checks the count, the
+  weights, the keys and duplicates again.
 - The limit of 8 is a tip-side rule (one provider request per recipient). Manifest
   validation is unchanged.
 
@@ -1208,10 +1603,11 @@ Split:
   one-recipient case. The 3.4 range applies to each share.
 - No recipient is dropped, no weight is rescaled and no share is moved to another
   recipient.
-- `zap_open` for a package is refused as a whole with `ZAP_RECIPIENT_UNAVAILABLE`,
-  naming the recipient index, when any recipient has no usable `lud16` or `lud06` or
-  fails a 3.2, 3.3 or 3.4 offline rule. `zap_resolve` is refused the same way when any
-  recipient's pay request fails.
+- `zap_open` for a package is refused as a whole with `ZAP_RECIPIENT_UNAVAILABLE`
+  when any recipient has no usable `lud16` or `lud06` or fails a 3.2, 3.3 or 3.4
+  offline rule. `zap_resolve` is refused the same way when any recipient's pay request
+  fails. The message starts "Recipient N", N being the zero-based index; the window
+  reads only that number and shows its own fixed sentence.
 - `modes[]` lists a zap mode only when every recipient has `canZap` true.
 - `zap_review` refuses the whole tip with `ZAP_SPLIT_INVALID` when any share is below
   1 sat or outside that recipient's `minSat..maxSat`. No invoice is fetched before the
@@ -1222,12 +1618,16 @@ Split:
 
 ### 3.13 Error codes
 
-A closed set. The window shows a fixed message per code; remote text is never shown.
+A closed set of 27 codes. Every message the backend sends is a fixed sentence, and the
+window shows its own fixed message per code; remote text is never shown, and a
+provider's `reason` is never read. A code the window does not know gets one generic
+message. Two existing codes can also reach the window: `IDENTITY_MISSING` (`zap_open` with no identity) and `IO` (the list of
+shown invoices could not be loaded; a fixed sentence).
 
 | Code | When |
 |---|---|
-| `ZAP_TARGET_REFUSED` | a contact that is not in the follow list; an unknown package id |
-| `ZAP_RECIPIENTS_INVALID` | a package's `tipRecipients` fails the 3.12 checks |
+| `ZAP_TARGET_REFUSED` | a contact that is not in the follow list or whose key is not a point on the curve; an unknown package id |
+| `ZAP_RECIPIENTS_INVALID` | a package's `tipRecipients` fails the 3.12 checks, or its manifest cannot be read |
 | `ZAP_NO_RECIPIENTS` | a package with an empty or absent `tipRecipients` |
 | `ZAP_RECIPIENT_UNAVAILABLE` | package target: a recipient cannot be resolved (3.12); names the recipient index |
 | `ZAP_NO_ADDRESS` | no relay completed, no valid kind 0, or neither `lud16` nor `lud06` |
@@ -1239,7 +1639,7 @@ A closed set. The window shows a fixed message per code; remote text is never sh
 | `ZAP_PROVIDER_ERROR` | `status: ERROR` |
 | `ZAP_RANGE_EMPTY` | no whole-sat amount fits the provider's range |
 | `ZAP_NOT_RESOLVED` | `zap_review` or `zap_prepare` before a successful `zap_resolve` |
-| `ZAP_NOT_REVIEWED` | `zap_prepare` before a successful `zap_review`, or out of index order |
+| `ZAP_NOT_REVIEWED` | `zap_prepare` before a successful `zap_review`, or out of index order; `zap_review` after the first `zap_prepare` |
 | `ZAP_AMOUNT_RANGE` | a total that is not an integer from 1 to 1,000,000; a one-recipient share outside its range |
 | `ZAP_SPLIT_INVALID` | a split share below 1 sat or outside its recipient's range |
 | `ZAP_COMMENT_TOO_LONG` | a comment over 280 characters, or over `commentMax` for a private tip |
@@ -1250,8 +1650,9 @@ A closed set. The window shows a fixed message per code; remote text is never sh
 | `ZAP_INVOICE_INVALID` | invoice checks 1 and 2 |
 | `ZAP_INVOICE_MISMATCH` | invoice checks 3 and 4 |
 | `ZAP_INVOICE_EXPIRED` | invoice check 5; `zap_open_wallet` on an expired invoice |
-| `ZAP_SESSION_EXPIRED` | no live session, 15 minutes passed, or the identity changed |
-| `ZAP_OPEN_FAILED` | the wallet sink failed |
+| `ZAP_SESSION_EXPIRED` | no live session; 15 minutes passed; the identity changed; the relay list was saved; a fourth `zap_resolve` that would contact providers; an open that a later open overtook; an invoice to record once shutdown has begun; no service running; a malformed session or zap id |
+| `ZAP_OPEN_FAILED` | the wallet sink refused the string or failed |
+| `ZAP_HISTORY_FAILED` | the history file could not be read or saved when an invoice was to be recorded, so no invoice is shown (3.8) |
 
 ### 3.14 The NDK was considered and not used
 
@@ -1276,23 +1677,19 @@ update to 0.23.46 the same day (backlog row SEC1).
 
 ## 4. Dependencies
 
-> Emma approved the `lightning-invoice` and `qrcode` download on 2026-11-15 and the
-> crates are in both lockfiles. ADR 0012 has the exact current dependency lines
-> (`rustls` is `=0.23.46` after a security update). The text below that calls the
-> download open, and the in-house parser fallback, are from before her answer and do
-> not apply.
+ADR 0012 is the record: the exact dependency lines of
+crates/nosblox-social/Cargo.toml, the nine crates Emma approved on 2026-11-15, the
+`rustls` 0.23.46 security update and the lockfile changes. They are not repeated here.
 
-ADR 0012 records them. These crates are already locked and on disk, and are now used
-directly by `nosblox-social` for the HTTPS client and the `lnurl` tag. Exact lines for
-crates/nosblox-social/Cargo.toml (explicit pins, no workspace inheritance):
+- Capability reports add no dependency. The analyser reuses the `zip` and
+  `sevenz-rust2` crates that core already has.
+- The zap client uses `tokio` (`net`, `io-util`), `tokio-rustls`, `rustls`,
+  `webpki-roots`, `httparse`, `bech32` and `sha2`, which were already locked, and two
+  new crates with their dependencies: `lightning-invoice` for the invoice checks (3.6)
+  and `qrcode` for the QR matrix (3.9). No invoice parser is written in nosblox.
+- The desktop's npm dependencies did not change.
 
-- `tokio = { version = "1.53.2", features = ["rt", "time", "sync", "net", "io-util"] }`
-- `tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }`
-- `rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }`
-- `webpki-roots = "=1.0.9"`, `httparse = "=1.10.1"`, `bech32 = "=0.12.0"`,
-  `sha2 = "=0.10.9"`
-
-Rules:
+Rules the code keeps:
 
 1. Never enable `default`, `aws_lc_rs`, `aws-lc-rs`, `fips` or `prefer-post-quantum`
    on either TLS crate. A plain dependency line would turn `aws_lc_rs` on. With two
@@ -1306,130 +1703,171 @@ Rules:
    and `.with_protocol_versions(&[&rustls::version::TLS13])`, then the root store
    (production: `webpki_roots::TLS_SERVER_ROOTS`) and `with_no_client_auth()`. It never
    calls `ClientConfig::builder()`.
-4. Both lock files (Cargo.lock and apps/desktop/src-tauri/Cargo.lock) are updated in
-   the same commit, resolved with `--offline`. The only allowed diff is new edges in
-   `nosblox-social`'s dependency list (`bech32`, `httparse`, `rustls`, `sha2 0.10.9`,
-   `tokio-rustls`, `webpki-roots 1.0.9`). Any new `[[package]]`, version or checksum
-   change, including `aws-lc-rs` or `aws-lc-sys`, stops the work and is reported to
-   the coordinator. ADR 0012 records the lock diff.
+4. A change to either lock file (Cargo.lock and apps/desktop/src-tauri/Cargo.lock) is
+   the coordinator's, is recorded in ADR 0012, and holds only the intended packages.
+   Neither lock file holds an `aws-lc` package.
 
-Two choices need a download and are Emma's (asked 2026-11-14): `lightning-invoice`
-0.34.2 for the invoice checks and `qrcode` 0.14.1 for the QR matrix (9 crates,
-792,575 bytes from crates.io). If approved, the same crates are fetched once on each
-machine (PC and Mac); the ask to Emma says so. If she declines, both are written
-in-house on `bech32` and `secp256k1` (feature `recovery`), with the BOLT 11 test
-vectors as fixtures. Rows ZT4, ZT5 and the QR part of ZT7 wait for the answer; nothing
-else does.
+The Mac fetches the same crates when it next builds; that is the same approval.
 
-The in-house invoice parser does not use `bech32::decode` or the stock `Bech32` type,
-because that type refuses strings over 1,023 characters. It uses a local `Checksum`
-type that copies every constant of `Bech32` (`MidstateRepr`, `CorrectionField`,
-`ROOT_GENERATOR`, `ROOT_EXPONENTS`, `CHECKSUM_LENGTH`, `GENERATOR_SH`,
-`TARGET_RESIDUE`) with `CODE_LENGTH = 4096`, and reads the data part with `fe32_iter`.
-
-## 5. Risk, review and order
+## 5. Risk, review and files
 
 - Work mode: zap tips are `high_risk` (they sign with the player's identity and send
   the player's IP address to third-party hosts). The capability report is `standard`,
   with two parts reviewed as `high_risk`: `fetch`, because it shares the download
-  path, and the report and lineage hook in the `install` and `prepare` approval step
-  (`approve_native_hashes_output`, `prepare_port`), with a test that a corrupt or
-  unwritable `lineage.json` leaves approval and install behaviour unchanged. TV6, when
-  it starts, is `high_risk` (deploy approval gate).
+  path, and the report and lineage hook in the `install` and `prepare` approval step.
+  That hook is `install_approval`, around the unchanged `approve_native_hashes_output`
+  (which `launch` also calls, with no reports), and `prepare_port`. Tests show that a
+  corrupt, unwritable, full or locked `lineage.json` and an unwritable report store
+  leave approval and install behaviour unchanged. TV6, when it starts, is `high_risk`
+  (deploy approval gate).
 - Review budget: one independent review of each area after implementation, one fix
   round, one recheck. Open findings after that are recorded in the backlog, not looped.
-- Order, verification: (1) this spec, the lines of section 7 and the module lines,
-  landed by the coordinator alone before any lane starts; (2) the analyser (TV1);
-  (3) storage, diff, evidence and CLI (TV2-TV5), one serial lane; (4) desktop (TV8);
-  (5) review; (6) the read-only real-artifact check (VA16).
-- Order, zap tips: (1) the remaining zap findings are applied to sections 3, 4 and the
-  ZA rows and audited; (2) the coordinator lands the section 4 dependency lines, both
-  lock files and the `ZAP_*` error codes; (3) in parallel, the address policy and HTTPS
-  client (ZT1) and the pay request, zap request and history store (ZT2, ZT3, ZT6);
-  (4) invoice checks and receipt (ZT4, ZT5); (5) desktop backend and UI (ZT7, ZT8,
-  ZT11); (6) review; (7) Emma's live tip (ZT10).
+  As of 2026-11-15 the review and the fix round are done.
+- Still to do, in order: a compile and test run on macOS; the read-only check of
+  built BO2Rust outputs (VA16 b); Emma's live tip (ZT10).
 
-Shared files (step 1, coordinator only):
+Files. The layout is flat, so the whitelist `.gitignore` needed no new line. A file in
+a new source folder is ignored by `.gitignore` line 2 (`*`) and would be missing from
+a commit; new files go only where an allow rule exists, and never with `git add -f`.
 
-- The module lines in crates/nosblox-core/src/lib.rs and
-  crates/nosblox-social/src/lib.rs.
-- File layout is fixed and flat, so the whitelist `.gitignore` needs no new line. Core
-  analyser: `crates/nosblox-core/src/inspect.rs`, `inspect_pe.rs`, `inspect_jvm.rs`.
-  Social zap code: `crates/nosblox-social/src/zap.rs` plus `zap_*.rs`. Desktop backend:
-  `apps/desktop/src-tauri/src/zap.rs` and `zap_tests.rs`. No new source folder: a file
-  in a new folder is ignored by `.gitignore` line 2 (`*`) and would be missing from the
-  commit.
-- Lanes never edit `.gitignore` and never use `git add -f`. A lane that needs a path
-  outside the whitelist stops and reports. Fixture vectors live in `.rs` files, or as
-  JSON only in `crates/nosblox-social/tests/data/*.json` (core has no `tests/data`
-  allow rule).
-- crates/nosblox-social/Cargo.toml and both lock files (section 4), checked with
-  `cargo metadata --locked --offline` in each workspace. After Emma's answer the
-  coordinator does the same for step 4's crates. No lane edits a Cargo.toml or a lock
-  file.
-- The `ZAP_*` codes of 3.13 in crates/nosblox-social/src/error.rs.
-- Each lane's report lists every file it created with the output of
-  `git check-ignore -v --no-index <path>`: every line must show a `!` allow rule and
-  none may show `.gitignore:2:*`. Before each push the coordinator repeats that check
-  and runs `git status --short --ignored -- crates apps/desktop/src
-  apps/desktop/src-tauri/src`; no source file may be listed as ignored.
+| Area | Files |
+|---|---|
+| Analyser (TV1) | `crates/nosblox-core/src/inspect.rs` (report types, format detection, merge), `inspect_pe.rs` (PE parser and table), `inspect_jvm.rs` (constant-pool parser and table), `inspect_archive.rs` (ZIP, JAR and 7z walk). Tests: `crates/nosblox-core/tests/inspect.rs`, and unit tests beside the code in `inspect.rs`, `inspect_archive.rs` and `inspect_jvm.rs`. Fixtures: `tests/inspect_support.rs`, which uses only `std`, builds PE, class, ZIP, stored 7z, Mach-O and ELF bytes, and is included by path from the CLI tests too |
+| Report store, lineage, diff, evidence (TV2, TV3) | `crates/nosblox-core/src/reports.rs`. Tests: `crates/nosblox-core/tests/reports.rs` |
+| Blocklist writer (TV5) | `crates/nosblox-core/src/trust.rs` |
+| Guarded reader | `crates/nosblox-core/src/components.rs`: `read_archive_bytes`, `guard_coder` and `guard_seven_header` are `pub(crate)`. One change of behaviour, on the install path too: the 7z guard refuses a coder that declares 0 input or 0 output streams (`INVALID_ARCHIVE`), and the per-coder size check uses the crate's bounds-checked lookup. Test: `crates/nosblox-core/tests/components.rs` |
+| CLI (TV4, TV5) | `crates/nosblox-cli/src/reports.rs`, `fetch.rs`, `blocklist.rs`, and the hooks in `main.rs` and `ports.rs`. Tests: `src/reports_tests.rs`, `tests/reports_cli.rs`, `tests/reports_prepare.rs` (Windows only) |
+| Zap client | `crates/nosblox-social/src/zap_policy.rs` (URL, host and address rules), `zap_http.rs` (the HTTPS client), `zap_lnurl.rs` (addresses, tip profile, pay request), `zap_request.rs` (relays and the zap request), `zap_invoice.rs` (invoice checks, QR), `zap_receipt.rs` (receipt checks and watch state), `zap_history.rs` (the store), `zap_split.rs` (the split), `zap.rs` (the flow and its session). The `ZAP_*` codes are in `error.rs`. `service.rs` adds `zap_view`, `zap_profiles`, `start_with_zap_client` and `sign_zap_request`, the only signing entry for tips. Tests: `tests/zap_proto.rs`, `tests/zap_net.rs`, `tests/zap_flow.rs`, and `src/zap_tests.rs` (unit tests of the flow at shutdown) |
+| Desktop backend (ZT7, ZT11, TV8) | `apps/desktop/src-tauri/src/zap.rs` (commands, recipient reader), `admit.rs` (wallet sink), `bridge.rs` (`fetch`, and the test-only guard of rule 1.9), `ports.rs` (`status_view`, `prepare_view`), `signal.rs` (`tip_recipients`), `social.rs` (hub methods), `main.rs` (registration). Tests: `zap_tests.rs` and the other `*_tests.rs` files |
+| Desktop frontend (ZT8, TV8) | `apps/desktop/src/api/zap.ts`, `mockZap.ts`, `reports.ts`; `src/components/ZapDialog.tsx`, `ZapHistory.tsx`, `QrCode.tsx`, `CapabilityReports.tsx`, `zap.css`, `reports.css`. Tests: `tests/zap-api.test.ts`, `zap-dialog.test.ts`, `zap-entry.test.ts`, `capability-reports.test.ts` |
 
-Lanes:
-
-- Step 2. The TV1 lane owns the synthetic PE (PE32 and PE32+, import and delay-import
-  tables), class-file and nested-archive builders, in one test-support file under
-  crates/nosblox-core/tests that core and CLI tests include by path. The loopback HTTP
-  server for ZT1 follows `Server::raw` in
-  crates/nosblox-social/tests/transport_limits.rs and needs no new tokio feature or
-  dependency. ZT6 in step 2 is the store only (3.8).
-- Step 3 (TV2-TV5) is the only lane that edits crates/nosblox-cli/src/main.rs and
-  crates/nosblox-cli/tests/cli.rs. It adds `inspect`, `blocklist` and `fetch` to the
-  list in `help_exposes_requested_commands_and_hides_keeper`.
-- Socket rows. ZA2, ZA2b, ZA3, ZA6, ZA8, ZA9, ZA10 and every other row that opens a
-  loopback socket are run by the coordinator outside the Codex sandbox, which blocks
-  sockets (docs/backlog.md).
+- Fixture vectors live in `.rs` files, or as JSON only in
+  `crates/nosblox-social/tests/data/*.json` (core has no `tests/data` allow rule). The
+  synthetic TLS certificates of ZA2b are DER constants in `tests/zap_net.rs`; no CA
+  private key is in the repository.
+- Before each push the coordinator runs `git check-ignore -v --no-index` on every new
+  file (each must show a `!` allow rule) and `git status --short --ignored -- crates
+  apps/desktop/src apps/desktop/src-tauri/src`; no source file may be listed as
+  ignored.
+- Rows that open a loopback socket (ZA2, ZA2b, ZA3, ZA6, ZA8, ZA9, ZA10 and the flow
+  tests) cannot run inside the Codex sandbox, which blocks sockets.
 
 ## 6. Acceptance
 
-Fixture checks, each with a negative control ("Control:" in the row). A TV or ZT row
-is done only when every check listed against it passes, with its control, and its live
-check where one is named. Every VA and ZA fixture row runs on Windows and macOS (2.9).
-Fixtures are generated by the tests (rule 1.9).
+Fixture checks. A TV or ZT row is done only when every check listed against it is
+marked tested, with no clause left under "not tested" or "added with the review
+corrections", and its live check, where one is named, has passed. Fixtures are
+generated by the tests (rule 1.9). VA4, VA7, VA9, VA13, VA14 and VA18 carry their
+negative cases inline and have no separate control.
 
-| ID | Rows | Check |
-|---|---|---|
-| VA1 | TV1 | A synthetic PE with a known import table gives exactly the expected capabilities, counts and evidence; PE32 and PE32+; delay-load and ordinal imports; one positive case per accepted name of the 2.1 expansions. `api-ms-win-core-processthreads-l1-1-0.dll!CreateProcessW` gives `process-start`. An import DLL recorded as `WS2_32` (no extension) gives `network` with evidence `ws2_32!connect`. `ZwWriteVirtualMemory` gives `process-injection`; `LdrLoadDll` gives the note. Control: a PE importing only `_execute_onexit_table`, `_initialize_onexit_table`, `RegQueryValueExW` and `CreateProcessorGroupX` (a synthetic near-miss) reports no capability |
-| VA2 | TV1 | Malformed and hostile PEs (truncated headers, out-of-range RVAs, a wrapping RVA, looping descriptors, 10,000 sections, names without a terminator) give `partial` or `none`, never a panic, an unbounded read or a count above the stated bounds. An over-long import name followed by a listed import: both counted, `full`. A 16,385th function: `partial`/`bounds`, earlier imports kept. A CLR-header PE: `partial`, `managed-code-not-analysed`, native imports still reported. Control: each file without its defect gives `full` |
-| VA3 | TV1 | A synthetic class file and a JAR give the expected JVM capabilities, one positive case per accepted name. A Long before a Methodref keeps the names correct. With no panic: a truncated pool, a Long as the last entry, an unknown tag, a Utf8 length past the end, an index outside the pool, an index to the wrong tag. A class referencing `java/lang/reflect/Method.invoke` gives `uses-reflection`; one without it does not. Control: a class referencing only `java/net/SocketAddress`, `java/net/SocketException` and `java/lang/ProcessBuilderX` (a synthetic near-miss) reports no capability |
-| VA4 | TV1 | The same bytes give byte-identical report JSON; a one-byte change in an import changes the report |
-| VA5 | TV2 | The caller reads the bytes once, hashes that buffer and analyses the same buffer. Fixture: record the hash, change one byte of the file, run `inspect`: nothing is written under `<data>/reports/`, no report is returned, and the file is listed in `unavailable` with `hash-mismatch`. A fixture port output and a fixture kept-in-place file that each have a second hard link (`fs::hard_link` inside the temporary directory) still produce a stored report. A planted report for an unapproved hash is replaced by the computed one. Controls: a symlink or reparse point at the path gives no report; a file over the cap (tests pass a small cap) gives `too-large` and nothing is stored |
-| VA6 | TV2 | Lineage and diff, run through the real `install` and `prepare` commands and never through `inspect`: approving version 2 after version 1 shows exactly the added and removed capabilities. Version 2's archive has a different file name and its archive diff still fires. A capability that appears only in a member that is new, renamed or nested in version 2 is in the archive diff's `added`. A `partial` new version against a `full` baseline keeps `added`, empties `removed` and gives `not-fully-analysed`. A side with `analysis: none` gives `not-analysed`. An `analyzer` change gives `analyzer-changed`. A hash approved before lineage existed gets its entry on the next passing install or prepare. A declined approval appends nothing. A new port output path gives `no-baseline`. Control: a first approval gives `no-baseline`, not a list of added capabilities |
-| VA7 | TV4 | `plan skycraft --json`, `port-status --json`, `prepare --json`, `status --json` and `inspect --json` carry the new members with the documented shape (keys and types; `prepare` report content differs by platform). Existing members are unchanged (golden). `plan bo2rust --json` is byte-identical to before (golden). `plan --json`, `status --json` and `port-status --json` leave the data folder untouched (the `assert_untouched` check) |
-| VA8 | TV3 | Evidence never reports `scanned`, `source-matched` or `reviewed`; every check at its best value still gives `unverified`; no manifest field can set a level. A revoked hash gives `blocked` through `status --json` (deployed fixture, hash added to `blocklist.json`) and `port-status --json` (built fixture, output hash revoked). A Mach-O fixture gives the package outcome `not-analysed`; a PE control gives `ran`. An invalid blocklist file gives `unreadable`, never `not-listed`. Controls: `plan --json` with the same revoked hash exits non-zero with `REVOKED_HASH` and prints no `evidence`; a drifted game and a changed kept file give `level: unverified` |
-| VA9 | TV5 | `blocklist add`, `remove`, `list`: bounds, confirmation; a blocked hash stops install and launch and leaves uninstall usable. A duplicate add, a reason with a control character, an add that would pass 1 MiB, and an add while the operation lock is held each leave the file byte-identical and loadable by the normal reader. After every successful add and remove the file loads and has link count 1 |
-| VA10 | TV8 | Desktop: the report and diff render for both package kinds on the real backend path (a `status_view` test for BO2Rust), not the mock alone. The three members survive `status_view`; absent members keep the defaults; a report over the bound, a 17th report and a report whose key matches no output are each dropped. Untrusted strings are bounded (a DLL name with bidi and control characters). A synthetic Mach-O header, an import-free PE and a truncated PE each show their fixed sentence. Consent is disabled until a `full` report, or the fixed `partial`, `none` or no-report sentence, is shown. Control: with none of them consent stays disabled |
-| VA11 | TV1 | Format: a thin Mach-O in both byte orders, a fat Mach-O with 2 architectures and an ELF give their format with `analysis: "none"`, `reason: "format-not-analysed"`. `CAFEBABE` followed by 44 is `macho`, by 45 is `class`. Empty input gives `empty`; random bytes give `unknown`. A PE with a JAR appended and offsets rewritten reports PE imports and JVM capabilities with `format: pe` and `archive-appended`. A PE followed by a bare empty ZIP end record still reports its imports. A PE with a JAR appended and offsets not rewritten gives `partial` and `archive-unreadable`. A 7z with a ZIP appended has the members of both analysed. Control: an ELF named `x.dll` is still `elf` |
-| VA12 | TV1 | Containers: a 7z and a ZIP holding the same files give the same capabilities and member counts. Layers: in zip(1) > zip(2) > zip(3) > jar(4) the class inside the layer-4 JAR is analysed; with one more level the inner archive is not opened, counts in `skipped` and gives `nested-too-deep` and `partial`. Names: a class named `Aux.class`, `a.class` beside `A.class`, a member name holding ESC bytes, a member with a traversal path and an entry named `x/` that has data each carry a capability that is reported. Two members with the same name give `partial` and `duplicate-member-names`. One encrypted and one unsupported-method member count in `skipped` (`members-skipped`, `partial`) and the rest are analysed. With lowered `Limits`, a member or nested archive whose declared size exceeds the remaining budget is not decoded; `skipped` and `truncated` are set. Control: a clean archive has `skipped: 0`, no note and `full` |
-| VA13 | TV1 | Each note has one fixture that sets it and one that does not; each `packer-section` name has a test; entropy fixtures stay far from the threshold (a repeated 0..=255 ramp is 8.0, one repeated byte is 0). Nine matching imports give `count: 9` and 8 sorted evidence entries. No entry exceeds 300 bytes with a 256-byte name inside a nested member path, and none is cut inside a `\xNN` escape |
-| VA14 | TV2 | Store and lineage: a report over 1 MiB is not stored. A stored report with another `analyzer`, an unknown schema or a `sha256` that differs from its file name is not used. A corrupt file is treated as missing and replaced by the next write. The plan JSON digest, ledger and approval record are byte-identical with and without a report store. The 9th approval under a key drops the oldest. At 4,096 keys or 1 MiB the approval is still recorded and the lineage append is skipped with a warning on stderr. A corrupt or unwritable `lineage.json`, and a held `lineage.lock`, leave approval, install behaviour and the exit code unchanged |
-| VA15 | TV4 | Human output golden: the state sentence appears before each `NATIVE APPROVAL:` line, for one artifact with capabilities, one `full` with none, one `partial` and one `none`. Control: no output holds a bare `can:` line |
-| VA16 | TV1-TV5 | Real artifacts, read-only: no download, no game-folder write, no launch. (a) An `#[ignore]` test in the style of `tests/real_artifacts.rs` takes the path of the cached SkyCraft archive from an environment variable, checks SHA-256 `1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3` first, fails (not skips) when the file is absent and never reads the real data directory implicitly. Expected (measured 2026-11-14): `analysis: full`, `truncated: false`, `members.total` 3,630, `pe` 37, `class` 2,556, `archives` 52, `skipped` 0, and no `nested-too-deep`, `archive-appended`, `archive-unreadable` or `managed-code-not-analysed` note. (b) The coordinator runs `inspect` on the built BO2Rust outputs and records format, `analysis`, member counts and capabilities in the backlog. An archive that is not cached is recorded as skipped. Emma reading the dialog is part of her existing visual review, not a new gate |
-| VA17 | TV1-TV5, TV8, rule 1.5 | Fixed strings: the strings added by TV rows (capability texts, note texts, check names, outcomes, state sentences, diff texts, blocklist texts) live in one table per surface. A test checks, by whole word and ignoring case, that none contains `safe`, `clean`, `clear`, `verified`, `trusted`, `malware` or `virus`, or the phrase "no capabilities". Excluded: the level name `unverified`, the fixed "not a safety result" and "not a safety verdict" sentences, file-derived evidence strings and `blocklist --reason` text. Each fixed text has a test. Control: adding "clean" to a table fails the test |
-| VA18 | TV4 | `fetch`: uncached without `--approve-download` returns `DOWNLOAD_APPROVAL_REQUIRED` and writes nothing; pre-cached exits 0 with no network; a revoked hash gives `REVOKED_HASH` before acquisition; a wrong digest gives `PLAN_CHANGED`; a `manual` artifact is untouched; `--yes` and `--approve-native` are not accepted and nothing is downloaded. With every native hash already approved and the archive not cached, the download step leaves the game tree, `<data>/ledgers`, `<data>/approvals` and `<data>/reports` unchanged and exits 0. The desktop `fetch` bridge command builds exactly the 2.7 arguments |
-| ZA1 | Address policy table: every refused range and name form is refused, including a name that resolves to one public and one private address |
-| ZA2 | HTTPS client: redirect, oversize headers, oversize body, slow body, chunked body, non-200 and a second resolution attempt are each refused or bounded |
-| ZA3 | Pay request: every malformed field is refused with its code; `lud16` charset; `lud06` decode; a callback on a refused host is refused |
-| ZA4 | Zap request: tags exactly as 3.5; private relays never appear; the bytes hashed are the bytes sent; remote signer path; anonymous key differs every time |
-| ZA5 | Invoice: wrong amount, missing amount, wrong description hash, `d` instead of `h`, expired, wrong network, bad signature and oversize are each refused; a valid one passes |
-| ZA6 | Receipt: wrong provider key, wrong invoice, altered description, wrong amount and a bad signature are ignored; the valid one is accepted once |
-| ZA7 | Private-only mode and a read-only identity offer exactly the modes of 3.1 |
-| ZA8 | Desktop backend: no key, secret or other recipient's data in any IPC body; the wallet sink refuses everything but a verified invoice; commands refuse without a session |
-| ZA9 | Product rules still hold: a tip changes no friends, invites, order or trust; install and launch need no wallet; no provider is contacted before the dialog opens (connection count is zero) |
-| ZT10 | Live, Emma: one small real tip to a friend by QR, and the receipt appears |
+How to read the Status column:
+
+- **Tested** names the test files. It means those tests exist and passed on Windows on
+  2026-11-15, in the coordinator's full run on the corrected code (root workspace
+  1,128 tests, backend 144, window 1,073). No row has run on macOS (2.9).
+- **Not tested** names a clause that no test covers, or that only a later run can
+  cover.
+- **Not built** names a clause the code does not do.
+- **Added with the review corrections** marks a clause the review corrected after the
+  first run, and names the test added or changed with it. The row states what the
+  corrected code does. These tests are part of the full run above and passed in it.
+  The test counts in a "Tested" entry are those of the run before the review; tests
+  added later are counted apart.
+
+Fixture reach. `select_game` admits only the measured `SkyrimSE.exe`, so on a synthetic
+game folder `plan skycraft --json` has `digest: null` and the binary's `install` and
+`fetch` cannot get past the digest check. No test seam is added to game admission. The
+passthrough steps are therefore tested as functions that take a built `Plan`:
+`install_approval` (store the reports, print the state sentences, run the unchanged
+gate, append lineage) and the body of `fetch` after its digest check, on a fixture plan
+with a pre-cached synthetic archive. Through the binary: `plan skycraft --json`,
+`inspect`, `status --json`, `port-status --json`, the `blocklist` commands, the
+refusals of `fetch`, and the real `prepare` on a runtime folder seeded with synthetic
+outputs.
+
+Paths in the table: "core" is `crates/nosblox-core/tests`, "cli" is
+`crates/nosblox-cli`, "social" is `crates/nosblox-social/tests`, "backend" is
+`apps/desktop/src-tauri/src`, "window" is `apps/desktop/tests`.
+
+| ID | Rows | Check | Status |
+|---|---|---|---|
+| VA1 | TV1 | A synthetic PE with a known import table gives exactly the expected capabilities, counts and evidence; PE32 and PE32+; delay-load and ordinal imports; one positive case per accepted name of the 2.1 expansions. `api-ms-win-core-processthreads-l1-1-0.dll!CreateProcessW` gives `process-start`. An import DLL recorded as `WS2_32` (no extension) gives `network` with evidence `ws2_32!connect`. `ZwWriteVirtualMemory` gives `process-injection`; `LdrLoadDll` gives the note. Control: a PE importing only `_execute_onexit_table`, `_initialize_onexit_table`, `RegQueryValueExW` and `CreateProcessorGroupX` (a synthetic near-miss) reports no capability | Tested: core `inspect.rs` (13 `va1_*` tests) |
+| VA2 | TV1 | Malformed and hostile PEs (truncated headers, out-of-range RVAs, a wrapping RVA, looping descriptors, 10,000 sections, names without a terminator) give `partial` or `none`, never a panic, an unbounded read or a count above the stated bounds. An over-long import name followed by a listed import: both counted, `full`. A 16,385th function: `partial`/`bounds`, earlier imports kept. A CLR-header PE: `partial`, `managed-code-not-analysed`, native imports still reported. A section whose raw data reaches past the address of a section at a higher address, and a raw pointer that is not a multiple of 512, each give `partial`/`malformed` with `pe` filled; raw data that ends exactly at the next section's address stays `full`. Control: each file without its defect gives `full` | Tested: core `inspect.rs` (17 `va2_*` tests; single-byte and random damage sweeps, no fuzzer). Added with the review corrections (5 more `va2_*` tests): the two section-layout cases (`va2_a_section_whose_raw_data_covers_a_later_sections_addresses_is_never_full`, `va2_a_raw_pointer_that_is_not_a_multiple_of_512_is_never_full`) and the exact boundaries of 96 sections, a 4,096-byte name scan and a 256-byte name cut (tests only; those bounds did not change) |
+| VA3 | TV1 | A synthetic class file and a JAR give the expected JVM capabilities, one positive case per accepted name. A Long before a Methodref keeps the names correct. With no panic: a truncated pool, a Long as the last entry, an unknown tag, a Utf8 length past the end, an index outside the pool, an index to the wrong tag. A class referencing `java/lang/reflect/Method.invoke` gives `uses-reflection`; one without it does not. Control: a class referencing only `java/net/SocketAddress`, `java/net/SocketException` and `java/lang/ProcessBuilderX` (a synthetic near-miss) reports no capability | Tested: core `inspect.rs` (13 `va3_*` tests) |
+| VA4 | TV1 | The same bytes give byte-identical report JSON; a one-byte change in an import changes the report; the default limits are the documented bounds | Tested: core `inspect.rs` (5 `va4_*` tests) |
+| VA5 | TV2 | The caller reads the bytes once, hashes that buffer and analyses the same buffer. Fixture: record the hash, change one byte of the file, run `inspect`: nothing is written under `<data>/reports/` for it, no report is returned, and the file is listed in `unavailable` with `hash-mismatch`. A fixture port output and a fixture kept-in-place file that each have a second hard link still produce a stored report. A planted report for an unapproved hash is replaced by the computed one. Controls: a link at the path, and a linked folder in the path, give no bytes; a file over the cap (the library test passes a small cap to `read_pinned`) gives a report with `analysis: none` and `reason: too-large` in `reports`, is not in `unavailable`, and nothing is stored | Tested: core `reports.rs` (5 `va5_*` tests), cli `tests/reports_cli.rs` (1). In that run the symlink control could pass without checking anything on a PC that cannot create a symbolic link; on the PC of the run the link was created. Added with the review corrections: a linked folder in the path gives no bytes (`va5_control_a_linked_folder_in_the_path_gives_no_bytes`; a junction on Windows, a symbolic link on Unix; runs by default). The file-symlink control (`va5_control_a_link_at_the_path_gives_no_bytes`) is now `#[ignore]` on Windows, which needs the create-symbolic-link privilege, fails instead of passing when run without it, and always runs on Unix; it is reported to pass on this PC with `--include-ignored` |
+| VA6 | TV2 | Lineage and diff. Entries are appended only by the install approval step and by `prepare`, never by `inspect`. Approving version 2 after version 1 shows exactly the added and removed capabilities. Version 2's archive has a different file name and its archive diff still fires. A capability that appears only in a nested member that is new in version 2 is in the archive diff's `added`. A written container has its own diff. A version that only adds a note shows the new-notes sentence. A `partial` new version against a `full` baseline keeps `added`, empties `removed` and gives `not-fully-analysed`. A side with `analysis: none` gives `not-analysed`. An `analyzer` change gives `analyzer-changed`. A hash approved before lineage existed gets its entry on the next passing run. A declined approval appends nothing. The baseline is the newest other hash in the same slot, never an older one. Control: a first approval gives `no-baseline`, not a list of added capabilities | Tested: core `reports.rs` (2 `va6_*` tests, every diff reason), cli `src/reports_tests.rs` (1, the install step as a function), cli `tests/reports_prepare.rs` (1, the real `prepare`; Windows only). Not built: a container decided by its content. A written file named `x.dat` that is a ZIP gets no report, and one named `x.zip` that holds no archive gets one (2.2 decides by name) |
+| VA7 | TV4 | `plan skycraft --json`, `port-status --json`, `prepare --json`, `status --json` and `inspect --json` carry the new members with the documented shape (keys and types; `prepare` report content differs by platform). Existing members are unchanged. `plan bo2rust --json` is byte-identical to before. `plan --json`, `status --json` and `port-status --json` leave the data folder byte-identical (a listing with sizes and hashes before and after); `inspect` writes only the report store | Tested: cli `tests/reports_cli.rs` (4 `va7_*` tests), `tests/port_cli.rs` (the old `port-status` shape still compares whole), `tests/reports_prepare.rs` (Windows only) |
+| VA8 | TV3 | Evidence never reports `scanned`, `source-matched` or `reviewed`; every check at its best value still gives `unverified`; no manifest field can set a level. A revoked hash gives `blocked` through `status --json` (deployed fixture, hash added to `blocklist.json`) and `port-status --json` (built fixture, output hash revoked). A Mach-O output gives the package outcome `not-analysed`; a port built only from PE files gives `ran`. An invalid blocklist file gives `unreadable`, never `not-listed`. `status` never reports `hash-pin: matches`. A `plan --json` that succeeds reports `listed` and `level: blocked` when a hash that only `install` checks is on the blocklist (a `require-file` pin, the game executable), with the rest of its output and the data folder unchanged. Controls: `plan --json` with a revoked hash of the plan's own files exits non-zero with `REVOKED_HASH` and prints no `evidence`; a drifted game and a changed kept file give `level: unverified` | Tested: core `reports.rs` (2 `va8_*` tests), cli `tests/reports_cli.rs` (3). Added with the review corrections: `listed` from a `plan --json` that succeeds (`va8_plan_json_reports_blocked_for_a_hash_that_only_install_refuses` in cli `tests/reports_cli.rs`). That test does not run `install` on the listed plan |
+| VA9 | TV5 | `blocklist add`, `remove`, `list`: bounds, confirmation; a blocked hash stops install and launch and leaves uninstall usable. A duplicate add, a reason with a control character, an add that would pass 1 MiB, and an add while the operation lock is held each leave the file byte-identical and loadable by the normal reader. After every successful add and remove the file loads and has link count 1 | Tested: core `reports.rs` (2 `va9_*` tests), cli `tests/reports_cli.rs` (2), cli `src/reports_tests.rs` (1, the install approval step) |
+| VA10 | TV8 | Desktop: the report and diff render for both package kinds on the real backend path (a `status_view` test for BO2Rust), not the mock alone. The members survive `status_view`; absent members keep the defaults; a report over the bound, a 17th report, a report whose key matches no output and a report that names another hash are each dropped. A `prepare` result that carries reports, diffs and evidence reaches the window without them. Untrusted strings are bounded (a DLL name with bidi and control characters). A synthetic Mach-O header, an import-free PE and a truncated PE each show their fixed sentence. No evidence row has a tick or the `ok` colour. Consent is disabled until a `full` report, or the fixed `partial`, `none` or no-report sentence, is shown. Control: with none of them consent stays disabled | Tested: backend `ports_tests.rs` (2 `va10_*` tests and the two projection tests), window `capability-reports.test.ts`. Changed with the review corrections: the real-CLI test `va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence` now gives the CLI an empty Steam root beside its temporary data folder, and checks that no game was found and both folders stay empty. In the run before the review it set no Steam root; the review found that this leaves the CLI's game detection to this PC's Steam library (a read, no write; the scan itself was not observed). Not tested: the dialogs in a running window |
+| VA11 | TV1 | Format: a thin Mach-O in both byte orders, a fat Mach-O with 2 architectures and an ELF give their format with `analysis: "none"`, `reason: "format-not-analysed"`. `CAFEBABE` followed by 44 is `macho`, by 45 is `class`. Empty input gives `empty`; random bytes give `unknown`. A PE with a JAR appended and offsets rewritten reports PE imports and JVM capabilities with `format: pe` and `archive-appended`. A PE followed by a bare empty ZIP end record still reports its imports. A PE with a JAR appended and offsets not rewritten gives `partial` and `archive-unreadable`. A 7z with a ZIP appended has the members of both analysed. A JAR with a byte after its end record is reported as an archive that could not be read, never `full`: alone (`unknown`, `none`/`malformed`, `members` with zero counts), nested (counted in `skipped`) and appended to a PE (imports kept, `partial`/`malformed`). Controls: an end record that does not start in the final 65,557 bytes, and a bare signature with no directory record behind it, are no archive; an ELF named `x.dll` is still `elf` | Tested: core `inspect.rs` (10 `va11_*` tests). Added with the review corrections: the JAR with bytes after its end record (`va11_an_archive_with_bytes_after_its_end_record_is_unreadable_not_unknown`) |
+| VA12 | TV1 | Containers: a 7z and a ZIP holding the same files give the same capabilities and member counts. Layers: in zip(1) > zip(2) > zip(3) > jar(4) the class inside the layer-4 JAR is analysed; with one more level the inner archive is not opened, counts in `skipped` and gives `nested-too-deep` and `partial`. Names: a class named `Aux.class`, `a.class` beside `A.class`, a member name holding ESC bytes, a member with a traversal path and an entry named `x/` that has data each carry a capability that is reported. Two members with the same name give `partial` and `duplicate-member-names`. One encrypted and one unsupported-method ZIP member count in `skipped` (`members-skipped`, `partial`) and the rest are analysed. With lowered `Limits`, a member or nested archive whose size exceeds the remaining budget is not decoded; `skipped` and `truncated` are set. Each `partial` case of this row has `reason: bounds`. A 7z coder that declares 0 input or 0 output streams means the archive is not opened, with no panic. A ZIP member is charged the larger of its declared and its compressed size. A record with a ZIP64 block of 24 bytes or more beside a real 32-bit field, or with two ZIP64 blocks, closes the archive, also when the values are equal. A ZIP with many earlier end records is refused after its first directory. Control: an archive with none of these defects has `skipped: 0`, no note and `full` | Tested: core `inspect.rs` (27 `va12_*` tests; the slow single-byte sweep of a compressed 7z is `#[ignore]` and passed once by hand). Added with the review corrections (5 more `va12_*` tests): the 0-stream coder (`va12_a_7z_coder_without_an_output_or_input_stream_is_not_opened`, and `seven_zip_coder_without_an_output_or_input_stream_is_refused` in core `components.rs` for the guarded reader), damage to a 7z header with two coders (`va12_damage_to_a_7z_header_with_two_coders_never_panics`), the compressed-size charge (`va12_members_are_charged_their_compressed_size_when_it_is_larger`), the ZIP64-block refusal (`va12_a_zip64_block_beside_real_32_bit_fields_closes_the_archive`) and the directory byte allowance (`va12_a_zip_with_many_earlier_end_records_is_refused_after_the_first`, which checks the outcome only; the unit test `a_refused_directory_is_not_retried_from_every_earlier_end_record` in `inspect_archive.rs` measures the bytes read). Not tested at all: 7z blocks that decode through more than one coder; ZIP members written with a data descriptor |
+| VA13 | TV1 | Each of the 15 notes has one fixture that sets it and one that does not; each `packer-section` name has a test; entropy fixtures stay far from the threshold (a repeated 0..=255 ramp is 8.0, one repeated byte is 0). Nine matching imports give `count: 9` and 8 sorted evidence entries. No entry exceeds 300 bytes with a 256-byte name inside a nested member path, and none is cut inside a `\xNN` escape | Tested: core `inspect.rs` (6 `va13_*` tests) |
+| VA14 | TV2 | Store and lineage: a hand-built report over 1 MiB is not stored. A stored report with another `analyzer`, an unknown schema or a `sha256` that differs from its file name is not used. A corrupt file is treated as missing and replaced by the next write. A stored report stands in only for a hash with a lineage entry. The plan digest, an existing ledger and an existing approval record do not change when reports are stored. The 9th approval under a key drops the oldest. At 4,096 keys or 1 MiB the approval is still recorded and the lineage append is skipped with a warning on stderr. A corrupt or unwritable `lineage.json`, and a held `lineage.lock`, leave approval, install behaviour and the exit code unchanged. `launch` stores no report and prints no state sentence. A lineage key the reader would refuse is left out with one warning and the record still loads. A stored file of exactly 1 MiB is read and one byte more is not | Tested: core `reports.rs` (4 `va14_*` tests), cli `src/reports_tests.rs` (1), cli `tests/reports_cli.rs` (1), cli `tests/reports_prepare.rs` (1, Windows only). Added with the review corrections (4 more in core `reports.rs`, 1 more in cli `src/reports_tests.rs`): a junction or link at `<data>/reports` is never read or written through (`va14_control_a_linked_reports_folder_is_never_read_or_written_through`, runs by default); a report, lineage or lock file that is a link is refused (`va14_control_a_linked_report_lineage_or_lock_file_is_refused`; `#[ignore]` on Windows, always runs on Unix, reported to pass on this PC with `--include-ignored`); the 1 MiB boundary (`va14_a_stored_file_of_exactly_one_mebibyte_is_read_and_one_byte_more_is_not`); the refused lineage key (core `va14_a_key_the_reader_would_refuse_is_left_out_and_the_record_still_loads`, cli `va14_a_name_the_lineage_reader_would_refuse_is_one_warning`) |
+| VA15 | TV4 | Human output: the state sentence appears before each `NATIVE APPROVAL:` line of `install` and `prepare`, for one file with capabilities, one `full` with none, one `partial` and one `none`. Every state and diff row has its fixed text. A `full` report with no capability and a note prints its notes line. Human `plan` prints only closed-set text and `inspect` adds the escaped evidence. Control: no output holds a bare `can:` line | Tested: cli `src/reports_tests.rs` (3 `va15_*` tests), cli `tests/reports_prepare.rs` (Windows only) |
+| VA16 | TV1-TV5 | Real artifacts, read-only: no download, no game-folder write, no launch. (a) An `#[ignore]` test takes the path of the cached SkyCraft archive from `NOSBLOX_TEST_SKYCRAFT_ARCHIVE`, checks SHA-256 `1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3` first, fails (not skips) when the file is absent and never reads the real data directory implicitly. Its expected values: `analysis: full`, `truncated: false`, `members.total` 3,630, `pe` 37, `class` 2,556, `archives` 52, `skipped` 0, and no `nested-too-deep`, `archive-appended`, `archive-unreadable` or `managed-code-not-analysed` note. The review corrections (the PE section-layout rule, bytes after an end record, the ZIP64-block refusal, the compressed-size charge) did not change them. (b) The coordinator copies the BO2Rust runtime record and its recorded outputs into a temporary data folder, runs `inspect bo2rust --data-dir <temp>` there, records format, `analysis`, member counts and capabilities, and deletes the folder. The default data folder is only read | (a) Tested: core `reports.rs`, run once by the coordinator on Emma's PC on 2026-11-15 against the cached archive, on the corrected code: passed with exactly these values; the report lists `native-library`, `network`, `process-injection`, `process-start` and `registry-write`. (b) Not tested: this PC holds BO2Rust builds of older pins only, none of the pinned revision |
+| VA17 | TV1-TV5, TV8, rule 1.5 | Fixed strings: the strings added by TV rows (capability texts, note texts, check names, outcomes, state sentences, diff texts, blocklist texts) live in one table per surface. A test checks, by whole word and ignoring case, that none contains `safe`, `clean`, `clear`, `verified`, `trusted`, `malware` or `virus`, or the phrase "no capabilities". Excluded: the level name `unverified`, the fixed "not a safety result" and "not a safety verdict" sentences, file-derived evidence strings and `blocklist --reason` text. Each fixed text has a test. Control: adding "clean" to a table fails the test | Tested: a unit test in `crates/nosblox-core/src/inspect.rs` (capability and note texts), cli `src/reports_tests.rs` (the CLI's report and blocklist constants), window `capability-reports.test.ts` (the desktop table). Not tested: CLI text outside those constants. One older refusal text, "import a verified local copy", holds a listed word; it predates this work and was not changed |
+| VA18 | TV4, TV8 | `fetch`. Through the CLI on a fixture: a wrong digest gives `PLAN_CHANGED`; a revoked hash gives `REVOKED_HASH`; each run leaves the data folder and the game tree byte-identical. Through the function `fetch` calls after its digest check: an uncached `direct` artifact without approval returns `DOWNLOAD_APPROVAL_REQUIRED` and creates no file and no folder; with every `direct` artifact pre-cached it returns the `cached` list with no network; a `manual` artifact is not requested; the game tree, `<data>/ledgers`, `<data>/approvals` and `<data>/reports` are unchanged. A source check finds no call to the approval step, the confirmation or the install in the `fetch` code. The desktop `fetch` bridge command builds exactly the 2.7 arguments and refuses without the download consent | Tested: cli `src/reports_tests.rs` (2 `va18_*` tests), cli `tests/reports_cli.rs` (1), backend `bridge_tests.rs` (the argument test on every platform; the real-CLI wrong-digest test on Windows only), window `capability-reports.test.ts`. Not tested: a download that succeeds. It first happens as an approved real download (gate 1) |
+| ZA1 | ZT1 | Address policy table: every refused range and name form is refused, each alone and mixed with a public address, with no connection made; the neighbours of each range are accepted. URL and host forms: other ports, userinfo, a fragment, an upper-case scheme, IP literals in every spelling, over-long labels and names. Control: public answers are dialled | Tested: social `zap_proto.rs` (8 `za1_*` tests and the percent-encoding test), `zap_net.rs` (1) |
+| ZA2 | ZT1 | HTTPS client: every 3xx, a non-200 status, headers over 8 KiB, a body over 64 KiB, more than 80 KiB from the socket, a chunked body, a content encoding, missing or doubled framing headers, and seven kinds of stall are each refused or bounded: a lookup that never answers and five kinds of slow or missing reply end at the 5-second deadline, and connect attempts that never complete end at the 4-second connect budget. The name is resolved once per request. When the first address family does not answer, an address of the other family is tried next, and the reply still arrives inside the deadline; the dial order alternates the families, at most four attempts. Each case has a passing control | Tested: social `zap_net.rs` (11 `za2_*` tests). Added with the review corrections: the address-family case (`za2_a_stalled_address_family_does_not_hide_the_other_one`), and the "no connection" case of `za2_slow_and_stalled_replies_end_at_the_one_deadline` now expects three dials and an end at about 4 seconds, where it was about 5. Its upper time bounds could fail on a heavily loaded PC |
+| ZA2b | ZT1 | The production dialer, called with a loopback address and the server name `pay.example.test`. (a) A plain-TCP server fails with a TLS error at once, not a timeout. (b) A TLS server with a certificate from a synthetic CA fails with an unknown-issuer certificate error. (c) Control: the same config function, given only the test CA as root, completes the handshake at TLS 1.3 for `pay.example.test` and refuses another name. (d) A source scan finds no `dangerous(` and one caller of the config function. The CA, leaf and leaf key are DER constants in the test file | Tested: social `zap_net.rs` (4 `za2b_*` tests). Not tested: a handshake against the bundled web roots; a TLS 1.2 refusal |
+| ZA3 | ZT2 | Pay request: every malformed field is refused with its code; `lud16` charset and length; `lud06` decode, case and canonical form; a callback on a refused host is refused; the sat range and its empty case; the tip profile selection | Tested: social `zap_proto.rs` (11 `za3_*` tests, 2 `tip_profile_*` tests). Changed with the review corrections: `za3_lnurl_known_answer_from_nip57` no longer holds the address the NIP-57 example decodes to. It decodes the opaque string with the `bech32` crate, encodes it again to the same string and checks its form, so it no longer pins the decoded URL; the other `lud06` cases use a synthetic address on `lnurl.example.test`. `the_nip57_example_address_is_spelled_in_no_file_of_this_crate` scans the crate (rule 1.9) |
+| ZA4 | ZT3 | Zap request: tags exactly as 3.5, in order; private, write-only, default and discovery relays are never named by a public zap; an anonymous zap names the default relays and never signs in; the bytes hashed are the bytes sent; the remote signer is asked for one kind 9734 event; a refused signature sends nothing to the provider; the anonymous key differs every time and is never the owner's | Tested: social `zap_proto.rs` (11 `za4_*` tests), `zap_flow.rs` (4), `zap_net.rs` (the over-the-wire test) |
+| ZA5 | ZT4 | Invoice: wrong amount, missing amount, wrong description hash, `d` instead of `h`, expired, a timestamp too far ahead, wrong network, bad signature, bad checksum, Bech32m, mixed case and oversize are each refused; a valid one passes; an invoice that fails a check is never returned | Tested: social `zap_proto.rs` (9 `za5_*` tests and one more) |
+| ZA6 | ZT5 | Receipt: wrong provider key, wrong invoice, altered description, wrong amount and a bad signature are ignored; the valid one is accepted once. The filter is exactly kinds, authors, `#p` and `since`, with no limit. A relay that sends 50 events off the filter leaves the watch and the other relay still counts | Tested: social `zap_proto.rs` (7 `za6_*` tests), `zap_flow.rs` (1 and the public-zap test). Not tested: a bad-signature receipt through a relay, because the relay library drops it before the watch sees it; the check itself is tested without a relay |
+| ZA7 | ZT3, ZT7 | Private-only mode, a read-only identity, a provider without zap support and a mode without relays offer exactly the modes of 3.1, each refusal with its code | Tested: social `zap_flow.rs` (3 `za7_*` tests) |
+| ZA8 | ZT7 | Desktop backend: no key, secret, URL or callback path in any IPC body or error; commands refuse without a session; refusals are tested at the real wallet sink, and the passing handoff goes through an injected opener that receives exactly `lightning:<invoice>` | Tested: backend `zap_tests.rs` (2 `za8_*` tests, a private tip only), `admit_tests.rs` (2), `social_tests.rs` (the no-identity test, Windows only). Not tested: public and anonymous zaps through the backend; the real sink with an admitted invoice (no test may open a wallet) |
+| ZA9 | ZT7, ZT8, rules 1.6 and 1.7 | Product rules still hold: a tip changes no friends, invites, order or trust; no provider is contacted before Continue (after open the connection, lookup and dial counts are zero; control: resolve makes exactly one) | Tested: social `zap_flow.rs` (`za9_*` and the open test), window `zap-api.test.ts`. Not tested: "install and launch need no wallet" has no test of its own; core and the CLI do not depend on `nosblox-social` |
+| ZA10 | ZT1, ZT7 | Test seam. (a) Source scans: the names that hand a client its test parts (`with_test_parts`, `start_with_zap_client`, `from_loaded_with_zap_client`) appear only at their definitions and in test code, in `nosblox-social` and in the desktop backend. (b) A hub built from `config_from` with debug on and `NOSBLOX_DATA_DIR`, `NOSBLOX_SOCIAL_ALLOW_LOOPBACK=1` and `NOSBLOX_SOCIAL_RELAYS` set refuses `name@localhost` and a `lud06` for `127.0.0.1`, and a loopback listener counts zero connections. (c) `ZapClient::production()` refuses regtest, testnet and signet invoices that a test client accepts | Tested: (a) social `zap_net.rs`, `zap_flow.rs` and backend `zap_tests.rs`; (b) backend `zap_tests.rs`; (c) social `zap_proto.rs` |
+| ZT10 | ZT10 | Live, Emma: one small real tip to a friend by QR, and the receipt appears (3.11) | Not tested. Emma only (gate 5) |
+
+Tests outside the ZA rows, all tested on Windows: the history store (`zt6_*` in social
+`zap_proto.rs`; the four end states in `zap_flow.rs`), the split (`zt11_*` in
+`zap_proto.rs` and `zap_flow.rs`), the recipient reader and package tips through the
+backend (`zt11_*` in backend `zap_tests.rs`), the session order and limits and the
+lock tests (`zap_flow.rs`), the closed code set and its wording (`zap_proto.rs`), and
+the tip dialog, the history list and the Tip entries (window `zap-api.test.ts`,
+`zap-dialog.test.ts`, `zap-entry.test.ts`).
+
+Added with the review corrections, besides the clauses marked in the rows above. They
+passed in the coordinator's full run on the corrected code.
+
+- The older of two overlapping `zap_open` calls loses (3.9):
+  `of_two_overlapping_opens_the_later_one_stays_live` in social `zap_flow.rs`.
+- A history write failure is `ZAP_HISTORY_FAILED` with a fixed sentence, and a history
+  file that cannot be read is an error, never an empty history (3.8): three more
+  `zt6_*` tests in social `zap_proto.rs` (one of them, the locked file, is Windows
+  only) and `an_invoice_that_cannot_be_recorded_is_refused_with_a_fixed_sentence` in
+  `zap_flow.rs`.
+- Nothing is recorded or written to the history after shutdown, and shutdown waits
+  for a write in progress (3.8): three unit tests in social `src/zap_tests.rs`.
+- The closed code set has 27 codes: `zap_error_codes_are_the_closed_set_of_the_spec`
+  in social `zap_proto.rs` was 26.
+- The tip dialog (3.10), three more tests in window `zap-dialog.test.ts`: it stops
+  saying that no provider was contacted once Continue is pressed; it has no Back once
+  an invoice was asked for; it clears the comment when the chosen mode takes none.
+  The split test there now checks the exact receipt state of each part.
+- A backend test cannot start the repository's CLI build without a fixture Steam root
+  and a data folder (rule 1.9):
+  `real_cli_bridge_without_a_fixture_steam_root_and_data_folder_starts_nothing` in
+  backend `bridge_tests.rs`. The real-CLI catalog test of backend `zap_tests.rs` now
+  sets an empty Steam root too.
+- The pool list of a class file grows as entries are read, with no change to any
+  report: a unit test in `crates/nosblox-core/src/inspect_jvm.rs`.
+
+Not tested after the corrections:
+
+- The desktop backend with `ZAP_HISTORY_FAILED` and with the `ZAP_SESSION_EXPIRED` of
+  an overtaken `zap_open`; both are tested in `nosblox-social` only.
+- A plan that `plan --json` reports as `blocked` going on to `install`: no test runs
+  `install` on such a plan. The window turns consent off for it (2.7; window
+  `capability-reports.test.ts`).
+- The Unix branches of the corrections: nothing was compiled or run on macOS (2.9).
 
 ## 7. Lines this spec amends
 
-Landed by the coordinator in the same commit as this file, before any lane starts.
+These lines landed with the first version of this file, before any code.
 
 AGENTS.md:
 
@@ -1456,10 +1894,29 @@ Other files:
   stay.
 - schemas/package.schema.json, `tipRecipient.pubkey` description: also the recipient of
   a package tip.
-- README.md and apps/desktop/README.md are reworded by the lane that lands the code
-  that makes a sentence false, not earlier.
+- README.md, apps/desktop/README.md, docs/ui/api-boundary.md and MODLOG.md describe the
+  first slice as of 2026-11-15.
 
 ## 8. Open for Emma
 
-- Whether the local zap history should keep the recipient for anonymous and private
-  tips (3.8 keeps it).
+Her decisions and her actions. Nothing here is done by an agent.
+
+- **ZT10, the first real tip (approval gate 5).** One small tip to a friend whose
+  provider supports zaps, by QR. Until then no real Lightning provider has been
+  contacted, no real invoice has been shown and no real payment has been made. 3.11
+  says what the report records.
+- **TV9, an antivirus scan at install.** Not built. A real test trips Defender on her
+  PC, so it cannot be tried without her.
+- **Real `tipRecipients` keys.** Both real manifests have none, so no real package can
+  be tipped; the package Tip button stays hidden. A key is added only from the
+  creator's official source, with her approval.
+- **What the local history keeps.** `zaps.json` stores the recipient, the provider
+  domain and the payment hash for every mode. Should anonymous and private tips store
+  less, or nothing?
+- **The first real `fetch` download (approval gate 1).** It needs her approval like
+  any other download. A `fetch` that downloads has never run.
+- **Her view of the dialogs.** The plan dialog, checklist step 3 and the tip dialog
+  have not been seen in a running window. Reading them is part of her visual review.
+- **For her information, no decision asked.** A public zap request is signed by the
+  identity key where it is held today (DPAPI or the login keychain), not in the vault
+  that architecture 4.10 describes; no vault exists (3.5, ADR 0012).

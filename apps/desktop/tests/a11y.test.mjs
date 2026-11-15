@@ -77,6 +77,24 @@ describe('rendered small text contrast', () => {
     const setup = readFileSync(new URL('../src/components/setup.css', import.meta.url), 'utf8');
     expect(setup).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|hsl/i);
   });
+  // Tip dialog and capability reports (zap.css, reports.css): each text colour on the surfaces it sits on.
+  it.each([
+    ['zap: .zap-provider in the dialog; reports: .report-state, .report-diff in a panel', '#f2a65a', '#16141d'],
+    ['zap: .zap-provider in the review box; reports: .report-state, .report-diff in the plan box', '#f2a65a', '#1f1c29'],
+    ['zap: .social-tip on a friend row', '#ffd23f', '#1f1c29'],
+    ['zap: .zap-key, .zap-receipt, .zap-history li in a panel or dialog', '#aaa5bb', '#16141d'],
+    ['zap: .zap-key in the review box; reports: .report text, .evidence-rows dd in the plan box', '#aaa5bb', '#1f1c29'],
+    ['reports: .report-evidence summary in a panel', '#9b97ad', '#16141d'],
+    ['reports: .report-evidence summary in the plan box', '#9b97ad', '#1f1c29'],
+    ['reports: .report-lead, .report-caps b, .evidence-rows dt', '#ecebf3', '#1f1c29'],
+  ])('%s: %s on %s meets AA', (_selector, text, background) => {
+    expect(ratio(text, background)).toBeGreaterThanOrEqual(4.5);
+  });
+  it.each(['zap.css', 'reports.css'])('%s uses theme tokens only, and no ok colour for a report or a check', name => {
+    const sheet = readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
+    expect(sheet).not.toMatch(/#[0-9a-f]{3,8}\b|rgb|hsl/i);
+    expect(sheet).not.toMatch(/var\(--ok/);
+  });
 });
 
 describe('focus indicator contrast', () => {

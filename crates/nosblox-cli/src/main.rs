@@ -10,8 +10,13 @@ use nosblox_core::{
     supervisor, util,
 };
 use serde_json::{Value, json};
+mod blocklist;
 mod bridge;
+mod fetch;
 mod ports;
+mod reports;
+#[cfg(test)]
+mod reports_tests;
 mod setup;
 use bridge::{cached_pin, check_digest, plan_digest, preview};
 #[cfg(not(windows))]
@@ -198,6 +203,35 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Capability reports of a package's files: what their code can do. Never
+    /// downloads or approves; writes only the report store.
+    Inspect {
+        package: String,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The download step, apart from install: caches the pinned archives of the
+    /// reviewed plan and installs nothing.
+    Fetch {
+        package: String,
+        #[arg(long)]
+        game_dir: Option<PathBuf>,
+        #[arg(long)]
+        full_baseline: bool,
+        #[arg(long)]
+        expect_plan: String,
+        #[arg(long)]
+        approve_download: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Your own list of revoked hashes: a listed hash stops install and launch.
+    Blocklist {
+        #[command(subcommand)]
+        command: BlocklistAction,
+    },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
         #[arg(long)]
@@ -207,6 +241,25 @@ enum Action {
     PortHost {
         #[arg(long)]
         session_dir: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum BlocklistAction {
+    Add {
+        sha256: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    Remove {
+        sha256: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 #[derive(Subcommand)]
@@ -434,18 +487,27 @@ fn run(cli: Cli) -> Result<()> {
             json,
         } => {
             if json {
-                return print_json(
-                    preview(
-                        &catalog,
-                        &engine,
-                        &package,
-                        game_dir.as_deref(),
-                        full_baseline,
-                    )?
-                    .0,
+                let (mut view, plan) = preview(
+                    &catalog,
+                    &engine,
+                    &package,
+                    game_dir.as_deref(),
+                    full_baseline,
+                )?;
+                // Outside `plan` and the digest; computed after the preview and
+                // never written (verification-and-tips.md 2.2, 2.5). The
+                // blocklist outcome covers every hash `install` would check.
+                let blocklist = reports::install_blocklist(&catalog, &engine, &plan);
+                reports::add_plan_members(
+                    &mut view,
+                    &engine.data_dir,
+                    &plan,
+                    blocklist,
+                    &mut io::stderr(),
                 );
+                return print_json(view);
             }
-            let (plan, _) = prepare(
+            let (plan, changes) = prepare(
                 &catalog,
                 &engine,
                 &package,
@@ -455,6 +517,15 @@ fn run(cli: Cli) -> Result<()> {
                 true,
             )?;
             display_plan(&plan);
+            reports::plan_view(
+                &engine.data_dir,
+                &plan,
+                Some(&changes),
+                reports::runtime_downloads(&catalog),
+                reports::Mode::Read,
+                &mut io::stderr(),
+            )
+            .print(false, &mut io::stdout())?;
             Ok(())
         }
         Action::Install {
@@ -493,7 +564,16 @@ fn run(cli: Cli) -> Result<()> {
             if !json {
                 display_plan(&plan);
             }
-            approve_native_hashes_output(&engine, &plan, approve_native, !json)?;
+            install_approval(
+                &engine,
+                &plan,
+                &changes,
+                reports::runtime_downloads(&catalog),
+                approve_native,
+                !json,
+                &mut io::stdout(),
+                &mut io::stderr(),
+            )?;
             confirm_output(
                 yes,
                 "Apply exactly this plan to the displayed game folder?",
@@ -595,7 +675,15 @@ fn run(cli: Cli) -> Result<()> {
                 }
                 _ => error,
             })?;
-            approve_native_hashes_output(&engine, &ledger.plan, false, !json)?;
+            // No report, state sentence or lineage on launch.
+            approve_native_hashes_output(
+                &engine,
+                &ledger.plan,
+                false,
+                !json,
+                None,
+                &mut io::stdout(),
+            )?;
             engine.check_execution_approval(&ledger.plan)?;
             engine.verify(&package, false)?;
             if !json {
@@ -781,6 +869,7 @@ fn run(cli: Cli) -> Result<()> {
                 .into_iter()
                 .map(|spec| spec.id)
                 .collect();
+            let lineage = reports::status_lineage(&engine.data_dir);
             for ledger in engine.status()? {
                 let active = supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root);
                 let approval = engine.check_execution_approval(&ledger.plan);
@@ -792,6 +881,7 @@ fn run(cli: Cli) -> Result<()> {
                     .as_ref()
                     .map_or(true, |hash| *hash != ledger.plan.game_sha256);
                 let drift_error = observed.err().map(|e| e.to_string());
+                let mut kept_changed = false;
                 // Per component: kept in place (verified present, not owned) and
                 // whether those kept files still have their verified bytes.
                 let components: Vec<_> = component_ids
@@ -812,10 +902,18 @@ fn run(cli: Cli) -> Result<()> {
                             })
                             .map(|p| p.path.clone())
                             .collect();
+                        kept_changed |= !changed.is_empty();
                         json!({"id":id,"satisfied_in_place":!kept.is_empty(),"kept_files":kept.len(),"kept_changed":changed})
                     })
                     .collect();
-                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components});
+                let evidence = reports::ledger_evidence(
+                    &engine,
+                    &ledger,
+                    &approval,
+                    kept_changed,
+                    lineage.as_ref(),
+                );
+                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
                 add_game_additions_report(&mut item, &ledger)?;
                 items.push(item);
             }
@@ -843,6 +941,37 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Action::Inspect {
+            package,
+            game_dir,
+            json,
+        } => reports::inspect(&catalog, &engine, &package, game_dir.as_deref(), json),
+        Action::Fetch {
+            package,
+            game_dir,
+            full_baseline,
+            expect_plan,
+            approve_download,
+            json,
+        } => fetch::run(
+            &catalog,
+            &engine,
+            &package,
+            game_dir.as_deref(),
+            full_baseline,
+            &expect_plan,
+            approve_download,
+            json,
+        ),
+        Action::Blocklist { command } => match command {
+            BlocklistAction::Add {
+                sha256,
+                reason,
+                yes,
+            } => blocklist::add(&engine, &sha256, &reason, yes),
+            BlocklistAction::Remove { sha256, yes } => blocklist::remove(&engine, &sha256, yes),
+            BlocklistAction::List { json } => blocklist::list(&engine, json),
+        },
         Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
         Action::PortInvite { package, json } => {
             ports::invite(&catalog, &engine.data_dir, &package, json)
@@ -937,11 +1066,50 @@ fn confirm_output(yes: bool, message: &str, interactive: bool) -> Result<()> {
     }
     Ok(())
 }
+/// The approval step of `install`, around the unchanged native approval gate.
+/// The reports are stored before the consent prompt, also when every hash is
+/// already approved; lineage is appended only after the gate returned success.
+/// A report or lineage problem is one warning on `err` and changes nothing
+/// else: not the approval decision, the plan, the ledger or the exit code.
+#[allow(clippy::too_many_arguments)]
+fn install_approval(
+    engine: &Engine,
+    plan: &Plan,
+    changes: &[Change],
+    runtime_downloads: bool,
+    approve_native: bool,
+    display: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<()> {
+    let view = reports::plan_view(
+        &engine.data_dir,
+        plan,
+        Some(changes),
+        runtime_downloads,
+        reports::Mode::Write,
+        err,
+    );
+    approve_native_hashes_output(engine, plan, approve_native, display, Some(&view), out)?;
+    reports::append_lineage(
+        &engine.data_dir,
+        &plan.package_id,
+        &view.collected.slots,
+        err,
+    );
+    Ok(())
+}
+/// The native approval step of `install` and `launch`. `reports` is given only
+/// by `install`: with it, the state of each artifact's report and its diff text
+/// are written before that artifact's `NATIVE APPROVAL:` line. It never decides
+/// anything here. `launch` passes none and prints the lines as before.
 fn approve_native_hashes_output(
     engine: &Engine,
     plan: &Plan,
     approved: bool,
     display: bool,
+    reports: Option<&reports::View>,
+    out: &mut dyn Write,
 ) -> Result<()> {
     engine.check_blocklist(plan)?;
     let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
@@ -949,14 +1117,25 @@ fn approve_native_hashes_output(
     if missing.is_empty() {
         return Ok(());
     }
+    if display && reports.is_some_and(|view| view.runtime_downloads) {
+        writeln!(out, "{}", reports::RUNTIME_DOWNLOADS)?;
+    }
     for artifact in &missing {
         if display {
-            println!(
+            for line in reports
+                .map(|view| view.lines_for(&artifact.sha256))
+                .unwrap_or_default()
+            {
+                writeln!(out, "{line}")?;
+            }
+            writeln!(
+                out,
                 "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
                 artifact.name, artifact.size, artifact.sha256, artifact.source
-            );
+            )?;
         }
     }
+    out.flush()?;
     let listed: Vec<_> = missing
         .iter()
         .map(|a| format!("{} sha256 {}", a.name, a.sha256))
@@ -1060,8 +1239,23 @@ fn prepare_port(
         Err(error) => return Err(error),
     };
     let missing = runtime::missing_approvals(data, &package, &record)?;
+    // The reports are stored before the consent prompt, also when every hash is
+    // already approved. A report problem is a warning only.
+    let view = reports::port_view(
+        data,
+        &package,
+        Some(&record),
+        reports::Mode::Write,
+        &mut io::stderr(),
+    );
     if !missing.is_empty() {
+        if view.runtime_downloads {
+            eprintln!("{}", reports::RUNTIME_DOWNLOADS);
+        }
         for artifact in &missing {
+            for line in view.lines_for(&artifact.sha256) {
+                eprintln!("{line}");
+            }
             eprintln!(
                 "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
                 artifact.name, artifact.size, artifact.sha256, artifact.source
@@ -1084,8 +1278,10 @@ fn prepare_port(
         runtime::approve(data, &package, &record, true)?;
     }
     let record = runtime::check_launch(data, &package)?;
+    // The native approval gate returned success.
+    reports::append_lineage(data, &package.id, &view.collected.slots, &mut io::stderr());
     print_json(
-        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true}),
+        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
     )
 }
 fn require_skycraft(id: &str) -> Result<()> {
@@ -1490,21 +1686,8 @@ fn prepare(
     let package = resolved_package(catalog)?;
     let root = select_game(path, engine.steam_roots())?;
     let cache = Cache::new(&engine.data_dir)?;
-    let mut known_hashes: Vec<String> =
-        package.artifacts.iter().map(|a| a.sha256.clone()).collect();
-    for operation in &package.passthrough.as_ref().unwrap().operations {
-        match operation {
-            Operation::Copy { sha256, .. } => known_hashes.push(sha256.clone()),
-            Operation::ExtractTo { members, .. } => {
-                known_hashes.extend(members.iter().map(|m| m.sha256.clone()))
-            }
-            Operation::RequireFile {
-                sha256: Some(hash), ..
-            } => known_hashes.push(hash.clone()),
-            _ => {}
-        }
-    }
-    nosblox_core::trust::TrustStore::new(&engine.data_dir)?.check_hashes(&known_hashes)?;
+    nosblox_core::trust::TrustStore::new(&engine.data_dir)?
+        .check_hashes(&known_hashes(&package))?;
     // A component already installed with exactly its pinned files is kept in place:
     // no archive, no writes, never removed. Partial or different files are replaced
     // with pre-images like any other overwrite.
@@ -1645,6 +1828,30 @@ fn prepare(
     add_kept_sources(&mut plan, &package);
     Ok((plan, changes))
 }
+/// Every hash the package pins: its archives and the files its operations name.
+/// `install` and `fetch` check all of them against the blocklist before any
+/// acquisition.
+fn known_hashes(package: &Package) -> Vec<String> {
+    let mut known_hashes: Vec<String> =
+        package.artifacts.iter().map(|a| a.sha256.clone()).collect();
+    for operation in package
+        .passthrough
+        .iter()
+        .flat_map(|spec| spec.operations.iter())
+    {
+        match operation {
+            Operation::Copy { sha256, .. } => known_hashes.push(sha256.clone()),
+            Operation::ExtractTo { members, .. } => {
+                known_hashes.extend(members.iter().map(|m| m.sha256.clone()))
+            }
+            Operation::RequireFile {
+                sha256: Some(hash), ..
+            } => known_hashes.push(hash.clone()),
+            _ => {}
+        }
+    }
+    known_hashes
+}
 /// Source archives this plan reads; a component kept in place reads none.
 fn used_artifacts(package: &Package, kept: &BTreeSet<String>) -> Vec<Artifact> {
     package
@@ -1661,6 +1868,21 @@ fn add_kept_sources(plan: &mut Plan, package: &Package) {
             plan.native_sources
                 .insert(entry.path.clone(), artifact.source_url.clone());
         }
+    }
+}
+const DOWNLOAD_REFUSAL: &str = "Artifact is not cached. Explicitly approve its filename/source/size with --approve-download, or import a verified local copy.";
+/// The filename, size and source of an artifact that is about to be requested.
+fn announce_artifact(artifact: &Artifact, size: u64, display: bool) {
+    if display {
+        println!(
+            "Artifact: {} | {} bytes | {}",
+            artifact.filename, size, artifact.source_url
+        );
+    } else {
+        eprintln!(
+            "Artifact: {} | {} bytes | {}",
+            artifact.filename, size, artifact.source_url
+        );
     }
 }
 fn acquire(
@@ -1690,22 +1912,9 @@ fn acquire(
             ),
         ));
     }
-    if display {
-        println!(
-            "Artifact: {} | {} bytes | {}",
-            artifact.filename, size, artifact.source_url
-        );
-    } else {
-        eprintln!(
-            "Artifact: {} | {} bytes | {}",
-            artifact.filename, size, artifact.source_url
-        );
-    }
+    announce_artifact(artifact, size, display);
     if !approve {
-        return Err(Error::new(
-            "DOWNLOAD_APPROVAL_REQUIRED",
-            "Artifact is not cached. Explicitly approve its filename/source/size with --approve-download, or import a verified local copy.",
-        ));
+        return Err(Error::new("DOWNLOAD_APPROVAL_REQUIRED", DOWNLOAD_REFUSAL));
     }
     let downloads = data.join("downloads");
     fs::create_dir_all(&downloads)?;

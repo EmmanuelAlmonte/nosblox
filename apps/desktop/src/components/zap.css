@@ -1,0 +1,30 @@
+/* Tip dialog, QR code and invoice history (ZapDialog, QrCode, ZapHistory). Theme tokens only. */
+/* An invoice code has far more modules than the 29 of the old example art: keep each one near 3px or more. */
+.qr-code {
+  width: 280px; height: 280px; max-width: 100%; flex: none; border-radius: 8px;
+}
+.zap-pay { align-items: flex-start; flex-wrap: wrap; }
+.zap-pay > div { flex: 1; min-width: 180px; }
+.zap-pay .actions { margin-top: 8px; flex-wrap: wrap; }
+.zap-recipients .recip > div { min-width: 0; }
+.zap-key { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); user-select: text; }
+.zap-recipients bdi, .zap-provider bdi, .zap-split bdi, .zap-history bdi { overflow-wrap: anywhere; }
+.zap-provider { font-size: 13px; color: var(--warn); margin: 8px 0; }
+.zap-disclosure { display: grid; gap: 6px; }
+.zap-disclosure p, .confirm-box .zap-provider { margin: 0; }
+.zap-invoice { resize: none; font-size: 11px; overflow-wrap: anywhere; word-break: break-all; user-select: text; }
+.zap-receipt { font-size: 13px; color: var(--muted); margin: 10px 0; }
+.zap-split { margin: 8px 0; }
+.zap-history ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.zap-history li { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+.zap-history li:first-child { border: 0; padding-top: 0; }
+.zap-history b { color: var(--fg); font-weight: 500; }
+/* Friend rows: Tip sits before Unfollow and shows with it. */
+.social-tip {
+  position: absolute; right: 74px; top: 50%; transform: translateY(-50%);
+  border: 0; background: var(--raised); padding: 4px 6px; border-radius: 6px;
+  font-size: 12px; color: var(--zap); opacity: 0;
+}
+.social-tip.social-tip-only { right: 6px; }
+.social-contact:hover .social-tip, .social-contact:focus-within .social-tip, .social-tip:focus { opacity: 1; }
+@media (hover: none) { .social-tip { opacity: 1; } .social-contact:has(.social-tip) { padding-right: 120px; } }

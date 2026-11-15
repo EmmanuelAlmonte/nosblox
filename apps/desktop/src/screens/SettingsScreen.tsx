@@ -1,6 +1,7 @@
 import { SocialSettings } from '../components/SocialSettings';
 import '../components/social.css';
-import { mockMode } from '../features';
+import { features, mockMode } from '../features';
+import { ZapHistory } from '../components/ZapHistory';
 import { useState } from 'react';
 import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
@@ -12,7 +13,7 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     saved: () => void;
     notify: Notify;
 }) {
-    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}</section>;
+    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
 }
 /** Per-device switch for test-only controls. Off by default. */
 export function DeveloperSettings() {

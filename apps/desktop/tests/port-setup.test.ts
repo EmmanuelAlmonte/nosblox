@@ -18,9 +18,10 @@ const outputs = [
 const cliStatus = (over: Partial<{ gameDir: string | null; missing: string[]; built: boolean; approved: boolean; imported: boolean; complete: boolean; running: boolean }> = {}): PortStatus => ({
     package: 'bo2rust',
     content: { gameDir: over.gameDir === undefined ? 'D:\\Games\\Black Ops II' : over.gameDir, missing: over.missing ?? [] },
-    runtime: { rev, built: over.built ?? true, approved: over.approved ?? true, outputs: over.built === false ? [] : outputs },
+    runtime: { rev, built: over.built ?? true, approved: over.approved ?? true, outputs: over.built === false ? [] : outputs, reports: {}, diffs: {} },
     prepared: { imported: over.imported ?? true, complete: over.complete ?? true, seeded: true, digest: 'd'.repeat(64), dropped: ['client.skate_board'] },
     session: { ...idleSession(), running: over.running ?? false, id: over.running ? 's-1' : null, kind: over.running ? 'play' : null, address: over.running ? '127.0.0.1:28960' : null },
+    evidence: null,
 });
 const cliPrepare = { package: 'bo2rust', rev, runtimeDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\runtime\\' + rev, outputs, approved: true };
 const cliLaunch = { package: 'bo2rust', sessionId: 's-1', server: '127.0.0.1:28960', clients: 2 };

@@ -165,7 +165,26 @@ fn port_assets_imports_verifies_and_prints_the_desktop_shape() {
 #[test]
 fn port_status_json_matches_the_contract_shape() {
     let setup = Setup::new("cli-port-status");
-    let value = json(&run(&setup, &["port-status", "bo2rust", "--json"]));
+    let mut value = json(&run(&setup, &["port-status", "bo2rust", "--json"]));
+    // The members added for capability reports (verification-and-tips.md 2.5) are
+    // checked in reports_cli.rs. Without them the contract shape is what it was.
+    assert!(
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("evidence")
+            .is_some_and(|evidence| evidence.is_object())
+    );
+    for member in ["reports", "diffs", "unavailable"] {
+        assert!(
+            value["runtime"]
+                .as_object_mut()
+                .unwrap()
+                .remove(member)
+                .is_some(),
+            "{member}"
+        );
+    }
     assert_eq!(
         value,
         serde_json::json!({

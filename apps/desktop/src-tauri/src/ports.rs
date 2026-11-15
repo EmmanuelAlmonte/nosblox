@@ -507,13 +507,35 @@ pub(crate) struct SessionFacts {
     pub hosting: bool,
 }
 
+/// Outputs whose report and diff may reach the window (verification-and-tips.md 2.7).
+const MAX_REPORTS: usize = 16;
+/// Largest report or diff admitted, as JSON text.
+const MAX_REPORT_JSON: usize = 64 * 1024;
+/// Largest `evidence` object admitted, as JSON text.
+const MAX_EVIDENCE_JSON: usize = 16 * 1024;
+/// Longest name of a file listed as having no report (a port output path).
+const MAX_UNAVAILABLE_NAME: usize = 260;
+/// Why a file has no report: the CLI's closed set (2.5), plus `too-large`.
+const UNAVAILABLE_REASONS: [&str; 6] = [
+    "archive-not-cached",
+    "runtime-not-built",
+    "file-missing",
+    "hash-mismatch",
+    "too-large",
+    "unreadable",
+];
+
 /// `port-status` as the desktop's `PortStatus` (`types.ts`): the lobby host's
 /// `host` and the ended session's `codeScan` stay in the CLI, and `session.join` is
 /// one of the three `PortJoinState` shapes or null.
+///
+/// The verification members (2.7) are optional and copied in their own step after
+/// the projection: `runtime.reports`, `runtime.diffs`, `runtime.unavailable` and
+/// `evidence`. An absent or malformed member keeps its default and is never an error.
 pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> {
     let view = project(
         json,
-        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null}}"#,
+        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[],"reports":{},"diffs":{},"unavailable":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null},"evidence":null}"#,
         &[
             "/package",
             "/content/gameDir",
@@ -561,6 +583,76 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
         }
         view["session"]["join"] = join;
     }
+    // Reports and diffs: only under the SHA-256 of a listed output, for at most 16
+    // outputs, each an object of at most 64 KiB of JSON. The outputs are walked,
+    // never the CLI's maps, so a key that matches no output is not even looked at.
+    // Anything dropped shows in the window as "not available".
+    let hashes: Vec<String> = view["runtime"]["outputs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(MAX_REPORTS)
+        .filter_map(|output| output["sha256"].as_str())
+        .filter(|hash| lower_hex(hash, 64))
+        .map(str::to_owned)
+        .collect();
+    for member in ["reports", "diffs"] {
+        for hash in &hashes {
+            let Some(found) = cli
+                .pointer(&format!("/runtime/{member}/{hash}"))
+                .filter(|found| found.is_object())
+            else {
+                continue;
+            };
+            // A report names its own bytes: one that names another hash is dropped.
+            if member == "reports" && found["sha256"].as_str() != Some(hash.as_str()) {
+                continue;
+            }
+            if text_of(found.clone()).is_ok_and(|text| text.len() <= MAX_REPORT_JSON) {
+                view["runtime"][member][hash.as_str()] = found.clone();
+            }
+        }
+    }
+    // Files with no report: each entry rebuilt from `name`, `sha256` (null before
+    // the runtime is built) and a known `reason`.
+    for entry in cli
+        .pointer("/runtime/unavailable")
+        .and_then(|list| list.as_array())
+        .into_iter()
+        .flatten()
+        .take(MAX_REPORTS)
+    {
+        let name = entry["name"].as_str().filter(|name| {
+            !name.is_empty()
+                && name.len() <= MAX_UNAVAILABLE_NAME
+                && !name.chars().any(char::is_control)
+        });
+        let reason = entry["reason"]
+            .as_str()
+            .filter(|reason| UNAVAILABLE_REASONS.contains(reason));
+        let hash = &entry["sha256"];
+        let hashed = hash.is_null() || hash.as_str().is_some_and(|hash| lower_hex(hash, 64));
+        let (Some(_), Some(_), true) = (name, reason, hashed) else {
+            continue;
+        };
+        let InvokeBody::Json(mut shown) =
+            parse(r#"{"name":null,"sha256":null,"reason":null}"#.into())?
+        else {
+            return Err("CLI_JSON: missing result".into());
+        };
+        shown["name"] = entry["name"].clone();
+        shown["sha256"] = hash.clone();
+        shown["reason"] = entry["reason"].clone();
+        if let Some(list) = view["runtime"]["unavailable"].as_array_mut() {
+            list.push(shown);
+        }
+    }
+    // Evidence: only an object of at most 16 KiB of JSON.
+    if let Some(evidence) = cli.get("evidence").filter(|found| found.is_object()) {
+        if text_of(evidence.clone()).is_ok_and(|text| text.len() <= MAX_EVIDENCE_JSON) {
+            view["evidence"] = evidence.clone();
+        }
+    }
     let facts = SessionFacts {
         running: view["session"]["running"].as_bool() == Some(true),
         id: view["session"]["id"].as_str().map(str::to_owned),
@@ -602,6 +694,18 @@ pub(crate) fn join_view(json: &str, invite_id: &str) -> Result<(String, String),
     };
     view["inviteId"] = invite;
     Ok((text_of(view)?, session))
+}
+
+/// `prepare --json` as the desktop's `PortPrepareResult`: exactly `package`, `rev`,
+/// `runtimeDir`, `outputs` and `approved`. The reports, diffs and evidence the CLI
+/// adds to this output stop here: the window reads them from `port_status` only
+/// (verification-and-tips.md 2.7, audit gap G20).
+pub(crate) fn prepare_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"rev":null,"runtimeDir":null,"outputs":[],"approved":false}"#,
+        &["/package", "/rev", "/runtimeDir", "/outputs", "/approved"],
+    )
 }
 
 /// `stop --json`: `{package, stopped, exits}` (`PortStopResult`).
@@ -950,7 +1054,7 @@ impl Ports {
                 return Err(approval_changed());
             }
         }
-        Ok(result)
+        prepare_view(&result)
     }
 
     pub(crate) fn launch(&self, package: &str, confirmed: bool) -> Result<String, String> {

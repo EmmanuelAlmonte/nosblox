@@ -75,6 +75,67 @@ pub enum ErrorCode {
     /// The PC clock is more than the allowed skew behind the saved signaling
     /// clock floor, so every recipient would refuse a message stamped now.
     SignalClockBehind,
+    // ---- Zap tips (docs/design/verification-and-tips.md 3.13) -------------
+    // A closed set. The window shows a fixed message per code; remote text
+    // (a provider's error reason, a profile field) is never put in a message.
+    /// A contact that is not in the follow list, or an unknown package id.
+    ZapTargetRefused,
+    /// A package's `tipRecipients` fails the tip-side checks.
+    ZapRecipientsInvalid,
+    /// A package with an empty or absent `tipRecipients`.
+    ZapNoRecipients,
+    /// Package target: one recipient cannot be resolved. Names the index.
+    ZapRecipientUnavailable,
+    /// No relay completed, no valid kind 0, or neither `lud16` nor `lud06`.
+    ZapNoAddress,
+    /// The selected kind 0 is older than the cached one.
+    ZapProfileStale,
+    /// `lud16` charset, length or form; `lud06` decode; any bech32 error.
+    ZapAddressInvalid,
+    /// A URL, host or address rule, on the first host or the callback.
+    ZapHostRefused,
+    /// DNS, connect, TLS or the deadline.
+    ZapProviderUnreachable,
+    /// Redirect, non-200, oversize, content encoding, not JSON, any bad
+    /// field, or a reply without a string `pr`.
+    ZapProviderInvalid,
+    /// The provider answered `status: ERROR`. Its reason is never shown.
+    ZapProviderError,
+    /// No whole-sat amount fits the provider's range.
+    ZapRangeEmpty,
+    /// Review or prepare before a successful resolve.
+    ZapNotResolved,
+    /// Prepare before a successful review, or out of index order.
+    ZapNotReviewed,
+    /// A total outside 1 to 1,000,000 sats, or a one-recipient share outside
+    /// its provider's range.
+    ZapAmountRange,
+    /// A split share below 1 sat or outside its recipient's range.
+    ZapSplitInvalid,
+    /// A comment over 280 characters, or over the provider's limit for a
+    /// private tip.
+    ZapCommentTooLong,
+    /// A zap mode in private-only mode.
+    ZapPrivateOnly,
+    /// A zap mode whose `relays` list is empty.
+    ZapNoRelays,
+    /// A mode that is not offered for any other reason.
+    ZapModeUnavailable,
+    /// A fourth prepare for one recipient in one session.
+    ZapPrepareLimit,
+    /// Invoice checks 1 and 2: form, network, signature.
+    ZapInvoiceInvalid,
+    /// Invoice checks 3 and 4: amount, description hash.
+    ZapInvoiceMismatch,
+    /// Invoice check 5, or a wallet handoff of an expired invoice.
+    ZapInvoiceExpired,
+    /// No live session, the session limit passed, or the identity changed.
+    ZapSessionExpired,
+    /// The wallet handoff failed.
+    ZapOpenFailed,
+    /// The local tip history could not be read or saved, so no invoice is
+    /// shown. A fixed sentence: never the operating system's error text.
+    ZapHistoryFailed,
 }
 
 impl ErrorCode {
@@ -111,6 +172,33 @@ impl ErrorCode {
             Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
             Self::RelayAuthRefused => "RELAY_AUTH_REFUSED",
             Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
+            Self::ZapTargetRefused => "ZAP_TARGET_REFUSED",
+            Self::ZapRecipientsInvalid => "ZAP_RECIPIENTS_INVALID",
+            Self::ZapNoRecipients => "ZAP_NO_RECIPIENTS",
+            Self::ZapRecipientUnavailable => "ZAP_RECIPIENT_UNAVAILABLE",
+            Self::ZapNoAddress => "ZAP_NO_ADDRESS",
+            Self::ZapProfileStale => "ZAP_PROFILE_STALE",
+            Self::ZapAddressInvalid => "ZAP_ADDRESS_INVALID",
+            Self::ZapHostRefused => "ZAP_HOST_REFUSED",
+            Self::ZapProviderUnreachable => "ZAP_PROVIDER_UNREACHABLE",
+            Self::ZapProviderInvalid => "ZAP_PROVIDER_INVALID",
+            Self::ZapProviderError => "ZAP_PROVIDER_ERROR",
+            Self::ZapRangeEmpty => "ZAP_RANGE_EMPTY",
+            Self::ZapNotResolved => "ZAP_NOT_RESOLVED",
+            Self::ZapNotReviewed => "ZAP_NOT_REVIEWED",
+            Self::ZapAmountRange => "ZAP_AMOUNT_RANGE",
+            Self::ZapSplitInvalid => "ZAP_SPLIT_INVALID",
+            Self::ZapCommentTooLong => "ZAP_COMMENT_TOO_LONG",
+            Self::ZapPrivateOnly => "ZAP_PRIVATE_ONLY",
+            Self::ZapNoRelays => "ZAP_NO_RELAYS",
+            Self::ZapModeUnavailable => "ZAP_MODE_UNAVAILABLE",
+            Self::ZapPrepareLimit => "ZAP_PREPARE_LIMIT",
+            Self::ZapInvoiceInvalid => "ZAP_INVOICE_INVALID",
+            Self::ZapInvoiceMismatch => "ZAP_INVOICE_MISMATCH",
+            Self::ZapInvoiceExpired => "ZAP_INVOICE_EXPIRED",
+            Self::ZapSessionExpired => "ZAP_SESSION_EXPIRED",
+            Self::ZapOpenFailed => "ZAP_OPEN_FAILED",
+            Self::ZapHistoryFailed => "ZAP_HISTORY_FAILED",
         }
     }
 }

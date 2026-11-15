@@ -44,7 +44,9 @@ fn main() {
                 std::process::exit(1);
             }
             std::fs::write(root.join("approved"), b"yes").unwrap();
-            println!(r#"{{"package":"bo2rust","rev":"26e88487dbca1979eca1ad046da839a07d8988ef","runtimeDir":"{}","outputs":{outputs},"approved":true}}"#, escape(&data.join("ports\\bo2rust\\runtime").display().to_string()));
+            // As the real CLI: reports, diffs and evidence in the success output only.
+            let report = format!(r#"{{"{0}":{{"sha256":"{0}","analysis":"full","format":"pe","reason":null,"capabilities":[],"notes":[]}}}}"#, "b".repeat(64));
+            println!(r#"{{"package":"bo2rust","rev":"26e88487dbca1979eca1ad046da839a07d8988ef","runtimeDir":"{}","outputs":{outputs},"approved":true,"reports":{report},"diffs":{{}},"evidence":{{"level":"unverified","checks":[]}}}}"#, escape(&data.join("ports\\bo2rust\\runtime").display().to_string()));
         }
         Some("launch") => {
             if value("--game-dir").is_none() {
@@ -482,6 +484,21 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
         .prepare("bo2rust", true, true, Some(checked))
         .unwrap();
     assert!(approved.contains(r#""approved":true"#), "{approved}");
+    // The window gets exactly the five members of `PortPrepareResult`: the reports,
+    // diffs and evidence the CLI printed with them stop here (audit gap G20).
+    let runtime_dir = f.ports.data.join("ports\\bo2rust\\runtime");
+    same_json(
+        &approved,
+        &format!(
+            r#"{{"package":"bo2rust","rev":"26e88487dbca1979eca1ad046da839a07d8988ef","runtimeDir":{},"outputs":[{{"path":"release/t6-client.exe","size":20,"sha256":"{}"}},{{"path":"release/t6-session.exe","size":10,"sha256":"{}"}}],"approved":true}}"#,
+            json_string(Some(&runtime_dir)).unwrap(),
+            "b".repeat(64),
+            "a".repeat(64)
+        ),
+    );
+    for member in ["reports", "diffs", "evidence", "analysis"] {
+        assert!(!approved.contains(member), "{member}: {approved}");
+    }
     f.ports
         .set_folder("bo2rust", "gameDir", &f.folder("Black Ops II"))
         .unwrap();
@@ -887,7 +904,12 @@ fn port_status_maps_into_the_desktop_types_only() {
     same_json(
         &view,
         &format!(
-            r#"{{"package":"bo2rust","content":{{"gameDir":"C:\\BO2","missing":["zone/all/mp_raid.ff"]}},"runtime":{{"rev":"{FAKE_REV}","built":true,"approved":false,"outputs":[{{"path":"release/t6-client.exe","size":1,"sha256":"{FAKE_DIGEST}"}}]}},"prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{FAKE_DIGEST}","dropped":["client.skate_board"]}},"session":{{"running":false,"id":"s-1","kind":"join","address":"10.0.0.197:4567","join":{{"state":"failed","failure":"BAD_CODE:19"}}}}}}"#
+            r#"{{"package":"bo2rust","content":{{"gameDir":"C:\\BO2","missing":["zone/all/mp_raid.ff"]}},"runtime":{{"rev":"{FAKE_REV}","built":true,"approved":false,"outputs":[{{"path":"release/t6-client.exe","size":1,"sha256":"{FAKE_DIGEST}"}}]}},"prepared":{{"imported":true,"complete":true,"seeded":true,"digest":"{FAKE_DIGEST}","dropped":["client.skate_board"]}},"session":{{"running":false,"id":"s-1","kind":"join","address":"10.0.0.197:4567","join":{{"state":"failed","failure":"BAD_CODE:19"}}}},"evidence":null}}"#
+        )
+        // Absent verification members keep their defaults (verification-and-tips.md 2.7).
+        .replace(
+            r#""approved":false,"outputs":"#,
+            r#""approved":false,"reports":{},"diffs":{},"unavailable":[],"outputs":"#,
         ),
     );
     assert_eq!(
@@ -928,6 +950,344 @@ fn port_status_maps_into_the_desktop_types_only() {
     assert!(status_view(&cli.replace(r#""prepared""#, r#""other""#))
         .unwrap_err()
         .starts_with("CLI_JSON"));
+}
+
+/// A `port-status` result with `outputs` and the given text for the four optional
+/// verification members (`None` leaves a member out).
+fn status_with(
+    outputs: &[String],
+    reports: Option<&str>,
+    diffs: Option<&str>,
+    unavailable: Option<&str>,
+    evidence: Option<&str>,
+) -> String {
+    let outputs: Vec<String> = outputs
+        .iter()
+        .enumerate()
+        .map(|(index, hash)| {
+            format!(r#"{{"path":"release/out-{index}.exe","size":1,"sha256":"{hash}"}}"#)
+        })
+        .collect();
+    let member = |name: &str, value: Option<&str>| {
+        value.map_or(String::new(), |value| format!(r#","{name}":{value}"#))
+    };
+    format!(
+        r#"{{"package":"bo2rust","content":{{"gameDir":null,"missing":[]}},"runtime":{{"rev":"{FAKE_REV}","built":true,"approved":false,"outputs":[{}]{}{}{}}},"prepared":{{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]}},"session":{{"running":false,"id":null,"kind":null,"address":null,"host":null,"join":null,"codeScan":null}}{}}}"#,
+        outputs.join(","),
+        member("reports", reports),
+        member("diffs", diffs),
+        member("unavailable", unavailable),
+        member("evidence", evidence),
+    )
+}
+fn hash(index: usize) -> String {
+    format!("{index:064x}")
+}
+/// A report as the CLI writes one, with `evidence` as its one evidence entry.
+fn report(hash: &str, evidence: &str) -> String {
+    format!(
+        r#"{{"schema_version":1,"analyzer":1,"sha256":"{hash}","size":1,"format":"pe","analysis":"full","reason":null,"pe":null,"capabilities":[{{"id":"network","count":1,"evidence":["{evidence}"]}}],"notes":["no-imports"],"members":null}}"#
+    )
+}
+fn view_of(cli: &str) -> String {
+    status_view(cli).unwrap().0
+}
+/// One member of a view, as JSON text.
+fn member(view: &str, pointer: &str) -> String {
+    let InvokeBody::Json(value) = parse(view.into()).unwrap() else {
+        panic!("JSON")
+    };
+    value.pointer(pointer).unwrap().to_string()
+}
+
+/// VA10, backend part: the BO2Rust report, diff, reasons and evidence reach the
+/// window through `status_view` only, inside its bounds.
+#[test]
+fn va10_reports_diffs_and_evidence_survive_status_view_within_bounds() {
+    let (first, second) = (hash(1), hash(2));
+    let outputs = [first.clone(), second.clone()];
+    // A DLL name with a bidi override and a control character, as the CLI escapes
+    // file text: it passes as data; the window bounds and renders it.
+    let name = r"ws2_32\u202egnp.dll!connect\u0007";
+    let reports = format!(
+        r#"{{"{first}":{},"{second}":{}}}"#,
+        report(&first, name),
+        report(&second, "kernel32.dll!CreateProcessW")
+    );
+    let diffs = format!(
+        r#"{{"{first}":{{"baseline_sha256":"{second}","reason":null,"added":["network"],"removed":[],"notes_added":[],"notes_removed":[]}}}}"#
+    );
+    let unavailable =
+        r#"[{"name":"release/t6-prepare.exe","sha256":null,"reason":"runtime-not-built"}]"#;
+    let evidence = r#"{"level":"unverified","checks":[{"id":"hash-pin","outcome":"matches"},{"id":"capability-report","outcome":"ran"}]}"#;
+    let view = view_of(&status_with(
+        &outputs,
+        Some(&reports),
+        Some(&diffs),
+        Some(unavailable),
+        Some(evidence),
+    ));
+    // The three members (and the reasons) survive, unchanged.
+    same_json(&member(&view, "/runtime/reports"), &reports);
+    same_json(&member(&view, "/runtime/diffs"), &diffs);
+    same_json(&member(&view, "/runtime/unavailable"), unavailable);
+    same_json(&member(&view, "/evidence"), evidence);
+    assert!(
+        view.contains("ws2_32\u{202e}gnp.dll!connect\\u0007"),
+        "{view}"
+    );
+
+    // Absent or malformed members keep the defaults and are never an error.
+    let defaults = view_of(&status_with(&outputs, None, None, None, None));
+    for (pointer, default) in [
+        ("/runtime/reports", "{}"),
+        ("/runtime/diffs", "{}"),
+        ("/runtime/unavailable", "[]"),
+        ("/evidence", "null"),
+    ] {
+        assert_eq!(member(&defaults, pointer), default);
+    }
+    for malformed in ["[]", "7", "null", r#""text""#, "true"] {
+        let view = view_of(&status_with(
+            &outputs,
+            Some(malformed),
+            Some(malformed),
+            Some(if malformed == "[]" { "{}" } else { malformed }),
+            Some(malformed),
+        ));
+        same_json(&view, &defaults);
+    }
+    // A value that is no object under an output's hash is dropped too.
+    let view = view_of(&status_with(
+        &outputs,
+        Some(&format!(r#"{{"{first}":"text","{second}":[1]}}"#)),
+        Some(&format!(r#"{{"{first}":null}}"#)),
+        None,
+        None,
+    ));
+    same_json(&view, &defaults);
+
+    // A report whose key matches no output is dropped; so is one filed under an
+    // output's hash that names other bytes. The report beside them stays.
+    let stray = hash(99);
+    let view = view_of(&status_with(
+        &outputs,
+        Some(&format!(
+            r#"{{"{stray}":{},"{first}":{},"{second}":{},"not-a-hash":{{}}}}"#,
+            report(&stray, "x"),
+            report(&stray, "x"),
+            report(&second, "y")
+        )),
+        Some(&format!(
+            r#"{{"{stray}":{{"reason":null}},"{second}":{{"reason":"no-baseline"}}}}"#
+        )),
+        None,
+        None,
+    ));
+    same_json(
+        &member(&view, "/runtime/reports"),
+        &format!(r#"{{"{second}":{}}}"#, report(&second, "y")),
+    );
+    same_json(
+        &member(&view, "/runtime/diffs"),
+        &format!(r#"{{"{second}":{{"reason":"no-baseline"}}}}"#),
+    );
+
+    // A report over 64 KiB is dropped. Control: one just under the bound passes.
+    let sized = |length: usize| {
+        let base = report(&first, "").len();
+        report(&first, &"a".repeat(length - base))
+    };
+    let (fits, over) = (sized(MAX_REPORT_JSON), sized(MAX_REPORT_JSON + 1));
+    assert_eq!((fits.len(), over.len()), (64 * 1024, 64 * 1024 + 1));
+    let kept = view_of(&status_with(
+        &outputs,
+        Some(&format!(r#"{{"{first}":{fits}}}"#)),
+        None,
+        None,
+        None,
+    ));
+    same_json(
+        &member(&kept, "/runtime/reports"),
+        &format!(r#"{{"{first}":{fits}}}"#),
+    );
+    let dropped = view_of(&status_with(
+        &outputs,
+        Some(&format!(
+            r#"{{"{first}":{over},"{second}":{}}}"#,
+            report(&second, "y")
+        )),
+        None,
+        None,
+        None,
+    ));
+    same_json(
+        &member(&dropped, "/runtime/reports"),
+        &format!(r#"{{"{second}":{}}}"#, report(&second, "y")),
+    );
+
+    // A 17th report is dropped: only the first 16 outputs are looked up.
+    let many: Vec<String> = (1..=17).map(hash).collect();
+    let all: Vec<String> = many
+        .iter()
+        .map(|hash| format!(r#""{hash}":{}"#, report(hash, "x")))
+        .collect();
+    let view = view_of(&status_with(
+        &many,
+        Some(&format!("{{{}}}", all.join(","))),
+        Some(&format!("{{{}}}", all.join(","))),
+        None,
+        None,
+    ));
+    same_json(
+        &member(&view, "/runtime/reports"),
+        &format!("{{{}}}", all[..16].join(",")),
+    );
+    same_json(
+        &member(&view, "/runtime/diffs"),
+        &format!("{{{}}}", all[..16].join(",")),
+    );
+    assert!(!member(&view, "/runtime/reports").contains(&many[16]));
+
+    // Evidence over 16 KiB is dropped. Control: a smaller object passes whole.
+    let big = format!(
+        r#"{{"level":"unverified","checks":[],"pad":"{}"}}"#,
+        "a".repeat(MAX_EVIDENCE_JSON)
+    );
+    let view = view_of(&status_with(&outputs, None, None, None, Some(&big)));
+    assert_eq!(member(&view, "/evidence"), "null");
+    let level = r#"{"level":"blocked","checks":[{"id":"blocklist","outcome":"listed"}]}"#;
+    let view = view_of(&status_with(&outputs, None, None, None, Some(level)));
+    same_json(&member(&view, "/evidence"), level);
+
+    // Reasons: each entry is rebuilt from its three members; one that is not a
+    // known reason, a bad hash or a bad name is left out; at most 16 are listed.
+    let listed = format!(
+        r#"[{{"name":"a.exe","sha256":"{first}","reason":"hash-mismatch","extra":"{FAKE_CODE}"}},{{"name":"b.exe","sha256":null,"reason":"file-missing"}},{{"name":"c.exe","sha256":null,"reason":"cleared"}},{{"name":"d.exe","sha256":"{}","reason":"unreadable"}},{{"name":"e\u0007.exe","sha256":null,"reason":"unreadable"}},{{"name":"","sha256":null,"reason":"unreadable"}},{{"name":"{}","sha256":null,"reason":"unreadable"}},{{"name":7,"sha256":null,"reason":"unreadable"}},{{"name":"f.exe","sha256":7,"reason":"unreadable"}},"text",{{"name":"g.exe","sha256":null,"reason":"too-large"}}]"#,
+        // Upper-case hex is no hash here.
+        "A".repeat(64),
+        "n".repeat(MAX_UNAVAILABLE_NAME + 1),
+    );
+    let view = view_of(&status_with(&outputs, None, None, Some(&listed), None));
+    same_json(
+        &member(&view, "/runtime/unavailable"),
+        &format!(
+            r#"[{{"name":"a.exe","sha256":"{first}","reason":"hash-mismatch"}},{{"name":"b.exe","sha256":null,"reason":"file-missing"}},{{"name":"g.exe","sha256":null,"reason":"too-large"}}]"#
+        ),
+    );
+    assert_no_code(&view, "the reasons list");
+    let twenty: Vec<String> = (0..20)
+        .map(|index| {
+            format!(r#"{{"name":"out-{index}.exe","sha256":null,"reason":"runtime-not-built"}}"#)
+        })
+        .collect();
+    let view = view_of(&status_with(
+        &outputs,
+        None,
+        None,
+        Some(&format!("[{}]", twenty.join(","))),
+        None,
+    ));
+    same_json(
+        &member(&view, "/runtime/unavailable"),
+        &format!("[{}]", twenty[..16].join(",")),
+    );
+    for reason in UNAVAILABLE_REASONS {
+        let entry = format!(r#"[{{"name":"x","sha256":null,"reason":"{reason}"}}]"#);
+        let view = view_of(&status_with(&outputs, None, None, Some(&entry), None));
+        same_json(&member(&view, "/runtime/unavailable"), &entry);
+    }
+}
+
+/// `evidence` as the real CLI prints it for a port with nothing built on this PC yet.
+/// `apps/desktop/tests/capability-reports.test.ts` holds the same literal.
+const FRESH_EVIDENCE: &str = r#"{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"missing"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}"#;
+
+/// VA10 on the real backend path: `port-status bo2rust --json` of the real CLI,
+/// through the bridge and `status_view`. Nothing is built in the temporary data
+/// folder, so every declared output has a reason and no report, and the evidence is
+/// the CLI's own. `port-status` writes nothing. The CLI gets an empty Steam root of
+/// its own, so its game detection never looks at this PC's library or a real game.
+#[test]
+fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap();
+    let binary = repository.join(if cfg!(windows) {
+        "target/debug/nosblox.exe"
+    } else {
+        "target/debug/nosblox"
+    });
+    assert!(binary.is_file(), "Build the root CLI offline first");
+    let root = std::env::temp_dir().join(format!(
+        "nosblox-desktop-ports-real-{}-{}",
+        std::process::id(),
+        new_id()
+    ));
+    let (data, steam) = (root.join("data"), root.join("steam"));
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir(&steam).unwrap();
+    let ports = Ports {
+        bridge: CliBridge {
+            binary,
+            catalog: repository,
+            steam: Some(steam.clone()),
+            data: Some(data.clone()),
+        },
+        data: data.clone(),
+        bounds: Bounds::default(),
+    };
+    let cli = ports.status(PORT_PACKAGE).unwrap();
+    let (view, facts) = status_view(&cli).unwrap();
+    assert_eq!(facts, SessionFacts::default());
+    let InvokeBody::Json(value) = parse(view.clone()).unwrap() else {
+        panic!("JSON")
+    };
+    assert_eq!(value["package"], PORT_PACKAGE);
+    assert_eq!(value["runtime"]["built"], false);
+    assert_eq!(member(&view, "/runtime/outputs"), "[]");
+    assert_eq!(member(&view, "/runtime/reports"), "{}");
+    assert_eq!(member(&view, "/runtime/diffs"), "{}");
+    // Every declared output is listed with its reason, exactly as the CLI sent it.
+    let unavailable = value["runtime"]["unavailable"].as_array().unwrap();
+    assert!(!unavailable.is_empty());
+    for entry in unavailable {
+        assert!(entry["name"].as_str().unwrap().starts_with("release/t6-"));
+        assert!(entry["sha256"].is_null());
+        assert_eq!(entry["reason"], "runtime-not-built");
+    }
+    let InvokeBody::Json(sent) = parse(cli).unwrap() else {
+        panic!("JSON")
+    };
+    assert_eq!(
+        value["runtime"]["unavailable"],
+        sent["runtime"]["unavailable"]
+    );
+    assert_eq!(value["evidence"], sent["evidence"]);
+    // The empty Steam root is the only place the CLI looked: it found no game.
+    let game_dir = sent["content"].get("gameDir");
+    assert!(game_dir.is_some_and(|dir| dir.is_null()), "{game_dir:?}");
+    // Pinned on both sides: the window test reads this same literal.
+    same_json(&member(&view, "/evidence"), FRESH_EVIDENCE);
+    let window = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/capability-reports.test.ts"),
+    )
+    .unwrap();
+    assert!(window.contains(&format!("'{FRESH_EVIDENCE}'")));
+    // The lobby host's members still stay in the CLI.
+    assert!(sent["session"].get("codeScan").is_some());
+    assert!(value["session"].get("codeScan").is_none());
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "port-status wrote");
+    assert_eq!(
+        fs::read_dir(&steam).unwrap().count(),
+        0,
+        "port-status wrote"
+    );
+    // Not recursive: each removal fails if anything was left behind.
+    for dir in [&data, &steam, &root] {
+        fs::remove_dir(dir).unwrap();
+    }
 }
 
 #[test]

@@ -61,10 +61,12 @@ function JoinabilityLabel({ value }: { value: Joinability }) {
     return <span className="friend-joinability"><span aria-hidden="true">{value.canJoin ? '✓' : '!'}</span> {value.label}</span>;
 }
 
-export function FriendsContent({ friends, open }: {
+export function FriendsContent({ friends, open, tip }: {
     friends: Friend[]; open: (id: string) => void;
+    /** Opens the tip dialog for one friend. */
+    tip?: (friend: Friend) => void;
 }) {
-    return <>{friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div>{friend.presence !== 'unknown' && <div className="what">{friend.activity} · {friend.presence}</div>}</div>{friend.packageId && <>
+    return <>{friends.map(friend => <div className="friend friend-row" key={friend.id}><FriendAvatar friend={friend}/><div className="who"><div className="name">{friend.name}</div>{friend.presence !== 'unknown' && <div className="what">{friend.activity} · {friend.presence}</div>}</div>{tip && <button className="small-btn" aria-label={`Tip ${friend.name}`} onClick={() => tip(friend)}>Tip</button>}{friend.packageId && <>
             <button className="small-btn" aria-label={`${friend.joinability?.canJoin ? 'Join' : 'View'} ${friend.name}’s package: ${friend.joinability?.label ?? 'Availability unknown'}`} onClick={() => open(friend.packageId!)}>{friend.joinability?.canJoin ? 'Join' : 'View'}</button>
             <div className="friend-join-support"><JoinabilityLabel value={friend.joinability ?? { canJoin: false, label: 'Availability unknown' }}/></div>
         </>}</div>)}
@@ -77,13 +79,14 @@ export function InviteFriendRow({ friend, checked, busy, select }: {
     return <label className="friend check friend-invite-row"><input type="checkbox" checked={checked} disabled={busy} onChange={e => select(e.target.checked)}/>{mockMode ? <FriendAvatar friend={friend}/> : <span className={`social-avatar tint-${avatarTint(friend.id)}`} aria-hidden="true">{friend.name === shortNpub(friend.npub) ? '?' : (Array.from(friend.name)[0] ?? '?').toUpperCase()}</span>}<span>{friend.name}<span className="friend-invite-presence">{friend.presence !== 'unknown' && `${friend.presence} · `}{friend.npub.slice(0, 12)}…</span></span></label>;
 }
 
-export function Friends({ api, revision, open }: {
+export function Friends({ api, revision, open, tip }: {
     api: LauncherApi;
     revision: number;
     open: (id: string) => void;
+    tip?: (friend: Friend) => void;
 }) {
     const [load, retry] = useLoad(async () => ({ friends: await api.listFriends(), settings: await api.getSettings() }), revision);
-    return <section aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} open={open}/>}</div></section>;
+    return <section aria-label="Friends"><div className="panel"><FriendsHeading visibility={load.status === 'ready' ? load.data.settings.friendsVisibility : undefined}/><Status state={load} retry={retry} empty={load.status === 'ready' && load.data.friends.length === 0}/>{load.status === 'ready' && <FriendsContent friends={load.data.friends} open={open} tip={tip}/>}</div></section>;
 }
 export function InviteDialog({ api, id, revision, onClose, notify, changed = () => {} }: {
     api: LauncherApi;

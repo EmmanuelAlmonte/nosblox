@@ -139,18 +139,62 @@ struct Approval {
     approved_at: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Blocklist {
     schema_version: u32,
     revoked: Vec<Revocation>,
 }
 
-#[derive(Deserialize)]
+/// One entry of `<data>/blocklist.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Revocation {
-    sha256: String,
-    reason: String,
+pub struct Revocation {
+    pub sha256: String,
+    pub reason: String,
+}
+
+impl Revocation {
+    /// The reader's rules for one entry: a lowercase SHA-256 and a reason that
+    /// is not blank, at most 4,096 bytes and free of control characters.
+    pub fn is_valid(&self) -> bool {
+        valid_hash(&self.sha256)
+            && !self.reason.trim().is_empty()
+            && self.reason.len() <= 4096
+            && !self.reason.chars().any(char::is_control)
+    }
+}
+
+/// What `blocklist_add` or `blocklist_remove` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlocklistChange {
+    Added,
+    /// The hash was already listed: nothing was written and its reason is kept.
+    AlreadyListed,
+    Removed,
+    /// The hash was not listed: nothing was written.
+    NotListed,
+}
+
+/// The reader's rules for a loaded blocklist. The writers run the same rules on
+/// the exact bytes they are about to publish.
+fn validate_blocklist(list: &Blocklist) -> Result<()> {
+    let mut seen = HashSet::new();
+    if list.schema_version != 1 {
+        return Err(Error::new(
+            "INVALID_BLOCKLIST",
+            "Unsupported blocklist schema",
+        ));
+    }
+    for entry in &list.revoked {
+        if !entry.is_valid() || !seen.insert(&entry.sha256) {
+            return Err(Error::new(
+                "INVALID_BLOCKLIST",
+                "Invalid or duplicate revocation",
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -197,26 +241,7 @@ impl TrustStore {
         else {
             return Ok(());
         };
-        let mut seen = HashSet::new();
-        if list.schema_version != 1 {
-            return Err(Error::new(
-                "INVALID_BLOCKLIST",
-                "Unsupported blocklist schema",
-            ));
-        }
-        for entry in &list.revoked {
-            if !valid_hash(&entry.sha256)
-                || !seen.insert(&entry.sha256)
-                || entry.reason.trim().is_empty()
-                || entry.reason.len() > 4096
-                || entry.reason.chars().any(char::is_control)
-            {
-                return Err(Error::new(
-                    "INVALID_BLOCKLIST",
-                    "Invalid or duplicate revocation",
-                ));
-            }
-        }
+        validate_blocklist(&list)?;
         for hash in hashes {
             if let Some(entry) = list.revoked.iter().find(|entry| &entry.sha256 == hash) {
                 return Err(Error::new(
@@ -337,6 +362,84 @@ impl TrustStore {
             ));
         }
         self.check_blocklist(&artifact.sha256)
+    }
+
+    fn blocklist_path(&self) -> PathBuf {
+        self.data_dir.join("blocklist.json")
+    }
+
+    /// The current list after the reader's own checks; absent means empty.
+    fn load_blocklist(&self) -> Result<Blocklist> {
+        self.validate_roots()?;
+        let list = read_optional::<Blocklist>(&self.blocklist_path(), "INVALID_BLOCKLIST")?
+            .unwrap_or(Blocklist {
+                schema_version: 1,
+                revoked: Vec::new(),
+            });
+        validate_blocklist(&list)?;
+        Ok(list)
+    }
+
+    /// Serialises the candidate, runs the reader's validation on those exact
+    /// bytes and only then replaces the file by rename. Never a hard link: the
+    /// reader refuses a file with more than one link. A candidate that fails
+    /// leaves the file on disk untouched.
+    fn publish_blocklist(&self, list: &Blocklist) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(list)?;
+        if bytes.len() as u64 > MAX_JSON_BYTES {
+            return Err(Error::new(
+                "INVALID_BLOCKLIST",
+                "The blocklist would pass its 1 MiB bound; nothing was changed",
+            ));
+        }
+        let parsed: Blocklist = serde_json::from_slice(&bytes)
+            .map_err(|error| Error::new("INVALID_BLOCKLIST", error.to_string()))?;
+        validate_blocklist(&parsed)?;
+        self.validate_roots()?;
+        reject_link_chain(&self.blocklist_path())?;
+        atomic_write(&self.blocklist_path(), &bytes)?;
+        // The published file must load with the normal reader.
+        self.load_blocklist().map(|_| ())
+    }
+
+    /// The entries of the local blocklist, in file order. Reads only.
+    pub fn blocklist_entries(&self) -> Result<Vec<Revocation>> {
+        Ok(self.load_blocklist()?.revoked)
+    }
+
+    /// Adds a hash with its reason as the last entry. The caller holds the
+    /// data-directory operation lock and has obtained confirmation. Adding
+    /// never deletes anything; uninstall and restore stay usable.
+    pub fn blocklist_add(&self, sha256: &str, reason: &str) -> Result<BlocklistChange> {
+        if !valid_hash(sha256) {
+            return Err(Error::new("INVALID_HASH", "Expected lowercase SHA-256"));
+        }
+        let mut list = self.load_blocklist()?;
+        if list.revoked.iter().any(|entry| entry.sha256 == sha256) {
+            return Ok(BlocklistChange::AlreadyListed);
+        }
+        list.revoked.push(Revocation {
+            sha256: sha256.to_owned(),
+            reason: reason.to_owned(),
+        });
+        self.publish_blocklist(&list)?;
+        Ok(BlocklistChange::Added)
+    }
+
+    /// Removes a hash. Removing the last entry leaves an empty `revoked` list.
+    /// The caller holds the operation lock and has obtained confirmation.
+    pub fn blocklist_remove(&self, sha256: &str) -> Result<BlocklistChange> {
+        if !valid_hash(sha256) {
+            return Err(Error::new("INVALID_HASH", "Expected lowercase SHA-256"));
+        }
+        let mut list = self.load_blocklist()?;
+        let before = list.revoked.len();
+        list.revoked.retain(|entry| entry.sha256 != sha256);
+        if list.revoked.len() == before {
+            return Ok(BlocklistChange::NotListed);
+        }
+        self.publish_blocklist(&list)?;
+        Ok(BlocklistChange::Removed)
     }
 
     fn approval_path(&self, artifact: &NativeArtifact) -> PathBuf {

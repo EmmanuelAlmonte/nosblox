@@ -7,6 +7,7 @@ mod presence;
 mod signal;
 mod social;
 mod spawn;
+mod zap;
 use tauri::Manager;
 fn main() {
     tauri::Builder::default()
@@ -26,6 +27,7 @@ fn main() {
             bridge::components_scan,
             bridge::component_open_page,
             bridge::install_plan,
+            bridge::fetch,
             bridge::install,
             bridge::launch,
             bridge::uninstall,
@@ -66,7 +68,15 @@ fn main() {
             signal::invite_revoke,
             signal::invite_mark_joined,
             signal::connect_candidates,
-            signal::connect_probe
+            signal::connect_probe,
+            zap::zap_open,
+            zap::zap_resolve,
+            zap::zap_review,
+            zap::zap_prepare,
+            zap::zap_open_wallet,
+            zap::zap_status,
+            zap::zap_close,
+            zap::zap_history
         ])
         .build(tauri::generate_context!())
         .expect("nosblox could not open its window")

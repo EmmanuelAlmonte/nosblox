@@ -42,8 +42,14 @@ impl IpcResponse for UnfollowReport {
 struct Ready {
     store: Option<IdentityStore>,
     config: SocialConfig,
+    /// Tests only: the identity a hub without a platform store runs as. A test
+    /// replaces it to change the identity (`replace_loaded_identity`).
     #[cfg(test)]
-    loaded: Option<nosblox_social::LoadedIdentity>,
+    loaded: StdMutex<Option<nosblox_social::LoadedIdentity>>,
+    /// Tests only: the LNURL client of zap tips. Production hubs have no such
+    /// member: their service always uses `ZapClient::production()`.
+    #[cfg(test)]
+    zap_client: Option<nosblox_social::zap_http::ZapClient>,
 }
 
 pub(crate) struct SocialHub {
@@ -53,6 +59,9 @@ pub(crate) struct SocialHub {
     pub(crate) signal: Mutex<Option<Arc<SignalService>>>,
     pub(crate) packages: Arc<dyn PackageLookup>,
     pub(crate) presence: StdMutex<PresenceRuntime>,
+    /// The id of the tip session this hub opened last (zap.rs). Only an id: the
+    /// session itself lives in the social service.
+    pub(crate) zap_session: StdMutex<Option<String>>,
     app: StdMutex<Option<tauri::AppHandle>>,
     auth_url: StdMutex<Option<String>>,
 }
@@ -117,7 +126,7 @@ fn platform_store(dir: PathBuf) -> IdentityStore {
     IdentityStore::macos(dir)
 }
 
-fn config_from(
+pub(crate) fn config_from(
     var: impl Fn(&str) -> Option<OsString>,
     debug: bool,
 ) -> Result<SocialConfig, String> {
@@ -165,7 +174,9 @@ impl SocialHub {
             store: Some(platform_store(config.data_dir.clone())),
             config,
             #[cfg(test)]
-            loaded: None,
+            loaded: StdMutex::new(None),
+            #[cfg(test)]
+            zap_client: None,
         });
         #[cfg(not(any(windows, target_os = "macos")))]
         let init = config.and_then(|_| {
@@ -182,6 +193,7 @@ impl SocialHub {
             signal: Mutex::new(None),
             packages: Arc::new(CliPackages),
             presence: StdMutex::new(PresenceRuntime::default()),
+            zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
         })
@@ -212,26 +224,66 @@ impl SocialHub {
         Self::from_config(Ok(config))
     }
 
+    /// Tests only. The service of this hub uses the production LNURL client, as
+    /// every hub outside tests does.
     #[cfg(test)]
     pub(crate) fn from_loaded(
         config: SocialConfig,
         identity: nosblox_social::LoadedIdentity,
         packages: Arc<dyn PackageLookup>,
     ) -> Arc<Self> {
+        Self::from_loaded_parts(config, identity, packages, None)
+    }
+
+    /// Tests only: `from_loaded` with a test LNURL client for zap tips. This is the
+    /// one place a hub can get another client. It is an argument: no configuration
+    /// field, environment variable or build profile selects it (finding 05).
+    #[cfg(test)]
+    pub(crate) fn from_loaded_with_zap_client(
+        config: SocialConfig,
+        identity: nosblox_social::LoadedIdentity,
+        packages: Arc<dyn PackageLookup>,
+        zap_client: nosblox_social::zap_http::ZapClient,
+    ) -> Arc<Self> {
+        Self::from_loaded_parts(config, identity, packages, Some(zap_client))
+    }
+
+    #[cfg(test)]
+    fn from_loaded_parts(
+        config: SocialConfig,
+        identity: nosblox_social::LoadedIdentity,
+        packages: Arc<dyn PackageLookup>,
+        zap_client: Option<nosblox_social::zap_http::ZapClient>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             init: Ok(Ready {
                 store: None,
                 config,
-                loaded: Some(identity),
+                loaded: StdMutex::new(Some(identity)),
+                zap_client,
             }),
             service: Mutex::new(None),
             identity_mutation: Mutex::new(()),
             signal: Mutex::new(None),
             packages,
             presence: StdMutex::new(PresenceRuntime::default()),
+            zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
         })
+    }
+
+    /// Tests only: the identity changes, by the steps of `change_identity` (the
+    /// running service stops, then a service for the new identity starts).
+    #[cfg(test)]
+    pub(crate) async fn replace_loaded_identity(
+        self: &Arc<Self>,
+        identity: nosblox_social::LoadedIdentity,
+    ) -> Result<(), String> {
+        let _mutation = self.identity_mutation.lock().await;
+        *self.ready()?.loaded.lock().unwrap() = Some(identity);
+        self.stop_service().await;
+        self.start_stored(true).await.map(|_| ())
     }
 
     fn ready(&self) -> Result<&Ready, String> {
@@ -268,8 +320,8 @@ impl SocialHub {
         self: &Arc<Self>,
     ) -> Result<Option<nosblox_social::LoadedIdentity>, String> {
         #[cfg(test)]
-        if let Some(identity) = &self.ready()?.loaded {
-            return Ok(Some(identity.clone()));
+        if let Some(identity) = self.ready()?.loaded.lock().unwrap().clone() {
+            return Ok(Some(identity));
         }
         self.store_job(IdentityStore::load).await
     }
@@ -282,15 +334,7 @@ impl SocialHub {
         let Some(identity) = self.loaded_identity_locked().await? else {
             return Ok(None);
         };
-        let service = Arc::new(
-            SocialService::start_with(
-                self.ready()?.config.clone(),
-                identity.clone(),
-                Some(self.auth_sink()),
-            )
-            .await
-            .map_err(|e| e.to_string())?,
-        );
+        let service = Arc::new(self.start_service(identity.clone()).await?);
         let snapshot = service.snapshot().await;
         // Invites are optional: a signaling failure must not take friends and
         // identity down with it. signal_locked retries and reports the error.
@@ -302,9 +346,48 @@ impl SocialHub {
         Ok(Some(service))
     }
 
-    async fn optional_service(self: &Arc<Self>) -> Result<Option<Arc<SocialService>>, String> {
+    /// Outside tests the service always runs on the production LNURL client: this
+    /// build has no other constructor call.
+    #[cfg(not(test))]
+    async fn start_service(
+        self: &Arc<Self>,
+        identity: nosblox_social::LoadedIdentity,
+    ) -> Result<SocialService, String> {
+        let config = self.ready()?.config.clone();
+        SocialService::start_with(config, identity, Some(self.auth_sink()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// Tests: the same, unless the hub was built by `from_loaded_with_zap_client`.
+    #[cfg(test)]
+    async fn start_service(
+        self: &Arc<Self>,
+        identity: nosblox_social::LoadedIdentity,
+    ) -> Result<SocialService, String> {
+        let ready = self.ready()?;
+        let (config, auth) = (ready.config.clone(), Some(self.auth_sink()));
+        match ready.zap_client.clone() {
+            Some(client) => {
+                SocialService::start_with_zap_client(config, identity, auth, client).await
+            }
+            None => SocialService::start_with(config, identity, auth).await,
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// The service, started when an identity is stored. The identity lock is held
+    /// only while the service starts or is copied, never by the caller afterwards.
+    pub(crate) async fn optional_service(
+        self: &Arc<Self>,
+    ) -> Result<Option<Arc<SocialService>>, String> {
         let _mutation = self.identity_mutation.lock().await;
         self.optional_service_locked().await
+    }
+
+    /// The running service, never started here and without the identity lock.
+    pub(crate) async fn running_service(&self) -> Option<Arc<SocialService>> {
+        self.service.lock().await.clone()
     }
 
     async fn optional_service_locked(
@@ -600,6 +683,8 @@ impl SocialHub {
             .join("signal")
             .join(nosblox_social::signal::SIGNAL_STATE_FILE);
         let presence_file = self.ready()?.config.data_dir.join("presence-settings.json");
+        // The tip history is bound to the identity and removed with it (3.8).
+        let zap_file = zap_history_file(&self.ready()?.config);
         self.store_job(move |store| {
             // Clear consent before removing the identity. A different identity
             // must never inherit the previous player's sharing choices.
@@ -609,11 +694,14 @@ impl SocialHub {
                 Err(error) => return Err(error.into()),
             }
             store.remove()?;
-            match std::fs::remove_file(state_file) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
+            for file in [state_file, zap_file] {
+                match std::fs::remove_file(file) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error.into()),
+                }
             }
+            Ok(())
         })
         .await
     }
@@ -692,6 +780,13 @@ impl SocialHub {
         self.refresh_signal(&service, &previous).await;
         result
     }
+}
+
+/// `<social data>/zaps.json`: one entry per invoice shown, for this identity only.
+pub(crate) fn zap_history_file(config: &SocialConfig) -> PathBuf {
+    config
+        .data_dir
+        .join(nosblox_social::zap_history::ZAP_HISTORY_FILE)
 }
 
 /// Signaling holds at most MAX_RELAYS relays: every private relay first (S7.1b),

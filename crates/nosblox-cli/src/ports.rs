@@ -33,9 +33,16 @@ pub fn status(
     game_dir: Option<&Path>,
     json: bool,
 ) -> Result<()> {
-    let status = session::port_status(&load(catalog, package)?, data, game_dir)?;
+    let package_record = load(catalog, package)?;
+    let status = session::port_status(&package_record, data, game_dir)?;
     if json {
-        return print_json(&status);
+        // The existing members, plus reports, diffs and evidence. Reads only.
+        return crate::reports::print_port_status(
+            data,
+            &package_record,
+            &status,
+            &mut std::io::stderr(),
+        );
     }
     let yes_no = |value: bool| if value { "yes" } else { "no" };
     match &status.content.game_dir {

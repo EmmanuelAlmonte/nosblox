@@ -1,7 +1,8 @@
 //! Admission for values that reach the CLI or the Windows shell from outside the
 //! host: file and folder paths the player typed or dropped, component ids from the
 //! window, and the official page address read from the CLI's component listing.
-//! Signer approval addresses are also checked before reaching the shell.
+//! Signer approval addresses are also checked before reaching the shell, and so is
+//! the `lightning:` invoice of a tip (the wallet sink, verification-and-tips.md 3.9).
 use std::path::PathBuf;
 #[cfg(not(windows))]
 use std::path::{Component, Path};
@@ -62,6 +63,39 @@ pub(crate) fn signer_approval_url(url: &str) -> Result<&str, String> {
         return Err(refused());
     }
     Ok(url)
+}
+
+/// The wallet handoff scheme (BOLT 11 "lightning:" URI).
+const WALLET_SCHEME: &str = "lightning:";
+/// Longest invoice the wallet sink takes (verification-and-tips.md 3.6, check 1).
+const MAX_INVOICE_CHARS: usize = 4_096;
+
+/// The one answer of the wallet sink when nothing was opened, whatever the reason.
+/// A successful call does not prove a wallet opened: QR and Copy stay on screen.
+pub(crate) fn wallet_open_failed() -> String {
+    "ZAP_OPEN_FAILED: No wallet app opened. Scan the QR code or copy the invoice.".into()
+}
+
+/// `lightning:` plus one mainnet invoice and nothing else (3.9): lower-case letters
+/// and digits only, `lnbc` followed by a digit (so `lnbcrt…` regtest text is refused),
+/// at most 4,096 characters. Checked again at the shell sink on the exact string it
+/// runs, so nothing else can be handed to a wallet app.
+pub(crate) fn wallet_uri(uri: &str) -> Result<&str, String> {
+    let admitted = uri.strip_prefix(WALLET_SCHEME).is_some_and(|invoice| {
+        invoice.len() <= MAX_INVOICE_CHARS
+            && invoice
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && invoice
+                .strip_prefix("lnbc")
+                .and_then(|rest| rest.bytes().next())
+                .is_some_and(|b| b.is_ascii_digit())
+    });
+    if admitted {
+        Ok(uri)
+    } else {
+        Err(wallet_open_failed())
+    }
 }
 
 /// DOS device names open a device instead of a file in every folder (`C:\Downloads\CON`).
@@ -143,6 +177,14 @@ pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
     shell_open(signer_approval_url(url)?.to_string())
 }
 
+/// Hands an admitted `lightning:` invoice to the PC's wallet app with the Shell
+/// "open" verb: no command interpreter, no arguments, no working directory. The
+/// browser texts of `shell_open` are never shown for it.
+#[cfg(windows)]
+pub(crate) fn open_wallet(uri: &str) -> Result<(), String> {
+    shell_open(wallet_uri(uri)?.to_string()).map_err(|_| wallet_open_failed())
+}
+
 #[cfg(windows)]
 fn shell_open(target: String) -> Result<(), String> {
     use std::ptr::{null, null_mut};
@@ -202,8 +244,15 @@ pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
     mac_open(signer_approval_url(url)?)
 }
 
-/// macOS: `/usr/bin/open` with the admitted `https://` address as its only argument
-/// (it cannot read as an option); no shell, no other input.
+/// macOS: `/usr/bin/open` with the admitted `lightning:` invoice as its only argument.
+#[cfg(target_os = "macos")]
+pub(crate) fn open_wallet(uri: &str) -> Result<(), String> {
+    mac_open(wallet_uri(uri)?).map_err(|_| wallet_open_failed())
+}
+
+/// macOS: `/usr/bin/open` with the admitted address as its only argument (an
+/// `https://` or `lightning:` address cannot read as an option); no shell, no other
+/// input.
 #[cfg(target_os = "macos")]
 fn mac_open(target: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
@@ -233,6 +282,12 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
 pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
     signer_approval_url(url)?;
     Err("OPEN_UNSUPPORTED: opening the browser is available on Windows and macOS only".into())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn open_wallet(uri: &str) -> Result<(), String> {
+    wallet_uri(uri)?;
+    Err(wallet_open_failed())
 }
 
 #[cfg(test)]

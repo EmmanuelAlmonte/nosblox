@@ -13,7 +13,7 @@ import type { Contact, Identity, InviteLists, InviteSyncReport } from '../src/ap
 
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void)[], enabled: false,
     effectCursor: 0, dependencies: [] as (readonly unknown[] | undefined)[], cleanups: [] as (void | (() => void))[] }));
-vi.mock('../src/features', () => ({ mockMode: false, features: { invites: true, social: false, tips: false, create: false, friends: true, identity: true, settings: true, exampleCatalog: false } }));
+vi.mock('../src/features', () => ({ mockMode: false, features: { invites: true, social: false, tips: false, zapTips: true, create: false, friends: true, identity: true, settings: true, exampleCatalog: false } }));
 vi.mock('react', async importOriginal => {
     const actual = await importOriginal<typeof import('react')>();
     return { ...actual,

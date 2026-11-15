@@ -73,11 +73,31 @@ export function emptyPortStatus(): PortStatus {
     return {
         package: PORT_ID,
         content: { gameDir: null, missing: ['zone/all/common_mp.ff', 'zone/all/mp_raid.ff'] },
-        runtime: { rev: exampleRev, built: false, approved: false, outputs: [] },
+        runtime: { rev: exampleRev, built: false, approved: false, outputs: [], reports: {}, diffs: {} },
         prepared: noPrepared(),
         session: idleSession(),
+        evidence: null,
     };
 }
+/**
+ * EXAMPLE DATA: capability reports, diffs and evidence for the example outputs, in the shape
+ * `port-status --json` sends (verification-and-tips.md 2.1, 2.3, 2.4). Nothing was read.
+ */
+export const examplePortReports = (): Record<string, unknown> => ({
+    [exampleOutputs[0]!.sha256]: { schema_version: 1, analyzer: 1, sha256: exampleOutputs[0]!.sha256, size: exampleOutputs[0]!.size, format: 'pe', analysis: 'full', reason: null,
+        pe: { machine: 'x64', kind: 'exe', imported_dlls: 9, imported_functions: 212 },
+        capabilities: [{ id: 'network', count: 6, evidence: ['ws2_32.dll!bind', 'ws2_32.dll!recvfrom', 'ws2_32.dll!sendto'] }], notes: ['loads-libraries-at-runtime'], members: null },
+    [exampleOutputs[1]!.sha256]: { schema_version: 1, analyzer: 1, sha256: exampleOutputs[1]!.sha256, size: exampleOutputs[1]!.size, format: 'pe', analysis: 'full', reason: null,
+        pe: { machine: 'x64', kind: 'exe', imported_dlls: 14, imported_functions: 388 }, capabilities: [], notes: ['loads-libraries-at-runtime'], members: null },
+});
+export const examplePortDiffs = (): Record<string, unknown> => Object.fromEntries(exampleOutputs.map(output =>
+    [output.sha256, { baseline_sha256: null, reason: 'no-baseline', added: [], removed: [], notes_added: [], notes_removed: [] }]));
+export const examplePortEvidence = (approved: boolean): Record<string, unknown> => ({ level: 'unverified', checks: [
+    { id: 'hash-pin', outcome: 'matches' }, { id: 'local-approval', outcome: approved ? 'present' : 'missing' }, { id: 'blocklist', outcome: 'not-listed' },
+    { id: 'capability-report', outcome: 'ran' }, { id: 'built-from-pinned-source', outcome: 'recorded' },
+    { id: 'antivirus', outcome: 'not-run' }, { id: 'dependency-scan', outcome: 'not-run' }, { id: 'reproducible-build', outcome: 'not-run' },
+    { id: 'curator-attestation', outcome: 'none' },
+] });
 /** EXAMPLE DATA: a seeded prepared folder's receipt summary; the digest is made up. */
 export const examplePrepared = (): PortPrepared => ({ imported: true, complete: true, seeded: true, digest: 'c'.repeat(64), dropped: ['client.skate_board'] });
 export const noPrepared = (): PortPrepared => ({ imported: false, complete: false, seeded: false, digest: null, dropped: [] });

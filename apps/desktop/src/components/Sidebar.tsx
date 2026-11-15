@@ -6,6 +6,8 @@ import { sortPackages } from '../screens/CatalogScreens';
 import { useLoad, type Notify } from './shared';
 import { Friends } from './Friends';
 import { Invites } from './Invites';
+import { contactName } from '../api/socialMapping';
+import type { ZapRequest } from './ZapDialog';
 
 export function sidebarSelection(catalog: LauncherPackage[], mode: 'played' | 'added'): LauncherPackage[] {
     const featured = catalog.find(pkg => pkg.featured);
@@ -24,15 +26,18 @@ export function SidebarPackages({ catalog, open }: { catalog: LauncherPackage[];
         </section>;
     })}</>;
 }
-export function Sidebar({ api, revision, inviteRevision = revision, open, notify, showPackages, settings = () => {}, changed = () => {} }: {
+export function Sidebar({ api, revision, inviteRevision = revision, open, notify, showPackages, settings = () => {}, changed = () => {}, tip }: {
     api: LauncherApi; revision: number; inviteRevision?: number; open: (id: string) => void;
     notify: Notify; showPackages: boolean; settings?: () => void; changed?: () => void;
+    /** Opens the tip dialog; the friend rows show Tip only when it is given and tips are on. */
+    tip?: (request: ZapRequest) => void;
 }) {
-    return mockMode ? <MockSidebar api={api} revision={revision} inviteRevision={inviteRevision} open={open} notify={notify} showPackages={showPackages}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed}/>{features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}</aside>;
+    const tipFriend = tip && features.zapTips ? tip : undefined;
+    return mockMode ? <MockSidebar api={api} revision={revision} inviteRevision={inviteRevision} open={open} notify={notify} showPackages={showPackages} tip={tipFriend}/> : <aside className="rail" aria-label="Game sidebar"><SocialFriends api={api} revision={revision} settings={settings} changed={changed} tip={tipFriend && (contact => tipFriend({ target: { kind: 'contact', pubkey: contact.pubkey }, label: contactName(contact) }))}/>{features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}</aside>;
 }
-function MockSidebar({ api, revision, inviteRevision = revision, open, notify, showPackages }: Parameters<typeof Sidebar>[0]) {
+function MockSidebar({ api, revision, inviteRevision = revision, open, notify, showPackages, tip }: Parameters<typeof Sidebar>[0]) {
     const [load] = useLoad(() => api.listCatalog(), revision, { api, memo: 'catalog' });
-    return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open}/>
+    return <aside className="rail" aria-label="Game sidebar"><Friends api={api} revision={revision} open={open} tip={tip && (friend => tip({ target: { kind: 'contact', pubkey: friend.id }, label: friend.name }))}/>
         {features.invites && <Invites api={api} revision={inviteRevision} open={open} notify={notify}/>}
         {showPackages && load.status === 'ready' && <SidebarPackages catalog={load.data} open={open}/>}
     </aside>;

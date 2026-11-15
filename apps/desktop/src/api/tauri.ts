@@ -1,6 +1,8 @@
 import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SignerAuthRequest, SocialSnapshot, SyncReport } from './types';
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
-import type { ActionConfirmation, Component, ComponentScan, DeploymentState, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ScanOptions, Settings, TipInput, TipRecipient } from './types';
+import type { ActionConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
+import { evidenceTrust, unavailableFiles } from './reports';
+import { readHistory, readInvoice, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks } from './ports';
@@ -25,12 +27,18 @@ interface Manifest {
     artifacts: { id: string; sha256: string; checked_on?: string }[];
     passthrough: { launch: { exe: string } } | null;
     provenance?: { checked_on?: string }[];
+    /** Attribution and package-tip recipients. Only the count reaches the window; a tip reads them in the backend. */
+    tipRecipients?: unknown[];
 }
+/** How many tip recipients a manifest lists; anything that is not a list counts as none. */
+const tipRecipientCount = (m: Manifest): number => Array.isArray(m.tipRecipients) ? m.tipRecipients.length : 0;
 /** `nosblox status --json` item. */
 export interface CliStatus {
     package: string; state: string; game_root?: string; native_approved?: boolean;
     game_drift?: boolean; session_active?: boolean; session_error?: string | null;
     approval_error?: string | null;
+    /** What nosblox checked for this ledger (verification-and-tips.md 2.4): `{ level, checks[] }`. */
+    evidence?: unknown;
     /** Per manual component: kept in place (not owned) and kept files that no longer match. */
     components?: { id: string; satisfied_in_place: boolean; kept_files: number; kept_changed: string[] }[];
 }
@@ -65,6 +73,38 @@ interface CliPlan {
     required_approvals: { download: NonNullable<InstallPlan['downloads']>; native: NonNullable<InstallPlan['nativeApprovals']> };
     components?: { id: string; title: string; satisfied_in_place: boolean; note: string }[];
     kept_in_place?: string[];
+    /** Verification members next to `required_approvals`, outside the digest (2.5). All optional. */
+    capability_reports?: unknown;
+    capability_diffs?: unknown;
+    capability_unavailable?: unknown;
+    evidence?: unknown;
+    /** The plan itself; read only to name the files that reports belong to. */
+    plan?: unknown;
+}
+const record = (value: unknown): ReportMap => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as ReportMap : {};
+const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => typeof item === 'object' && item !== null) as Record<string, unknown>[] : [];
+/**
+ * Every file the plan has a report or a no-report reason for, named as the plan names it:
+ * files to approve first, then source archives (by file name), written files and kept files.
+ */
+function planReportFiles(p: CliPlan): ReportFile[] {
+    const reports = record(p.capability_reports);
+    const plan = record(p.plan);
+    const named: ReportFile[] = [
+        ...p.required_approvals.native.map(file => ({ name: file.name, sha256: file.sha256 })),
+        ...list(plan.source_artifacts).map(a => ({ name: typeof a.filename === 'string' ? a.filename : `artifact:${String(a.id)}`, sha256: String(a.sha256) })),
+        ...list(plan.writes).map(w => ({ name: String(w.path), sha256: String(w.post_sha256) })),
+        ...list(plan.verified_present).map(k => ({ name: String(k.path), sha256: String(k.sha256) })),
+    ];
+    const missing = unavailableFiles(p.capability_unavailable);
+    const files: ReportFile[] = [];
+    const seen = new Set<string>();
+    const add = (file: ReportFile) => { if (!seen.has(file.sha256)) { seen.add(file.sha256); files.push(file); } };
+    for (const file of named) if (Object.hasOwn(reports, file.sha256) || missing.some(entry => entry.sha256 === file.sha256)) add(file);
+    for (const file of missing) add(file);
+    // A report whose file the plan does not name is still listed, under its hash.
+    for (const sha256 of Object.keys(reports)) add({ name: sha256, sha256 });
+    return files;
 }
 /** `nosblox verify skycraft`. */
 interface CliVerification { state: string; baseline_files: number; touched_paths: number; full: boolean }
@@ -113,7 +153,8 @@ function portPackage(m: Manifest): LauncherPackage {
         games: ['bo2'], ownedGameIds: [], missingGameIds: [], readiness: 'Set up on its page',
         // Approval and readiness live on the port page; the card only opens it.
         trustApprovalPending: true, ready: false, gamePresent: true, multiplayer: true, trust: 'Unverified', example: false,
-        isLocal: true, state: 'fresh', components: [], runtimeDownloads: m.runtimeDownloads ?? false, recipients: [],
+        isLocal: true, state: 'fresh', components: [], runtimeDownloads: m.runtimeDownloads ?? false, tipRecipientCount: tipRecipientCount(m),
+        ...(m.runtimeDownloadDescription ? { runtimeDownloadDescription: m.runtimeDownloadDescription } : {}),
     };
 }
 export class TauriApi implements LauncherApi, DataCache {
@@ -212,8 +253,11 @@ export class TauriApi implements LauncherApi, DataCache {
             readiness: game ? 'Skyrim Special Edition found in a Steam library.' : 'Needs Skyrim Special Edition',
             // Local native-hash approval is consent for these hashes, never a trust verdict.
             trustApprovalPending: !status?.native_approved, ready: !!game && records.components.every(c => component(c).verified), gamePresent: !!game,
-            multiplayer: false, trust: status?.approval_error?.startsWith('REVOKED_HASH') ? 'Blocked' : 'Unverified', example: false, isLocal: false,
-            state, components: records.components.map(component), runtimeDownloads: m.runtimeDownloads, recipients: [], interrupted,
+            // The level comes from the CLI's evidence: Blocked only for a hash on the local blocklist, else Unverified.
+            multiplayer: false, trust: evidenceTrust(status?.evidence, status?.approval_error?.startsWith('REVOKED_HASH') ? 'Blocked' : 'Unverified'), example: false, isLocal: false,
+            state, components: records.components.map(component), runtimeDownloads: m.runtimeDownloads, tipRecipientCount: tipRecipientCount(m), interrupted,
+            ...(m.runtimeDownloadDescription ? { runtimeDownloadDescription: m.runtimeDownloadDescription } : {}),
+            ...(status?.evidence !== undefined ? { evidence: status.evidence } : {}),
             // status --json reports session_active=false when the session cannot be verified; never show that as idle.
             sessionError: status?.session_error || undefined,
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
@@ -237,7 +281,21 @@ export class TauriApi implements LauncherApi, DataCache {
             downloads: p.required_approvals.download, nativeApprovals: p.required_approvals.native,
             keptInPlace: p.kept_in_place ?? [],
             componentNotes: (p.components ?? []).map(c => ({ id: c.id, title: c.title, satisfiedInPlace: c.satisfied_in_place, note: c.note })),
+            // Passed on as the CLI wrote them; the dialog reads them through reports.ts.
+            capabilityReports: record(p.capability_reports), capabilityDiffs: record(p.capability_diffs),
+            capabilityUnavailable: p.capability_unavailable, evidence: p.evidence, reportFiles: planReportFiles(p),
         };
+    }
+    /**
+     * The download step alone: the host runs exactly
+     * `nosblox fetch <package> --expect-plan <digest> --approve-download --json`, never `--yes`
+     * and never `--approve-native`. IPC: command `fetch`, arguments `{ package, expectPlan, approveDownload: true }`.
+     */
+    async downloadFirst(id: string, confirmation: DownloadConfirmation): Promise<DownloadResult> {
+        if (!confirmation?.confirmed || confirmation.approveDownload !== true || !/^[0-9a-f]{64}$/.test(confirmation.expectPlan ?? ''))
+            throw new Error('Approve the download of a complete, reviewed plan first.');
+        try { return await this.invoke<DownloadResult>('fetch', { package: id, expectPlan: confirmation.expectPlan, approveDownload: true }); }
+        finally { this.changedPackages(); }
     }
     /** Checks the user's own downloaded file against the recorded pin. Never establishes a pin. */
     importManualFile(componentId: string, path: string): Promise<Component> { return this.importComponentFile(path, componentId); }
@@ -366,7 +424,13 @@ export class TauriApi implements LauncherApi, DataCache {
         // Only the checked files' path, size and hash leave the window; the host compares them with the CLI's.
         const args = approve ? { package: id, confirmed: true, approveNative: true, approved: approve.map(o => [o.path, o.size, o.sha256]) }
             : { package: id, confirmed: true, approveNative: false };
-        return this.portTasks.run(id, approve ? 'approving' : 'building', this.afterPort(id, () => this.invoke<PortPrepareResult>('port_prepare', args)));
+        // Reports, diffs and evidence are read from port_status only (verification-and-tips.md 2.7):
+        // whatever else a prepare result carries stops here.
+        const result = async (): Promise<PortPrepareResult> => {
+            const r = await this.invoke<PortPrepareResult>('port_prepare', args);
+            return { package: r.package, rev: r.rev, runtimeDir: r.runtimeDir, outputs: r.outputs, approved: r.approved };
+        };
+        return this.portTasks.run(id, approve ? 'approving' : 'building', this.afterPort(id, result));
     }
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm Play first.'));
@@ -415,6 +479,21 @@ export class TauriApi implements LauncherApi, DataCache {
             return inviteCard(entry, pkg, { canJoin: pkg.gamePresent, label: pkg.readiness }, social.contacts.find(contact => contact.pubkey === entry.host));
         }));
     }
+    /**
+     * Zap tips (verification-and-tips.md 3.9). The IPC command names and argument shapes, one place each.
+     * The window sends ids, a total, a comment and a mode: never a key, a URL, an address or a share.
+     */
+    readonly zap: TipApi = {
+        open: async target => readSession(await this.invoke('zap_open', { target: target.kind === 'contact' ? { kind: 'contact', pubkey: target.pubkey } : { kind: 'package', packageId: target.packageId } })),
+        resolve: async sessionId => readResolved(await this.invoke('zap_resolve', { sessionId })),
+        review: async input => readReview(await this.invoke('zap_review', { sessionId: input.sessionId, totalSat: input.totalSat, comment: input.comment, mode: input.mode })),
+        prepare: async (sessionId, recipientIndex) => readInvoice(await this.invoke('zap_prepare', { sessionId, recipientIndex })),
+        openWallet: async zapId => { await this.invoke<null>('zap_open_wallet', { zapId }); },
+        status: async zapId => readReceiptState(await this.invoke('zap_status', { zapId })),
+        close: async sessionId => { await this.invoke<null>('zap_close', { sessionId }); },
+        history: async () => readHistory(await this.invoke('zap_history')),
+    };
+    // The trio below is the mock-only preview of NWC, phone, caps and routing; real tips go through `zap`.
     async resolveTipRecipients(_id: string): Promise<TipRecipient[]> { return []; }
     async prepareTip(_input: TipInput): Promise<PreparedTip> { return unsupported(); }
     async payTip(_method: PaymentMethod): Promise<PaymentResult> { return unsupported(); }

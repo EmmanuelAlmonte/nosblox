@@ -142,7 +142,7 @@ describe('real Tauri IPC: honest package mapping', () => {
         const { api } = setup(host([deployed]));
         const catalog = await api.listCatalog();
         expect(catalog.map(p => p.id)).toEqual(['skycraft']);
-        expect(catalog[0]).toMatchObject({ title: 'SkyCraft', repo: 'SkyCraft', author: manifest.creator, example: false, featured: true, maturity: null, state: 'installed', trust: 'Unverified', trustApprovalPending: false, gamePresent: true, lastPlayedAt: null, ownedGameIds: ['skyrim'], missingGameIds: [], recipients: [], interrupted: false, gameVersion: '1.7.104.0', launchCommand: 'C:\\Fixture\\skse64_loader.exe', sha256: digest, version: '0.1.2', licence: 'MIT' });
+        expect(catalog[0]).toMatchObject({ title: 'SkyCraft', repo: 'SkyCraft', author: manifest.creator, example: false, featured: true, maturity: null, state: 'installed', trust: 'Unverified', trustApprovalPending: false, gamePresent: true, lastPlayedAt: null, ownedGameIds: ['skyrim'], missingGameIds: [], tipRecipientCount: 0, interrupted: false, gameVersion: '1.7.104.0', launchCommand: 'C:\\Fixture\\skse64_loader.exe', sha256: digest, version: '0.1.2', licence: 'MIT' });
         expect(catalog[0]?.components.map(c => c.title)).toEqual(['SKSE 2.3.1', 'Address Library 13']);
         expect(primaryAction(catalog[0]!)).toEqual({ kind: 'play' });
     });

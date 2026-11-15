@@ -1114,7 +1114,7 @@ mod tests {
         let plain = Zeroizing::new(keys.secret_key().to_secret_bytes());
         let blob = DpapiProtector.protect(plain.as_ref()).unwrap();
         let restored = DpapiProtector.unprotect(&blob).unwrap();
-        assert!(restored.as_slice() == plain.as_ref());
+        assert!(restored.as_slice() == plain.as_slice());
     }
 
     #[cfg(windows)]
@@ -1208,11 +1208,11 @@ mod tests {
         let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
         let blob = memory(&item).protect(plain.as_ref()).unwrap();
         assert_eq!(blob.len(), NONCE_LEN + 32 + 16);
-        assert!(!blob.windows(32).any(|window| window == plain.as_ref()));
+        assert!(!blob.windows(32).any(|window| window == plain.as_slice()));
         let key = stored(&item).unwrap();
         assert_eq!(key.len(), WRAP_KEY_LEN);
-        assert!(open_with(&key, &blob) == plain.as_ref());
-        assert!(memory(&item).unprotect(&blob).unwrap().as_slice() == plain.as_ref());
+        assert!(open_with(&key, &blob) == plain.as_slice());
+        assert!(memory(&item).unprotect(&blob).unwrap().as_slice() == plain.as_slice());
         // A fresh nonce each time, under the same item.
         let again = memory(&item).protect(plain.as_ref()).unwrap();
         assert_ne!(again[..NONCE_LEN], blob[..NONCE_LEN]);
@@ -1260,7 +1260,7 @@ mod tests {
         *item.key.lock().unwrap() = Some(existing.clone());
         let blob = memory(&item).protect(plain.as_ref()).unwrap();
         assert_eq!(stored(&item).unwrap(), existing);
-        assert!(open_with(&existing, &blob) == plain.as_ref());
+        assert!(open_with(&existing, &blob) == plain.as_slice());
         // Added by another process between this one's look and its add.
         let raced = Arc::new(MemoryItem {
             racer: Some(existing.clone()),
@@ -1268,7 +1268,7 @@ mod tests {
         });
         let blob = memory(&raced).protect(plain.as_ref()).unwrap();
         assert_eq!(stored(&raced).unwrap(), existing);
-        assert!(open_with(&existing, &blob) == plain.as_ref());
+        assert!(open_with(&existing, &blob) == plain.as_slice());
     }
 
     #[cfg(target_os = "macos")]
@@ -1357,10 +1357,10 @@ mod tests {
         let plain = Zeroizing::new(Keys::generate().secret_key().to_secret_bytes());
         let result = protector.protect(plain.as_ref()).and_then(|blob| {
             let key = get_generic_password("nosblox-test", &account).unwrap();
-            assert!(open_with(&key, &blob) == plain.as_ref());
+            assert!(open_with(&key, &blob) == plain.as_slice());
             KeychainProtector::login_item("nosblox-test", &account).unprotect(&blob)
         });
         let _ = delete_generic_password("nosblox-test", &account);
-        assert!(result.unwrap().as_slice() == plain.as_ref());
+        assert!(result.unwrap().as_slice() == plain.as_slice());
     }
 }

@@ -397,11 +397,53 @@ mod windows {
             "CONFIRMATION_REQUIRED: Confirm removal first."
         );
         assert_eq!(hub.identity_get().await.unwrap(), Some(identity));
+        // The tip history is bound to this identity (verification-and-tips.md 3.8):
+        // it is removed with it, so another identity never inherits it.
+        let history = zap_history_file(&hub.social_config().unwrap());
+        assert_eq!(history, dir.0.join("zaps.json"));
+        fs::write(&history, b"synthetic history").unwrap();
         hub.identity_remove(true).await.unwrap();
         assert!(hub.identity_get().await.unwrap().is_none());
         assert!(hub.social_get().await.unwrap().is_none());
         assert!(!dir.0.join("identity.json").exists());
         assert!(!dir.0.join("social-snapshot.json").exists());
+        assert!(!history.exists());
+        // Control: with no history file, removal still succeeds (the next test).
+    }
+
+    /// Without an identity no tip starts, no session is live and there is no history.
+    #[tokio::test]
+    async fn zap_commands_without_an_identity() {
+        let (_dir, _relay, hub) = setup().await;
+        let target = BTreeMap::from([
+            ("kind".to_string(), "contact".to_string()),
+            ("pubkey".to_string(), Keys::generate().public_key().to_hex()),
+        ]);
+        assert_eq!(
+            hub.zap_open(target).await.unwrap_err(),
+            "IDENTITY_MISSING: Create or import an identity first."
+        );
+        assert!(hub.zap_history().await.unwrap().is_empty());
+        let expired = "ZAP_SESSION_EXPIRED: This tip is no longer open. Start it again.";
+        let id = "0".repeat(32);
+        assert_eq!(hub.zap_resolve(id.clone()).await.unwrap_err(), expired);
+        assert_eq!(hub.zap_prepare(id.clone(), 0.0).await.unwrap_err(), expired);
+        assert_eq!(hub.zap_status(id.clone()).await.unwrap_err(), expired);
+        assert_eq!(
+            hub.zap_open_wallet_with(id.clone(), |_| panic!("an opener ran"))
+                .await
+                .unwrap_err(),
+            expired
+        );
+        assert_eq!(hub.zap_close(id).await.unwrap_err(), expired);
+        assert!(hub.service.lock().await.is_none());
+        // After a removal, too: the service is gone and so is every session.
+        hub.identity_create().await.unwrap();
+        assert!(hub.zap_history().await.unwrap().is_empty());
+        assert!(hub.service.lock().await.is_some());
+        hub.identity_remove(true).await.unwrap();
+        assert_eq!(hub.zap_status("0".repeat(32)).await.unwrap_err(), expired);
+        assert!(hub.zap_history().await.unwrap().is_empty());
     }
 
     #[tokio::test]

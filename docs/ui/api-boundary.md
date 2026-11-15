@@ -7,6 +7,12 @@ every method throws exactly `not wired yet` and imports no invoke/IPC API.
 Superseded 2026-10-06 by [ADR 0008](../adr/0008-desktop-cli-transport.md): the
 Tauri window now uses `TauriApi`, which runs the nosblox CLI through host commands;
 the browser dev server still uses `MockApi`. The text below is the original mock-phase boundary.
+Added 2026-11-15 (docs/design/verification-and-tips.md 2.7, 3.9 and 3.10): the `zap`
+row of the table is real in both modes and the `downloadFirst` row in the Tauri
+window. They are tested with fixtures on Windows only; no real Lightning provider has
+been contacted. `LauncherPackage.tipRecipientCount` replaced `recipients`: names,
+npubs and provider domains reach the window only in the `zap.open` result. The
+"Payment confirmation" section below describes the mock-only preview.
 
 Future names below are proposed shell command names, not existing M1 APIs.
 Existing CLI lifecycle concepts are noted where applicable. Core will own real
@@ -28,7 +34,9 @@ authorize a real payment or deployment. No mock result is migration-ready eviden
 | listInvites() | invites_list / signaling | Example incoming invite with current-inventory joinability |
 | sendInvite(friend, id) | invite_send / signaling | Example result; no link or network send |
 | respondInvite(id, accept) | invite_respond / signaling | Explicit small UI extension: consume/dismiss incoming invite, return package id on accept |
-| resolveTipRecipients(id) | tip_resolve_recipients / package release + zaps | Detached example tip split; binds preparation target and clears stale preparation |
+| zap.open(target), zap.resolve(sessionId), zap.review(input), zap.prepare(sessionId, recipientIndex), zap.openWallet(zapId), zap.status(zapId), zap.close(sessionId), zap.history() | `zap_open`, `zap_resolve`, `zap_review`, `zap_prepare`, `zap_open_wallet`, `zap_status`, `zap_close`, `zap_history` / `nosblox-social` zap flow. Real tips go through these: a tip paid from the player's own wallet | Example recipients, ranges and shares; "Example code, not a real invoice" |
+| downloadFirst(id, confirmation) | `fetch` / CLI `fetch <package> --expect-plan <digest> --approve-download --json`: the download step, so reports can be shown before native consent. Optional: only `TauriApi` implements it | Not implemented in the mock |
+| resolveTipRecipients(id) | Mock-only preview (NWC, send to my phone, caps, routing); `TauriApi` keeps its stub. tip_resolve_recipients / package release + zaps | Detached example tip split; binds preparation target and clears stale preparation |
 | prepareTip({amount, comment, visibility}) | tip_prepare / zaps + constrained providers + vault | Integer validation, largest-remainder split, factual visibility; prepared data only |
 | payTip(method) | tip_confirm_and_pay / wallet-vault or device handoff | Consumes preparation once; rechecks routing/caps; example results only |
 | getSettings() | settings_get / local preferences | Memory-only preferences |

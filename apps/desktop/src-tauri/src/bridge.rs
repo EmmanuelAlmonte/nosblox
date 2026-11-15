@@ -84,6 +84,20 @@ impl CliBridge {
         bound: Option<spawn::Bound>,
         input: Option<&[u8]>,
     ) -> Result<String, String> {
+        // Tests only: the repository's own CLI build never runs with this PC's Steam
+        // library or data folder as its default. A test names a fixture for both.
+        #[cfg(test)]
+        if self
+            .binary
+            .parent()
+            .is_some_and(|dir| dir.ends_with("target/debug"))
+            && (self.steam.is_none() || self.data.is_none())
+        {
+            return Err(
+                "TEST_FIXTURE_REQUIRED: a test gives the real CLI a Steam root and a data folder"
+                    .into(),
+            );
+        }
         refuse_elevated()?;
         spawn::admit_input(input)?;
         for path in [&self.binary, &self.catalog]
@@ -382,6 +396,47 @@ fn confirmed_args(
     args.extend(["--yes".into(), "--json".into()]);
     Ok(args)
 }
+/// A plan digest as `plan --json` prints it: 64 lower-case hex characters.
+fn reviewed_digest(expect_plan: String) -> Result<OsString, String> {
+    if expect_plan.len() != 64
+        || !expect_plan
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err("PLAN_CHANGED: review a complete plan first".into());
+    }
+    Ok(expect_plan.into())
+}
+/// The download step alone (verification-and-tips.md 2.5, 2.7): exactly
+/// `fetch <package> --expect-plan <digest> --approve-download --json`. It needs the
+/// player's download consent and always sends the reviewed digest. It never sends
+/// `--yes` or `--approve-native`: `fetch` writes the cache only, never the game
+/// folder, and records no approval.
+pub(crate) fn fetch_args(
+    package: String,
+    expect_plan: String,
+    approve_download: bool,
+) -> Result<Vec<OsString>, String> {
+    let mut args = package_args("fetch", package)?;
+    if !approve_download {
+        return Err("DOWNLOAD_APPROVAL_REQUIRED: approve the download first".into());
+    }
+    args.extend([
+        "--expect-plan".into(),
+        reviewed_digest(expect_plan)?,
+        "--approve-download".into(),
+        "--json".into(),
+    ]);
+    Ok(args)
+}
+#[tauri::command]
+pub(crate) async fn fetch(
+    package: String,
+    expect_plan: String,
+    approve_download: bool,
+) -> Result<Response, String> {
+    execute(fetch_args(package, expect_plan, approve_download)?, None).await
+}
 #[tauri::command]
 pub(crate) async fn install(
     package: String,
@@ -392,14 +447,7 @@ pub(crate) async fn install(
     progress: Channel,
 ) -> Result<Response, String> {
     let mut args = confirmed_args("install", package, confirmed)?;
-    if expect_plan.len() != 64
-        || !expect_plan
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
-        return Err("PLAN_CHANGED: review a complete plan first".into());
-    }
-    args.extend(["--expect-plan".into(), expect_plan.into()]);
+    args.extend(["--expect-plan".into(), reviewed_digest(expect_plan)?]);
     if approve_download {
         args.push("--approve-download".into());
     }

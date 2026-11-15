@@ -101,7 +101,10 @@ pub fn read_archive(path: &Path, format: ArchiveFormat) -> Result<Vec<ArchiveMem
     read_archive_bytes(&read_local(path)?, format)
 }
 
-fn read_archive_bytes(bytes: &[u8], format: ArchiveFormat) -> Result<Vec<ArchiveMember>> {
+pub(crate) fn read_archive_bytes(
+    bytes: &[u8],
+    format: ArchiveFormat,
+) -> Result<Vec<ArchiveMember>> {
     match format {
         ArchiveFormat::Zip => read_zip(bytes),
         ArchiveFormat::SevenZip => read_seven_zip(bytes),
@@ -520,8 +523,10 @@ fn read_seven_zip(bytes: &[u8]) -> Result<Vec<ArchiveMember>> {
             return Err(limit("7z block exceeds 512 MiB"));
         }
         let mut dictionary_bytes = 0;
-        for coder in &block.coders {
-            if block.get_unpack_size_for_coder(coder) > MAX_TOTAL_BYTES {
+        for (index, coder) in block.coders.iter().enumerate() {
+            // Checked: the crate's per-coder lookup indexes its unpack sizes,
+            // which it keeps per output stream, without a bounds check.
+            if block.get_unpack_size_at_index(index) > MAX_TOTAL_BYTES {
                 return Err(limit("7z intermediate decoder stream exceeds 512 MiB"));
             }
             dictionary_bytes += guard_coder(coder.encoder_method_id(), coder.properties())?;
@@ -580,7 +585,7 @@ fn read_seven_zip(bytes: &[u8]) -> Result<Vec<ArchiveMember>> {
     Ok(members)
 }
 
-fn guard_coder(id: &[u8], properties: &[u8]) -> Result<u64> {
+pub(crate) fn guard_coder(id: &[u8], properties: &[u8]) -> Result<u64> {
     if id == sevenz_rust2::EncoderMethod::ID_AES256_SHA256 {
         return Err(Error::new("ARCHIVE_ENCRYPTED", "Encrypted 7z"));
     }
@@ -609,7 +614,7 @@ fn guard_coder(id: &[u8], properties: &[u8]) -> Result<u64> {
 
 /// Bound encoded-header allocation and decoder dictionaries BEFORE the crate
 /// parses/decompresses the 7z header. Entry admission follows header parsing.
-fn guard_seven_header(bytes: &[u8]) -> Result<()> {
+pub(crate) fn guard_seven_header(bytes: &[u8]) -> Result<()> {
     if bytes.get(..6) != Some(b"7z\xbc\xaf\x27\x1c") {
         return Err(archive_error("Invalid 7z signature"));
     }
@@ -874,6 +879,12 @@ fn guard_seven_streams(header: &mut ByteCursor<'_>) -> Result<()> {
                 } else {
                     (1, 1)
                 };
+                // No real coder is without an input or an output stream, and
+                // the crate keeps one unpack size per output stream: a coder
+                // with none leaves fewer sizes than coders.
+                if inputs == 0 || outputs == 0 {
+                    return Err(archive_error("7z coder without an input or output stream"));
+                }
                 input_count += inputs;
                 output_count += outputs;
                 let properties = if flags & 0x20 != 0 {

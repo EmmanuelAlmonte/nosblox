@@ -16,6 +16,18 @@ pub mod snapshot;
 mod transport;
 pub mod types;
 pub mod util;
+// Zap tips (docs/design/verification-and-tips.md section 3). `zap` is the
+// flow on the service (one session per open tip); `zap_*` are its building
+// blocks.
+pub mod zap;
+pub mod zap_history;
+pub mod zap_http;
+pub mod zap_invoice;
+pub mod zap_lnurl;
+pub mod zap_policy;
+pub mod zap_receipt;
+pub mod zap_request;
+pub mod zap_split;
 
 pub use auth::{AuthOutcome, AuthRecord, RelayAuthReport};
 pub use error::{ErrorCode, SocialError};

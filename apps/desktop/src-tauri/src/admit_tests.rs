@@ -191,3 +191,83 @@ fn the_shell_sink_rechecks_the_page_before_opening_anything() {
             .starts_with("PAGE_REFUSED:"));
     }
 }
+
+/// A published BOLT 11 example (mainnet, 250,000 sats): not an invoice of any provider.
+const EXAMPLE_INVOICE: &str = "lnbc2500u1pvjluezsp5zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygspp5qqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqqqsyqcyq5rqwzqfqypqdq5xysxxatsyp3k7enxv4jsxqzpu9qrsgquk0rl77nj30yxdy8j9vdx85fkpmdla2087ne0xh8nhedh8w27kyke0lp53ut353s06fv3qfegext0eh0ymjpf39tuven09sam30g4vgpfna3rh";
+const WALLET_REFUSAL: &str =
+    "ZAP_OPEN_FAILED: No wallet app opened. Scan the QR code or copy the invoice.";
+
+/// Everything the wallet sink must refuse: any network but mainnet, any character
+/// outside lower-case letters and digits, anything before or after the one invoice.
+fn refused_wallet_uris() -> Vec<String> {
+    let invoice = EXAMPLE_INVOICE;
+    let mut refused: Vec<String> = [
+        "",
+        "lightning:",
+        "lightning:lnbc",
+        "lightning:lnbcx1abc",
+        // Regtest, testnet and signet text starts with other letters after `ln`.
+        "lightning:lnbcrt2500u1pvjluez",
+        "lightning:lntb2500u1pvjluez",
+        "lightning:lntbs2500u1pvjluez",
+        "lightning:lnurl1dp68gurn8ghj7",
+        "lightning:name@pay.example.test",
+        "lightning:https://pay.example.test/",
+        "lightning://lnbc2500u1pvjluez",
+        "lightning:%6cnbc2500u1pvjluez",
+        "bitcoin:bc1qexample?lightning=lnbc2500u1pvjluez",
+        "https://pay.example.test/lnbc2500u1pvjluez",
+        "file:///C:/Windows/System32/calc.exe",
+        "C:\\Windows\\System32\\cmd.exe",
+        "javascript:alert(1)",
+    ]
+    .map(String::from)
+    .to_vec();
+    refused.extend([
+        // The invoice alone is not the address the sink runs.
+        invoice.to_string(),
+        format!("LIGHTNING:{invoice}"),
+        format!("Lightning:{invoice}"),
+        format!(" lightning:{invoice}"),
+        format!("lightning: {invoice}"),
+        format!("lightning:{invoice} "),
+        format!("lightning:{invoice}\n"),
+        format!("lightning:{invoice}\0"),
+        format!("lightning:lightning:{invoice}"),
+        format!("lightning:{invoice}?x"),
+        format!("lightning:{invoice}?amount=1"),
+        format!("lightning:{invoice}&x=1"),
+        format!("lightning:{invoice}#x"),
+        format!("lightning:{invoice}/../x"),
+        format!("lightning:{invoice} --help"),
+        format!("lightning:{}", invoice.to_uppercase()),
+        format!("lightning:{}X", invoice),
+        format!("lightning:{invoice}é"),
+        // 4,097 characters.
+        format!("lightning:lnbc1{}", "q".repeat(MAX_INVOICE_CHARS - 4)),
+    ]);
+    refused
+}
+
+#[test]
+fn the_wallet_uri_is_lightning_plus_one_lower_case_mainnet_invoice() {
+    let uri = format!("lightning:{EXAMPLE_INVOICE}");
+    assert_eq!(wallet_uri(&uri), Ok(uri.as_str()));
+    // Control for the length rule: exactly 4,096 characters pass.
+    let longest = format!("lightning:lnbc1{}", "q".repeat(MAX_INVOICE_CHARS - 5));
+    assert_eq!(longest.len(), "lightning:".len() + MAX_INVOICE_CHARS);
+    assert_eq!(wallet_uri(&longest), Ok(longest.as_str()));
+    for uri in refused_wallet_uris() {
+        assert_eq!(wallet_uri(&uri), Err(WALLET_REFUSAL.into()), "{uri:?}");
+    }
+    assert_eq!(wallet_open_failed(), WALLET_REFUSAL);
+}
+
+#[test]
+fn the_wallet_sink_rechecks_the_invoice_before_opening_anything() {
+    // Only refusals are exercised: a test never opens a wallet app. Every one is
+    // the one fixed sentence, never a browser text.
+    for uri in refused_wallet_uris() {
+        assert_eq!(open_wallet(&uri), Err(WALLET_REFUSAL.into()), "{uri:?}");
+    }
+}

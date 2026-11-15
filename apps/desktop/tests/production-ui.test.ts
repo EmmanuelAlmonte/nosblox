@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LauncherApi } from '../src/api/types';
 import { catalogFixtures, defaultSettings } from '../src/api/fixtures';
 import indexHtml from '../index.html?raw';
+import headerSource from '../src/components/Header.tsx?raw';
 
 const noop = () => {};
 const api = {} as LauncherApi; // Static presentation never invokes an API or mutates an installation.
@@ -25,6 +26,40 @@ afterEach(() => {
     if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
     else Reflect.deleteProperty(globalThis, 'window');
     vi.resetModules();
+});
+// verification-and-tips.md 3.10: the tip paid from the player's own wallet is on in the desktop
+// app, and it does not turn the mock payment preview (NWC, phone, caps, routing) on with it.
+describe('zap tips leave the mock payment preview off in the desktop app', () => {
+    const header = (Header: Awaited<ReturnType<typeof modules>>['Header']) => renderToStaticMarkup(React.createElement(Header, {
+        page: 'discover', navigate: noop, mockLabel: 'Mock data', openScenarios: noop,
+        profile: { status: 'ready', data: { displayName: 'Emma', avatarInitial: 'E', npub: 'example' } },
+        settings: { status: 'ready', data: defaultSettings },
+    }));
+    it('has no "Tip payments" entry in the Header and renders no dialog for modal "tip" while zapTips is true', async () => {
+        const { App, Header, features, reviewShortcut } = await modules(true);
+        expect(features.zapTips).toBe(true);
+        expect(features.tips).toBe(false);
+        expect(header(Header)).not.toContain('Tip payments');
+        // The account menu is closed in static markup, so the entry's gate is read from the source:
+        // one entry, behind the mock-only flag, and nothing in the Header reads the new flag.
+        expect(headerSource.match(/tipPaymentsLabel\(settings\)/g)).toHaveLength(1);
+        expect(headerSource).toContain('{features.tips && <button role="menuitem" tabIndex={-1} onClick={() => select(() => navigate(\'settings\'))}>{tipPaymentsLabel(settings)}</button>}');
+        expect(headerSource).not.toContain('zapTips');
+        const html = renderToStaticMarkup(React.createElement(App, {
+            api, scenarios: { setScenario: noop }, initial: { page: 'discover', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: 'tip' },
+        }));
+        expect(html).not.toContain('<dialog');
+        expect(reviewShortcut({ ctrlKey: true, shiftKey: true, code: 'KeyT' })).toBeNull();
+    });
+    it('control: the mock keeps its payment preview dialog, with zapTips on too', async () => {
+        const { App, features } = await modules(false);
+        expect(features.zapTips).toBe(true);
+        expect(features.tips).toBe(true);
+        const html = renderToStaticMarkup(React.createElement(App, {
+            api, scenarios: { setScenario: noop }, initial: { page: 'discover', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: 'tip' },
+        }));
+        expect(html).toContain('<dialog');
+    });
 });
 describe.each([true, false])('production feature boundary: Tauri=%s', real => {
     it('renders only supported header controls in Tauri, preserving the mock header', async () => {

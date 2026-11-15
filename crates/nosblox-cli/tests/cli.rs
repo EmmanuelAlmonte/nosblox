@@ -95,6 +95,9 @@ fn help_exposes_requested_commands_and_hides_keeper() {
         "verify",
         "components",
         "recover-sessions",
+        "inspect",
+        "fetch",
+        "blocklist",
     ] {
         assert!(output.contains(command));
     }

@@ -6,6 +6,7 @@ import { Sidebar } from './components/Sidebar';
 import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
+import { ZapDialog, type ZapRequest } from './components/ZapDialog';
 import { Dialog, useLoad, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Create, Discover, Library } from './screens/CatalogScreens';
@@ -56,7 +57,10 @@ export function App({ api, scenarios, initial }: {
     const [revision, setRevision] = useState(0);
     const [settingsRevision, setSettingsRevision] = useState(0);
     const [socialRevision, setSocialRevision] = useState(0);
-    const [modal, setModal] = useState<'tip' | 'invite' | 'dev' | null>(initial?.modal ?? null);
+    // `zap` is the tip paid from the player's own wallet. It opens only from a click on a Tip action:
+    // no shortcut and no review parameter produces it.
+    const [modal, setModal] = useState<'tip' | 'invite' | 'dev' | 'zap' | null>(initial?.modal ?? null);
+    const [zapRequest, setZapRequest] = useState<ZapRequest | null>(null);
     const [scenario, setScenario] = useState<Scenario>(initial?.scenario ?? 'fresh');
     const [review, setReview] = useState<ReviewState>(initial?.review ?? 'normal');
     const [portScenario, setPortScenario] = useState<PortScenario>(initial?.portScenario ?? 'missing-files');
@@ -72,6 +76,7 @@ export function App({ api, scenarios, initial }: {
         if (tone !== 'error') timers.current.set(id, setTimeout(() => dismiss(id), 7000));
     };
     const navigate = (next: Page) => { setPage(next); setAutoPlay(false); stage.current?.scrollTo({ top: 0 }); };
+    const openZap = (request: ZapRequest) => { setZapRequest(request); setModal('zap'); };
     const open = (id: string, play = false) => { setPackageId(id); setAutoPlay(play); setPage('package'); stage.current?.scrollTo({ top: 0 }); };
     useEffect(() => { stage.current?.focus(); }, [page, packageId]);
     useEffect(() => {
@@ -95,11 +100,12 @@ export function App({ api, scenarios, initial }: {
       {page === 'library' && <Library api={api} revision={revision} open={open}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
       {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
-      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={() => setModal('tip')} refresh={refresh} notify={notify}/>}
-    </ErrorBoundary></main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)}/>}</div>
+      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify}/>}
+    </ErrorBoundary></main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)} tip={openZap}/>}</div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
+    {modal === 'zap' && zapRequest && features.zapTips && <ZapDialog api={api} request={zapRequest} onClose={() => setModal(null)}/>}
     {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label>{scenarios.setPortScenario && <label className="field">BO2Rust page<select value={portScenario} onChange={e => setPortFixture(e.target.value as PortScenario)}>{(Object.keys(portScenarioNames) as PortScenario[]).map(s => <option key={s} value={s}>{portScenarioNames[s]}</option>)}</select></label>}<p className="hint">Choose a screen from the top bar after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button>{scenarios.setPortScenario && <button className="btn" onClick={() => { setModal(null); open('bo2rust'); }}>Review BO2Rust</button>}<button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}
   </div></SignerApprovalProvider>;
 }

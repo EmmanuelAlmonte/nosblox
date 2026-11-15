@@ -21,7 +21,8 @@ describe('mock runtime boundary', () => {
       const inspected = file.endsWith('mockSocial.ts')
         ? text.replace("const exampleSignerAuthUrl = 'https://signer.example.test/approve';", '') : text;
       expect(inspected, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
-      if (!file.endsWith('SocialSettings.tsx')) expect(text, file).not.toMatch(/navigator\.clipboard/);
+      // Copy lives in the identity settings and in the tip dialog (Copy invoice) only.
+      if (!/(SocialSettings|ZapDialog)\.tsx$/.test(file)) expect(text, file).not.toMatch(/navigator\.clipboard/);
     }
   });
   it('keeps social secrets out of logs, URLs and browser storage', () => {
@@ -29,6 +30,16 @@ describe('mock runtime boundary', () => {
       const text = readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
       expect(text).not.toMatch(/console\.|localStorage|sessionStorage|URLSearchParams|location\./);
     }
+  });
+  // The window draws an invoice and asks the host to open a wallet by id. It never builds a
+  // payment link, never opens one itself and never keeps an invoice or a report in storage.
+  it('keeps the tip and report components to drawing: no link, no storage, no inline style', () => {
+    for (const name of ['ZapDialog.tsx', 'ZapHistory.tsx', 'QrCode.tsx', 'CapabilityReports.tsx']) {
+      const text = readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
+      expect(text, name).not.toMatch(/console\.|localStorage|sessionStorage|URLSearchParams|location\.|href=|lightning:|style=|dangerouslySetInnerHTML/);
+    }
+    for (const name of ['zap.ts', 'reports.ts', 'tauri.ts'])
+      expect(readFileSync(new URL(`../src/api/${name}`, import.meta.url), 'utf8'), name).not.toMatch(/lightning:|localStorage|sessionStorage|dangerouslySetInnerHTML/);
   });
   it('bundles the three fonts and their OFL licences', () => { const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8'); for (const name of ['unbounded', 'onest', 'jetbrainsmono']) { expect(css).toContain(`/fonts/${name}.ttf`); expect(readFileSync(new URL(`../public/fonts/${name}.ttf`, import.meta.url)).length).toBeGreaterThan(10000); expect(readFileSync(new URL(`../public/fonts/${name}-OFL.txt`, import.meta.url), 'utf8')).toContain('SIL OPEN FONT LICENSE'); } });
   it('keeps mock mode visible and scenario controls dev-only', () => { const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8'); expect(app).toContain('Mock data'); expect(app).toContain('import.meta.env.DEV'); expect(app).toContain("event.code === 'KeyD'"); });

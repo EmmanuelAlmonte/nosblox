@@ -5,6 +5,7 @@ import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
 import './social.css';
 import './social-friends.css';
+import './zap.css';
 import { PresenceStatus } from './PresenceStatus';
 import { presenceErrorMessage } from '../api/socialErrors';
 import type { ContactPresence } from '../api/types';
@@ -36,8 +37,10 @@ export function avatarTint(pubkey: string): number {
 export const avatarInitial = (contact: Contact): string => named(contact) ? (Array.from(contactName(contact))[0] ?? '?').toUpperCase() : '?';
 const SEARCH_THRESHOLD = 8;
 
-export function SocialFriends({ api, revision, settings, changed }: {
+export function SocialFriends({ api, revision, settings, changed, tip }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
+    /** Opens the tip dialog for one friend. A watch-only identity can still tip: the private tip needs no signature. */
+    tip?: (contact: Contact) => void;
 }) {
     const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
     const [identity, setIdentity] = useState<Identity | null>(null);
@@ -144,6 +147,7 @@ export function SocialFriends({ api, revision, settings, changed }: {
                         {nip05 ? <span className="hint social-line" title={`claims ${nip05}`}>{`claims ${nip05}`}</span>
                             : <span className="hint social-line mono" title={contact.npub}>{shortNpub(contact.npub)}</span>}
                         <PresenceStatus presence={presence.find(entry => entry.npub === contact.npub)}/></div>
+                    {tip && <button className={`social-tip${canSign ? '' : ' social-tip-only'}`} aria-label={`Tip ${name}`} onClick={() => tip(contact)}>Tip</button>}
                     {canSign && <button className="social-unfollow" disabled={busy} aria-label={`Unfollow ${name}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}
                 </li>;
             })}</ul>}

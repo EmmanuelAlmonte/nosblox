@@ -1045,3 +1045,89 @@ alone). Windows: `nosblox-social` 128, `port_session` 43, `port_join` 28, clippy
 Not tested: a real denied keychain prompt on the Mac (the logic runs against an
 in-memory item); the Mac app is still the build from 4f7fde4 and gets these fixes at
 its next build.
+
+## 2026-11-15 - Mod verification and zap tips, first slice
+
+Coordinator (Claude), docs/design/verification-and-tips.md. Emma asked for both on
+2026-11-14 and chose the Rust libraries for zaps on 2026-11-15 (ADR 0012). Added:
+
+- Analyser (`nosblox-core`, `inspect.rs`, `inspect_pe.rs`, `inspect_jvm.rs`,
+  `inspect_archive.rs`): reads the exact bytes of a file and lists what its code can
+  do, from PE import tables, Java class constant pools and nested ZIP, JAR and 7z
+  archives. Bounded and in memory; nothing is executed or written. Mach-O and ELF are
+  recognised and not analysed. A report is never a safety result.
+- Report store and lineage (`reports.rs`): reports under `<data>/reports/`, a record
+  of which hash was approved in each slot, and a diff of capabilities against the
+  version approved before. `install` and `prepare` store reports before the consent
+  prompt and append lineage after the approval gate. A store or lineage failure is a
+  warning and changes no approval, plan digest, ledger or exit code.
+- Evidence: nine local checks per package and a level that is `unverified`, or
+  `blocked` for a hash on the local blocklist. No other level can be reached.
+- CLI commands: `inspect`, `fetch` (the download step, apart from install) and
+  `blocklist add|remove|list`; new JSON members on `plan`, `status`, `port-status` and
+  `prepare`. Existing members and error codes are unchanged.
+- Zap client in Rust (`nosblox-social`, `zap.rs` and `zap_*.rs`): address policy and
+  one bounded HTTPS client, LNURL pay request, NIP-57 zap request (public, anonymous)
+  and private tip, invoice checks, receipt watch, local history and the package split.
+  nosblox never pays and holds no funds or wallet secret. A provider is contacted only
+  after the player has seen its domain and pressed Continue.
+- Desktop UI: per-file reports, diff and local records in the plan dialog and in
+  BO2Rust checklist step 3; a tip dialog for friends and packages with QR, wallet
+  handoff and copy; an "Invoices shown" list in Settings. The window still makes no
+  network request.
+
+Dependencies (ADR 0012 has the lines and the lockfile record): the analyser adds none.
+The zap client uses TLS and parsing crates that were already locked, plus
+`lightning-invoice` and `qrcode` with their dependencies (nine crates, Emma's approval
+of 2026-11-15), and the `rustls` 0.23.46 security update she approved the same day. No
+npm package changed.
+
+Tested, on Windows, before the review: root workspace 1,097 tests, desktop backend
+143, frontend 1,069, with the required clippy, formatting, typecheck, lint and build
+checks.
+
+Review corrections, made after that run (one independent review of each area, one fix
+round; the spec states each rule in full):
+
+- Analyser: a ZIP with bytes after its end record is reported as an archive that was
+  not read, not as a plain unknown file. A PE section layout that a loader may map
+  differently is never `full`. A ZIP member is charged the larger of its declared and
+  its compressed size. A ZIP64 block beside real 32-bit fields, or a second ZIP64
+  block, closes the archive. The `zip` crate parses a directory inside a byte
+  allowance. A 7z coder with no input or no output stream is refused. That last rule
+  is in the shared 7z guard, so it also changes the install path: `read_archive`
+  returns `INVALID_ARCHIVE` there (the fix agent reports that the 7z crate panicked on
+  such an archive before).
+- Reports and CLI: a lineage key the reader would refuse is left out with one warning.
+  `plan --json` takes its blocklist outcome from every hash `install` checks, so it
+  can succeed with `level: blocked`.
+- Zap client: connect attempts alternate IPv4 and IPv6 inside a 4-second connect
+  budget. Of two overlapping opens the later one stays live. A history file that
+  cannot be read is never taken for an empty one; a failed history write is the new
+  code `ZAP_HISTORY_FAILED` (27 codes); nothing is written to the history after
+  shutdown. The tests no longer spell the address of the NIP-57 example.
+- Desktop: the tip dialog stops saying that no provider was contacted once Continue is
+  pressed, has no Back after the first invoice request, and clears the comment when
+  the chosen mode takes none. Backend tests refuse to start the repository's CLI build
+  without a fixture Steam root and a data folder; one test had set no Steam root,
+  which the review found leaves game detection to this PC's Steam library (a read, no
+  write; the scan itself was not observed).
+
+Tested, on Windows, after the corrections (coordinator, one full run): root workspace
+1,128 tests (12 ignored), desktop backend 144 (1 ignored; run after the root build, so
+with the corrected CLI), frontend 1,073, with clippy, formatting, typecheck, lint and
+build. The real-archive check (VA16 a) was run once, read-only, against the cached
+`SkyCraft-0.1.2.zip`: `full`, 3,630 members (37 PE, 2,556 class, 52 archives, 0
+skipped), as expected.
+
+Coordinator follow-ups after the fix round: the window has a fixed text for
+`ZAP_HISTORY_FAILED`; the SkyCraft plan dialog turns consent off, with the fixed
+notice, when the plan's evidence says `blocked`; the `not-checked` outcome reads "Not
+compared on this PC yet". `ANALYZER` stays 1: no build with this analyser was
+committed before the corrections.
+
+Not tested: macOS (not compiled, not run); any real Lightning provider, invoice or
+payment (ZT10: Emma only, approval gate 5); a `fetch` that downloads (gate 1);
+`inspect` on built BO2Rust outputs (VA16 b: no build of the pinned revision on this
+PC); the dialogs in a running window; public and anonymous zaps through the desktop backend. No real
+package lists tip recipients, so no real package can be tipped.

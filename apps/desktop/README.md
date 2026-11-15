@@ -5,12 +5,21 @@ for games, installs and BO2Rust sessions, and `nosblox-social` for identity, fri
 presence, invites and relays (`src/features.ts`). The browser dev server
 (`npm run dev`) is a mock shell: no games, external files, wallets, Nostr, LNURL,
 network clients, vaults, keys or Windows Hello are accessed there, and everything
-below about scenarios, tips and examples describes that mock mode. Tips, Create and
-the example catalog exist only in mock mode.
+below about scenarios, tips and examples describes that mock mode. Create, the example
+catalog and the payment preview (NWC, send to my phone, caps, routing, Ctrl+Shift+T)
+exist only in mock mode. Tips paid from your own wallet work in both modes
+(`features.zapTips`).
 
-Work Mode: standard. Minimum Win: an isolated Tauri 2 shell with typed mock flows
-and the requested frontend/Rust checks. Stop After: mock shell only. No core
-wiring, launchers, real payments, installers, signing or system installation.
+Added on 2026-11-15 (docs/design/verification-and-tips.md): capability reports, their
+diff and the local records in the plan dialog and in BO2Rust checklist step 3, and
+the tip dialog for friends and packages (QR, "Open in wallet", copy, and "Invoices
+shown" in Settings). Tested with fixtures on Windows only: markup tests in the
+frontend and backend tests against loopback stand-ins. Not tested: macOS, the dialogs
+in a running window, any real Lightning provider, any real invoice or payment.
+
+The shell began as a mock with typed mock flows. It is now wired to the CLI and to
+`nosblox-social`; mock mode remains for UI work. The app makes no payment and
+installs no system component.
 
 ## Run
 
@@ -93,7 +102,10 @@ the CLI accepts a file only if its bytes match a recorded pin. Window drops use
 Tauri's drag-drop events under `core:default`. Vite dev uses loopback HTTP/WebSocket for assets/HMR,
 with dev-only inline style permission; this is tooling traffic, not app networking.
 Production browser preview on port 1421 sets the strict production CSP header.
-No provider is contacted even when opening a tip or browsing a profile.
+Opening a tip reads profiles from your relays only. A Lightning provider is contacted
+only after you press Continue in the tip dialog, which first shows each provider's
+domain. Those requests are made by `nosblox-social` in the Rust host, never by the
+window; the window sends only ids, one amount, a comment and a mode.
 
 ## Credits and AI use
 

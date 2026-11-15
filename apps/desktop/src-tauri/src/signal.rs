@@ -8,6 +8,7 @@ use nosblox_social::signal::{
     compat, new_id, Compat, HostedInvite, HostedInviteState, InstalledPackage, InviteBook, Join,
     ReceivedInvite, ReceivedInviteState, SessionDescriptor, SignalService, MAX_INVITE_TTL_SECS,
 };
+use nosblox_social::zap::TipRecipient;
 use nosblox_social::{IdentityKind, InboxReport, SendReport};
 use std::{
     collections::BTreeMap, future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration,
@@ -32,6 +33,12 @@ pub(crate) trait PackageLookup: Send + Sync {
     /// lobby host runs. Only the backend ever holds it (SD8).
     fn port_lobby(&self) -> Lookup<'_, Option<Join>> {
         Box::pin(async { Ok(None) })
+    }
+    /// A package's tip recipients, read and checked by the backend and never
+    /// supplied by the window (verification-and-tips.md 3.12). An empty list means
+    /// the manifest lists no one. A lookup without a catalog can tip no package.
+    fn tip_recipients<'a>(&'a self, _id: &'a str) -> Lookup<'a, Vec<TipRecipient>> {
+        Box::pin(async { Err(crate::zap::target_refused()) })
     }
 }
 
@@ -240,6 +247,44 @@ impl PackageLookup for CliPackages {
             with_ports(Ports::locate(), Ports::lobby).await
         })
     }
+
+    /// `catalog_tip_recipients` on the located CLI. Any failure to reach the CLI is
+    /// the fixed `ZAP_RECIPIENTS_INVALID` too: only a fixed refusal leaves this
+    /// function.
+    fn tip_recipients<'a>(&'a self, id: &'a str) -> Lookup<'a, Vec<TipRecipient>> {
+        Box::pin(async move {
+            let known = crate::zap::TIP_PACKAGES
+                .into_iter()
+                .find(|known| *known == id);
+            let Some(id) = known else {
+                return Err(crate::zap::target_refused());
+            };
+            with_ports(Ports::locate(), move |ports| {
+                catalog_tip_recipients(ports, id)
+            })
+            .await
+            .map_err(crate::zap::lookup_error)
+        })
+    }
+}
+
+/// One tip package's recipients as the catalog lists them: `catalog <id>` through
+/// `ports`' bridge (the arguments of `Ports::manifest` for BO2Rust and of
+/// `package_get` for SkyCraft), bounded like a status read. The whole manifest text
+/// is read, so `tipRecipients` is not projected away, and
+/// `crate::zap::tip_recipients` checks it (the CLI's `catalog` output is not
+/// validated). A CLI error can hold paths: only a fixed refusal leaves this function.
+pub(crate) fn catalog_tip_recipients(ports: &Ports, id: &str) -> Result<Vec<TipRecipient>, String> {
+    let manifest = if id == PORT_PACKAGE {
+        ports.manifest(PORT_PACKAGE)
+    } else if id == "skycraft" {
+        bridge::package_args("catalog", id.to_owned())
+            .and_then(|args| ports.bridge.run_bounded(args, Some(ports.bounds.status)))
+    } else {
+        return Err(crate::zap::target_refused());
+    };
+    let manifest = manifest.map_err(|_| crate::zap::recipients_invalid())?;
+    crate::zap::tip_recipients(id, &manifest)
 }
 
 fn ipc_error(_: impl std::fmt::Display) -> String {

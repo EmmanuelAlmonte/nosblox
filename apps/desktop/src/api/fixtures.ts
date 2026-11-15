@@ -1,4 +1,4 @@
-import type { Friend, Game, GameId, InviteLists, LauncherPackage, Settings } from './types';
+import type { Friend, Game, GameId, InviteLists, LauncherPackage, Settings, TipRecipient } from './types';
 // REAL VALUES: only SkyCraft release metadata, its five Data-relative members,
 // requirements and the static PC inventory are taken from docs/recon-m1.md.
 // EXAMPLE DATA: every other package, ownership attestation, all trust labels,
@@ -40,10 +40,15 @@ export const catalogFixtures: LauncherPackage[] = [
                 guide: { fileLabel: 'Address Library All in One (1.7.104.0)', section: 'Main files', steps: ['Sign in to Nexus Mods if it asks. A free account works.', 'Click Manual download, then Slow download if it offers a choice.', 'Keep this window open. nosblox finds the file when the download finishes.'], avoid: ['Not Offsets lookup files', 'Not the Special Edition (1.5.97) file', 'Not the older 1.7.99 file'] },
             },
         ],
-        recipients: [
-            { name: 'chasmlol', npub: 'npub1examplechasmlol', providerDomain: 'author.example.invalid', weight: 80, role: 'author' },
-            { name: 'SKSE team', npub: 'npub1exampleskseteam', providerDomain: 'component.example.invalid', weight: 20, role: 'component' },
-        ],
+        tipRecipientCount: 2,
+        runtimeDownloadDescription: 'Bundled Prism downloads Minecraft, Fabric and Java on first run.',
+        // EXAMPLE DATA: outcomes in the shape the CLI sends (verification-and-tips.md 2.4), measured from nothing.
+        evidence: { level: 'unverified', checks: [
+            { id: 'hash-pin', outcome: 'matches' }, { id: 'local-approval', outcome: 'missing' }, { id: 'blocklist', outcome: 'not-listed' },
+            { id: 'capability-report', outcome: 'ran' }, { id: 'built-from-pinned-source', outcome: 'not-applicable' },
+            { id: 'antivirus', outcome: 'not-run' }, { id: 'dependency-scan', outcome: 'not-run' }, { id: 'reproducible-build', outcome: 'not-run' },
+            { id: 'curator-attestation', outcome: 'none' },
+        ] },
     },
     ...[
         ['bo2rust', 'Black Ops II', 'port', 'bo2', '', 'You', 'You own Black Ops II', 'Unverified'],
@@ -69,7 +74,7 @@ export const catalogFixtures: LauncherPackage[] = [
         readiness: readiness!, ready: kind === 'port', gamePresent: kind === 'port',
         multiplayer: id === 'bo2rust', trust: trust as LauncherPackage['trust'], example: true,
         isLocal: ['bo2rust', 'ror2l', 'dide'].includes(id!), state: ['hl2rs', 'ror2l'].includes(id!) ? 'installed' as const : 'fresh' as const, components: [], runtimeDownloads: false,
-        recipients: [{ name: 'Port contributor', npub: 'npub1examplecontributor', providerDomain: 'tips.example.invalid', weight: 100, role: 'port author' }],
+        tipRecipientCount: 1,
         ...(kind === 'port' ? { port: {
                 ownedContent: 'Game content found.', build: 'Source build ready · unfinished prototype',
                 host: id === 'bo2rust' ? 't6-session server → ready JSON → launch configuration' : 'Single-player',
@@ -78,6 +83,34 @@ export const catalogFixtures: LauncherPackage[] = [
             } } : {}),
     })),
 ];
+/** EXAMPLE DATA: tip recipients per package for mock mode. Real recipients reach the window only when a tip is opened. */
+const skycraftRecipients: TipRecipient[] = [
+    { name: 'chasmlol', npub: 'npub1examplechasmlol', providerDomain: 'author.example.invalid', weight: 80, role: 'author' },
+    { name: 'SKSE team', npub: 'npub1exampleskseteam', providerDomain: 'component.example.invalid', weight: 20, role: 'component' },
+];
+const portRecipients: TipRecipient[] = [{ name: 'Port contributor', npub: 'npub1examplecontributor', providerDomain: 'tips.example.invalid', weight: 100, role: 'port author' }];
+export const tipRecipientFixtures = (packageId: string): TipRecipient[] => packageId === 'skycraft' ? skycraftRecipients : portRecipients;
+/**
+ * EXAMPLE DATA: capability reports for the SkyCraft files, in the shape `plan --json` sends
+ * (verification-and-tips.md 2.1, 2.3). Hashes, counts and names are made up; nothing was read.
+ */
+export const exampleReportFiles = [
+    { name: 'Data/SKSE/Plugins/SkyCraft.dll', sha256: '5c'.repeat(32) },
+    { name: 'Data/SKSE/Plugins/SkyCraft/SkyCraft-Minecraft.zip', sha256: '7d'.repeat(32) },
+];
+export const exampleReports: Record<string, unknown> = {
+    ['5c'.repeat(32)]: { schema_version: 1, analyzer: 1, sha256: '5c'.repeat(32), size: 4036608, format: 'pe', analysis: 'full', reason: null,
+        pe: { machine: 'x64', kind: 'dll', imported_dlls: 12, imported_functions: 310 },
+        capabilities: [{ id: 'network', count: 2, evidence: ['winhttp.dll!WinHttpOpen', 'ws2_32.dll!connect'] }, { id: 'process-start', count: 1, evidence: ['kernel32.dll!CreateProcessW'] }],
+        notes: ['loads-libraries-at-runtime'], members: null },
+    ['7d'.repeat(32)]: { schema_version: 1, analyzer: 1, sha256: '7d'.repeat(32), size: 21074432, format: 'zip', analysis: 'partial', reason: 'bounds', pe: null,
+        capabilities: [{ id: 'dynamic-code', count: 3, evidence: ['mods/example.jar > com/example/Loader.class > java/net/URLClassLoader'] }, { id: 'native-library', count: 1, evidence: ['mods/example.jar > com/example/Native.class > java/lang/System.loadLibrary'] }, { id: 'network', count: 14, evidence: ['Prism/example.dll > ws2_32.dll!connect'] }],
+        notes: ['members-skipped', 'uses-reflection'], members: { total: 3630, analysed: 3628, pe: 37, class: 2556, archives: 52, skipped: 2, truncated: false } },
+};
+export const exampleDiffs: Record<string, unknown> = {
+    ['5c'.repeat(32)]: { baseline_sha256: '4b'.repeat(32), reason: null, added: ['process-start'], removed: [], notes_added: [], notes_removed: [] },
+    ['7d'.repeat(32)]: { baseline_sha256: null, reason: 'no-baseline', added: [], removed: [], notes_added: [], notes_removed: [] },
+};
 export const gameFixtures: Game[] = [
     { id: 'skyrim', title: 'Skyrim Special Edition', version: '1.7.104.0', source: 'Steam', policy: 'allowed', note: 'Executable version' },
     { id: 'minecraft', title: 'Minecraft', version: 'account', source: 'Microsoft Store', policy: 'allowed', note: 'Registered Store placeholder. Sign in with your Microsoft account.' },

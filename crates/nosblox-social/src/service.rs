@@ -13,6 +13,11 @@ use crate::snapshot::{
 };
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
+use crate::zap::{ZapFlow, ZapView};
+use crate::zap_http::ZapClient;
+use crate::zap_request::{
+    SignedZapRequest, ZapRequestParts, anonymous_zap_relays, public_zap_relays, public_zap_request,
+};
 use crate::{
     ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
     MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayAuthReport,
@@ -44,6 +49,9 @@ pub struct SocialService {
     /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
     auth: RelayAuth,
     signer: Mutex<SigningState>,
+    /// Zap tip sessions (`zap.rs`). Its LNURL client is the production one
+    /// unless a test passed another to `start_with_zap_client`.
+    pub(crate) zap: ZapFlow,
 }
 
 struct SigningState {
@@ -76,6 +84,21 @@ impl SocialService {
         identity: LoadedIdentity,
         auth: Option<Arc<dyn AuthUrlSink>>,
     ) -> Result<Self> {
+        Self::start_with_zap_client(config, identity, auth, ZapClient::production()).await
+    }
+
+    /// Tests only: `start_with` with another LNURL client for zap tips. The
+    /// client is an argument and never configuration: no `SocialConfig`
+    /// field, environment variable or build profile selects it. Never call
+    /// it from production code; `start` and `start_with` always pass
+    /// `ZapClient::production()`.
+    #[doc(hidden)]
+    pub async fn start_with_zap_client(
+        config: SocialConfig,
+        identity: LoadedIdentity,
+        auth: Option<Arc<dyn AuthUrlSink>>,
+        zap: ZapClient,
+    ) -> Result<Self> {
         if !config.data_dir.is_absolute() {
             return Err(SocialError::new(
                 ErrorCode::Io,
@@ -104,6 +127,7 @@ impl SocialService {
         };
         let auth = RelayAuth::new(identity.keys().cloned(), policy.clone(), config.timeout);
         let service = Self {
+            zap: ZapFlow::new(zap, &config.data_dir, config.timeout),
             config,
             identity,
             store,
@@ -289,6 +313,10 @@ impl SocialService {
             validate_relay_list(&public_relays, self.config.allow_loopback_ws)?;
         }
         let mut state = self.state.lock().await;
+        // A tip in progress was reviewed against the relays as they were. It
+        // ends before they change, and so do its receipt watches: a relay
+        // that is about to become private is not named or watched after this.
+        self.zap.end_session().await;
         let previous_pool = self.pool_urls().await?;
         let policy_change = self.policy.scope();
         let mut next = state.clone();
@@ -392,6 +420,8 @@ impl SocialService {
     }
 
     pub async fn shutdown(&self) {
+        // Ends any tip session and its receipt watches; no new one opens.
+        self.zap.shutdown().await;
         let _state = self.state.lock().await;
         self.policy.shutdown().await;
         self.client.shutdown().await;
@@ -422,6 +452,91 @@ impl SocialService {
         tokio::time::timeout(self.config.signer_timeout, signer.sign(owner, unsigned))
             .await
             .map_err(|_| remote::unreachable())?
+    }
+
+    // ---- Zap tips: what `zap.rs` may ask of the service ----------------------
+
+    /// The identity a tip session is bound to.
+    pub(crate) fn zap_owner(&self) -> PublicKey {
+        self.identity.public_key()
+    }
+
+    /// Copies what one tip step needs from the saved state, under the state
+    /// lock, and releases it. No network. The two `relays` lists are computed
+    /// here, at the moment of the call, by `zap_request`: never from the URL
+    /// helper below, so a private relay or a discovery relay is never named.
+    pub(crate) async fn zap_view(&self, recipients: &[PublicKey]) -> ZapView {
+        let state = self.state.lock().await;
+        let contacts: BTreeSet<PublicKey> = if recipients.is_empty() {
+            BTreeSet::new()
+        } else {
+            state
+                .social
+                .contacts_event
+                .as_ref()
+                .map(contacts_from_event)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, _, _)| key)
+                .collect()
+        };
+        ZapView {
+            can_sign: self.identity.can_sign(),
+            read_urls: self.urls(&state, true, false),
+            public_relays: public_zap_relays(&state.social, &self.config, &state.privacy),
+            anonymous_relays: anonymous_zap_relays(&self.config, &state.privacy),
+            followed: recipients
+                .iter()
+                .map(|key| contacts.contains(key))
+                .collect(),
+            floors: recipients
+                .iter()
+                .map(|key| {
+                    state
+                        .social
+                        .profiles
+                        .get(&key.to_hex())
+                        .map(|profile| profile.created_at)
+                })
+                .collect(),
+        }
+    }
+
+    /// Kind 0 events of `recipients` from the relays in `urls` that completed
+    /// the request. Read on demand for a tip; nothing is stored, and the
+    /// profile cache is not written. The state lock is not held.
+    pub(crate) async fn zap_profiles(
+        &self,
+        urls: BTreeSet<String>,
+        recipients: &[PublicKey],
+    ) -> Vec<Event> {
+        let (events, _, _) = self
+            .fetch(
+                urls,
+                Filter::new()
+                    .authors(recipients.iter().copied())
+                    .kind(Kind::Metadata),
+            )
+            .await;
+        events
+    }
+
+    /// The only signing entry for tips, and one typed operation: a kind 9734
+    /// zap request that `zap_request` builds from `parts` (the session's
+    /// recipient and reviewed amount). It takes no event, kind or tag from
+    /// its caller. Signed through the identity's signer, so a local key and a
+    /// NIP-46 remote signer both work and the returned event is checked
+    /// against the request; a read-only identity is refused. The state lock
+    /// is not held while the signer is awaited.
+    pub(crate) async fn sign_zap_request(
+        &self,
+        parts: &ZapRequestParts<'_>,
+    ) -> Result<SignedZapRequest> {
+        self.require_signer()?;
+        public_zap_request(parts, self.identity.public_key(), |unsigned| {
+            self.sign(unsigned)
+        })
+        .await
     }
 
     fn urls(&self, state: &ServiceState, read: bool, write: bool) -> BTreeSet<String> {
@@ -1068,6 +1183,7 @@ mod tests {
         let service = SocialService {
             store: SnapshotStore::new(&config.data_dir),
             privacy_store: RelayPrivacyStore::new(&config.data_dir),
+            zap: ZapFlow::new(ZapClient::production(), &config.data_dir, config.timeout),
             config,
             identity: LoadedIdentity::Local(keys.clone()),
             state: Mutex::new(ServiceState {
@@ -1204,6 +1320,7 @@ mod tests {
         let service = SocialService {
             store: SnapshotStore::new(&config.data_dir),
             privacy_store: RelayPrivacyStore::new(&config.data_dir),
+            zap: ZapFlow::new(ZapClient::production(), &config.data_dir, config.timeout),
             config,
             identity: LoadedIdentity::Local(keys.clone()),
             state: Mutex::new(state.clone()),

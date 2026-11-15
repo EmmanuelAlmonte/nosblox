@@ -35,7 +35,12 @@ features"). docs/design/verification-and-tips.md is that work's specification;
 docs/backlog.md tracks its rows. On 2026-11-15 she said "Use the NDK" for zaps (the
 Nostr Dev Kit, `@nostr-dev-kit/ndk`), asked for a comparison, and then chose the Rust
 libraries ("Yes, use Rust"): the zap client is written in Rust in `nosblox-social`
-(ADR 0012). Build only from spec sections whose status line says they are ready.
+(ADR 0012). The first slice was built on 2026-11-15: capability reports, evidence,
+`inspect`, `fetch`, `blocklist` and their desktop surface (TV1-TV5, TV8), and tips
+paid from the player's own wallet (ZT1-ZT8, ZT11). It is fixture-tested on Windows
+only; the spec's status block says what is built, tested and not tested. No real
+provider was contacted and no real tip was paid (ZT10, gate 5). The rows of spec 2.8
+and everything spec 3.1 lists under "Not built" still need their own go-ahead.
 
 ## Scope and specification
 

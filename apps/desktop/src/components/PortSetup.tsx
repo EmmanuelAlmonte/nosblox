@@ -4,6 +4,8 @@ import { joinFailureText, plainPath, portError } from '../api/ports';
 import { Dialog, messageOf, type Notify } from './shared';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
+import { ReportBlock } from './CapabilityReports';
+import { consentShown, readEvidence, reportTexts, reportViews } from '../api/reports';
 import './ports.css';
 // The BO2Rust page (docs/design/ports-m4.md, slices 1 and 2): Play opens your lobby (the host
 // command) and Stop ends it. Only unfinished setup steps show, with their fix. The one-PC
@@ -129,6 +131,12 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
     const session = status.session;
     const running = session.running;
     const lastJoinFailed = !running && session.kind === 'join' && session.join?.state === 'failed';
+    // Step 3 reads reports, diffs and evidence from port-status only (verification-and-tips.md 2.7).
+    // Each file shows a capability list or a fixed sentence; the approval box needs every one on screen.
+    const outputFiles = status.runtime.outputs.map(file => ({ name: file.path, sha256: file.sha256 }));
+    const outputViews = reportViews(outputFiles, status.runtime.reports, status.runtime.diffs, status.runtime.unavailable);
+    const blocked = readEvidence(status.evidence)?.level === 'blocked';
+    const consent = consentShown(outputFiles, outputViews) && !blocked;
     const items = [
         <li className="req" key="files"><StepIcon done={files} number={1}/><div className="req-text"><b>{steps[0]!.title}</b>
             {files ? <p>Found in <code>{plainPath(status.content.gameDir ?? '')}</code></p> : <>
@@ -146,10 +154,11 @@ export function PortChecklist({ view, phase, problem, notice, approved, setAppro
         <li className="req" key="approved"><StepIcon done={approval} number={3}/><div className="req-text"><b>{steps[2]!.title}</b>
             {approval ? <p>You approved these files.</p> : !built ? <p>After the build.</p> : <>
                 <p>These files will run on this PC:</p>
-                <ul className="list port-files">{status.runtime.outputs.map(file => <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code></li>)}</ul>
-                <label className="check"><input type="checkbox" checked={approved} disabled={busy} onChange={e => setApproved(e.target.checked)}/>I approve running these exact files</label>
+                <ul className="list port-files">{status.runtime.outputs.map(file => { const view = outputViews.find(candidate => candidate.sha256 === file.sha256 && candidate.name === file.path); return <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code>{view && <ReportBlock view={view}/>}</li>; })}</ul>
+                {blocked && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
+                <label className="check"><input type="checkbox" checked={approved} disabled={busy || !consent} onChange={e => setApproved(e.target.checked)}/>I approve running these exact files</label>
                 <p className="hint">Approval is your consent, not a safety check.</p>
-                <button className="btn" disabled={!approved || busy || status.runtime.outputs.length === 0} onClick={approve}>{phase === 'approving' ? 'Approving…' : 'Approve'}</button>
+                <button className="btn" disabled={!approved || !consent || busy || status.runtime.outputs.length === 0} onClick={approve}>{phase === 'approving' ? 'Approving…' : 'Approve'}</button>
             </>}
         </div></li>,
         <li className="req" key="prepared"><StepIcon done={prepared} number={4}/><div className="req-text"><b>{steps[3]!.title}</b>
