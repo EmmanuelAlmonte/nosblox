@@ -197,7 +197,9 @@ describe('a blocked package reaches neither Install nor Play, and can always be 
     it('itemPrimary blocks on a check and never offers install while blocked', () => {
         const pkg = catalogFixtures[0]!;
         expect(itemPrimary(pkg, { blocked: true, canRepair: true, mock: false })).toEqual({ kind: 'blocked', reason: itemTexts.notices.listed });
-        expect(itemPrimary({ ...pkg, state: 'drift-blocked' }, { blocked: false, canRepair: true, mock: false }).kind).toBe('blocked');
+        expect(itemPrimary({ ...pkg, state: 'drift-blocked' }, { blocked: false, canRepair: true, mock: false }).kind).toBe('fix');
+        expect(itemPrimary({ ...pkg, state: 'drift-blocked', trust: 'Blocked' }, { blocked: true, canRepair: true, mock: false }).kind).toBe('blocked');
+        expect(itemPrimary({ ...pkg, state: 'drift-blocked', sessionError: 'SESSION_UNVERIFIED' }, { blocked: false, canRepair: true, mock: false }).kind).toBe('blocked');
         expect(itemPrimary({ ...pkg, interrupted: true }, { blocked: false, canRepair: true, mock: false }).kind).toBe('fix');
         expect(itemPrimary({ ...pkg, interrupted: true, sessionError: 'SESSION_UNVERIFIED' }, { blocked: false, canRepair: true, mock: false }).kind).toBe('blocked');
         expect(itemPrimary({ ...pkg, interrupted: true }, { blocked: false, canRepair: false, mock: false }).kind).toBe('blocked');
@@ -371,6 +373,36 @@ describe('BO2Rust on the item page', () => {
         expect(mounted!.button('Play')).toBeUndefined();
         expect(mounted!.button('Blocked')!.props.disabled).toBe(true);
         expect(host).not.toHaveBeenCalled();
+    });
+});
+
+describe('HX7: a game update shows a guided fix, never a launch', () => {
+    const drifted: Partial<LauncherPackage> = { ...installedApproved, state: 'drift-blocked', gameVersion: '1.7.105.0' };
+    it('says what happened and what is needed, with Check again, Remove and Set up again as steps', async () => {
+        const api = new MockApi(0);
+        api.setScenario('drift', 'normal');
+        const { launch, install, plan, uninstall } = await screen(drifted, { api });
+        const html = renderToStaticMarkup(mounted!.tree());
+        expect(html).toMatch(/Skyrim Special Edition was updated\. SkyCraft needs a matching SKSE[^<]*\./);
+        expect(html).toContain('The game on this PC is now version 1.7.105.0.');
+        expect(html).toContain('It never guesses a version.');
+        expect(mounted!.button('Play')).toBeUndefined();
+        expect(mounted!.button('Set up')).toBeUndefined();
+        expect(mounted!.button('Fix')!.props.disabled).toBe(false);
+        mounted!.click('Fix');
+        // Check again reads the package again; nothing is installed or launched.
+        const reads = (api.getPackage as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+        mounted!.click('Check again'); await settle(); mounted!.render();
+        expect((api.getPackage as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBeGreaterThan(reads);
+        mounted!.click('Remove and restore files'); mounted!.render();
+        expect(dialogs()).toHaveLength(1);
+        mounted!.click('Yes, remove'); await settle(); mounted!.render();
+        expect(uninstall).toHaveBeenCalledExactlyOnceWith('skycraft', { removeExternalState: false, confirmed: true });
+        for (const spy of [launch, install, plan]) expect(spy).not.toHaveBeenCalled();
+    });
+    it('without a measured version it still says Play is off and why', async () => {
+        await screen({ ...drifted, gameVersion: 'Unknown' });
+        expect(renderToStaticMarkup(mounted!.tree())).toContain(itemTexts.update.versionUnknown);
     });
 });
 

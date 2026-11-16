@@ -73,7 +73,11 @@ export function itemPrimary(pkg: LauncherPackage, options: { blocked: boolean; c
             return { kind: 'play' };
         case 'setup': case 'get-game': return { kind: 'setup' };
         case 'playing': return { kind: 'playing' };
-        case 'blocked': return pkg.interrupted && !pkg.sessionError && options.canRepair ? { kind: 'fix' } : { kind: 'blocked', reason: action.reason };
+        case 'blocked':
+            if (pkg.interrupted && !pkg.sessionError && options.canRepair) return { kind: 'fix' };
+            // A game update (drift): the fix is the guided steps on the page (HX7). Launch stays refused.
+            if (pkg.state === 'drift-blocked' && !pkg.sessionError && !pkg.interrupted && pkg.trust !== 'Blocked') return { kind: 'fix' };
+            return { kind: 'blocked', reason: action.reason };
     }
 }
 export const primaryLabel = (primary: ItemPrimary): string => itemTexts.primary[primary.kind === 'setup' ? 'setUp' : primary.kind];
@@ -116,6 +120,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const port = usePortSetup(api, id, notify, portPage);
     const played = useRef(false);
     const mounted = useRef(true);
+    const updateFix = useRef<HTMLElement>(null);
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const loaded = load.status === 'ready' ? load.data : null;
     const state = progress?.state ?? loaded?.state;
@@ -224,6 +229,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
         if (primary.kind === 'setup') openSetup();
         else if (primary.kind === 'play') { if (portPage) port.actions.play(); else launch(); }
         else if (primary.kind === 'stop') port.actions.stop();
+        else if (primary.kind === 'fix' && pkg.state === 'drift-blocked') { updateFix.current?.focus(); updateFix.current?.scrollIntoView?.({ block: 'center' }); }
         else if (primary.kind === 'fix') { setRollback(false); setRepairOpen(true); }
     };
     useEffect(() => {
@@ -243,6 +249,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const canRemove = !!pkg && !portPage && !pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
     const primaryBusy = busy || planning || port.phase !== null;
     const portProgress = portPage && port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
+    const componentNames = pkg ? pkg.components.map(component => component.name ?? component.title).join(itemTexts.update.namesJoin) : '';
     const gameNames = pkg ? pkg.games.map(game => Object.hasOwn(gameLookup, game) ? gameLookup[game].name : game) : [];
     const kindLine = pkg ? [itemTexts.kind[pkg.kind], gameNames.length ? itemTexts.kindFor(gameNames.join(itemTexts.gamesJoin)) : '', extras.platforms ?? ''].filter(Boolean).join(' · ') : '';
     const portFilesFound = portPage && !!port.view && port.view.status.content.gameDir !== null && port.view.status.content.missing.length === 0;
@@ -304,7 +311,15 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
       {error && <div className="notice error" role="alert"><p>{error}</p></div>}
       {portPage && port.problem && <div className="notice error" role="alert"><p>{port.problem.text}</p></div>}
       {pkg.keptChanged && pkg.keptChanged.length > 0 && <div className="notice error"><b>{itemTexts.notices.keptTitle}</b><p>{itemTexts.notices.kept}</p><ul className="list">{pkg.keptChanged.map(path => <li key={path}><code>{path}</code></li>)}</ul></div>}
-      {pkg.state === 'drift-blocked' && <div className="notice error"><b>{itemTexts.notices.driftTitle}</b><p>{itemTexts.notices.drift(pkg.title)}</p></div>}
+      {pkg.state === 'drift-blocked' && !pkg.sessionError && !pkg.interrupted && <section className="notice update-fix" ref={updateFix} tabIndex={-1} aria-labelledby="update-fix-title">
+        <h2 id="update-fix-title">{itemTexts.update.title(gameNames[0] ?? pkg.title, pkg.title, componentNames ? itemTexts.update.needs(componentNames) : itemTexts.update.needsFiles)}</h2>
+        <p>{pkg.gameVersion && pkg.gameVersion !== 'Unknown' ? itemTexts.update.version(pkg.gameVersion) : itemTexts.update.versionUnknown}</p>
+        <ol className="update-steps" aria-label={itemTexts.update.stepsLabel}>
+          <li><b>{itemTexts.update.checkTitle}</b><p>{itemTexts.update.check}</p><button className="btn" disabled={busy} onClick={() => { refresh(); retry(); }}>{itemTexts.update.checkButton}</button></li>
+          <li><b>{itemTexts.update.removeTitle(pkg.title)}</b><p>{itemTexts.update.remove}</p>{canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.update.removeButton}</button>}</li>
+          <li><b>{itemTexts.update.setupTitle}</b><p>{itemTexts.update.setup(componentNames || itemTexts.update.setupNames)}</p></li>
+        </ol>
+      </section>}
       {pkg.sessionError && <div className="notice error"><b>{itemTexts.notices.sessionTitle}</b><p>{itemTexts.notices.session}</p><details className="disclosure"><summary>{itemTexts.notices.sessionHow}</summary><p>{itemTexts.notices.sessionCommand} <code>nosblox recover-sessions {pkg.id} --confirm-closed</code></p><p>{pkg.sessionError}</p></details></div>}
       {pkg.interrupted && !pkg.sessionError && api.repair && <div className="notice error"><b>{itemTexts.notices.interruptedTitle}</b><p>{itemTexts.notices.interrupted}</p><button className="btn" disabled={busy} onClick={() => { setRollback(false); setRepairOpen(true); }}>{itemTexts.notices.repair}</button></div>}
       {!pkg.gamePresent && <div className="notice warn-text"><b>{itemTexts.notices.gameMissingTitle}</b><p>{missingGameMessage(pkg)}</p></div>}
