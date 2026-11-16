@@ -1,0 +1,97 @@
+/* Check badges, the checks panel and the "How checks work" page (hub-redesign.md 4.4).
+   Theme tokens only (src/theme/tokens.css). No tone is drawn as a verdict: recorded facts stay neutral. */
+
+.checks-sr {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+.checks-icon { flex: none; color: var(--color-text-muted); }
+[data-tone="notice"] > .checks-icon { color: var(--color-notice); }
+[data-tone="danger"] > .checks-icon { color: var(--color-danger); }
+[data-tone="missing"] > .checks-icon { color: var(--color-text-subtle); }
+
+/* Compact chip row */
+.checks-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.checks-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm);
+  border: 1px solid var(--color-line); background: var(--color-surface-2);
+  color: var(--color-text); font: 500 0.8125rem/1.3 var(--font-body);
+}
+.checks-chip .checks-icon { width: 14px; height: 14px; }
+.checks-chip[data-tone="notice"] { background: var(--color-notice-soft); border-color: var(--color-notice); }
+.checks-chip[data-tone="danger"] { background: var(--color-danger-soft); border-color: var(--color-danger); }
+.checks-chip[data-tone="missing"] { color: var(--color-text-muted); }
+
+/* Full panel */
+.checks-panel {
+  display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-5); border-radius: var(--radius-lg);
+  border: 1px solid var(--color-line); background: var(--color-surface-1); color: var(--color-text);
+  font-family: var(--font-body);
+}
+.checks-title { margin: 0; font: 600 1rem/1.3 var(--font-display); }
+.checks-list { display: flex; flex-direction: column; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.checks-fact { display: flex; gap: var(--space-3); align-items: flex-start; }
+.checks-fact[data-tone="danger"] {
+  padding: var(--space-3); border-radius: var(--radius-md);
+  background: var(--color-danger-soft); border: 1px solid var(--color-danger);
+}
+.checks-fact[data-tone="notice"] {
+  padding: var(--space-3); border-radius: var(--radius-md);
+  background: var(--color-notice-soft); border: 1px solid var(--color-notice);
+}
+.checks-body { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.checks-label { margin: 0; font-weight: 600; font-size: 0.875rem; line-height: 1.4; }
+.checks-fact[data-tone="missing"] .checks-label { color: var(--color-text-muted); }
+.checks-description { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--color-text-muted); }
+.checks-details summary {
+  cursor: pointer; display: inline-flex; align-items: center; min-height: 44px;
+  font-size: 0.8125rem; color: var(--color-text-muted);
+}
+.checks-details dl { margin: 0; display: grid; gap: var(--space-1); }
+.checks-details dl > div { display: grid; grid-template-columns: minmax(7rem, auto) 1fr; gap: var(--space-2); }
+.checks-details dt { font-size: 0.75rem; color: var(--color-text-muted); }
+.checks-details dd { margin: 0; font-size: 0.75rem; min-width: 0; overflow-wrap: anywhere; }
+.checks-details code { font-family: var(--font-mono); }
+.checks-honesty {
+  margin: 0; padding-top: var(--space-3); border-top: 1px solid var(--color-line);
+  font-size: 0.8125rem; line-height: 1.5; color: var(--color-text-muted);
+}
+
+/* "How checks work" button (also the Back button of its page) */
+.checks-how {
+  align-self: flex-start; min-height: 44px; padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md); border: 1px solid var(--color-line);
+  background: var(--color-surface-2); color: var(--color-text);
+  font: 600 0.875rem/1.2 var(--font-body); cursor: pointer;
+}
+.checks-how:hover { background: var(--color-accent-soft); }
+.checks-how:focus-visible, .checks-details summary:focus-visible {
+  outline: 2px solid var(--color-focus); outline-offset: 2px;
+}
+
+/* "How checks work" page */
+.how-checks {
+  display: flex; flex-direction: column; gap: var(--space-5);
+  max-width: 46rem; padding: var(--space-6); color: var(--color-text);
+  background: var(--color-bg); font-family: var(--font-body); line-height: 1.6;
+}
+.how-checks h1 { margin: 0; font: 700 1.75rem/1.2 var(--font-display); }
+.how-checks h2 { margin: 0 0 var(--space-2); font: 600 1.125rem/1.3 var(--font-display); }
+.how-checks h3 { margin: 0 0 var(--space-2); font: 600 1rem/1.3 var(--font-display); }
+.how-checks p { margin: 0 0 var(--space-2); }
+.how-intro { color: var(--color-text-muted); }
+.how-list { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.how-check {
+  padding: var(--space-4); border-radius: var(--radius-lg);
+  border: 1px solid var(--color-line); background: var(--color-surface-1);
+}
+.how-check dl { margin: 0; display: grid; gap: var(--space-2); }
+.how-check dt { font-size: 0.8125rem; font-weight: 600; color: var(--color-text-muted); }
+.how-check dd { margin: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .checks-how, .checks-details summary { transition: none; }
+}
