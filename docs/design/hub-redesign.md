@@ -21,16 +21,25 @@ Appendices (full findings, every claim with a source URL and the date checked):
 
 ## 0. Decisions for Emma (first)
 
-Asked one at a time, in this order. Each has a recommended default.
+Asked one at a time, in this order (D1 first). Each has a recommended default.
+
+The entries on the mockups (Zelda64Recomp, OpenTTD, OpenMW and others) are
+illustrative, not listed picks. None has been through intake; for example the
+Zelda64Recomp hash list is UNRESOLVED, so its "matches the known US copy" text shows the
+intended flow only.
 
 | # | Decision | Recommended default | Rule it changes |
 |---|---|---|---|
 | D1 | Visual direction: A Arcade Shelf, B Open Catalog or C Guided Companion | **A, with C's one-screen setup flow** | none (UI only) |
 | D2 | Allow a curated catalog ("nosblox picks") | **Yes: small, curated by Emma, shipped as data in the repo; no catalog server** | AGENTS.md "Do not implement a catalog or publishing service" |
-| D3 | Allow titles beyond SkyCraft and BO2Rust | **Yes, starting with OpenTTD, OpenRCT2 and OpenMW** | AGENTS.md "additional stores/titles beyond Black Ops 2" |
+| D0 | What "verified" and "checked for malware" mean in the app | **Named checks with no verdict (section 4): pins, official source, licence, capability report, dated human review. No malware verdict, because no scan can give one (fractureiser and Windows Borderless passed scanning hubs)** | keeps "approvals are consent, never malware-free verdicts" |
+| D3 | Allow titles beyond SkyCraft and BO2Rust | **Yes, starting with OpenTTD, OpenRCT2 and OpenMW** | AGENTS.md "additional stores/titles beyond Black Ops 2 as a read-only content source" |
+| D3b | Detect games from more stores (GOG, Epic), read-only | **Later (phase 4)** | same "additional stores" rule |
 | D4 | Who approves a download | **Emma approves each pin once (gate 1 at pin time); after that the player's own click downloads exactly that pinned file from its official URL** | Gate 1; "Emma downloads files" |
-| D5 | Run pinned prebuilt releases of ports, not only `local-dev` builds | **Yes, under the existing supervisor, as a new `execution: pinned-release`** | AGENTS.md / ports-m4.md `local-dev` only |
-| D6 | "Bring your own game file" (ROM, ISO, owned PC game) | **Yes: hash it on the player's PC against the project's published list; never upload, copy off the PC or share it** | new; no current rule covers ROMs |
+| D5 | Run pinned prebuilt releases of ports, not only `local-dev` builds | **Yes, under the existing supervisor, as a new `execution: pinned-release`.** For third-party projects the upstream's own release is pinned. For BO2Rust someone must build and host binaries, which ports-m4.md puts out of scope, so BO2Rust stays `local-dev` unless Emma also approves hosting | AGENTS.md / ports-m4.md `local-dev` only |
+| D6 | "Bring your own game file" (ROM, ISO, owned PC game) | **Yes: hash it on the player's PC against the project's published list; never upload, copy off the PC or share it** | follows D3's rule (owned files of new titles as a content source); no rule covers console ROMs today |
+| D6b | Run a project's own asset extractor on the player's PC (e.g. OpenGOAL, Ship of Harkinian first-run) | **Yes, as one new closed install operation `run-pinned-extractor`: only a pinned binary from the same entry, fixed arguments from the manifest, output into the entry's own folder, under the supervisor** | closed install vocabulary; "manifests are data, never shell commands" |
+| D7a | Show "Reviewed by <curator>, <date>" before the Nostr records exist | **Yes, for Emma's review records kept in the repo. A record says who looked at which hash and when; it is never a field a package author sets about itself, so it is not a self-declared trust claim. Manifests keep rejecting trust fields** | "reject self-declared trust/safety claims" (needs Emma to confirm this reading) |
 | D7 | Signed curator review and revocation records over Nostr | **Later (phase 3). Start with the list bundled in the app** | "no online revocation"; relay traffic in `nosblox-social` only |
 | D8 | Use third-party catalog APIs (Modrinth, Thunderstore, CurseForge, Nexus) | **No for now.** CurseForge needs a key and forbids caching and competing; Modrinth terms are unclear; Nexus bans scraping | none (keeps today's rule) |
 | D9 | Antivirus or VirusTotal in the product | **No.** Free API is non-commercial and uploads are shared; at most a curator's manual hash lookup, recorded as a dated observation | keeps "no antivirus scan" |
