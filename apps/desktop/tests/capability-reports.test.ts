@@ -239,7 +239,7 @@ describe('consent screen: per-file reports above native consent', () => {
         expect(html).toContain('No earlier approved version of this file to compare with.');
         expect(agree(html)![1]).toBeUndefined();
         expect(html).toContain('Approval is consent, not a safety verdict.');
-        expect(html).not.toContain(reportTexts.panel.consentOff);
+        expect(html).not.toContain(consentTexts.reportsOff);
     });
     it.each([['a full report', report(A, { capabilities: [network] })], ['the partial sentence', truncatedPe], ['the none sentence', machO], ['the no-report sentence', undefined]])('lets consent be given once %s is shown', (_name, value) => {
         const html = render({ ...base, nativeApprovals: [native[0]!], capabilityReports: value ? { [A]: value } : {} });
@@ -253,7 +253,7 @@ describe('consent screen: per-file reports above native consent', () => {
         expect(pending).not.toContain('class="report"');
         const unbound = render({ ...base, nativeApprovals: [{ ...native[0]!, sha256: 'not-a-hash' }] });
         expect(agree(unbound)![1]).toBe(' disabled=""');
-        expect(unbound).toContain(reportTexts.panel.consentOff);
+        expect(unbound).toContain(consentTexts.reportsOff);
         expect(unbound).not.toContain('class="report"');
         expect(consentView(base, { mock: false, pending: true }).gate.kind).toBe('pending');
     });
@@ -262,7 +262,7 @@ describe('consent screen: per-file reports above native consent', () => {
         const listed = render({ ...base, capabilityReports: reports, evidence: { level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] } });
         expect(agree(listed)![1]).toBe(' disabled=""');
         expect(listed).toContain(reportTexts.evidence.blockedNotice);
-        expect(listed).not.toContain(reportTexts.panel.consentOff);
+        expect(listed).not.toContain(consentTexts.reportsOff);
         const open = render({ ...base, capabilityReports: reports, evidence: { level: 'unverified', checks: [{ id: 'blocklist', outcome: 'not-listed' }] } });
         expect(agree(open)![1]).toBeUndefined();
         expect(open).not.toContain(reportTexts.evidence.blockedNotice);

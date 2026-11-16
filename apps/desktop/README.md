@@ -11,7 +11,8 @@ exist only in mock mode. Tips paid from your own wallet work in both modes
 (`features.zapTips`).
 
 Added on 2026-11-15 (docs/design/verification-and-tips.md): capability reports, their
-diff and the local records in the plan dialog and in BO2Rust checklist step 3, and
+diff and the local records on the consent screen of the setup stepper (SkyCraft's
+Review and agree step and BO2Rust's, hub redesign HX5; it replaced the plan dialog), and
 the tip dialog for friends and packages (QR, "Open in wallet", copy, and "Invoices
 shown" in Settings). Tested with fixtures on Windows only: markup tests in the
 frontend and backend tests against loopback stand-ins. Not tested: macOS, the dialogs

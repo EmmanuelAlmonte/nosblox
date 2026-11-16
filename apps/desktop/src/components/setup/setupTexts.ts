@@ -170,6 +170,7 @@ export const consentTexts = {
     agreeNative: 'approves running these exact native file hashes on this PC',
     agreeVersion: 'approves this release version on this PC',
     consentNote: 'Approval is consent, not a safety verdict.',
+    reportsOff: 'Agree turns on when what each file can do is shown above.',
     missingTitle: 'Still needed first',
     noDigest: 'nosblox could not make a complete plan yet. Try again in a moment.',
     downloadNote: 'You can download first, read what each file can do, and then agree.',
@@ -203,6 +204,17 @@ export const consentTexts = {
         done: 'You approved these files.',
         afterBuild: 'After the build.',
     },
+} as const;
+
+/** BO2Rust's Play lines on its item page, outside the stepper. */
+export const portTexts = {
+    playLines: [
+        'Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.',
+        'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join.',
+    ],
+    testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
+    test: 'Test on this PC (2 windows)',
+    starting: 'Starting…',
 } as const;
 
 /** The start-up repair prompt (hub redesign 5.9, HX6). */

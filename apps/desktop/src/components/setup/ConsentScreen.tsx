@@ -93,7 +93,7 @@ export function ConsentScreen({ plan, mock, pending = false, busy = false, facts
         <details className="disclosure consent-details"><summary>{t.details.title}</summary><PlanDetails plan={plan} view={view}/></details>
         {gate.kind === 'missing' && <div className="warn-text consent-missing"><b>{t.missingTitle}</b><ul className="list">{gate.items.map(item => <li key={item}>{item}</li>)}</ul></div>}
         {gate.kind === 'blocked' && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
-        {gate.kind === 'reports' && <p className="hint">{reportTexts.panel.consentOff}</p>}
+        {gate.kind === 'reports' && <p className="hint">{t.reportsOff}</p>}
         {gate.kind === 'digest' && <p className="hint">{t.noDigest}</p>}
         {gate.kind !== 'missing' && gate.kind !== 'blocked' && <div className="consent-agree-text"><p>{t.agreeLead}</p><ul className="list">
             {plan.downloadApprovalRequired && <li>{t.agreeDownload}</li>}

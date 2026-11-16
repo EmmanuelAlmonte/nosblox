@@ -225,7 +225,7 @@ export function PortConsent({ view, phase, facts, onHowChecks, approve }: {
         <p>{t.lead}</p>
         <ul className="list port-files">{outputs.map(file => { const shown = views.find(candidate => candidate.sha256 === file.sha256 && candidate.name === file.path); return <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code>{shown && <ReportBlock view={shown}/>}</li>; })}</ul>
         {blocked && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
-        {!consent && !blocked && <p className="hint">{reportTexts.panel.consentOff}</p>}
+        {!consent && !blocked && <p className="hint">{consentTexts.reportsOff}</p>}
         <CheckPanel facts={facts} onHowChecks={onHowChecks} headingLevel={3}/>
         <p className="hint">{consentTexts.port.note}</p>
         <div className="actions"><button className="btn btn-play" disabled={!consent || phase !== null || outputs.length === 0} onClick={() => approve(outputs)}>{phase === 'approving' ? t.approving : t.agree}</button></div>

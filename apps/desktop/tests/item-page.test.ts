@@ -19,6 +19,7 @@ import { Dialog } from '../src/components/shared';
 import { checkStrings, deriveCheckFacts } from '../src/components/checks/checkFacts';
 import { MockApi } from '../src/api/mock';
 import { PORT_ID } from '../src/api/ports';
+import { DEV_MODE_KEY } from '../src/devMode';
 import { catalogFixtures } from '../src/api/fixtures';
 import type { InstallPlan, LauncherPackage } from '../src/api/types';
 import packageScreenSource from '../src/screens/PackageScreen.tsx?raw';
@@ -184,6 +185,9 @@ describe('a blocked package reaches neither Install nor Play, and can always be 
         const { launch, install, plan, uninstall } = await screen({ ...installedApproved, ...block });
         for (const label of ['Play', 'Set up', 'Agree and set up']) expect(mounted!.button(label), label).toBeUndefined();
         expect(mounted!.button('Blocked')!.props.disabled).toBe(true);
+        // The disabled button names its reason for screen readers.
+        const reason = elements(mounted!.tree()).find(el => el.props.className === 'package-blocked-reason')!;
+        expect(mounted!.button('Blocked')!.props['aria-describedby']).toBe(reason.props.id);
         mounted!.click('Remove'); mounted!.render();
         mounted!.click('Yes, remove'); await settle(); mounted!.render();
         expect(uninstall).toHaveBeenCalledExactlyOnceWith('skycraft', { removeExternalState: false, confirmed: true });
@@ -257,6 +261,32 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         (agree.props.onClick as () => void)(); await settle(); mounted!.render();
         expect(install).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true });
     });
+    it('after a successful install it goes on to Play without reading the plan again, even before the package reloads', async () => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'planInstall').mockResolvedValue(realPlan());
+        const ready = (await api.getPackage('skycraft')).components.map(c => ({ ...c, verified: true }));
+        vi.spyOn(api, 'install').mockImplementation(async function* () { yield { state: 'installed' as const, message: 'Installed', percent: 100 }; });
+        // The package keeps saying approval is pending, as a real reload may until the status is read again.
+        const { install, plan } = await screen({ state: 'fresh', trustApprovalPending: true, components: ready }, { api });
+        mounted!.click('Set up'); await settle(); mounted!.render(); await settle(); mounted!.render();
+        const props = mounted!.find<Parameters<typeof ConsentScreen>[0]>(ConsentScreen)!;
+        props.onAgree(installConfirmation(props.plan)); await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(install).toHaveBeenCalledOnce();
+        expect(plan).toHaveBeenCalledOnce();
+        expect(mounted!.find<{ current: string }>(SetupStepper)!.current).toBe('play');
+    });
+    it('a rolled-back install says so and returns to the consent step', async () => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'planInstall').mockResolvedValue(realPlan());
+        vi.spyOn(api, 'install').mockImplementation(async function* () { yield { state: 'rolled-back' as const, message: 'Rolled back', percent: 0 }; });
+        const ready = (await api.getPackage('skycraft')).components.map(c => ({ ...c, verified: true }));
+        await screen({ state: 'fresh', trustApprovalPending: true, components: ready }, { api });
+        mounted!.click('Set up'); await settle(); mounted!.render(); await settle(); mounted!.render();
+        const props = mounted!.find<Parameters<typeof ConsentScreen>[0]>(ConsentScreen)!;
+        props.onAgree(installConfirmation(props.plan)); await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain(`${stepTexts.install.failed} ${itemTexts.status.rolledBack}`);
+        expect(mounted!.find<{ current: string }>(SetupStepper)!.current).toBe('review');
+    });
     it('installConfirmation carries exactly the approvals the plan requires', () => {
         expect(installConfirmation(realPlan())).toEqual({ confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true });
         expect(installConfirmation(realPlan({ downloadApprovalRequired: false, trustApprovalRequired: false }))).toEqual({ confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false });
@@ -281,7 +311,8 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         expect(pending).toContain('Reading the files again…');
         const unbound = render(realPlan({ nativeApprovals: [{ ...native[0]!, sha256: 'not-a-hash' }] }));
         expect(agreeButton(unbound)![1]).toBe(' disabled=""');
-        expect(unbound).toContain('The approval box turns on when what each file can do is shown above.');
+        expect(unbound).toContain('Agree turns on when what each file can do is shown above.');
+        expect(unbound).not.toContain('approval box');
         // A missing report still shows its fixed sentence, so consent can be given (the download is an offer).
         expect(consentView(realPlan({ capabilityReports: {} }), { mock: false }).gate.kind).toBe('ready');
     });
@@ -363,6 +394,18 @@ describe('BO2Rust on the item page', () => {
         mounted!.click('Set up'); mounted!.render();
         expect(mounted!.find(PortSection)).toBeDefined();
         expect(host).not.toHaveBeenCalled();
+    });
+    it('ready: the page keeps the Play lines, the dev test and a failed join outside the stepper', async () => {
+        const store = new Map<string, string>([[DEV_MODE_KEY, '1']]);
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: () => {}, removeItem: () => {} });
+        const { api } = await port('join-failed');
+        const html = renderToStaticMarkup(mounted!.tree());
+        expect(html).toContain('Windows may ask to allow t6-session through the firewall.');
+        expect(html).toContain('role="alert"');
+        expect(text(mounted!.tree())).toContain("Can't reach your friend's PC.");
+        const launchPort = vi.spyOn(api, 'launchPort');
+        mounted!.click('Test on this PC (2 windows)'); await settle();
+        expect(launchPort).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true });
     });
     it('a blocklisted build keeps Play off', async () => {
         const api = new MockApi(0);

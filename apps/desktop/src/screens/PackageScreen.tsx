@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { InstallConfirmation, InstallPlan, LauncherApi, LauncherPackage, ProgressStep, DeploymentState } from '../api/types';
 import { missingGameMessage, primaryAction } from '../api/policy';
 import { features, mockMode } from '../features';
@@ -8,6 +8,7 @@ import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
 import { PortSection, portReady, sessionLabel, sessionText, usePortSetup } from '../components/PortSetup';
+import { portTexts } from '../components/setup/setupTexts';
 import { hasPortPage } from '../api/ports';
 import { PackageCapabilities } from '../components/CapabilityReports';
 import { reportTexts } from '../api/reports';
@@ -121,6 +122,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const played = useRef(false);
     const mounted = useRef(true);
     const updateFix = useRef<HTMLElement>(null);
+    const blockedReasonId = useId();
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const loaded = load.status === 'ready' ? load.data : null;
     const state = progress?.state ?? loaded?.state;
@@ -182,7 +184,14 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     /** The one consent click: one install call with exactly the confirmations of the plan on screen. */
     const agree = (confirmation: InstallConfirmation) => {
         setSelected('install');
-        void run(() => api.install(id, confirmation), 'install').then(() => { if (mounted.current) { setSelected(null); setPlan(null); } });
+        void run(() => api.install(id, confirmation), 'install').then(last => {
+            if (!mounted.current) return;
+            setPlan(null);
+            // Installed: stay past the consent step while the package reloads, so the plan is not read again.
+            if (last?.state === 'installed') { setSelected('play'); return; }
+            setSelected(null);
+            if (last?.state === 'rolled-back') setError(`${stepTexts.install.failed} ${itemTexts.status.rolledBack}`);
+        });
     };
     /**
      * The download step alone, so the reports can be shown before native consent. It is done
@@ -248,6 +257,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const canTip = !!pkg && features.zapTips && pkg.tipRecipientCount >= 1 && pkg.tipRecipientCount <= MAX_RECIPIENTS;
     const canRemove = !!pkg && !portPage && !pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
     const primaryBusy = busy || planning || port.phase !== null;
+    const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
     const portProgress = portPage && port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
     const componentNames = pkg ? pkg.components.map(component => component.name ?? component.title).join(itemTexts.update.namesJoin) : '';
     const gameNames = pkg ? pkg.games.map(game => Object.hasOwn(gameLookup, game) ? gameLookup[game].name : game) : [];
@@ -272,7 +282,8 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
                 {extras.beforePlay && <><h3>{stepTexts.play.before}</h3><ul className="list">{extras.beforePlay.map(line => <li key={line}>{line}</li>)}</ul></>}
                 <div className="actions">{primary?.kind === 'play' || primary?.kind === 'playing'
                     ? <button className={`btn btn-play ${playing ? 'is-playing' : ''}`} disabled={busy || playing} onClick={launch}>{playing ? itemTexts.primary.playing : busy ? itemTexts.primary.working : itemTexts.primary.play}</button>
-                    : primary?.kind === 'blocked' && <p className="warn-text">{primary.reason}</p>}</div>
+                    : primary?.kind === 'blocked' ? <p className="warn-text">{primary.reason}</p>
+                        : primary?.kind === 'setup' && <button className="btn" onClick={() => setSelected(null)}>{stepTexts.titles.review}</button>}</div>
             </div>;
         }
     };
@@ -296,12 +307,13 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
           <div className="actions">
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
                 disabled={primary.kind === 'blocked' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
+                aria-describedby={primary.kind === 'blocked' ? blockedReasonId : undefined}
                 onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
             {features.invites && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}
           </div>
-          {primary?.kind === 'blocked' && <p className="package-blocked-reason">{primary.reason}</p>}
+          {primary?.kind === 'blocked' && <p className="package-blocked-reason" id={blockedReasonId}>{primary.reason}</p>}
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}
           {features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}
           {!portPage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
@@ -310,6 +322,12 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
       </div>
       {error && <div className="notice error" role="alert"><p>{error}</p></div>}
       {portPage && port.problem && <div className="notice error" role="alert"><p>{port.problem.text}</p></div>}
+      {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
+      {portPage && !port.problem && portJoinFailed && port.view && <div className="notice error" role="alert"><p>{sessionText(port.view.status.session)}</p></div>}
+      {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
+        <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
+        {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}
+      </div>}
       {pkg.keptChanged && pkg.keptChanged.length > 0 && <div className="notice error"><b>{itemTexts.notices.keptTitle}</b><p>{itemTexts.notices.kept}</p><ul className="list">{pkg.keptChanged.map(path => <li key={path}><code>{path}</code></li>)}</ul></div>}
       {pkg.state === 'drift-blocked' && !pkg.sessionError && !pkg.interrupted && <section className="notice update-fix" ref={updateFix} tabIndex={-1} aria-labelledby="update-fix-title">
         <h2 id="update-fix-title">{itemTexts.update.title(gameNames[0] ?? pkg.title, pkg.title, componentNames ? itemTexts.update.needs(componentNames) : itemTexts.update.needsFiles)}</h2>
