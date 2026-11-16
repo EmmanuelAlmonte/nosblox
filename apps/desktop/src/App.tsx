@@ -5,6 +5,7 @@ import { NavRail } from './components/NavRail';
 import { useSocialSummary } from './components/railSocial';
 import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
 import { LabBanner } from './components/LabBanner';
+import { RepairBanner } from './components/RepairBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
@@ -104,6 +105,7 @@ export function App({ api, scenarios, initial }: {
     <div className="shell-main">
     <LabBanner api={api}/>
     <SignerApprovalBanner/>
+    <RepairBanner api={api} revision={revision} changed={refresh} notify={notify}/>
     <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
       {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
       {page === 'games' && <MyGames api={api} revision={revision} open={open}/>}

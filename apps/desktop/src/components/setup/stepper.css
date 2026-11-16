@@ -69,3 +69,15 @@
 @media (prefers-reduced-motion: reduce) {
   .stepper-step, .consent-card { transition: none; }
 }
+
+/* Start-up repair prompt (HX6): calm, in the shell above every page. */
+.repair-banner {
+  flex: none; margin: var(--space-3) var(--space-7) 0; padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md); border: 1px solid var(--color-notice-line); background: var(--color-notice-soft);
+  color: var(--color-text); font-size: 14px; display: grid; gap: var(--space-2);
+}
+.repair-row { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; justify-content: space-between; }
+.repair-row p { margin: 0; flex: 1 1 280px; }
+.repair-row .btn { min-height: var(--target-min); }
+.repair-result { margin: 0; }
+@media (max-width: 900px) { .repair-banner { margin: var(--space-3) var(--space-4) 0; } }

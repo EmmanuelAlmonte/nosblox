@@ -188,3 +188,26 @@ export const consentTexts = {
         afterBuild: 'After the build.',
     },
 } as const;
+
+/** The start-up repair prompt (hub redesign 5.9, HX6). */
+export const repairTexts = {
+    label: 'Unfinished setup',
+    interrupted: (title: string) => `Setup of ${title} did not finish.`,
+    interruptedBody: 'Repair finishes it, or puts every original file back. Nothing else runs until then.',
+    repair: 'Repair',
+    repairing: 'Repairing…',
+    title: (title: string) => `Repair ${title}?`,
+    body: 'Finish setup completes the interrupted install or remove. Roll back puts every original file back instead.',
+    rollback: 'Roll back to the original files',
+    confirm: 'Repair now',
+    cancel: 'Cancel',
+    installed: (title: string) => `Repair finished. ${title} is installed and every change is recorded.`,
+    restored: (title: string) => `Repair finished. Every original file of ${title} is back.`,
+    unconfirmed: (title: string) => `Repair of ${title} ended without confirming the result. Open ${title} to check.`,
+    failed: (title: string, message: string) => `Repair of ${title} did not finish. ${message}`,
+    sessionTitle: (title: string) => `The last game session of ${title} was not confirmed.`,
+    sessionBody: 'Close the game first. Recovering a session is not available in this window yet.',
+    sessionHow: 'How to recover',
+    sessionCommand: 'Run this in a terminal:',
+    dismiss: 'Hide',
+} as const;
