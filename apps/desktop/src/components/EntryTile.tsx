@@ -3,6 +3,8 @@ import { primaryAction } from '../api/policy';
 import { Cover, Thumbnail } from './Cover';
 import { Badge } from './shared';
 import { gameLookup } from '../api/fixtures';
+import { CheckChips } from './checks/CheckBadges';
+import { deriveCheckFacts } from './checks/checkFacts';
 // One shelf tile (hub redesign HX4): cover, name, state in plain words. The whole tile opens the
 // game page; the one primary button of a screen stays on its hero or item page.
 
@@ -27,6 +29,7 @@ export function EntryTile({ pkg, open }: { pkg: LauncherPackage; open: (id: stri
             <h3 className="tile-title">{pkg.displayTitle}</h3>
             <p className="tile-sub">{pkg.kind === 'port' ? 'Rebuilt classic' : 'Mod'} · {pkg.author}</p>
             <span className="tile-state"><Badge kind={state.tone}>{state.label}</Badge></span>
+            <CheckChips facts={deriveCheckFacts({ pkg })} limit={3}/>
         </div>
     </article>;
 }

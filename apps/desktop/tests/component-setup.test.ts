@@ -5,7 +5,8 @@ import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 import { ComponentFileError, ComponentWatch, componentError, dropPaths, importDropped, MAX_DROPPED, SCAN_INTERVAL_MS, SCAN_LIMIT_MS } from '../src/api/components';
 import { ComponentRequirement, ComponentSetupExtras, type ComponentSetup } from '../src/components/ComponentSetup';
-import { RealPlanDetails } from '../src/screens/PackageScreen';
+import { PlanDetails } from '../src/components/setup/ConsentScreen';
+import { consentView } from '../src/components/setup/consent';
 import type { Component, ComponentScan, InstallPlan } from '../src/api/types';
 
 class Channel { onmessage: (event: unknown) => void = () => {}; }
@@ -334,9 +335,9 @@ describe('guidance and status rendering', () => {
         const html = extras({ missing: [], components: [{ ...missing, verified: true }] });
         expect(html).toBe('<div class="setup-extras"><p class="status-line" role="status"></p></div>');
     });
-    it('lists kept-in-place files and plain component notes in the real plan', () => {
+    it('lists kept-in-place files and plain component notes in the plan details', () => {
         const plan: InstallPlan = { packageId: 'skycraft', adds: [], overwrites: [], externalState: [], firstLaunch: [], missing: [], trustApprovalRequired: false, digest: 'a'.repeat(64), keptInPlace: ['skse64_loader.exe', 'Data/SKSE/Plugins/version-1-7-104-0.bin'], componentNotes: [{ id: 'skse64', title: 'SKSE', satisfiedInPlace: true, note: 'SKSE is already installed in this Skyrim folder.' }] };
-        const html = renderToStaticMarkup(React.createElement(RealPlanDetails, { plan, approval: false, setApproval: () => {}, downloadApproval: false, setDownloadApproval: () => {} }));
+        const html = renderToStaticMarkup(React.createElement(PlanDetails, { plan, view: consentView(plan, { mock: false }) }));
         for (const text of ['Already installed, kept as they are', 'never removes them', '<code>skse64_loader.exe</code>', 'SKSE is already installed in this Skyrim folder.'])
             expect(html, text).toContain(text);
     });

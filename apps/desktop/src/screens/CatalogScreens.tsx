@@ -4,7 +4,6 @@ import type { DeploymentState, LauncherApi, LauncherPackage, PrimaryAction } fro
 import { primaryAction } from '../api/policy';
 import { gameLookup } from '../api/fixtures';
 import './discover.css';
-import { PackageCard } from '../components/PackageCard';
 import { Cover } from '../components/Cover';
 import { EntryTile, GameTile, type TileTone } from '../components/EntryTile';
 import { Badge, Status, useLoad } from '../components/shared';
@@ -37,13 +36,13 @@ export function discoverCounts(catalog: LauncherPackage[], featuredId: string | 
 export function heroLabel(action: PrimaryAction): string {
     switch (action.kind) {
         case 'play': return 'Play';
-        case 'setup': return 'Set up & play';
+        case 'setup': return 'Set up';
         case 'get-game': return `Get ${action.gameName}`;
         case 'blocked': return 'Launch blocked';
         case 'playing': return 'Playing';
     }
 }
-/** The "Jump back in" card: one primary button (Play or Set up) and Details. */
+/** The "Jump back in" card: one primary button (Play or Set up) and Details. Play opens the item page, which launches at once (D10). */
 export function DiscoverHero({ pkg, open, eyebrow }: { pkg: LauncherPackage; open: ScreenProps['open']; eyebrow?: string }) {
     const action = primaryAction(pkg);
     return <article className="feature hero-card"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/><div className="feature-body hero-body">
@@ -63,11 +62,11 @@ export const discoverShelves = [
 ] as const;
 export function Discover({ api, revision, open, howChecks }: ScreenProps & { howChecks?: () => void }) {
     const [load, retry] = useLoad(() => api.listCatalog(), revision, { api, memo: 'catalog' });
-    return <DiscoverContent api={api} open={open} load={load} retry={retry} howChecks={howChecks}/>;
+    return <DiscoverContent open={open} load={load} retry={retry} howChecks={howChecks}/>;
 }
 /** Search, filter and sort appear once the list is long enough to need them. */
 export const DISCOVER_CONTROLS_AT = 4;
-export function DiscoverContent({ api, open, load, retry, howChecks }: Pick<ScreenProps, 'api' | 'open'> & {
+export function DiscoverContent({ open, load, retry, howChecks }: Pick<ScreenProps, 'open'> & {
     load: import('../components/shared').LoadState<LauncherPackage[]>; retry: () => void; howChecks?: () => void;
 }) {
     const [filter, setFilter] = useState<DiscoverFilter>('All');
@@ -87,7 +86,7 @@ export function DiscoverContent({ api, open, load, retry, howChecks }: Pick<Scre
     {discoverShelves.map(shelf => {
         const items = filtered.filter(pkg => pkg.kind === shelf.kind);
         return items.length > 0 && <section className="shelf" key={shelf.kind} aria-label={shelf.title}><div className="shelf-head"><h2>{shelf.title}</h2><span className="hint">{shelf.hint}</span></div>
-            <div className="grid">{items.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div></section>;
+            <ul className="shelf-row">{items.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open}/></li>)}</ul></section>;
     })}
     {controls && filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => { setFilter('All'); setSearch(''); }}>Show everything</button></div>}
   </section>;

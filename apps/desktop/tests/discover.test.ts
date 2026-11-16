@@ -58,10 +58,10 @@ describe('Discover selection', () => {
 
 describe('hero policy and markup', () => {
     it.each([
-        ['fresh', 'setup', 'Set up &amp; play'], ['manual-needed', 'setup', 'Set up &amp; play'],
+        ['fresh', 'setup', 'Set up'], ['manual-needed', 'setup', 'Set up'],
         ['installed', 'play', 'Play'], ['playing', 'playing', 'Playing'],
         ['drift', 'blocked', 'Launch blocked'], ['game-missing', 'get-game', 'Get Skyrim Special Edition'],
-        ['install-failed', 'setup', 'Set up &amp; play'], ['game-running', 'playing', 'Playing'],
+        ['install-failed', 'setup', 'Set up'], ['game-running', 'playing', 'Playing'],
         ['recovered', 'play', 'Play'],
     ] as const)('%s uses %s with matching label and steps', async (scenario: Scenario, kind, label) => {
         const api = new MockApi(0);

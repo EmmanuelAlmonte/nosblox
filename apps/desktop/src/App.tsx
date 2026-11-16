@@ -112,7 +112,7 @@ export function App({ api, scenarios, initial }: {
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
       {page === 'profile' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'how-checks' && <HowChecksScreen onBack={back}/>}
-      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify}/>}
+      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
     </ErrorBoundary></main></div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}

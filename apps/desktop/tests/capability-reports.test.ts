@@ -6,13 +6,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { consentShown, evidenceTrust, fixedStrings, readDiff, readEvidence, readReport, reportTexts, reportViews, unavailableFiles } from '../src/api/reports';
 import { EvidenceList, ReportBlock, ReportList, planViews } from '../src/components/CapabilityReports';
-import { RealPlanDetails, planReady } from '../src/screens/PackageScreen';
-import { PortChecklist, type PortView } from '../src/components/PortSetup';
+import { ConsentScreen } from '../src/components/setup/ConsentScreen';
+import { consentView } from '../src/components/setup/consent';
+import { consentTexts } from '../src/components/setup/setupTexts';
+import { PortConsent, type PortView } from '../src/components/PortSetup';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { PORT_ID, emptyPortStatus, examplePortFolders } from '../src/api/ports';
 import type { InstallPlan, PortStatus } from '../src/api/types';
 import screen from '../src/screens/PackageScreen.tsx?raw';
+import consentSource from '../src/components/setup/ConsentScreen.tsx?raw';
 
 const sha = (pair: string) => pair.repeat(32);
 const A = sha('a1'); const B = sha('b2'); const C = sha('c3');
@@ -213,53 +216,56 @@ describe('consent needs every file state on screen', () => {
     });
 });
 
-describe('plan dialog: per-file reports above native consent', () => {
+describe('consent screen: per-file reports above native consent', () => {
     const digest = sha('d4');
     const native = [{ name: 'Data/SKSE/Plugins/SkyCraft.dll', size: 4036608, sha256: A, source: 'SkyCraft-0.1.2.zip' }, { name: 'skse64_loader.exe', size: 300000, sha256: B, source: 'SKSE' }];
     const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: [], firstLaunch: [], missing: [], trustApprovalRequired: true, digest, gameRoot: 'C:\\Fixture',
         downloadApprovalRequired: false, downloads: [], nativeApprovals: native };
-    const render = (plan: InstallPlan, extra: Partial<Parameters<typeof RealPlanDetails>[0]> = {}) => renderToStaticMarkup(React.createElement(RealPlanDetails, { plan, approval: false, setApproval: () => {}, downloadApproval: false, setDownloadApproval: () => {}, ...extra }));
-    const nativeBox = (html: string) => /<input type="checkbox"( disabled="")?\/>I approve running these exact native file hashes/.exec(html);
+    const render = (plan: InstallPlan, extra: Partial<Parameters<typeof ConsentScreen>[0]> = {}) => renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {}, ...extra }));
+    // Group 1 holds the disabled attribute: the one consent click is off.
+    const agree = (html: string) => /<button class="btn btn-play"( disabled="")?>Agree and set up<\/button>/.exec(html);
     it('shows each file to approve with its state sentence, notes and diff, and turns consent on', () => {
         const plan: InstallPlan = { ...base, capabilityReports: { [A]: report(A, { capabilities: [network], notes: ['loads-libraries-at-runtime'] }), [B]: report(B, { notes: ['no-imports'] }) },
             capabilityDiffs: { [A]: diff({ added: ['network'] }), [B]: diff({ reason: 'no-baseline', baseline_sha256: null }) } };
         const html = render(plan);
+        expect(html).toContain('<h4>What this code can do</h4>');
+        expect(html).toContain('<b><bdi>Data/SKSE/Plugins/SkyCraft.dll</bdi></b><div class="report" data-report="full">');
+        // Details keeps the exact file, size, hash and source.
         expect(html).toContain('<h3>Native code to approve</h3>');
-        expect(html).toContain(`<b>Data/SKSE/Plugins/SkyCraft.dll</b> · 4,036,608 bytes<br/>SHA-256 <code>${A}</code><br/>From <code>SkyCraft-0.1.2.zip</code><div class="report" data-report="full">`);
+        expect(html).toContain(`<b>Data/SKSE/Plugins/SkyCraft.dll</b> · 4,036,608 bytes<br/>SHA-256 <code>${A}</code><br/>From <code>SkyCraft-0.1.2.zip</code>`);
         expect(html).toContain('<b><bdi>use the network</bdi></b> (9)');
         expect(html).toContain('can now: use the network.');
         expect(html).toContain('None of the listed capabilities found in what nosblox read. This is not a safety result.');
         expect(html).toContain('No earlier approved version of this file to compare with.');
-        expect(nativeBox(html)![1]).toBeUndefined();
+        expect(agree(html)![1]).toBeUndefined();
         expect(html).toContain('Approval is consent, not a safety verdict.');
         expect(html).not.toContain(reportTexts.panel.consentOff);
     });
     it.each([['a full report', report(A, { capabilities: [network] })], ['the partial sentence', truncatedPe], ['the none sentence', machO], ['the no-report sentence', undefined]])('lets consent be given once %s is shown', (_name, value) => {
         const html = render({ ...base, nativeApprovals: [native[0]!], capabilityReports: value ? { [A]: value } : {} });
         expect(html).toContain('class="report"');
-        expect(nativeBox(html)![1]).toBeUndefined();
+        expect(agree(html)![1]).toBeUndefined();
     });
     it('keeps consent off with none of them on screen', () => {
         const pending = render({ ...base, capabilityReports: { [A]: importFreePe, [B]: report(B) } }, { pending: true });
-        expect(nativeBox(pending)![1]).toBe(' disabled=""');
+        expect(agree(pending)![1]).toBe(' disabled=""');
         expect(pending).toContain('<p role="status">Reading the files again…</p>');
-        expect(pending).toContain(reportTexts.panel.consentOff);
         expect(pending).not.toContain('class="report"');
         const unbound = render({ ...base, nativeApprovals: [{ ...native[0]!, sha256: 'not-a-hash' }] });
-        expect(nativeBox(unbound)![1]).toBe(' disabled=""');
+        expect(agree(unbound)![1]).toBe(' disabled=""');
+        expect(unbound).toContain(reportTexts.panel.consentOff);
         expect(unbound).not.toContain('class="report"');
-        // The checkbox cannot be ticked, so the plan cannot be confirmed.
-        expect(planReady(base, false, false, false)).toBe(false);
+        expect(consentView(base, { mock: false, pending: true }).gate.kind).toBe('pending');
     });
     it('keeps consent off, with the fixed notice, when the plan’s evidence says blocked', () => {
         const reports = { [A]: report(A, { capabilities: [network] }), [B]: report(B) };
         const listed = render({ ...base, capabilityReports: reports, evidence: { level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] } });
-        expect(nativeBox(listed)![1]).toBe(' disabled=""');
+        expect(agree(listed)![1]).toBe(' disabled=""');
         expect(listed).toContain(reportTexts.evidence.blockedNotice);
         expect(listed).not.toContain(reportTexts.panel.consentOff);
-        const clear = render({ ...base, capabilityReports: reports, evidence: { level: 'unverified', checks: [{ id: 'blocklist', outcome: 'not-listed' }] } });
-        expect(nativeBox(clear)![1]).toBeUndefined();
-        expect(clear).not.toContain(reportTexts.evidence.blockedNotice);
+        const open = render({ ...base, capabilityReports: reports, evidence: { level: 'unverified', checks: [{ id: 'blocklist', outcome: 'not-listed' }] } });
+        expect(agree(open)![1]).toBeUndefined();
+        expect(open).not.toContain(reportTexts.evidence.blockedNotice);
     });
     it('offers the download step first when a report is missing because the archive is not on this PC', () => {
         const download = { filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'official release page', sha256: C };
@@ -268,21 +274,19 @@ describe('plan dialog: per-file reports above native consent', () => {
         const off = render(plan, { download: { start, busy: false, error: '' } });
         expect(off).toContain('No capability report: the archive is not downloaded yet.');
         expect(off).toContain(reportTexts.downloadFirst);
-        expect(off).toContain('<button class="btn" disabled="">Download first</button>');
+        // The Download first click is the download consent; it never installs.
+        expect(off).toContain('<button class="btn">Download first</button>');
         // Approval stays possible with the fixed sentence on screen; the download step is an offer.
-        expect(nativeBox(off)![1]).toBeUndefined();
-        const on = render(plan, { downloadApproval: true, download: { start, busy: false, error: '' } });
-        expect(on).toContain('<button class="btn">Download first</button>');
-        expect(render(plan, { downloadApproval: true, download: { start, busy: true, error: '' } })).toContain('<button class="btn" disabled="">Downloading…</button>');
-        expect(render({ ...plan, digest: null }, { downloadApproval: true, download: { start, busy: false, error: '' } })).toContain('<button class="btn" disabled="">Download first</button>');
-        expect(render({ ...plan, missing: ['skse64'] }, { downloadApproval: true, download: { start, busy: false, error: '' } })).toContain('<button class="btn" disabled="">Download first</button>');
+        expect(agree(off)![1]).toBeUndefined();
+        expect(render(plan, { download: { start, busy: true, error: '' } })).toContain('<button class="btn" disabled="">Downloading…</button>');
+        expect(render({ ...plan, digest: null }, { download: { start, busy: false, error: '' } })).toContain('<button class="btn" disabled="">Download first</button>');
         expect(render(plan, { download: { start, busy: false, error: 'PLAN_CHANGED: the plan changed' } })).toContain('<p class="error-text" role="alert">PLAN_CHANGED: the plan changed</p>');
         // Without the bridge command the notice still says what is missing.
         expect(render(plan)).toContain(reportTexts.downloadFirst); expect(render(plan)).not.toContain('Download first</button>');
     });
     it('offers the download step when the CLI sends neither a report nor a reason and a download is pending', () => {
         const pending = { filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'official release page', sha256: C };
-        const html = render({ ...base, downloadApprovalRequired: true, downloads: [pending] }, { downloadApproval: true, download: { start: () => {}, busy: false, error: '' } });
+        const html = render({ ...base, downloadApprovalRequired: true, downloads: [pending] }, { download: { start: () => {}, busy: false, error: '' } });
         expect(html.match(/No capability report: it is not available\./g)).toHaveLength(2);
         expect(html).toContain(reportTexts.downloadFirst);
         expect(html).toContain('<button class="btn">Download first</button>');
@@ -326,20 +330,18 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
     const outputs = [{ path: 'release/t6-session', size: 1234567, sha256: A }, { path: 'release/t6-client', size: 7654321, sha256: B }];
     const status = (over: Partial<PortStatus['runtime']> = {}, evidence: unknown = null): PortStatus => ({ ...emptyPortStatus(), content: { gameDir: 'D:\\Games\\Black Ops II', missing: [] },
         runtime: { rev: 'f'.repeat(40), built: true, approved: false, outputs, reports: {}, diffs: {}, ...over }, evidence });
-    const render = (view: PortView, approved = false) => renderToStaticMarkup(React.createElement(PortChecklist, { view, phase: null, problem: null, notice: '', approved,
-        setApproved: () => {}, saveFolder: async () => {}, build: () => {}, approve: () => {}, importFolder: () => {}, play: () => {}, test: () => {}, stop: () => {} }));
+    const render = (view: PortView) => renderToStaticMarkup(React.createElement(PortConsent, { view, phase: null, facts: [], onHowChecks: () => {}, approve: () => {} }));
     const folders = { ...examplePortFolders, source: 'C:\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II' };
-    // Group 1 holds the disabled attribute; a ticked box also carries `checked`.
-    const box = (html: string) => /<input type="checkbox"( disabled="")?(?: checked="")?\/>I approve running these exact files/.exec(html);
-    const approve = (html: string) => /<button class="btn"( disabled="")?>Approve<\/button>/.exec(html);
+    // Group 1 holds the disabled attribute of the one Agree click.
+    const approve = (html: string) => /<button class="btn btn-play"( disabled="")?>Agree and approve<\/button>/.exec(html);
     it('shows the Mac outputs as files nosblox cannot read yet, with approval still possible', () => {
         const mac = { [A]: { ...machO, sha256: A }, [B]: report(B, { format: 'macho', analysis: 'none', reason: 'format-not-analysed' }) };
-        const html = render({ status: status({ reports: mac, diffs: { [A]: diff({ reason: 'no-baseline', baseline_sha256: null }), [B]: diff({ reason: 'not-analysed' }) } }), folders }, true);
+        const html = render({ status: status({ reports: mac, diffs: { [A]: diff({ reason: 'no-baseline', baseline_sha256: null }), [B]: diff({ reason: 'not-analysed' }) } }), folders });
         expect(html.match(/nosblox cannot read this kind of file yet \(macOS program\)\. No capability list\./g)).toHaveLength(2);
         expect(html).toContain('No earlier approved version of this file to compare with.');
         expect(html).toContain('nosblox could not compare this file with the version you approved before.');
         expect(html).not.toContain('report-caps');
-        expect(box(html)![1]).toBeUndefined(); expect(approve(html)![1]).toBeUndefined();
+        expect(approve(html)![1]).toBeUndefined();
         // The existing lines stay.
         expect(html).toContain(`<b>release/t6-session</b> · 1,234,567 bytes<br/>SHA-256 <code>${A}</code>`);
         expect(html).toContain('Approval is your consent, not a safety check.');
@@ -348,7 +350,7 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
         const html = render({ status: status({ reports: { [A]: report(A, { capabilities: [network] }), [B]: report(B, { analysis: 'partial', reason: 'malformed', notes: ['no-imports'] }) } }), folders });
         expect(html).toContain('<b><bdi>use the network</bdi></b> (9)');
         expect(html).toContain('Only part of this file could be read (its layout is damaged or unexpected). The list may be incomplete.');
-        expect(box(html)![1]).toBeUndefined();
+        expect(approve(html)![1]).toBeUndefined();
     });
     it('shows a file the host dropped, or an older host that sends no members, as not available', () => {
         const dropped = render({ status: status({ reports: { [A]: importFreePe } }), folders });
@@ -356,18 +358,18 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
         const old = { ...status(), runtime: { rev: 'f'.repeat(40), built: true, approved: false, outputs } } as unknown as PortStatus;
         const html = render({ status: old, folders });
         expect(html.match(/No capability report: it is not available\./g)).toHaveLength(2);
-        expect(box(html)![1]).toBeUndefined();
+        expect(approve(html)![1]).toBeUndefined();
         expect(render({ status: status({ unavailable: [{ name: 'release/t6-client', sha256: B, reason: 'hash-mismatch' }] }), folders })).toContain('No capability report: the file does not match its recorded hash.');
     });
     it('keeps consent off for a blocklisted build, and for an output whose hash cannot be bound', () => {
-        const blocked = render({ status: status({}, { level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] }), folders }, true);
+        const blocked = render({ status: status({}, { level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] }), folders });
         expect(blocked).toContain(reportTexts.evidence.blockedNotice);
-        expect(box(blocked)![1]).toBe(' disabled=""'); expect(approve(blocked)![1]).toBe(' disabled=""');
-        const unbound = render({ status: status({ outputs: [{ path: 'release/t6-session', size: 1, sha256: 'short' }] }), folders }, true);
-        expect(box(unbound)![1]).toBe(' disabled=""'); expect(approve(unbound)![1]).toBe(' disabled=""');
+        expect(approve(blocked)![1]).toBe(' disabled=""');
+        const unbound = render({ status: status({ outputs: [{ path: 'release/t6-session', size: 1, sha256: 'short' }] }), folders });
+        expect(approve(unbound)![1]).toBe(' disabled=""');
         // Control: the same build with unverified evidence can be approved.
-        const open = render({ status: status({}, { level: 'unverified', checks: [] }), folders }, true);
-        expect(box(open)![1]).toBeUndefined(); expect(approve(open)![1]).toBeUndefined();
+        const open = render({ status: status({}, { level: 'unverified', checks: [] }), folders });
+        expect(approve(open)![1]).toBeUndefined();
     });
     it('previews example reports in the mock, and its prepare result carries none', async () => {
         const api = new MockApi(0);
@@ -474,8 +476,10 @@ describe('VA17: fixed desktop strings carry no verdict word', () => {
         expect(fixedStrings({ ...reportTexts, extra: { note: 'Verified by nosblox' } }).some(text => verdict(text) !== null)).toBe(true);
         expect(fixedStrings({ a: (value: string) => `Safe (${value})` })).toEqual(['Safe (x)']);
     });
-    it('says "not a safety verdict" for consent in both dialogs', () => {
-        expect(screen).toContain('Approval is consent, not a safety verdict.');
+    it('says "not a safety verdict" for consent on the consent screen, and the port says it is not a safety check', () => {
+        expect(consentTexts.consentNote).toBe('Approval is consent, not a safety verdict.');
+        expect(consentSource).toContain('{t.consentNote}');
+        expect(consentTexts.port.note).toBe('Approval is your consent, not a safety check.');
         // The hard-coded SkyCraft capability prose is gone: the page shows report data and the manifest declaration.
         for (const prose of ['Launches its bundled Prism launcher', 'Prism downloads Minecraft, Fabric and Java on first run', 'Writes worlds and account data'])
             expect(screen).not.toContain(prose);
@@ -526,7 +530,7 @@ describe('real adapter: reports, diffs and evidence cross the IPC unchanged', ()
         expect(plan).toMatchObject({ capabilityReports: {}, capabilityDiffs: {}, reportFiles: [] });
         expect(plan.capabilityUnavailable).toBeUndefined();
         expect(plan.evidence).toBeUndefined();
-        const html = renderToStaticMarkup(React.createElement(RealPlanDetails, { plan, approval: false, setApproval: () => {}, downloadApproval: false, setDownloadApproval: () => {} }));
+        const html = renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {} }));
         expect(html.match(/No capability report: it is not available\./g)).toHaveLength(2);
         expect(html).not.toContain('report-caps');
     });

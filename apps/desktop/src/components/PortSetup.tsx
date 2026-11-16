@@ -1,16 +1,21 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
 import { joinFailureText, plainPath, portError } from '../api/ports';
-import { Dialog, messageOf, type Notify } from './shared';
+import { messageOf, type Notify } from './shared';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
 import { ReportBlock } from './CapabilityReports';
 import { consentShown, readEvidence, reportTexts, reportViews } from '../api/reports';
+import { CheckPanel } from './checks/CheckBadges';
+import { checksBlock, type CheckFact } from './checks/checkFacts';
+import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
+import { consentTexts, stepTexts } from './setup/setupTexts';
 import './ports.css';
-// The BO2Rust page (docs/design/ports-m4.md, slices 1 and 2): Play opens your lobby (the host
-// command) and Stop ends it. Only unfinished setup steps show, with their fix. The one-PC
-// two-window run is a test, shown only in Developer mode. Every fact comes from
-// `nosblox port-status`; every action runs one CLI command.
+// BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
+// the item page's stepper shows one step at a time, the consent step approves exactly the built
+// files shown, and Play opens your lobby (the host command) with one click. The one-PC two-window
+// run is a test, shown only in Developer mode. Every fact comes from `nosblox port-status`; every
+// action runs one CLI command.
 
 export interface PortView { status: PortStatus; folders: PortFolders; }
 export type PortStepId = 'files' | 'built' | 'approved' | 'prepared';
@@ -89,7 +94,7 @@ function FolderField({ label, kind, initial, save }: { label: string; kind: Port
     </form>;
 }
 
-/** Asks for the prepared folder BO2Rust's t6-prepare made; Import opens a confirmation. */
+/** Asks for the prepared folder BO2Rust's t6-prepare made; Import copies and checks it. */
 function ImportField({ busy, chosen }: { busy: boolean; chosen: (path: string) => void }) {
     const [value, setValue] = useState('');
     const id = useId();
@@ -99,157 +104,192 @@ function ImportField({ busy, chosen }: { busy: boolean; chosen: (path: string) =
     </form>;
 }
 
-function StepIcon({ done, number }: { done: boolean; number: number }) {
-    return <span className={`ico ${done ? 'ico-ok' : ''}`} aria-hidden="true">{done ? '✓' : number}</span>;
+
+/** BO2Rust's steps for the stepper, from port-status alone (`portSteps`), plus Play. */
+export type PortStepKey = PortStepId | 'play';
+const portTitles: Record<PortStepId, string> = {
+    files: stepTexts.titles.portFiles, built: stepTexts.titles.build, approved: stepTexts.titles.review, prepared: stepTexts.titles.data,
+};
+export function portSetupSteps(view: PortView): SetupStep<PortStepKey>[] {
+    return [...portSteps(view).map(step => ({ id: step.id, title: portTitles[step.id], done: step.done })), { id: 'play' as const, title: stepTexts.titles.play, done: false }];
 }
 
-export function PortChecklist({ view, phase, problem, notice, approved, setApproved, saveFolder, build, approve, importFolder, play, test, stop, devMode = false }: {
-    view: PortView;
-    phase: PortPhase;
-    problem: PortProblem | null;
-    notice: string;
-    /** The "I approve" box is ticked for the files shown. */
-    approved: boolean;
-    setApproved: (value: boolean) => void;
+export interface PortActions {
     saveFolder: (kind: PortFolderKind, path: string) => Promise<void>;
+    /** The Build click: builds from the saved folder (consent for the build itself). */
     build: () => void;
-    approve: () => void;
-    /** Opens the import confirmation for this folder. */
+    /** The Agree click: approves exactly the outputs that were on screen. */
+    approve: (outputs: PortOutput[]) => void;
+    /** The Import click for this folder. */
     importFolder: (path: string) => void;
     /** Opens your lobby on this PC's network address (the host command). */
     play: () => void;
     /** Developer mode only: 1 server and 2 windows on this PC (the launch command). */
     test: () => void;
     stop: () => void;
-    devMode?: boolean;
+}
+
+/** The Play step and the item page's Play: the running session with Stop, or Play (and the dev test). */
+export function PortPlayControls({ view, phase, devMode, blocked = false, play, test, stop }: {
+    view: PortView; phase: PortPhase; devMode: boolean;
+    /** A check blocks use (local blocklist): Play stays off. */
+    blocked?: boolean;
+} & Pick<PortActions, 'play' | 'test' | 'stop'>) {
+    const session = view.status.session;
+    const ready = portReady(view);
+    const busy = phase !== null;
+    if (session.running) return <div className="actions port-actions"><p role="status"><b>{sessionLabel(session)}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
+    return <div className="port-play">
+        <div className="actions port-actions">
+            <button className="btn btn-play" disabled={!ready || busy || blocked} onClick={play}>{phase === 'hosting' ? 'Opening lobby…' : 'Play'}</button>
+            {devMode && <button className="btn" disabled={!ready || busy || blocked} onClick={test}>{phase === 'starting' ? 'Starting…' : 'Test on this PC (2 windows)'}</button>}
+            {phase === 'joining' && <p role="status">Joining your friend…</p>}
+            {!ready && <p className="hint">Finish the steps above to play.</p>}
+        </div>
+        <ul className="list port-line">
+            <li>Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.</li>
+            <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>
+            {devMode && <li>The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.</li>}
+        </ul>
+    </div>;
+}
+
+/** One step's body. Build, approval and import each keep their own click and say what it does. */
+export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, actions }: {
+    step: PortStepKey; view: PortView; phase: PortPhase; devMode: boolean;
+    /** The check facts for the consent step; a blocking fact keeps approval and Play off. */
+    facts: readonly CheckFact[];
+    onHowChecks: () => void;
+    actions: PortActions;
 }) {
     const { status, folders } = view;
-    const steps = portSteps(view);
-    const [files, built, approval, prepared] = steps.map(step => step.done) as [boolean, boolean, boolean, boolean];
     const busy = phase !== null;
-    const ready = portReady(view);
-    const session = status.session;
-    const running = session.running;
-    const lastJoinFailed = !running && session.kind === 'join' && session.join?.state === 'failed';
-    // Step 3 reads reports, diffs and evidence from port-status only (verification-and-tips.md 2.7).
-    // Each file shows a capability list or a fixed sentence; the approval box needs every one on screen.
-    const outputFiles = status.runtime.outputs.map(file => ({ name: file.path, sha256: file.sha256 }));
-    const outputViews = reportViews(outputFiles, status.runtime.reports, status.runtime.diffs, status.runtime.unavailable);
-    const blocked = readEvidence(status.evidence)?.level === 'blocked';
-    const consent = consentShown(outputFiles, outputViews) && !blocked;
-    const items = [
-        <li className="req" key="files"><StepIcon done={files} number={1}/><div className="req-text"><b>{steps[0]!.title}</b>
-            {files ? <p>Found in <code>{plainPath(status.content.gameDir ?? '')}</code></p> : <>
+    const done = Object.fromEntries(portSteps(view).map(item => [item.id, item.done])) as Record<PortStepId, boolean>;
+    switch (step) {
+        case 'files': return <div className="req-text">
+            {done.files ? <p>Found in <code>{plainPath(status.content.gameDir ?? '')}</code></p> : <>
                 {status.content.gameDir === null ? <p>Choose your Black Ops 2 folder.</p>
                     : <><p>Missing in <code>{plainPath(status.content.gameDir)}</code>:</p><ul className="list">{status.content.missing.map(file => <li key={file}><code>{file}</code></li>)}</ul></>}
-                <FolderField label="Black Ops 2 folder" kind="gameDir" initial={folders.gameDir ?? ''} save={saveFolder}/>
+                <FolderField label="Black Ops 2 folder" kind="gameDir" initial={folders.gameDir ?? ''} save={actions.saveFolder}/>
             </>}
-        </div></li>,
-        <li className="req" key="built"><StepIcon done={built} number={2}/><div className="req-text"><b>{steps[1]!.title}</b>
+        </div>;
+        case 'built': return <div className="req-text">
             {phase === 'building' ? <p role="status">Building… This can take many minutes. You can keep using nosblox.</p>
-                : built ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
-                    : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={saveFolder}/></>
-                        : <><p>From <code>{folders.source}</code></p><button className="btn" disabled={busy} onClick={build}>Build</button></>}
-        </div></li>,
-        <li className="req" key="approved"><StepIcon done={approval} number={3}/><div className="req-text"><b>{steps[2]!.title}</b>
-            {approval ? <p>You approved these files.</p> : !built ? <p>After the build.</p> : <>
-                <p>These files will run on this PC:</p>
-                <ul className="list port-files">{status.runtime.outputs.map(file => { const view = outputViews.find(candidate => candidate.sha256 === file.sha256 && candidate.name === file.path); return <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code>{view && <ReportBlock view={view}/>}</li>; })}</ul>
-                {blocked && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
-                <label className="check"><input type="checkbox" checked={approved} disabled={busy || !consent} onChange={e => setApproved(e.target.checked)}/>I approve running these exact files</label>
-                <p className="hint">Approval is your consent, not a safety check.</p>
-                <button className="btn" disabled={!approved || !consent || busy || status.runtime.outputs.length === 0} onClick={approve}>{phase === 'approving' ? 'Approving…' : 'Approve'}</button>
-            </>}
-        </div></li>,
-        <li className="req" key="prepared"><StepIcon done={prepared} number={4}/><div className="req-text"><b>{steps[3]!.title}</b>
+                : done.built ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
+                    : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder}/></>
+                        : <>
+                            <p>From <code>{folders.source}</code></p>
+                            <p>Build makes BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> from that folder into nosblox’s own data folder. This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
+                            <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
+                            <button className="btn btn-play" disabled={busy} onClick={actions.build}>Build</button>
+                        </>}
+        </div>;
+        case 'approved': return <PortConsent view={view} phase={phase} facts={facts} onHowChecks={onHowChecks} approve={actions.approve}/>;
+        case 'prepared': return <div className="req-text">
             {phase === 'importing' ? <p role="status">Importing and checking against your Black Ops 2 files… This can take a few minutes.</p>
-                : prepared ? <>
+                : done.prepared ? <>
                     <p>Imported{status.prepared.seeded ? ' (seeded from your BO2Rust prepared files)' : ''}. It matches your Black Ops 2 files.</p>
                     {status.prepared.dropped.length > 0 && <p className="hint">Off in this folder: {status.prepared.dropped.map(droppedName).join(', ')}.</p>}
                 </> : <>
                     {status.prepared.imported
                         ? <p className="warn-text">The imported folder is incomplete. Import a complete one.</p>
                         : <p>Make a prepared folder with BO2Rust’s <code>t6-prepare</code>, then import it. nosblox copies it into <code>{folders.assetsDir}</code> and checks it.</p>}
-                    <ImportField busy={busy} chosen={importFolder}/>
+                    <p className="hint">Import copies the folder you enter into <code>{folders.assetsDir}</code>, then checks it against your Black Ops 2 files. It replaces the folder imported before, if any. The folder you chose is not changed.</p>
+                    <ImportField busy={busy} chosen={actions.importFolder}/>
                 </>}
-        </div></li>,
-    ];
-    // Only unfinished steps show, with their fix; finished ones are not shown.
-    const open = items.filter((_, index) => !steps[index]!.done);
-    return <div className="panel port-setup">
-        {ready ? <h2>Play with friends</h2> : <><h2>Finish setting up</h2><ol className="port-steps">{open}</ol></>}
-        {problem && <div className="notice error" role="alert"><p>{problem.text}</p></div>}
-        {lastJoinFailed && !problem && <div className="notice error" role="alert"><p>{sessionText(session)}</p></div>}
-        {notice && <p className="port-notice" role="status">{notice}</p>}
-        <div className="actions port-actions">{running
-            ? <><p role="status"><b>{sessionLabel(session)}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></>
-            : <>
-                <button className="btn btn-play" disabled={!ready || busy} onClick={play}>{phase === 'hosting' ? 'Opening lobby…' : 'Play'}</button>
-                {devMode && <button className="btn" disabled={!ready || busy} onClick={test}>{phase === 'starting' ? 'Starting…' : 'Test on this PC (2 windows)'}</button>}
-                {phase === 'joining' && <p role="status">Joining your friend…</p>}
-                {!ready && <p className="hint">Finish the steps above to play.</p>}
-            </>}
-        </div>
-        <p className="hint port-line">Play opens your lobby. Invite friends on the same network to join.</p>
+        </div>;
+        case 'play': return <PortPlayControls view={view} phase={phase} devMode={devMode} blocked={checksBlock(facts)} play={actions.play} test={actions.test} stop={actions.stop}/>;
+    }
+}
+
+/**
+ * The consent step of a port: "Here's exactly what will happen" for the built files. Each file
+ * shows its capability list or a fixed sentence; Agree needs every one on screen and no blocklist
+ * entry, and it approves exactly the files shown (the host refuses if they changed meanwhile).
+ */
+export function PortConsent({ view, phase, facts, onHowChecks, approve }: {
+    view: PortView; phase: PortPhase; facts: readonly CheckFact[]; onHowChecks: () => void; approve: (outputs: PortOutput[]) => void;
+}) {
+    const { status } = view;
+    const t = consentTexts.port;
+    if (!status.runtime.built) return <p>{t.afterBuild}</p>;
+    if (status.runtime.approved) return <p>{t.done}</p>;
+    // Reports, diffs and evidence come from port-status only (verification-and-tips.md 2.7).
+    const outputs = status.runtime.outputs;
+    const files = outputs.map(file => ({ name: file.path, sha256: file.sha256 }));
+    const views = reportViews(files, status.runtime.reports, status.runtime.diffs, status.runtime.unavailable);
+    const blocked = readEvidence(status.evidence)?.level === 'blocked' || checksBlock(facts);
+    const consent = consentShown(files, views) && !blocked;
+    return <div className="consent">
+        <h3 className="consent-title">{consentTexts.title}</h3>
+        <p>{t.lead}</p>
+        <ul className="list port-files">{outputs.map(file => { const shown = views.find(candidate => candidate.sha256 === file.sha256 && candidate.name === file.path); return <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code>{shown && <ReportBlock view={shown}/>}</li>; })}</ul>
+        {blocked && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
+        {!consent && !blocked && <p className="hint">{reportTexts.panel.consentOff}</p>}
+        <CheckPanel facts={facts} onHowChecks={onHowChecks} headingLevel={3}/>
+        <p className="hint">{consentTexts.port.note}</p>
+        <div className="actions"><button className="btn btn-play" disabled={!consent || phase !== null || outputs.length === 0} onClick={() => approve(outputs)}>{phase === 'approving' ? t.approving : t.agree}</button></div>
     </div>;
 }
 
-export function PortBuildDialog({ view, confirm, cancel }: { view: PortView; confirm: () => void; cancel: () => void }) {
-    return <Dialog title="Build BO2Rust?" onClose={cancel}>
-        <p>nosblox builds BO2Rust <code>{view.status.runtime.rev.slice(0, 8)}</code> from <code>{view.folders.source}</code> into its own data folder.</p>
-        <p>This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
-        <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
-        <div className="actions"><button className="btn btn-play" onClick={confirm}>Build</button><button className="btn" onClick={cancel}>Cancel</button></div>
-    </Dialog>;
+/** The port stepper: numbered steps on the left, the current step's body on the right. */
+export function PortChecklist({ view, phase, problem, notice, devMode = false, selected = null, title = 'BO2Rust', facts = [], onHowChecks = () => {}, actions }: {
+    view: PortView;
+    phase: PortPhase;
+    problem: PortProblem | null;
+    notice: string;
+    devMode?: boolean;
+    /** The step to show; by default the first one not done. */
+    selected?: PortStepKey | null;
+    title?: string;
+    facts?: readonly CheckFact[];
+    onHowChecks?: () => void;
+    actions: PortActions;
+}) {
+    const steps = portSetupSteps(view);
+    const current = currentStep(steps, selected)!;
+    const lastJoinFailed = !view.status.session.running && view.status.session.kind === 'join' && view.status.session.join?.state === 'failed';
+    return <div className="port-setup">
+        <SetupStepper title={title} steps={steps} current={current.id}>
+            {problem && <div className="notice error" role="alert"><p>{problem.text}</p></div>}
+            {lastJoinFailed && !problem && <div className="notice error" role="alert"><p>{sessionText(view.status.session)}</p></div>}
+            {notice && <p className="port-notice" role="status">{notice}</p>}
+            <PortStepBody step={current.id} view={view} phase={phase} devMode={devMode} facts={facts} onHowChecks={onHowChecks} actions={actions}/>
+        </SetupStepper>
+    </div>;
 }
-export function PortPlayDialog({ confirm, cancel }: { confirm: () => void; cancel: () => void }) {
-    return <Dialog title="Play BO2Rust?" onClose={cancel}>
-        <ul className="list">
-            <li>Opens your lobby and your game window. Open CUSTOM GAMES in it to start the match.</li>
-            <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>
-        </ul>
-        <div className="actions"><button className="btn btn-play" onClick={confirm}>Play</button><button className="btn" onClick={cancel}>Cancel</button></div>
-    </Dialog>;
-}
-export function PortTestDialog({ confirm, cancel }: { confirm: () => void; cancel: () => void }) {
-    return <Dialog title="Test on this PC?" onClose={cancel}>
-        <p>Starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.</p>
-        <div className="actions"><button className="btn btn-play" onClick={confirm}>Start test</button><button className="btn" onClick={cancel}>Cancel</button></div>
-    </Dialog>;
-}
-export function PortImportDialog({ view, path, confirm, cancel }: { view: PortView; path: string; confirm: () => void; cancel: () => void }) {
-    return <Dialog title="Import this prepared folder?" onClose={cancel}>
-        <p>nosblox copies <code>{path}</code> into <code>{view.folders.assetsDir}</code>, then checks it against your Black Ops 2 files.</p>
-        <p>It replaces the folder imported before, if any. The folder you chose is not changed.</p>
-        <div className="actions"><button className="btn btn-play" onClick={confirm}>Import</button><button className="btn" onClick={cancel}>Cancel</button></div>
-    </Dialog>;
-}
+
 /** How often the page re-reads port-status while a session runs, to notice when it ends. */
 export const RUNNING_POLL_MS = 10_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
 
-/** Where PortSetup remembers its last checklist for a package. */
+/** Where the port state remembers its last checklist for a package. */
 export const portMemo = (id: string): string => `port:${id}`;
 
-export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: Notify }) {
+export type PortSetupState = ReturnType<typeof usePortSetup>;
+/**
+ * BO2Rust's state on its item page: port-status and folders (remembered between visits), the
+ * running or last long action, and one function per CLI command. Off for every other package.
+ * Long actions keep running after the page closes; their outcome then becomes a toast.
+ */
+export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabled: boolean) {
     // Read when the page opens; the switch lives in Settings.
     const [devMode] = useState(readDevMode);
     // A revisit shows the last checklist at once; port-status refreshes it (src/api/cache.ts).
-    const [view, setView] = useState<PortView | null>(() => recall<PortView>(api, portMemo(id)) ?? null);
+    const [view, setView] = useState<PortView | null>(() => enabled ? recall<PortView>(api, portMemo(id)) ?? null : null);
     const [loadError, setLoadError] = useState('');
     const [revision, setRevision] = useState(0);
-    const [phase, setPhase] = useState<PortPhase>(() => { const task = api.portTask(id); return task?.running ? task.kind : null; });
+    const [phase, setPhase] = useState<PortPhase>(() => { if (!enabled) return null; const task = api.portTask(id); return task?.running ? task.kind : null; });
     const [problem, setProblem] = useState<PortProblem | null>(null);
     const [notice, setNotice] = useState('');
-    const [approvedKey, setApprovedKey] = useState('');
-    const [dialog, setDialog] = useState<{ kind: 'build' | 'play' | 'test' } | { kind: 'import'; path: string } | null>(null);
     const mounted = useRef(true);
     // An action this page waits for, whether it started it or found it running.
     const waiting = useRef(false);
     const refresh = () => setRevision(n => n + 1);
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
+        if (!enabled) return;
         let current = true;
         const generation = dataCache(api)?.dataGeneration() ?? 0;
         void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(([status, folders]) => {
@@ -259,9 +299,9 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
             setLoadError('');
         }, error => { if (current) setLoadError(portError(error).text); });
         return () => { current = false; };
-    }, [api, id, revision]);
+    }, [api, id, revision, enabled]);
     // A background refresh that found different data, or an action that changed it, re-reads.
-    useEffect(() => dataCache(api)?.onDataChange(refresh), [api]);
+    useEffect(() => enabled ? dataCache(api)?.onDataChange(refresh) : undefined, [api, enabled]);
     const finish = (kind: PortTaskKind, failure: string | null) => {
         waiting.current = false;
         api.clearPortTask(id);
@@ -280,6 +320,7 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
     };
     useEffect(() => {
         mounted.current = true;
+        if (!enabled) return () => { mounted.current = false; };
         // An action started before this page opened (a join starts from Invites): wait for it, or show how it ended.
         const task = api.portTask(id);
         if (task?.running) adopt(task);
@@ -288,15 +329,15 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
         const unsubscribe = api.onPortTask((taskId, started) => { if (taskId === id && !waiting.current) adopt(started); });
         return () => { mounted.current = false; unsubscribe(); };
     // Runs once per page; finish and adopt only read stable values.
-    }, []);
+    }, [enabled]);
     const session = view?.status.session;
     const running = session?.running ?? false;
     const joining = running && session?.kind === 'join' && session.join?.state === 'joining';
     useEffect(() => {
-        if (!running) return;
+        if (!enabled || !running) return;
         const timer = setInterval(refresh, joining ? JOINING_POLL_MS : RUNNING_POLL_MS);
         return () => clearInterval(timer);
-    }, [running, joining]);
+    }, [enabled, running, joining]);
     const start = (kind: PortTaskKind, work: () => Promise<unknown>) => {
         waiting.current = true;
         setProblem(null);
@@ -310,22 +351,25 @@ export function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; n
             else if (kind === 'building') notify('BO2Rust is built. Open it to check and approve the files.', 'info');
         });
     };
-    if (!view) return <div className="panel port-setup">{loadError ? <div className="state-box error" role="alert"><p>{loadError}</p><button className="btn" onClick={refresh}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
-    const key = outputsKey(view.status.runtime.outputs);
-    const close = () => setDialog(null);
+    const actions: PortActions = {
+        saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); refresh(); },
+        build: () => start('building', () => api.preparePort(id, { confirmed: true })),
+        approve: outputs => start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })),
+        importFolder: path => start('importing', () => api.importPrepared(id, path, { confirmed: true })),
+        play: () => start('hosting', () => api.hostPort(id, { confirmed: true })),
+        test: () => { if (devMode) start('starting', () => api.launchPort(id, { confirmed: true })); },
+        stop: () => start('stopping', () => api.stopPort(id)),
+    };
+    return { view, loadError, phase, problem, notice, devMode, refresh, actions };
+}
+
+/** The port's setup section: a loading or error box until port-status answers, then the stepper. */
+export function PortSection({ port, title, selected = null, facts = [], onHowChecks }: {
+    port: PortSetupState; title?: string; selected?: PortStepKey | null; facts?: readonly CheckFact[]; onHowChecks?: () => void;
+}) {
+    if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.refresh}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
     return <>
-        {loadError && <div className="notice error" role="alert"><p>{loadError}</p></div>}
-        <PortChecklist view={view} phase={phase} devMode={devMode} problem={problem} notice={notice} approved={approvedKey === key && key !== ''} setApproved={value => setApprovedKey(value ? key : '')}
-            saveFolder={async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); refresh(); }}
-            build={() => setDialog({ kind: 'build' })}
-            approve={() => { const outputs = view.status.runtime.outputs; setApprovedKey(''); start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })); }}
-            importFolder={path => setDialog({ kind: 'import', path })}
-            play={() => setDialog({ kind: 'play' })}
-            test={() => setDialog({ kind: 'test' })}
-            stop={() => start('stopping', () => api.stopPort(id))}/>
-        {dialog?.kind === 'build' && <PortBuildDialog view={view} cancel={close} confirm={() => { close(); start('building', () => api.preparePort(id, { confirmed: true })); }}/>}
-        {dialog?.kind === 'play' && <PortPlayDialog cancel={close} confirm={() => { close(); start('hosting', () => api.hostPort(id, { confirmed: true })); }}/>}
-        {dialog?.kind === 'test' && devMode && <PortTestDialog cancel={close} confirm={() => { close(); start('starting', () => api.launchPort(id, { confirmed: true })); }}/>}
-        {dialog?.kind === 'import' && <PortImportDialog view={view} path={dialog.path} cancel={close} confirm={() => { const path = dialog.path; close(); start('importing', () => api.importPrepared(id, path, { confirmed: true })); }}/>}
+        {port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
+        <PortChecklist view={port.view} phase={port.phase} problem={port.problem} notice={port.notice} devMode={port.devMode} selected={selected} title={title} facts={facts} onHowChecks={onHowChecks} actions={port.actions}/>
     </>;
 }

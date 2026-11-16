@@ -100,12 +100,12 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
     it('shows a single production package as a Discover shelf without catalog controls', async () => {
         const { DiscoverContent } = await modules(real);
         const html = renderToStaticMarkup(React.createElement(DiscoverContent, {
-            api, open: noop, retry: noop, load: { status: 'ready', data: [catalogFixtures[0]!] },
+            open: noop, retry: noop, load: { status: 'ready', data: [catalogFixtures[0]!] },
         }));
         expect(html).toContain('Discover</h1>');
         expect(html).toContain('aria-label="Mods"');
         expect(html).not.toContain('aria-label="Rebuilt classics"');
-        expect(html.match(/class="card package-card"/g)).toHaveLength(1);
+        expect(html.match(/class="tile"/g)).toHaveLength(1);
         for (const text of ['discover-controls', 'type="search"', 'discover-sort'])
             expect(html, text).not.toContain(text);
     });
@@ -113,22 +113,24 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         const { DiscoverContent } = await modules(real);
         const bo2 = catalogFixtures.find(pkg => pkg.id === 'bo2rust')!;
         const html = renderToStaticMarkup(React.createElement(DiscoverContent, {
-            api, open: noop, retry: noop, load: { status: 'ready', data: [catalogFixtures[0]!, bo2] },
+            open: noop, retry: noop, load: { status: 'ready', data: [catalogFixtures[0]!, bo2] },
         }));
         expect(html.indexOf('aria-label="Mods"')).toBeLessThan(html.indexOf('SkyCraft'));
         expect(html.indexOf('aria-label="Rebuilt classics"')).toBeLessThan(html.indexOf(bo2.displayTitle));
         expect(html.indexOf('SkyCraft')).toBeLessThan(html.indexOf('aria-label="Rebuilt classics"'));
-        expect(html.match(/class="card package-card"/g)).toHaveLength(2);
+        expect(html.match(/class="tile"/g)).toHaveLength(2);
+        // Tiles open the item page; Discover itself has no Play button.
+        expect(html).not.toContain('btn-play');
         expect(html).not.toContain('class="feature');
     });
     it('offers search and filters once the list is long, and keeps an empty catalog free of controls', async () => {
         const { DiscoverContent } = await modules(real);
-        const full = renderToStaticMarkup(React.createElement(DiscoverContent, { api, open: noop, retry: noop, load: { status: 'ready', data: catalogFixtures } }));
+        const full = renderToStaticMarkup(React.createElement(DiscoverContent, { open: noop, retry: noop, load: { status: 'ready', data: catalogFixtures } }));
         expect(full).toContain('discover-controls');
-        expect(full.match(/class="card package-card"/g)).toHaveLength(catalogFixtures.length);
-        const none = renderToStaticMarkup(React.createElement(DiscoverContent, { api, open: noop, retry: noop, load: { status: 'ready', data: [] } }));
+        expect(full.match(/class="tile"/g)).toHaveLength(catalogFixtures.length);
+        const none = renderToStaticMarkup(React.createElement(DiscoverContent, { open: noop, retry: noop, load: { status: 'ready', data: [] } }));
         expect(none).not.toContain('discover-controls');
-        expect(none).not.toContain('class="grid"');
+        expect(none).not.toContain('class="shelf-row"');
     });
     it('renders My games tiles for game ids without bundled art or a known badge', async () => {
         const { MyGamesContent } = await modules(real);

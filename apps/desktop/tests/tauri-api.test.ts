@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 import { primaryAction } from '../src/api/policy';
-import { planReady, RealPlanDetails } from '../src/screens/PackageScreen';
+import { ConsentScreen } from '../src/components/setup/ConsentScreen';
+import { consentView } from '../src/components/setup/consent';
 import type { InstallPlan, ProgressStep } from '../src/api/types';
 type Event = { event: 'start' | 'finished' | 'failed' };
 class Channel { onmessage: (event: Event) => void = () => {}; }
@@ -186,35 +187,34 @@ describe('real Tauri IPC: honest package mapping', () => {
         expect(invoke.mock.calls).toEqual([['social_get', undefined], ['social_get', undefined]]);
     });
 });
-describe('real install plan dialog', () => {
+describe('real install plan on the consent screen', () => {
     const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: ['localappdata\\SkyCraft: worlds'], firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: false, digest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: false, downloads: [], nativeApprovals: [] };
-    const render = (plan: InstallPlan) => renderToStaticMarkup(React.createElement(RealPlanDetails, { plan, approval: false, setApproval: () => {}, downloadApproval: false, setDownloadApproval: () => {} }));
-    it('shows the whole plan and asks for each required approval with its own checkbox', () => {
+    const render = (plan: InstallPlan) => renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {} }));
+    const gate = (plan: InstallPlan, mock = false) => consentView(plan, { mock }).gate;
+    it('shows the whole plan and sends every required approval with the one Agree click', () => {
         const plan: InstallPlan = { ...base, overwrites: ['Data/existing.ini'], trustApprovalRequired: true, downloadApprovalRequired: true, downloads: [{ filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'official release page', sha256: digest }], nativeApprovals: [{ name: 'SkyCraft.dll', size: 4, source: 'official release page', sha256: 'b'.repeat(64) }] };
         const html = render(plan);
-        for (const text of ['C:\\Fixture', 'Data/SKSE/Plugins/SkyCraft.dll', 'Data/existing.ini', 'localappdata\\SkyCraft: worlds', 'SkyCraft-0.1.2.zip', '25,111,237 bytes', 'official release page', 'b'.repeat(64), 'I approve downloading', 'I approve running these exact native file hashes'])
+        for (const text of ['C:\\Fixture', 'Data/SKSE/Plugins/SkyCraft.dll', 'Data/existing.ini', 'localappdata\\SkyCraft: worlds', 'SkyCraft-0.1.2.zip', '25,111,237 bytes', 'official release page', 'b'.repeat(64), 'downloads exactly the files listed', 'approves running these exact native file hashes'])
             expect(html, text).toContain(text);
-        expect(html.match(/type="checkbox"/g)).toHaveLength(2);
-        expect(planReady(plan, false, false, false)).toBe(false);
-        expect(planReady(plan, true, false, false)).toBe(false);
-        expect(planReady(plan, false, true, false)).toBe(false);
-        expect(planReady(plan, true, true, false)).toBe(true);
-    });
-    it('needs no checkbox when nothing requires approval, but still needs a digest', () => {
-        const html = render(base);
         expect(html).not.toContain('type="checkbox"');
+        expect(gate(plan)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true } });
+    });
+    it('needs no approval line when nothing requires approval, but still needs a digest', () => {
+        const html = render(base);
+        expect(html).not.toContain('approves running');
         expect(html).toContain('Nothing is overwritten.');
-        expect(planReady(base, false, false, false)).toBe(true);
-        expect(planReady({ ...base, digest: null }, true, true, false)).toBe(false);
+        expect(gate(base)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false } });
+        expect(gate({ ...base, digest: null }).kind).toBe('digest');
     });
     it('lists missing requirements and lets the button lead back to them', () => {
         const plan = { ...base, digest: null, missing: ['skse64: pin unresolved; establish separately with Emma'] };
         expect(render(plan)).toContain('skse64: pin unresolved');
-        expect(planReady(plan, false, false, false)).toBe(true);
+        expect(render(plan)).toContain('Go back to Get the files');
+        expect(gate(plan).kind).toBe('missing');
     });
-    it('keeps the original mock rule', () => {
-        expect(planReady({ ...base, digest: undefined, trustApprovalRequired: true }, false, false, true)).toBe(false);
-        expect(planReady({ ...base, digest: undefined, trustApprovalRequired: true }, true, false, true)).toBe(true);
+    it('keeps the original mock rule: no digest needed', () => {
+        expect(gate({ ...base, digest: undefined, trustApprovalRequired: true }, true).kind).toBe('ready');
+        expect(gate({ ...base, digest: undefined, trustApprovalRequired: true }, false).kind).toBe('digest');
     });
 });
 describe('mock typed manual path', () => {

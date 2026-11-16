@@ -5,7 +5,10 @@ import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 import { ReadCache, recall, remember } from '../src/api/cache';
 import { PORT_ID } from '../src/api/ports';
-import { PortSetup, portMemo } from '../src/components/PortSetup';
+import { PortSection, portMemo, usePortSetup } from '../src/components/PortSetup';
+import type { LauncherApi } from '../src/api/types';
+/** BO2Rust's setup section on its item page, as the page draws it. */
+function PortSetup({ api, id }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, () => {}, true) }); }
 import { Discover } from '../src/screens/CatalogScreens';
 import type { ProgressStep } from '../src/api/types';
 
@@ -170,7 +173,7 @@ describe('TauriApi: stale-while-revalidate reads', () => {
 });
 
 describe('screens: revisits render cached data at once', () => {
-    it('PortSetup shows "Checking BO2Rust…" only on the first visit', async () => {
+    it('the BO2Rust steps show "Checking BO2Rust…" only on the first visit', async () => {
         const { api } = host({});
         const first = renderToStaticMarkup(React.createElement(PortSetup, { api, id: PORT_ID, notify: () => {} }));
         expect(first).toContain('Checking BO2Rust…');
@@ -180,7 +183,7 @@ describe('screens: revisits render cached data at once', () => {
         remember(api, portMemo(PORT_ID), { status: await mock.getPortStatus(PORT_ID), folders: await mock.getPortFolders(PORT_ID) }, api.dataGeneration());
         const revisit = renderToStaticMarkup(React.createElement(PortSetup, { api, id: PORT_ID, notify: () => {} }));
         expect(revisit).not.toContain('Checking BO2Rust…');
-        expect(revisit).toContain('Play with friends');
+        expect(revisit).toContain('aria-label="Setup steps"');
     });
     it('after an action the remembered checklist is dropped, so the page never shows the pre-action state', async () => {
         const { api } = host({ port_stop: () => ({ stopped: true }) });

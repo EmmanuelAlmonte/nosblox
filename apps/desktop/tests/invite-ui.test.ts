@@ -5,7 +5,10 @@ import { DETAILS_POLL_MS, INVITE_POLL_MS, Invites, JoinDetailsDialog, PortJoinDi
 import { InviteDialog } from '../src/components/Friends';
 import { PlayTogether } from '../src/screens/PlayTogetherScreen';
 import { PackageScreen } from '../src/screens/PackageScreen';
-import { PortChecklist, PortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
+import { PortSection, usePortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
+import type { LauncherApi } from '../src/api/types';
+/** BO2Rust's item-page port state with its setup section. */
+function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, notify, true) }); }
 import { PORT_ID } from '../src/api/ports';
 import { MockApi } from '../src/api/mock';
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
@@ -512,7 +515,7 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         api.setPortScenario('ready');
         const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
         mounted = mount(() => React.createElement(PortSetup, { api, id: PORT_ID, notify: vi.fn() })); await settle(); mounted.render();
-        const page = () => elements(mounted!.tree()).find(el => el.type === PortChecklist)!.props as { phase: PortPhase; view: PortView };
+        const page = () => (elements(mounted!.tree()).find(el => el.type === PortSection)!.props as { port: { phase: PortPhase; view: PortView } }).port;
         expect(page().phase).toBeNull(); expect(page().view.status.session.running).toBe(false);
         // Invites starts the join and opens this page, which is already open.
         const joined = api.joinPort(invite.inviteId, { confirmed: true });

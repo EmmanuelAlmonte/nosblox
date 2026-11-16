@@ -2,54 +2,40 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { catalogFixtures, gameLookup } from '../src/api/fixtures';
-import { MockApi } from '../src/api/mock';
 import { primaryAction } from '../src/api/policy';
-import type { LauncherPackage, ProgressStep } from '../src/api/types';
-import { PackageCard, cardActionLabel, launchFromCard } from '../src/components/PackageCard';
-import { PackagePrimaryAction } from '../src/screens/PackageScreen';
+import type { LauncherPackage } from '../src/api/types';
+import { EntryTile, entryState } from '../src/components/EntryTile';
 import { Cover, Thumbnail } from '../src/components/Cover';
 
-const render = (pkg: LauncherPackage) => renderToStaticMarkup(React.createElement(PackageCard, { pkg, api: new MockApi(0), open: () => {} }));
-describe('catalog cards', () => {
+const render = (pkg: LauncherPackage) => renderToStaticMarkup(React.createElement(EntryTile, { pkg, open: () => {} }));
+// Discover and My games show tiles (hub redesign HX5): cover, title, state line and check chips.
+// The whole tile opens the item page; no tile starts a launch or an install.
+describe('catalog tiles', () => {
     for (const pkg of catalogFixtures) {
-        it(`${pkg.id}: readable metadata, named badges and separate controls`, () => {
+        it(`${pkg.id}: readable title, state line, check chips and one open control`, () => {
             const html = render(pkg);
             expect(html).toContain(pkg.displayTitle);
-            expect(html).toContain(`class="card-sub">${pkg.author}`);
-            expect(html).not.toContain('Only on this PC');
-            expect(html.includes('>Local</span>')).toBe(pkg.isLocal);
-            if (pkg.maturity) expect(html).toContain(pkg.maturity);
-            for (const game of pkg.games) {
-                expect(html).toContain(`aria-label="${gameLookup[game].name}"`);
-                expect(html).toContain('aria-describedby=');
-                expect(html).toContain(`role="tooltip" class="game-tooltip">${gameLookup[game].name}`);
-            }
-            // Match each complete button: none may contain another opening button.
-            for (const button of html.match(/<button\b[\s\S]*?<\/button>/g) ?? [])
-                expect(button.match(/<button\b/g)).toHaveLength(1);
-            expect(html).toContain('Details for');
-            expect(html).toContain('role="status" aria-live="polite"');
+            expect(html).toContain(pkg.author);
+            expect(html).toContain(`aria-label="Open ${pkg.displayTitle}, ${entryState(pkg).label}"`);
+            expect(html).toContain('class="checks-chips"');
+            expect(html).not.toContain('btn-play');
+            for (const game of pkg.games) expect(html).toContain(`aria-label="${gameLookup[game].name}"`);
+            // One button, never nested.
+            const buttons = html.match(/<button\b[\s\S]*?<\/button>/g) ?? [];
+            expect(buttons.filter(button => button.includes('tile-open'))).toHaveLength(1);
+            for (const button of buttons) expect(button.match(/<button\b/g)).toHaveLength(1);
         });
     }
-    it.each(['play', 'setup', 'get-game', 'blocked', 'playing'] as const)('renders %s policy', kind => {
+    it.each(['play', 'setup', 'get-game', 'blocked', 'playing'] as const)('a %s package opens its page and starts nothing', kind => {
         const base = catalogFixtures.find(p => primaryAction(p).kind === kind);
         const pkg = base ?? { ...catalogFixtures[0]!, state: 'playing' as const };
-        const action = primaryAction(pkg);
-        expect(action.kind).toBe(kind);
-        const html = render(pkg);
-        expect(html).toContain(cardActionLabel(action));
-        if (kind === 'blocked' || kind === 'playing') expect(html).not.toContain('class="btn btn-play"');
-        if (kind === 'get-game') expect(html).toContain('Get Fallout 4 →');
-    });
-    it('consumes grid launch progress through playing with MockApi(0)', async () => {
-        const api = new MockApi(0);
-        const steps: ProgressStep[] = [];
-        await launchFromCard(api, 'hl2rs', step => steps.push(step));
-        expect(steps.map(step => step.state)).toEqual(['starting', 'playing']);
-        expect((await api.getPackage('hl2rs')).state).toBe('playing');
-    });
-    it('propagates launch errors for the card alert', async () => {
-        await expect(launchFromCard(new MockApi(0), 'owcraft', () => {})).rejects.toThrow();
+        expect(primaryAction(pkg).kind).toBe(kind);
+        const opened: string[] = [];
+        const tree = EntryTile({ pkg, open: id => opened.push(id) });
+        const open = (tree.props as { children: React.ReactElement<{ className?: string; onClick?: () => void }>[] }).children.find(child => child?.props?.className === 'tile-open')!;
+        open.props.onClick!();
+        expect(opened).toEqual([pkg.id]);
+        expect(render(pkg)).toContain(entryState(pkg).label);
     });
     it.each(catalogFixtures.filter(p => p.kind === 'port'))('$id has original typographic cover art', pkg => {
         const html = renderToStaticMarkup(React.createElement(Cover, { games: pkg.games, port: true }));
@@ -70,24 +56,6 @@ describe('new cover and card text contrast', () => {
     ])('%s on %s meets AA', (text, background) => {
         const a = luminance(text), b = luminance(background);
         expect((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toBeGreaterThanOrEqual(4.5);
-    });
-});
-
-describe('blocked Details action', () => {
-    it.each([
-        ['skycraft', true, 'Launch blocked'],
-        ['owcraft', false, 'Blocked'],
-    ] as const)('%s uses a short, disabled label and a linked reason', (id, driftBlocked, label) => {
-        const pkg = catalogFixtures.find(p => p.id === id)!;
-        const action = primaryAction(driftBlocked ? { ...pkg, state: 'drift-blocked' } : pkg);
-        expect(action.kind).toBe('blocked');
-        const html = renderToStaticMarkup(React.createElement(PackagePrimaryAction, { action, driftBlocked, reasonId: 'blocked-reason', busy: false, planning: false, onClick: () => {} }));
-        expect(html).toContain(`>${label}</button>`);
-        expect(html).toContain('disabled=""');
-        expect(html).toContain('aria-describedby="blocked-reason"');
-        expect(html).toContain('package-blocked-action');
-        expect(html).not.toContain('btn-play');
-        if (action.kind === 'blocked') expect(html).not.toContain(action.reason);
     });
 });
 
