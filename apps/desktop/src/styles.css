@@ -331,7 +331,7 @@ code {
 }
 .plus {
   font-weight:700;
-  color:var(--color-text);
+  color:var(--art-on);
   font-size:13px;
   text-shadow:0 1px 2px var(--art-text-shadow)
 }

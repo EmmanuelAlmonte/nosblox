@@ -48,14 +48,14 @@ It cannot reach a real Lightning provider: it accepts regtest invoices from the 
 
 ## Review scenarios
 
-In development, open **Emma’s avatar menu → Mock scenarios…** at the top right
+In development, choose **Mock scenarios…** at the bottom of the left rail
 or press **Ctrl+Shift+D** while the window has focus. Choose fresh install, manual files still needed, installed, playing,
 game updated/version mismatch, required game missing, failed/rolled back,
 game still running/uninstall blocked, or recovered after reboot. “Review SkyCraft”
 opens the package. Scenarios reset package/invite fixtures but preserve preferences.
 
 Screen-state selector: normal, loading, empty or error. Loading remains pending
-until you switch state. Navigate among Discover, Library, Create and Settings;
+until you switch state. Navigate among Home, My games, Discover, Play together, Create and Profile;
 package, invite and tip views use the same review states. Production hides the
 scenario controls. **Ctrl+Shift+T** opens the current package’s tip dialog only while
 this window has focus. It is a window listener, never a global hotkey or overlay.

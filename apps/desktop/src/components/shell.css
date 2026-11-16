@@ -160,3 +160,5 @@ main#stage {
   .together-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .tile-art-fallback { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--color-surface-2); }
+.identity-advanced > summary { min-height: var(--target-min); display: flex; align-items: center; cursor: pointer; color: var(--color-text-muted); }
+.identity-advanced > summary:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }

@@ -5,7 +5,7 @@ import { useState } from 'react';
 export const THEME_KEY = 'nosblox.theme';
 export const themeChoices = ['system', 'dark', 'light'] as const;
 export type ThemeChoice = typeof themeChoices[number];
-export const themeNames: Record<ThemeChoice, string> = { system: 'Same as Windows', dark: 'Dark', light: 'Light' };
+export const themeNames: Record<ThemeChoice, string> = { system: 'System', dark: 'Dark', light: 'Light' };
 
 export function readTheme(): ThemeChoice {
     try {

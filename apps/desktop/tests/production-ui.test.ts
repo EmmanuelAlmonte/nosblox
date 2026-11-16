@@ -92,7 +92,7 @@ describe.each([true, false])('production feature boundary: Tauri=%s', real => {
         expect(renderToStaticMarkup(React.createElement(Create, { api, revision: 0 })).includes('<section')).toBe(!real);
         const profile = renderToStaticMarkup(React.createElement(SettingsScreen, { api, revision: 0, saved: noop, notify: noop }));
         expect(profile).toContain('Profile</h1>');
-        for (const text of ['Same as Windows', 'Dark', 'Light', 'Show test controls']) expect(profile).toContain(text);
+        for (const text of ['System', 'Dark', 'Light', 'Show test controls']) expect(profile).toContain(text);
         expect(app(App, 'profile')).toContain('class="profile"');
         expect(app(App, 'settings')).toContain('class="profile"');
         expect(app(App, 'create').includes('class="home"')).toBe(real);

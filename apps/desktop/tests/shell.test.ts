@@ -195,3 +195,18 @@ describe('theme choice', () => {
         expect(() => applyTheme('dark', {})).not.toThrow();
     });
 });
+
+// Replaces the old header relay-count label: Profile > Advanced says how many relays are in use.
+describe('Profile advanced section', () => {
+    it('says the relay count for zero, one and many', async () => {
+        const { relayCount } = await import('../src/components/SocialSettings');
+        expect(relayCount(0)).toBe('No relays yet.');
+        expect(relayCount(1)).toBe('You use 1 relay.');
+        expect(relayCount(3)).toBe('You use 3 relays.');
+    });
+    it('keeps relays and the npub under Advanced', async () => {
+        const source = (await import('../src/components/SocialSettings.tsx?raw')).default;
+        expect(source).toMatch(/<details className="profile-advanced"><summary>Advanced: relays<\/summary>[\s\S]*?<RelaysPanel [\s\S]*?<\/details>/);
+        expect(source).toMatch(/<details className="identity-advanced"><summary>Advanced: your public key \(npub\)<\/summary><div className="social-key">/);
+    });
+});

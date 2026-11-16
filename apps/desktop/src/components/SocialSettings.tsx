@@ -92,7 +92,7 @@ export function IdentityPanel({ api, identity, changed, corrupt = false }: {
         </button>)}</div>
     </> : <>
         {identity && <><p className="hint">{kindHints[identity.kind]}</p>
-            <div className="social-key"><span className="mono">{identity.npub}</span><button className="small-btn" type="button" onClick={() => void copyNpub(identity.npub)}>{copied ? 'Copied' : 'Copy npub'}</button></div></>}
+            <details className="identity-advanced"><summary>Advanced: your public key (npub)</summary><div className="social-key"><span className="mono">{identity.npub}</span><button className="small-btn" type="button" onClick={() => void copyNpub(identity.npub)}>{copied ? 'Copied' : 'Copy npub'}</button></div></details></>}
         <div className="actions">
             {identity?.kind === 'local' && <button className="btn" disabled={busy} onClick={() => { setError(''); setMode('backup'); }}>Back up</button>}
             <button className="btn btn-danger" disabled={busy} onClick={() => { setError(''); setMode('remove'); }}>Remove</button>
