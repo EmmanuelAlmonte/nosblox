@@ -7,28 +7,28 @@
 .zap-pay > div { flex: 1; min-width: 180px; }
 .zap-pay .actions { margin-top: 8px; flex-wrap: wrap; }
 .zap-recipients .recip > div { min-width: 0; }
-.zap-key { overflow-wrap: anywhere; font-size: 11px; color: var(--muted); user-select: text; }
+.zap-key { overflow-wrap: anywhere; font-size: 11px; color: var(--color-text-muted); user-select: text; }
 .zap-recipients bdi, .zap-provider bdi, .zap-split bdi, .zap-history bdi { overflow-wrap: anywhere; }
-.zap-provider { font-size: 13px; color: var(--warn); margin: 8px 0; }
+.zap-provider { font-size: 13px; color: var(--color-notice); margin: 8px 0; }
 .zap-disclosure { display: grid; gap: 6px; }
 .zap-disclosure p, .confirm-box .zap-provider { margin: 0; }
 .zap-invoice { resize: none; font-size: 11px; overflow-wrap: anywhere; word-break: break-all; user-select: text; }
-.zap-receipt { font-size: 13px; color: var(--muted); margin: 10px 0; }
+.zap-receipt { font-size: 13px; color: var(--color-text-muted); margin: 10px 0; }
 .zap-split { margin: 8px 0; }
 .zap-history ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
-.zap-history li { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
+.zap-history li { font-size: 13px; color: var(--color-text-muted); border-top: 1px solid var(--color-line); padding-top: 8px; }
 .zap-history li:first-child { border: 0; padding-top: 0; }
-.zap-history b { color: var(--fg); font-weight: 500; }
+.zap-history b { color: var(--color-text); font-weight: 500; }
 /* Regtest lab build only (LabBanner): a fixed line under the top bar, outside the scrolling stage. */
 .lab-banner {
   margin: 12px 0 0; padding: 8px 14px; flex-shrink: 0; border-radius: 10px; font-size: 13px; font-weight: 600;
-  background: var(--warn-tint); color: var(--warn); border: 1px solid var(--warn); overflow-wrap: anywhere;
+  background: var(--color-notice-soft); color: var(--color-notice); border: 1px solid var(--color-notice); overflow-wrap: anywhere;
 }
 /* Friend rows: Tip sits before Unfollow and shows with it. */
 .social-tip {
   position: absolute; right: 74px; top: 50%; transform: translateY(-50%);
-  border: 0; background: var(--raised); padding: 4px 6px; border-radius: 6px;
-  font-size: 12px; color: var(--zap); opacity: 0;
+  border: 0; background: var(--color-surface-2); padding: 4px 6px; border-radius: 6px;
+  font-size: 12px; color: var(--color-tip); opacity: 0;
 }
 .social-tip.social-tip-only { right: 6px; }
 .social-contact:hover .social-tip, .social-contact:focus-within .social-tip, .social-tip:focus { opacity: 1; }

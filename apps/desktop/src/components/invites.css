@@ -1,8 +1,8 @@
 /* Use the friends panel's heading, spacing and buttons in the 280px rail. */
 .invites-panel { min-width: 0; }
-.invites-panel h3 { font-size: 12px; color: var(--muted); margin: 14px 0 6px; }
+.invites-panel h3 { font-size: 12px; color: var(--color-text-muted); margin: 14px 0 6px; }
 .invite-list, .invite-candidates { list-style: none; margin: 0; padding: 0; }
-.invite-item { padding: 10px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.invite-item { padding: 10px 0; border-bottom: 1px solid var(--color-line); min-width: 0; }
 .invite-item:last-child { border-bottom: 0; }
 .invite-item p { margin: 0 0 6px; }
 .invites-panel p, .invite-ended, .invite-results li { overflow-wrap: anywhere; }
@@ -10,7 +10,7 @@
 .invites-panel .small-btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .invite-ended { padding: 6px 0; }
 .invite-join { display: block; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; min-width: 0; margin: 6px 0 10px; }
-.invite-ready { color: var(--ok); }
+.invite-ready { color: var(--color-positive); }
 .invite-details { min-width: 0; }
 .invite-details .field { margin: 12px 0; }
 .invite-details input { min-width: 0; max-width: 100%; }

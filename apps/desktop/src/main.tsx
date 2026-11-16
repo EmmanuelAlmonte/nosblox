@@ -1,12 +1,16 @@
 import { createRoot } from 'react-dom/client';
-import { App, portScenarioNames, type InitialReview, type Page } from './App';
+import { App, portScenarioNames, type InitialReview } from './App';
+import { pageFromName } from './router';
 import { MockApi } from './api/mock';
 import { TauriApi } from './api/tauri';
 import { mockMode, windowTitle } from './features';
 import type { PortScenario, Scenario, ReviewState } from './api/types';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { applyTheme, readTheme } from './theme/theme';
+import './theme/tokens.css';
 import './styles.css';
 document.title = windowTitle();
+applyTheme(readTheme());
 const api = mockMode ? new MockApi() : new TauriApi();
 let initial: InitialReview | undefined;
 // Local screenshot review only; production ignores all review URL parameters.
@@ -19,7 +23,7 @@ if (import.meta.env.DEV && api instanceof MockApi) {
     const modal = params.get('review-modal');
     const port = params.get('review-port');
     initial = {
-        page: (['discover', 'library', 'create', 'settings', 'package'].includes(page ?? '') ? page : 'discover') as Page,
+        page: pageFromName(page) ?? 'home',
         packageId: params.get('review-package') ?? 'skycraft',
         scenario: (['fresh', 'manual-needed', 'in-place', 'installed', 'playing', 'drift', 'game-missing', 'install-failed', 'game-running', 'recovered'].includes(scenario ?? '') ? scenario : 'fresh') as Scenario,
         review: (['normal', 'loading', 'empty', 'error'].includes(review ?? '') ? review : 'normal') as ReviewState,

@@ -1,11 +1,12 @@
 import { features } from '../features';
 import { useState } from 'react';
-import type { LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
+import type { DeploymentState, LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
 import { primaryAction } from '../api/policy';
 import { gameLookup } from '../api/fixtures';
 import './discover.css';
 import { PackageCard } from '../components/PackageCard';
-import { Cover, Thumbnail } from '../components/Cover';
+import { Cover } from '../components/Cover';
+import { EntryTile, GameTile, type TileTone } from '../components/EntryTile';
 import { Badge, Status, useLoad } from '../components/shared';
 type ScreenProps = {
     api: LauncherApi;
@@ -42,53 +43,81 @@ export function heroLabel(action: PrimaryAction): string {
         case 'playing': return 'Playing';
     }
 }
-export function DiscoverHero({ pkg, open }: { pkg: LauncherPackage; open: ScreenProps['open'] }) {
+/** The "Jump back in" card: one primary button (Play or Set up) and Details. */
+export function DiscoverHero({ pkg, open, eyebrow }: { pkg: LauncherPackage; open: ScreenProps['open']; eyebrow?: string }) {
     const action = primaryAction(pkg);
-    return <article className="feature"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/><div className="feature-body">
+    return <article className="feature hero-card"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/><div className="feature-body hero-body">
+        {eyebrow && <span className="eyebrow eyebrow-accent">{eyebrow}</span>}
         <div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge>Free</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}</div>
         <h1 className="display">{pkg.displayTitle}</h1><p>{pkg.description}</p>
         <div className={`ready ${pkg.gamePresent ? 'ok-text' : 'warn-text'}`}><span aria-hidden="true">{pkg.gamePresent ? '✓' : '!'}</span> {pkg.readiness}</div>
         {action.kind === 'setup' && <ol className="hero-steps" aria-label="Setup steps">{action.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}
         {action.kind === 'blocked' && <p id="hero-blocked-reason" className="hero-reason">{action.reason}</p>}
-        <div className="actions"><button className={`btn ${action.kind === 'play' || action.kind === 'setup' ? 'btn-play' : ''}`} disabled={action.kind === 'blocked' || action.kind === 'playing'} aria-describedby={action.kind === 'blocked' ? 'hero-blocked-reason' : undefined} onClick={() => open(pkg.id, action.kind === 'play' || action.kind === 'setup')}>{heroLabel(action)}</button><button className="btn" onClick={() => open(pkg.id)}>Details</button></div>
+        <div className="actions hero-actions"><button className={`btn ${action.kind === 'play' || action.kind === 'setup' ? 'btn-play' : ''}`} disabled={action.kind === 'blocked' || action.kind === 'playing'} aria-describedby={action.kind === 'blocked' ? 'hero-blocked-reason' : undefined} onClick={() => open(pkg.id, action.kind === 'play' || action.kind === 'setup')}>{heroLabel(action)}</button><button className="btn" onClick={() => open(pkg.id)}>Details</button></div>
     </div></article>;
 }
-export function Discover({ api, revision, open }: ScreenProps) {
+/** Discover shelves by entry kind (hub-redesign.md 6.1). Only kinds that exist today. */
+export const discoverShelves = [
+    { kind: 'passthrough', title: 'Mods', hint: 'Changes to games you own' },
+    { kind: 'port', title: 'Rebuilt classics', hint: 'Old games rebuilt to run natively' },
+] as const;
+export function Discover({ api, revision, open, howChecks }: ScreenProps & { howChecks?: () => void }) {
     const [load, retry] = useLoad(() => api.listCatalog(), revision, { api, memo: 'catalog' });
-    return <DiscoverContent api={api} open={open} load={load} retry={retry}/>;
+    return <DiscoverContent api={api} open={open} load={load} retry={retry} howChecks={howChecks}/>;
 }
-export function DiscoverContent({ api, open, load, retry }: Pick<ScreenProps, 'api' | 'open'> & {
-    load: import('../components/shared').LoadState<LauncherPackage[]>; retry: () => void;
+/** Search, filter and sort appear once the list is long enough to need them. */
+export const DISCOVER_CONTROLS_AT = 4;
+export function DiscoverContent({ api, open, load, retry, howChecks }: Pick<ScreenProps, 'api' | 'open'> & {
+    load: import('../components/shared').LoadState<LauncherPackage[]>; retry: () => void; howChecks?: () => void;
 }) {
     const [filter, setFilter] = useState<DiscoverFilter>('All');
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<DiscoverSort>('added');
     const catalog = load.status === 'ready' ? load.data : [];
-    const featured = catalog.find(pkg => pkg.featured);
-    const filtered = discoverCards(catalog, featured?.id, search, filter, sort);
-    const counts = discoverCounts(catalog, featured?.id, search);
-    return <section className="discover"><Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
-    {featured && <DiscoverHero pkg={featured} open={open}/>}
-    {catalog.length > 0 && (features.exampleCatalog || catalog.some(pkg => pkg.id !== featured?.id)) && <><div className="section-head"><h2>All games</h2></div><div className="discover-controls">
+    const controls = catalog.length >= DISCOVER_CONTROLS_AT;
+    const filtered = controls ? discoverCards(catalog, undefined, search, filter, sort) : sortPackages(catalog, 'added');
+    const counts = discoverCounts(catalog, undefined, search);
+    return <section className="discover"><div className="page-head"><h1 className="display">Discover</h1>{howChecks && <button className="btn" onClick={howChecks}>How checks work</button>}</div>
+    <Status state={load} retry={retry} empty={load.status === 'ready' && catalog.length === 0}/>
+    {controls && <div className="discover-controls">
         <div className="filters" role="group" aria-label="Filter">{discoverFilters.map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>{name} ({counts[name]})</button>)}</div>
         <label className="discover-search">Search<input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Games, authors, repos"/></label>
         <label className="discover-sort">Sort<select value={sort} onChange={event => setSort(event.target.value as DiscoverSort)}><option value="added">Recently added</option><option value="name">Name</option><option value="played">Recently played</option></select></label>
-    </div><div className="grid">{filtered.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div>{filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => { setFilter('All'); setSearch(''); }}>Clear search and filter</button></div>}</>}
+    </div>}
+    {discoverShelves.map(shelf => {
+        const items = filtered.filter(pkg => pkg.kind === shelf.kind);
+        return items.length > 0 && <section className="shelf" key={shelf.kind} aria-label={shelf.title}><div className="shelf-head"><h2>{shelf.title}</h2><span className="hint">{shelf.hint}</span></div>
+            <div className="grid">{items.map(pkg => <PackageCard key={pkg.id} pkg={pkg} api={api} open={open}/>)}</div></section>;
+    })}
+    {controls && filtered.length === 0 && <div className="state-box"><p>No packages match this filter.</p><button className="btn" onClick={() => { setFilter('All'); setSearch(''); }}>Show everything</button></div>}
   </section>;
 }
-export function Library({ api, revision, open }: ScreenProps) {
-    const [load, retry] = useLoad(async () => { const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]); return { catalog, games }; }, revision, { api, memo: 'library' });
-    return <LibraryContent load={load} retry={retry} open={open}/>;
+const installedStates: DeploymentState[] = ['installed', 'playing', 'drift-blocked', 'recovered', 'starting'];
+export const isInstalled = (pkg: LauncherPackage): boolean => installedStates.includes(pkg.state);
+/** The most recent entry to come back to: last played and installed, then installed, then featured. */
+export function jumpBackIn(catalog: LauncherPackage[]): LauncherPackage | undefined {
+    const installed = catalog.filter(isInstalled);
+    return sortPackages(installed.filter(pkg => pkg.lastPlayedAt), 'played')[0] ?? installed[0] ?? catalog.find(pkg => pkg.featured) ?? catalog[0];
 }
-export function LibraryContent({ load, retry, open }: Pick<ScreenProps, 'open'> & {
-    load: import('../components/shared').LoadState<{ catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> }>;
+type GamesData = { catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> };
+export function MyGames({ api, revision, open }: ScreenProps) {
+    const [load, retry] = useLoad(async () => { const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]); return { catalog, games }; }, revision, { api, memo: 'library' });
+    return <MyGamesContent load={load} retry={retry} open={open}/>;
+}
+export function gameState(game: GamesData['games'][number]): { label: string; tone: TileTone } {
+    return game.policy === 'mods-off' ? { label: 'Mods off', tone: 'warn' } : game.version === 'account' ? { label: 'Account', tone: 'plain' } : { label: 'Found', tone: 'plain' };
+}
+export function MyGamesContent({ load, retry, open }: Pick<ScreenProps, 'open'> & {
+    load: import('../components/shared').LoadState<GamesData>;
     retry: () => void;
 }) {
     const data = load.status === 'ready' ? load.data : null;
-    const installed = data?.catalog.filter(p => ['installed', 'playing', 'drift-blocked', 'recovered', 'starting'].includes(p.state)) ?? [];
-    return <section><div className="section-head first"><h1 className="display">Library</h1><span className="hint">Every install is recorded.</span></div><Status state={load} retry={retry}/>{data && <>
-    <div className="section-head"><h2>Installed</h2><span className="hint">Uninstall can restore the original files.</span></div>{installed.length === 0 ? <div className="state-box"><p>No packages installed yet.</p><span className="hint">Play a package from Discover to add it to your library.</span></div> : <div className="lib-table">{installed.map(pkg => <div className="lib-row" key={pkg.id}><Thumbnail games={pkg.games} fallback={pkg.kind === 'port' ? 'RS' : gameLookup[pkg.games[0]!]?.badge ?? 'SK'}/><div><div className="lib-name">{pkg.title}</div><div className="lib-sub">{pkg.version} · {pkg.state === 'drift-blocked' ? 'Version mismatch · launch blocked' : pkg.state === 'recovered' ? 'Recovered after reboot · no session running' : pkg.state}</div></div><button className="btn" onClick={() => open(pkg.id)}>Open</button></div>)}</div>}
-    <div className="section-head"><h2>Games on this PC</h2></div><p className="hint">Your games from Steam and the Microsoft Store.</p>{data.games.length === 0 ? <div className="state-box">No games found.</div> : <div className="lib-table">{data.games.map(game => <div className="lib-row" key={game.id}><Thumbnail games={[game.id]} fallback={game.title.slice(0, 2).toUpperCase()}/><div><div className="lib-name">{game.title}</div><div className="lib-sub">{game.source} · {game.version} · {game.note}</div></div><Badge kind={game.policy === 'mods-off' ? 'warn' : 'plain'}>{game.policy === 'mods-off' ? 'Mods off' : game.version === 'account' ? 'Account' : 'Found'}</Badge></div>)}</div>}
+    const installed = data?.catalog.filter(isInstalled) ?? [];
+    const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg) && primaryAction(pkg).kind !== 'get-game') ?? [];
+    return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span></div><Status state={load} retry={retry}/>{data && <>
+    <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open}/></li>)}</ul>}</section>
+    {toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open}/></li>)}</ul></section>}
+    <section className="shelf" aria-label="Games on this PC"><div className="shelf-head"><h2>Games on this PC</h2><span className="hint">Found in Steam and the Microsoft Store.</span></div>{data.games.length === 0 ? <div className="state-box">No games found.</div> : <ul className="shelf-row">{data.games.map(game => { const state = gameState(game); return <li key={game.id}><GameTile title={game.title} games={[game.id]} fallback={game.title.slice(0, 2).toUpperCase()} detail={`${game.source} · ${game.version}${game.note ? ` · ${game.note}` : ''}`} state={state.label} tone={state.tone}/></li>; })}</ul>}</section>
   </>}</section>;
 }
 export function Create({ api, revision }: {

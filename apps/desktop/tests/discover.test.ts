@@ -5,8 +5,9 @@ import { catalogFixtures } from '../src/api/fixtures';
 import { MockApi } from '../src/api/mock';
 import { primaryAction } from '../src/api/policy';
 import type { Scenario } from '../src/api/types';
-import { DiscoverHero, discoverCards, discoverCounts, discoverFilters, discoverMatches, heroLabel, sortPackages } from '../src/screens/CatalogScreens';
-import { SidebarPackages, sidebarSelection } from '../src/components/Sidebar';
+import { DiscoverHero, discoverCards, discoverCounts, discoverFilters, discoverMatches, heroLabel, jumpBackIn, sortPackages } from '../src/screens/CatalogScreens';
+import { yourGames } from '../src/screens/HomeScreen';
+import { entryState, EntryTile } from '../src/components/EntryTile';
 
 describe('Discover selection', () => {
     it('hides only the package serving as the hero', () => {
@@ -94,31 +95,32 @@ describe('hero policy and markup', () => {
     });
 });
 
-describe('sidebar selection and markup', () => {
-    it('selects newest played, up to three; hides empty sections', () => {
-        expect(sidebarSelection(catalogFixtures, 'played').map(pkg => pkg.id)).toEqual(['hl2rs', 'ror2l']);
-        const played = catalogFixtures.map((pkg, i) => ({ ...pkg, lastPlayedAt: `2026-10-0${i + 1}T12:00:00Z` }));
-        expect(sidebarSelection(played, 'played').map(pkg => pkg.id)).toEqual(['skateas', 'dide', 'owcraft']);
-        expect(renderToStaticMarkup(React.createElement(SidebarPackages, { catalog: [], open: () => {} }))).toBe('');
+// Home replaces the old rail panels "Continue playing" and "Recently added" (hub redesign HX4).
+describe('Home selection and tiles', () => {
+    const installed = (id: string, lastPlayedAt: string | null) => ({ ...catalogFixtures.find(pkg => pkg.id === id)!, state: 'installed' as const, lastPlayedAt });
+    it('jumps back in to the most recently played installed entry, then any installed, then the featured one', () => {
+        expect(jumpBackIn([installed('hl2rs', '2026-10-01T12:00:00Z'), installed('ror2l', '2026-10-03T12:00:00Z'), catalogFixtures[0]!])?.id).toBe('ror2l');
+        expect(jumpBackIn([catalogFixtures[0]!, installed('dide', null)])?.id).toBe('dide');
+        expect(jumpBackIn(catalogFixtures.map(pkg => ({ ...pkg, state: 'fresh' as const })))?.id).toBe('skycraft');
+        expect(jumpBackIn([])).toBeUndefined();
     });
-    it('selects three newest additions without repeating the hero', () => {
-        expect(sidebarSelection(catalogFixtures, 'added').map(pkg => pkg.id)).toEqual(['skateas', 'dide', 'owcraft']);
+    it('lists installed entries first in Your games and never repeats the hero', () => {
+        const list = yourGames(catalogFixtures, 'skycraft');
+        expect(list.some(pkg => pkg.id === 'skycraft')).toBe(false);
+        expect(list).toHaveLength(catalogFixtures.length - 1);
+        expect(list.slice(0, 2).map(pkg => pkg.id).sort()).toEqual(['hl2rs', 'ror2l']);
     });
-    it('renders one button per row with title, badge and muted information', () => {
-        const html = renderToStaticMarkup(React.createElement(SidebarPackages, { catalog: catalogFixtures, open: () => {} }));
-        expect(html.match(/<button /g)).toHaveLength(5);
-        expect(html).toContain('Continue playing');
-        expect(html).toContain('Recently added');
-        expect(html).toContain('Half-Life 2 · Rust port');
-        expect(html).toContain('Last played Oct 5');
-        expect(html).toContain('sidebar-game-badge');
-    });
-    it.each([['#aaa5bb', '#16141d'], ['#aaa5bb', '#1f1c29'], ['#ecebf3', '#16141d'], ['#f2a65a', '#16141d']])('new small text %s on %s meets AA', (fg, bg) => {
-        const luminance = (hex: string) => {
-            const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
-            return rgb[0]! * .2126 + rgb[1]! * .7152 + rgb[2]! * .0722;
-        };
-        const a = luminance(fg), b = luminance(bg);
-        expect((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toBeGreaterThanOrEqual(4.5);
+    it.each([
+        ['fresh', 'Needs setup'], ['installed', 'Ready to play'], ['playing', 'Playing'],
+        ['drift', 'Game updated · review needed'], ['game-missing', 'Needs Skyrim Special Edition'],
+    ] as const)('names the %s state in plain words: %s', async (scenario: Scenario, label) => {
+        const api = new MockApi(0);
+        api.setScenario(scenario, 'normal');
+        const pkg = await api.getPackage('skycraft');
+        expect(entryState(pkg).label).toBe(label);
+        const html = renderToStaticMarkup(React.createElement(EntryTile, { pkg, open: () => {} }));
+        expect(html).toContain(`aria-label="Open SkyCraft, ${label}"`);
+        expect(html.match(/<button /g)).toHaveLength(1);
+        expect(html).not.toContain('btn-play');
     });
 });

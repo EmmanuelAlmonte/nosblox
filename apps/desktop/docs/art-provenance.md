@@ -2,7 +2,7 @@
 
 Generated and visually reviewed by Codex on 2026-10-06 for this unofficial fan UI. These are original setting illustrations, not game assets or official key art. No source images were supplied. All ten first outputs passed review; none rejected or regenerated.
 
-Generator: Codex `image_gen.imagegen` tool. The environment reports no underlying image model identifier. Each 1774×887 output was resized to 1920×960 and encoded with installed Edge canvas `toBlob("image/webp")`; no extra tools or dependencies. Originals remain outside Git. Titles use bundled Unbounded in the UI, never generated lettering.
+Generator: Codex `image_gen.imagegen` tool. The environment reports no underlying image model identifier. Each 1774×887 output was resized to 1920×960 and encoded with installed Edge canvas `toBlob("image/webp")`; no extra tools or dependencies. Originals remain outside Git. Titles use the system display font in the UI, never generated lettering.
 
 Asset cap: strictly below 400,000 bytes per file. SHA-256 covers the final WebP bytes.
 

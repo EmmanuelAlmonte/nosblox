@@ -8,8 +8,8 @@
 }
 /* styles.css loads after this file, so .ico needs the extra class to be overridden. */
 .ico.ico-bad {
-  background:var(--bad-tint);
-  color:var(--bad)
+  background:var(--color-danger-soft);
+  color:var(--color-danger)
 }
 .guide {
   margin-top:10px;
@@ -20,11 +20,11 @@
   margin:0
 }
 .file-label {
-  background:var(--bg);
-  border:1px solid var(--line);
+  background:var(--color-bg);
+  border:1px solid var(--color-line);
   border-radius:8px;
   padding:8px 10px;
-  color:var(--fg);
+  color:var(--color-text);
   font-weight:600;
   overflow-wrap:anywhere
 }
@@ -32,7 +32,7 @@
   display:block;
   font-size:11px;
   font-weight:500;
-  color:var(--muted);
+  color:var(--color-text-muted);
   margin-bottom:2px
 }
 .guide .list {
@@ -40,7 +40,7 @@
 }
 .guide-avoid {
   font-size:12px;
-  color:var(--muted)
+  color:var(--color-text-muted)
 }
 .req .wrong-file {
   margin-top:6px
@@ -55,22 +55,22 @@
   font-size:12px
 }
 .drop-zone {
-  border:1px dashed var(--faint);
+  border:1px dashed var(--color-text-subtle);
   border-radius:10px;
   padding:12px 14px;
-  color:var(--muted)
+  color:var(--color-text-muted)
 }
 .drop-zone b {
-  color:var(--fg);
+  color:var(--color-text);
   font-weight:600
 }
 .drop-zone.is-over {
   border-style:solid;
-  border-color:var(--accent);
-  background:var(--accent-tint)
+  border-color:var(--color-accent);
+  background:var(--color-accent-soft)
 }
 .drop-zone.is-over p {
-  color:var(--fg)
+  color:var(--color-text)
 }
 .watch-line {
   display:flex;
@@ -83,13 +83,13 @@
 }
 .disclosure summary {
   cursor:pointer;
-  color:var(--muted);
+  color:var(--color-text-muted);
   padding:4px 0;
   width:max-content;
   max-width:100%
 }
 .disclosure[open] summary {
-  color:var(--fg)
+  color:var(--color-text)
 }
 .disclosure .list {
   margin-top:6px;

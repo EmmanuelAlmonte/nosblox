@@ -16,20 +16,20 @@
   align-items:center;
   justify-content:center;
   border-radius:50%;
-  background:var(--raised);
-  color:var(--fg);
+  background:var(--color-surface-2);
+  color:var(--color-text);
   font-size:15px;
   font-weight:600;
-  border:1px dashed var(--muted);
+  border:1px dashed var(--color-text-muted);
 }
 .friend-avatar.presence-playing {
-  border:3px solid var(--ok);
+  border:3px solid var(--color-positive);
 }
 .friend-avatar.presence-online {
-  border:1px solid var(--accent);
+  border:1px solid var(--color-accent);
 }
 .friend-avatar.presence-offline {
-  color:var(--muted);
+  color:var(--color-text-muted);
 }
 .friend-join-support {
   grid-column:2 / -1;
@@ -37,7 +37,7 @@
 .friend-joinability,.friend-invite-presence {
   font-size:12px;
   line-height:1.5;
-  color:var(--muted);
+  color:var(--color-text-muted);
 }
 .friend-invite-presence {
   display:block;
@@ -58,10 +58,10 @@
   height:24px;
   align-items:center;
   justify-content:center;
-  color:var(--muted);
+  color:var(--color-text-muted);
 }
 .friend-info {
-  border:1px solid var(--muted);
+  border:1px solid var(--color-text-muted);
   border-radius:50%;
   background:transparent;
   width:20px;
@@ -75,7 +75,7 @@
 .friend-info:focus-visible,.friend-visibility:focus-visible,
 .friend-row button:focus-visible,.invite-card button:focus-visible,
 .friend-invite-row input:focus-visible {
-  outline:3px solid var(--accent);
+  outline:3px solid var(--color-accent);
   outline-offset:3px;
 }
 .friend-tooltip {
@@ -85,11 +85,11 @@
   right:0;
   width:210px;
   padding:10px;
-  background:var(--raised);
-  color:var(--fg);
-  border:1px solid var(--line);
+  background:var(--color-surface-2);
+  color:var(--color-text);
+  border:1px solid var(--color-line);
   border-radius:8px;
-  box-shadow:0 6px 20px #0006;
+  box-shadow:var(--shadow-1);
 }
 .friends-heading .friend-tooltip {
   right:auto;

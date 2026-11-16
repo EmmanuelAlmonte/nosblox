@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { gameLookup, catalogFixtures } from '../src/api/fixtures';
 import { Cover } from '../src/components/Cover';
+import { cssTheme, ratio } from './tokens-helpers.mjs';
 
 const provenance = readFileSync(new URL('../docs/art-provenance.md', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../src/components/cards.css', import.meta.url), 'utf8');
@@ -51,22 +52,23 @@ describe('bundled original cover art', () => {
         expect(html).toContain('cover-art-right');
         expect(html).toContain('class="cover-seam" aria-hidden="true"');
         expect(css).toContain('clip-path:polygon(59.375% 0,100% 0,100% 100%,41.666667% 100%)');
-        expect(css).toMatch(/\.cover-seam\s*\{[^}]*background:#a37bff;[^}]*clip-path:polygon/);
+        expect(css).toMatch(/\.cover-seam\s*\{[^}]*background:var\(--art-seam\);[^}]*clip-path:polygon/);
     });
     it('loads hero art eagerly when requested', () => {
         expect(render({ games: ['skyrim', 'minecraft'], lazy: false }).match(/loading="eager"/g)).toHaveLength(2);
     });
-    it('uses our bundled display font and bounded title backplates', () => {
+    it('uses the display font token and bounded title backplates', () => {
         for (const selector of ['cover-names span', 'port-wordmark strong']) {
             const rule = css.match(new RegExp('\\.' + selector + ' \\{([^}]+)\\}'))[1];
             expect(rule).toContain('var(--font-display)');
-            expect(rule).toContain(selector === 'cover-names span' ? 'background:#15141d' : 'background:rgba(13,12,18,.72)');
+            expect(rule).toContain(selector === 'cover-names span' ? 'background:var(--art-plate-solid)' : 'background:var(--art-plate)');
         }
     });
     it('bounds wordmark contrast even over a white image pixel', () => {
-        const channels = css.match(/\.port-wordmark strong\s*\{[^}]*background:rgba\(([^)]+)\)/)[1].split(',').map(Number);
-        const background = channels.slice(0, 3).map(c => c * channels[3] + 255 * (1 - channels[3]));
-        const luminance = rgb => rgb.map(c => c / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
-        expect((luminance([255, 245, 233]) + .05) / (luminance(background) + .05)).toBeGreaterThanOrEqual(4.5);
+        expect(css).toMatch(/\.port-wordmark strong\s*\{[^}]*background:var\(--art-plate\)/);
+        const tokens = cssTheme('dark');
+        const channels = tokens['--art-plate'].match(/rgba\(([^)]+)\)/)[1].split(',').map(Number);
+        const background = '#' + channels.slice(0, 3).map(c => Math.round(c * channels[3] + 255 * (1 - channels[3])).toString(16).padStart(2, '0')).join('');
+        expect(ratio(tokens['--art-on'], background)).toBeGreaterThanOrEqual(4.5);
     });
 });

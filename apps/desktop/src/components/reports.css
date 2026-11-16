@@ -1,20 +1,20 @@
 /* Capability reports and evidence (CapabilityReports). Theme tokens only; no state uses the ok colour. */
-.report { display: grid; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.report { display: grid; gap: 6px; margin-top: 8px; font-size: 13px; color: var(--color-text-muted); }
 .report p { margin: 0; }
-.report-lead, .report-caps b { color: var(--fg); font-weight: 500; }
+.report-lead, .report-caps b { color: var(--color-text); font-weight: 500; }
 .report-caps { gap: 4px; }
-.report-evidence summary { cursor: pointer; font-size: 12px; color: var(--faint); }
+.report-evidence summary { cursor: pointer; font-size: 12px; color: var(--color-text-subtle); }
 .report-evidence ul { margin: 4px 0 0; padding-left: 16px; display: grid; gap: 2px; }
 .report-evidence code, .report-files code { font-size: 11px; overflow-wrap: anywhere; word-break: break-all; }
-.report-state, .report-diff { color: var(--warn); }
+.report-state, .report-diff { color: var(--color-notice); }
 .report-files { gap: 12px; }
-.report-files > li > b { color: var(--fg); font-weight: 500; overflow-wrap: anywhere; }
+.report-files > li > b { color: var(--color-text); font-weight: 500; overflow-wrap: anywhere; }
 .evidence-title { font-size: 13px; margin: 0 0 10px; }
 .evidence-rows { margin: 0; display: grid; gap: 8px; font-size: 13px; }
-.evidence-rows > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.evidence-rows > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; border-top: 1px solid var(--color-line); padding-top: 8px; }
 .evidence-rows > div:first-child { border: 0; padding-top: 0; }
-.evidence-rows dt { color: var(--fg); }
-.evidence-rows dd { margin: 0; color: var(--muted); }
+.evidence-rows dt { color: var(--color-text); }
+.evidence-rows dd { margin: 0; color: var(--color-text-muted); }
 /* The trust badge opens the evidence list. */
 .badge-button { cursor: pointer; border: 1px solid transparent; font-family: inherit; text-decoration: underline dotted; text-underline-offset: 2px; }
 .badge-button:hover, .badge-button:focus-visible { border-color: currentColor; }

@@ -225,6 +225,10 @@ export function RelaysPanel({ api, initial, privateOnly = false, changed, remote
 }
 /** A list of only private relays is kept on this PC and never published (nosblox-social `set_relays`). */
 export const privateRelaysSaved = 'Saved on this PC. Private relays are never published, so no relay was asked.';
+/** How many relays this identity uses, in words. */
+export function relayCount(count: number): string {
+    return count ? `You use ${count} ${count === 1 ? 'relay' : 'relays'}.` : 'No relays yet.';
+}
 export function SocialSettings({ api, revision, saved }: { api: SocialApi & SignerApi; revision: number; saved: () => void }) {
     const [retryRevision, setRetryRevision] = useState(0);
     const [load, setLoad] = useState<LoadState<{ identity: Identity | null; snapshot: SocialSnapshot | null; corrupt: boolean }>>({ status: 'loading' });
@@ -253,6 +257,6 @@ export function SocialSettings({ api, revision, saved }: { api: SocialApi & Sign
         <IdentityPanel api={api} identity={load.data.identity} changed={changed} corrupt={load.data.corrupt}/>
         <PresenceSettings key={load.data.identity?.pubkey ?? 'none'} api={api} identity={load.data.identity} snapshot={load.data.snapshot} revision={revision}/>
         {load.data.identity && load.data.identity.kind !== 'read-only' && <ProfilePanel key={JSON.stringify(load.data.snapshot?.ownProfile)} api={api} profile={load.data.snapshot?.ownProfile ?? null} changed={saved} remote={load.data.identity.kind === 'remote'} report={profileReport} setReport={setProfileReport}/>}
-        {load.data.identity && <RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} privateOnly={load.data.snapshot?.privateOnly ?? false} changed={saved} remote={load.data.identity.kind === 'remote'} report={relaysReport} setReport={setRelaysReport}/>}</>}
+        {load.data.identity && <details className="profile-advanced"><summary>Advanced: relays</summary><div className="advanced-body"><p className="hint">Relays are the servers that carry your friends list, invites and presence. {relayCount(load.data.snapshot?.relays.length ?? 0)}</p><RelaysPanel key={JSON.stringify(load.data.snapshot?.relays)} api={api} initial={load.data.snapshot?.relays ?? []} privateOnly={load.data.snapshot?.privateOnly ?? false} changed={saved} remote={load.data.identity.kind === 'remote'} report={relaysReport} setReport={setRelaysReport}/></div></details>}</>}
     </div>;
 }

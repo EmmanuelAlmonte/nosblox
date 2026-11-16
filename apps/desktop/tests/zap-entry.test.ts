@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SocialFriends } from '../src/components/SocialFriends';
 import { FriendsContent } from '../src/components/Friends';
-import { Sidebar } from '../src/components/Sidebar';
+import { PlayTogether } from '../src/screens/PlayTogetherScreen';
 import { PackageScreen } from '../src/screens/PackageScreen';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { QUIET_ZONE, QrCode, qrPath } from '../src/components/QrCode';
@@ -113,18 +113,18 @@ describe('Tip on a friend row', () => {
         expect(mounted!.html()).toContain('<button class="social-tip social-tip-only" aria-label="Tip Ann">Tip</button>');
         expect(mounted!.html()).not.toContain('Unfollow');
     });
-    it('passes the opener to the rail only while zap tips are on, as a contact target', () => {
+    it('passes the opener to Play together only while zap tips are on, as a contact target', () => {
         const tip = vi.fn();
-        const rail = (Sidebar as (props: Parameters<typeof Sidebar>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn(), showPackages: false, tip });
+        const rail = (PlayTogether as (props: Parameters<typeof PlayTogether>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn(), tip });
         const panel = elements(rail).find(el => el.type === SocialFriends)!;
         (panel.props.tip as (contact: Contact) => void)(ann);
         expect(tip).toHaveBeenCalledExactlyOnceWith({ target: { kind: 'contact', pubkey: ann.pubkey }, label: 'Ann' });
         mode.zapTips = false;
-        const off = (Sidebar as (props: Parameters<typeof Sidebar>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn(), showPackages: false, tip });
+        const off = (PlayTogether as (props: Parameters<typeof PlayTogether>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn(), tip });
         expect(elements(off).find(el => el.type === SocialFriends)!.props.tip).toBeUndefined();
         // Control: no opener, no Tip, whatever the flag.
         mode.zapTips = true;
-        const none = (Sidebar as (props: Parameters<typeof Sidebar>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn(), showPackages: false });
+        const none = (PlayTogether as (props: Parameters<typeof PlayTogether>[0]) => React.ReactElement)({ api: {} as LauncherApi, revision: 0, open: vi.fn(), notify: vi.fn() });
         expect(elements(none).find(el => el.type === SocialFriends)!.props.tip).toBeUndefined();
     });
     it('gives the mock rail the same action', () => {

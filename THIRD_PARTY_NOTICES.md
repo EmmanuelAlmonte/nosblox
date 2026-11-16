@@ -9,13 +9,9 @@ procedural seam icon. No game artwork or Melty assets/code are included. The
 read-only nosblox visual prototype supplied the palette, type, card anatomy and
 flow/copy reference. It is owner-local reference material, not Melty code.
 
-Unbounded, Onest and JetBrains Mono are bundled as unmodified variable TTFs from
-the official [Google Fonts repository](https://github.com/google/fonts). All are
-under **SIL Open Font License 1.1**. Copyright, reserved-name and full licence
-texts are preserved separately in `apps/desktop/public/fonts/unbounded-OFL.txt`,
-`onest-OFL.txt` and `jetbrainsmono-OFL.txt`. Fonts are served locally; no runtime
-font-service request. A downloaded JetBrains Mono italic variant was overwritten
-by the regular variant and is not distributed. No font file has been modified.
+The desktop window bundles no fonts. Since the hub redesign (HX3, 2026-11-16) it uses
+the system font stacks in `apps/desktop/src/theme/tokens.css`; the Unbounded, Onest and
+JetBrains Mono files bundled before were removed with their licence texts.
 
 Pinned direct npm packages: React and React DOM 19.2.4; @types/react and
 @types/react-dom 19.3.0; Vite 7.3.1; TypeScript 5.9.3; @tauri-apps/cli 2.12.1;

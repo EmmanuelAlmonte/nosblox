@@ -91,12 +91,14 @@ export function backgroundResult(title: string, operation: Operation, outcome: {
     }
 }
 
-export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, refresh, notify }: {
+export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = 'Discover', invite, tip, refresh, notify }: {
     api: LauncherApi;
     id: string;
     revision: number;
     autoPlay: boolean;
     back: () => void;
+    /** The page Back returns to. */
+    backLabel?: string;
     invite: () => void;
     /** Opens the tip dialog for this package; only a click on the Tip button calls it. */
     tip: (request: ZapRequest) => void;
@@ -256,7 +258,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, invite, tip, 
     const canTip = !!pkg && features.zapTips && pkg.tipRecipientCount >= 1 && pkg.tipRecipientCount <= MAX_RECIPIENTS;
     // The BO2Rust page keeps these inside its collapsed Details.
     const releaseDetails = pkg && <div className="panel metadata"><h2>Release details</h2><div className="meta">Version: {pkg.version} · Licence: {pkg.licence}</div><label className="field">Archive sha256<code>{pkg.sha256 ?? 'Not provided'}</code></label>{api.verify && ['installed', 'restored', 'recovered'].includes(pkg.state) && <button className="btn" disabled={busy} onClick={() => { setError(''); void api.verify!(id).then(setVerification).catch(e => setError(messageOf(e))); }}>Verify files</button>}{!pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state) && <button className="btn uninstall" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>Uninstall</button>}</div>;
-    return <section><button className="btn back" onClick={back}>← Discover</button><Status state={load} retry={retry}/>
+    return <section><button className="btn back" onClick={back}>{`← ${backLabel}`}</button><Status state={load} retry={retry}/>
     {pkg && <>
       <div className="game-hero"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/></div>
       <div className="game-head"><div><div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}{pkg.multiplayer && <Badge>Multiplayer</Badge>}<button className={`badge b-${trust === 'Blocked' ? 'bad' : trust === 'Unverified' ? 'warn' : 'ok'} badge-button`} aria-haspopup="dialog" aria-label={`${trust}: show what nosblox checked`} onClick={() => setEvidenceOpen(true)}>{trust}</button>{pkg.isLocal && <Badge>Local</Badge>}</div><h1 className="display">{pkg.displayTitle}</h1><div className="meta">by {pkg.author}{pkg.repo && ` · ${pkg.repo}`} · version {pkg.version}</div></div><div className="game-action-box"><div className="actions">{action && !portPage && <PackagePrimaryAction action={action} driftBlocked={hasDriftNotice} reasonId={blockedReasonId} busy={busy} planning={planning} onClick={() => { if (action.kind === 'get-game') { requirements.current?.focus(); requirements.current?.scrollIntoView({ block: 'center' }); } else void play(pkg); }}/>}{features.invites && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>Invite</button>}{canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}</div>{features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}{features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}{!portPage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label="Install and session progress"/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? 'Recovered after a reboot. Ready to play.' : state === 'rolled-back' ? 'Install failed and was rolled back. Every original file is in place.' : playing ? 'Playing' : 'Uninstall puts every file back.')}</div></>}</div></div>

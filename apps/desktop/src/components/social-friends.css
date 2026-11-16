@@ -4,7 +4,7 @@
 .social-friends-head h2 { margin: 0; justify-content: flex-start; gap: 8px; min-width: 0; }
 .social-friends-head .count {
   font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 7px; border-radius: 999px;
-  background: var(--raised); border: 1px solid var(--line); color: var(--muted);
+  background: var(--color-surface-2); border: 1px solid var(--color-line); color: var(--color-text-muted);
 }
 .social-synced { margin: 4px 0 10px; }
 .social-add-toggle { margin-bottom: 10px; }
@@ -13,7 +13,7 @@
 .social-search { display: block; margin-bottom: 8px; }
 .social-search input {
   width: 100%; padding: 6px 10px; font-size: 13px; border-radius: 8px;
-  background: var(--bg); border: 1px solid var(--line);
+  background: var(--color-bg); border: 1px solid var(--color-line);
 }
 .social-visually-hidden {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -21,27 +21,27 @@
 }
 .social-contacts { list-style: none; margin: 0; padding: 0; }
 .social-contact { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 8px; border-radius: 8px; min-width: 0; }
-.social-contact:hover, .social-contact:focus-within { background: var(--raised); }
+.social-contact:hover, .social-contact:focus-within { background: var(--color-surface-2); }
 .social-contact .who { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .social-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .social-contact .hint { margin: 0; }
 .social-avatar {
   width: 32px; height: 32px; flex: none; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 14px; font-weight: 600; color: var(--fg);
+  font-size: 14px; font-weight: 600; color: var(--color-text);
 }
-.social-avatar.tint-0 { background: #33284d; }
-.social-avatar.tint-1 { background: #1f3346; }
-.social-avatar.tint-2 { background: #1d3a2c; }
-.social-avatar.tint-3 { background: #45311c; }
-.social-avatar.tint-4 { background: #472329; }
-.social-avatar.tint-5 { background: #3a3a22; }
+.social-avatar.tint-0 { background: var(--avatar-0); }
+.social-avatar.tint-1 { background: var(--avatar-1); }
+.social-avatar.tint-2 { background: var(--avatar-2); }
+.social-avatar.tint-3 { background: var(--avatar-3); }
+.social-avatar.tint-4 { background: var(--avatar-4); }
+.social-avatar.tint-5 { background: var(--avatar-5); }
 .social-unfollow {
   /* Overlays the row end so hidden, it costs the name no width. */
   position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  border: 0; background: var(--raised); padding: 4px 6px; border-radius: 6px;
-  font-size: 12px; color: var(--muted); opacity: 0;
+  border: 0; background: var(--color-surface-2); padding: 4px 6px; border-radius: 6px;
+  font-size: 12px; color: var(--color-text-muted); opacity: 0;
 }
 .social-contact:hover .social-unfollow, .social-contact:focus-within .social-unfollow, .social-unfollow:focus { opacity: 1; }
-.social-unfollow:hover:not(:disabled) { color: var(--fg); }
+.social-unfollow:hover:not(:disabled) { color: var(--color-text); }
 @media (hover: none) { .social-unfollow { opacity: 1; } .social-contact { padding-right: 76px; } }

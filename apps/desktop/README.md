@@ -121,7 +121,7 @@ window; the window sends only ids, one amount, a comment and a mode.
 Unofficial fan project, unaffiliated with the games' developers or publishers.
 Codex helped implement and verify this mock UI. Ten original environment covers
 were made with Codex image generation and individually reviewed; no official
-logos, characters or game assets are used. Titles use our bundled Unbounded font.
+logos, characters or game assets are used. Titles use the system display font (no bundled fonts).
 See [art prompts, review notes and hashes](docs/art-provenance.md).
 
 The report records browser keyboard/state/layout checks, native-window launch and Emma’s native review. Native automation and packet-level network capture were not available.

@@ -1,0 +1,217 @@
+/*
+ * nosblox design tokens (hub redesign, direction A "Arcade Shelf"; hub-redesign.md 6.3).
+ * The only place colours live: every other stylesheet uses these custom properties
+ * (tests/tokens.test.mjs fails on a colour literal anywhere else).
+ *
+ * Dark is the default. The light theme follows prefers-color-scheme unless the root
+ * carries data-theme="dark"; data-theme="light" forces it (theme choice in Profile).
+ * The two light blocks below must stay identical (tested).
+ */
+:root {
+  color-scheme: dark;
+
+  /* Roles: ground, rail, surfaces, line and text */
+  --color-bg: #0D0F13;
+  --color-rail: #12151B;
+  --color-surface-1: #151920;
+  --color-surface-2: #1A1F2B;
+  --color-line: #252B38;
+  --color-line-strong: #3A4254;
+  --color-text: #E9ECF2;
+  --color-text-muted: #B4BCCB;
+  --color-text-subtle: #8E98AA;
+
+  /* One accent; text on it is accent-ink */
+  --color-accent: #8B9BFF;
+  --color-accent-ink: #0D0F13;
+  --color-accent-soft: #252C4D;
+  --color-accent-line: #3D4778;
+
+  /* Status roles: text colour, then a soft background for chips and notices */
+  --color-positive: #9FE3C4;
+  --color-positive-ink: #0D0F13;
+  --color-positive-soft: #16302A;
+  --color-positive-line: #2B5A48;
+  --color-notice: #F2C879;
+  --color-notice-soft: #33291A;
+  --color-notice-line: #6B5426;
+  --color-danger: #FF9C94;
+  --color-danger-soft: #3A1D20;
+  --color-danger-line: #6E3236;
+
+  /* Native ports and tips keep their own hue, within the same contrast rules */
+  --color-port: #F2AE85;
+  --color-port-soft: #36241B;
+  --color-tip: #F2C879;
+  --color-tip-ink: #241A00;
+
+  --color-focus: #8B9BFF;
+  --color-scrim: rgba(5, 6, 9, .78);
+  --color-shadow: rgba(0, 0, 0, .5);
+
+  /* Friend avatars (text is --color-text) and presence dots */
+  --avatar-0: #2E2B52;
+  --avatar-1: #1F3346;
+  --avatar-2: #1D3A2C;
+  --avatar-3: #45311C;
+  --avatar-4: #472329;
+  --avatar-5: #3A3A22;
+  --presence-online: #6BCC96;
+  --presence-playing: #69B8F7;
+  --presence-away: #DEB963;
+  --presence-offline: #8B929D;
+
+  /*
+   * Art: text and plates drawn over cover artwork. Artwork is the same in both themes,
+   * so these stay fixed (not overridden by the light theme).
+   */
+  --art-on: #FFF5E9;
+  --art-plate: rgba(13, 15, 19, .72);
+  --art-plate-solid: #13161C;
+  --art-plate-line: #787184;
+  --art-shade-strong: rgba(13, 15, 19, .82);
+  --art-shade-weak: rgba(13, 15, 19, .12);
+  --art-edge: rgba(255, 255, 255, .1);
+  --art-icon-edge: rgba(0, 0, 0, .4);
+  --art-text-shadow: #000000;
+  --art-seam: #8B9BFF;
+  --art-skyrim-bg: #3B4D56;
+  --art-skyrim-fg: #DBE5E6;
+  --art-minecraft-bg: #6AAB3D;
+  --art-minecraft-fg: #10240A;
+  --art-bo2-bg: #3D464C;
+  --art-bo2-fg: #F0D3C9;
+  --art-hl2-bg: #E2782A;
+  --art-hl2-fg: #2A1405;
+  --art-ror2-bg: #5A3F7D;
+  --art-ror2-fg: #F6DFA9;
+  --art-outerwilds-bg: #24356B;
+  --art-outerwilds-fg: #F4D58D;
+  --art-fallout4-bg: #9D8F51;
+  --art-fallout4-fg: #1F1C0B;
+  --art-dide-bg: #45604F;
+  --art-dide-fg: #F1E7CF;
+  --art-gtasa-bg: #A87537;
+  --art-gtasa-fg: #211305;
+  --art-skate3-bg: #45607F;
+  --art-skate3-fg: #F2EFE6;
+  --art-port-hl2: #71300D;
+  --art-port-bo2: #69271D;
+  --art-port-ror2: #44306B;
+  --art-port-dide: #245347;
+
+  /* QR codes need a light quiet zone in every theme */
+  --qr-light: #FFFFFF;
+
+  /* Type: system stacks only (no bundled or downloaded fonts) */
+  --font-display: "Segoe UI Variable Display", "SF Pro Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-body: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace;
+
+  /* Shape and spacing */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+  --shadow-1: 0 8px 30px var(--color-shadow);
+  --rail-width: 232px;
+  --target-min: 44px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --color-bg: #F3F4F7;
+    --color-rail: #E9ECF2;
+    --color-surface-1: #FFFFFF;
+    --color-surface-2: #EEF1F6;
+    --color-line: #D3D8E2;
+    --color-line-strong: #A9B1C0;
+    --color-text: #151820;
+    --color-text-muted: #3E4656;
+    --color-text-subtle: #566072;
+    --color-accent: #3B4CCA;
+    --color-accent-ink: #FFFFFF;
+    --color-accent-soft: #E2E6FF;
+    --color-accent-line: #B5BEF5;
+    --color-positive: #0B6A44;
+    --color-positive-ink: #FFFFFF;
+    --color-positive-soft: #DDF2E8;
+    --color-positive-line: #9FD3BB;
+    --color-notice: #7A5000;
+    --color-notice-soft: #FAEDD0;
+    --color-notice-line: #DDBE7E;
+    --color-danger: #B0261E;
+    --color-danger-soft: #FBE3E0;
+    --color-danger-line: #EBA7A1;
+    --color-port: #97430F;
+    --color-port-soft: #FBE6DA;
+    --color-tip: #7A5000;
+    --color-tip-ink: #FFFFFF;
+    --color-focus: #3B4CCA;
+    --color-scrim: rgba(20, 24, 32, .5);
+    --color-shadow: rgba(20, 24, 32, .18);
+    --avatar-0: #E2E0F7;
+    --avatar-1: #DCE8F3;
+    --avatar-2: #DAEEE2;
+    --avatar-3: #F3E5D3;
+    --avatar-4: #F5DDE0;
+    --avatar-5: #ECECD2;
+    --presence-online: #1E8E55;
+    --presence-playing: #1F6FB8;
+    --presence-away: #A07510;
+    --presence-offline: #737B87;
+  }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #F3F4F7;
+  --color-rail: #E9ECF2;
+  --color-surface-1: #FFFFFF;
+  --color-surface-2: #EEF1F6;
+  --color-line: #D3D8E2;
+  --color-line-strong: #A9B1C0;
+  --color-text: #151820;
+  --color-text-muted: #3E4656;
+  --color-text-subtle: #566072;
+  --color-accent: #3B4CCA;
+  --color-accent-ink: #FFFFFF;
+  --color-accent-soft: #E2E6FF;
+  --color-accent-line: #B5BEF5;
+  --color-positive: #0B6A44;
+  --color-positive-ink: #FFFFFF;
+  --color-positive-soft: #DDF2E8;
+  --color-positive-line: #9FD3BB;
+  --color-notice: #7A5000;
+  --color-notice-soft: #FAEDD0;
+  --color-notice-line: #DDBE7E;
+  --color-danger: #B0261E;
+  --color-danger-soft: #FBE3E0;
+  --color-danger-line: #EBA7A1;
+  --color-port: #97430F;
+  --color-port-soft: #FBE6DA;
+  --color-tip: #7A5000;
+  --color-tip-ink: #FFFFFF;
+  --color-focus: #3B4CCA;
+  --color-scrim: rgba(20, 24, 32, .5);
+  --color-shadow: rgba(20, 24, 32, .18);
+  --avatar-0: #E2E0F7;
+  --avatar-1: #DCE8F3;
+  --avatar-2: #DAEEE2;
+  --avatar-3: #F3E5D3;
+  --avatar-4: #F5DDE0;
+  --avatar-5: #ECECD2;
+  --presence-online: #1E8E55;
+  --presence-playing: #1F6FB8;
+  --presence-away: #A07510;
+  --presence-offline: #737B87;
+}

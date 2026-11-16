@@ -1,11 +1,11 @@
 .hero-steps {
   margin:0;
   padding-left:22px;
-  color:var(--muted);
+  color:var(--color-text-muted);
   font-size:12px;
   line-height:1.7;
 }
-.hero-reason { color:var(--warn); }
+.hero-reason { color:var(--color-notice); }
 .discover-controls {
   display:flex;
   align-items:end;
@@ -18,7 +18,7 @@
   display:flex;
   flex-direction:column;
   gap:5px;
-  color:var(--muted);
+  color:var(--color-text-muted);
   font-size:12px;
   min-width:0;
 }
@@ -28,13 +28,13 @@
   width:100%;
   min-width:0;
   padding:8px 10px;
-  border:1px solid var(--line);
+  border:1px solid var(--color-line);
   border-radius:8px;
-  background:var(--panel);
-  color:var(--fg);
+  background:var(--color-surface-1);
+  color:var(--color-text);
   font:inherit;
 }
-.discover-controls input::placeholder { color:var(--muted); }
+.discover-controls input::placeholder { color:var(--color-text-muted); }
 .sidebar-package {
   display:flex;
   gap:10px;
@@ -45,24 +45,24 @@
   border:0;
   border-radius:6px;
   text-align:left;
-  color:var(--fg);
+  color:var(--color-text);
 }
 .sidebar-game-badge {
   display:grid;
   place-items:center;
   flex:0 0 34px;
   height:36px;
-  border:1px solid var(--line);
+  border:1px solid var(--color-line);
   border-radius:6px;
-  background:var(--raised);
-  color:var(--muted);
+  background:var(--color-surface-2);
+  color:var(--color-text-muted);
   font:600 11px var(--font-body);
 }
 .sidebar-package-copy { min-width:0; }
 .sidebar-package-copy strong { display:block; font-size:12px; overflow-wrap:anywhere; }
-.sidebar-package-copy > span { display:block; margin-top:4px; font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
+.sidebar-package-copy > span { display:block; margin-top:4px; font-size:11px; color:var(--color-text-muted); overflow-wrap:anywhere; }
 .discover :is(button,input,select):focus-visible, .sidebar-package:focus-visible {
-  outline:3px solid var(--copper);
+  outline:3px solid var(--color-port);
   outline-offset:3px;
 }
 @media(min-width:1600px) {

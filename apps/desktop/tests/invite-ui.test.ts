@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DETAILS_POLL_MS, INVITE_POLL_MS, Invites, JoinDetailsDialog, PortJoinDialog, joinText, syncIncomplete, visibleText } from '../src/components/Invites';
 import { InviteDialog } from '../src/components/Friends';
-import { Sidebar } from '../src/components/Sidebar';
+import { PlayTogether } from '../src/screens/PlayTogetherScreen';
 import { PackageScreen } from '../src/screens/PackageScreen';
 import { PortChecklist, PortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
 import { PORT_ID } from '../src/api/ports';
@@ -429,9 +429,9 @@ describe('package invite dialog and button', () => {
         expect(Boolean(mounted!.button('Invite'))).toBe(kind === 'local');
         if (kind === 'local') { mounted!.click('Invite'); expect(invite).toHaveBeenCalledOnce(); }
     });
-    it.each([false, true])('places Invites after Friends in mode mock=%s', mock => {
+    it.each([false, true])('places Invites after Friends on Play together in mode mock=%s', mock => {
         mode.mock = mock; const api = new MockApi(0);
-        mounted = mount(() => React.createElement(Sidebar, { api, revision: 0, open: vi.fn(), notify: vi.fn(), showPackages: false }));
+        mounted = mount(() => React.createElement(PlayTogether, { api, revision: 0, open: vi.fn(), notify: vi.fn() }));
         const html = mounted.html(); expect(html.indexOf('aria-label="Invites"')).toBeGreaterThan(html.indexOf('aria-label="Friends"'));
     });
 });

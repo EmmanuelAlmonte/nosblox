@@ -210,8 +210,8 @@ section 0 defaults the same day.
 |---|---|---|---|---|
 | HX1 | Visual direction (D1) | draft | done | A with C's setup stepper: Emma chose it herself in the redesign session, 2026-11-16 ("A + C's setup"), matching the coordinator's pick on her delegation |
 | HX2 | D2-D6 scope changes; AGENTS.md and architecture.md updated to match (fold in M5) | HX1 | partial | AGENTS.md "Current state" records the choices; architecture.md and M5 not yet folded |
-| HX3 | Design tokens and theme (light and dark) for direction A; no hard-coded colours | HX1 | todo | |
-| HX4 | New shell and IA: Home, My games, Discover, Play together, Profile | HX3 | todo | |
+| HX3 | Design tokens and theme (light and dark) for direction A; no hard-coded colours | HX1 | done | `apps/desktop/src/theme/tokens.css` holds every colour (dark default, light via system or Profile > Look); bundled fonts removed for system stacks; `tests/tokens.test.mjs` fails on any colour literal elsewhere; `a11y.test.mjs` checks 4.5:1 pairs in both themes. Fixture-tested only; not reviewed by Emma |
+| HX4 | New shell and IA: Home, My games, Discover, Play together, Profile | HX3 | done | Left rail (top bar below 900 px), `src/router.ts` Back returns to the opening page, friends and invites moved to Play together with an online/invite summary in the rail, relays under Profile > Advanced; `tests/shell.test.ts`, `layout-css.test.mjs`, `production-ui.test.ts`. Mock checked at 1280 and 700 px in a browser; not run in the desktop app |
 | HX5 | Generic data-driven item page and setup stepper with one consent screen, for SkyCraft and BO2Rust | HX4 | todo | |
 | HX6 | In-app repair prompt at start-up (no terminal) | HX5 | todo | |
 | HX7 | Guided game-update fix instead of a blocked launch | HX5 | todo | |

@@ -1,19 +1,23 @@
 import { features, mockMode } from './features';
 import { useEffect, useRef, useState } from 'react';
 import type { LauncherApi, PortScenario, ReviewState, Scenario, ScenarioControl } from './api/types';
-import { Header } from './components/Header';
-import { Sidebar } from './components/Sidebar';
+import { NavRail } from './components/NavRail';
+import { useSocialSummary } from './components/railSocial';
 import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
 import { LabBanner } from './components/LabBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
-import { Dialog, useLoad, type ToastTone } from './components/shared';
+import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Create, Discover, Library } from './screens/CatalogScreens';
+import { Create, Discover, MyGames } from './screens/CatalogScreens';
+import { Home } from './screens/HomeScreen';
+import { PlayTogether } from './screens/PlayTogetherScreen';
+import { HowChecksScreen } from './screens/HowChecksScreen';
 import { PackageScreen } from './screens/PackageScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
-export type Page = 'discover' | 'library' | 'create' | 'settings' | 'package';
+import { backTarget, goBack, goTo, openPackage, openPage, pageFromName, pageNames, railSection, startRoute, type Page, type Route } from './router';
+export type { Page } from './router';
 export interface InitialReview {
     page: Page;
     packageId: string;
@@ -24,14 +28,6 @@ export interface InitialReview {
 }
 export const portScenarioNames: Record<PortScenario, string> = { 'missing-files': 'Black Ops II files missing', 'not-built': 'Not built yet', building: 'Building', approval: 'Approval needed', 'prepared-missing': 'Prepared folder missing', ready: 'Ready to play', running: 'Running', hosting: 'Hosting for friends', joining: 'Joining a friend', 'join-failed': 'Join failed', error: 'Play fails with an error' };
 const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', 'in-place': 'SKSE already in the Skyrim folder', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
-function LauncherHeader({ api, revision, settingsRevision, ...props }: {
-    api: LauncherApi; revision: number; settingsRevision: number;
-} & Omit<Parameters<typeof Header>[0], 'profile' | 'settings' | 'social'>) {
-    const [settings] = useLoad(() => api.getSettings(), settingsRevision + revision);
-    const [profile] = useLoad(() => api.getProfile(), settingsRevision + revision);
-    const [social] = useLoad(() => api.getSocial(), settingsRevision + revision);
-    return <Header {...props} profile={profile} settings={settings} social={social}/>;
-}
 const toastIcons: Record<ToastTone, string> = { success: '✓', info: 'i', error: '!' };
 export function Toast({ message, tone, dismiss }: { message: string; tone: ToastTone; dismiss: () => void }) {
     return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}><span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span className="toast-message">{message}</span><button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
@@ -47,14 +43,21 @@ export function reviewShortcut(event: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey'
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyT' && features.tips) return 'tip';
     return null;
 }
+/** The first page (old names such as settings are mapped); pages a build does not offer fall back to Home. */
+export function initialPage(name: Page | undefined): Page {
+    const page = pageFromName(name);
+    if (page === 'profile' && !features.settings) return 'home';
+    if (page === 'create' && !features.create) return 'home';
+    if (page === 'together' && !features.friends) return 'home';
+    return page ?? 'home';
+}
 export function App({ api, scenarios, initial }: {
     api: LauncherApi;
     scenarios: ScenarioControl;
     initial?: InitialReview;
 }) {
-    const [page, setPage] = useState<Page>((initial?.page === 'settings' && !features.settings) || (initial?.page === 'create' && !features.create) ? 'discover' : initial?.page ?? 'discover');
-    const [packageId, setPackageId] = useState(initial?.packageId ?? 'skycraft');
-    const [autoPlay, setAutoPlay] = useState(false);
+    const [route, setRoute] = useState<Route>(() => startRoute(initialPage(initial?.page), initial?.packageId ?? 'skycraft'));
+    const { page, packageId, autoPlay } = route;
     const [revision, setRevision] = useState(0);
     const [settingsRevision, setSettingsRevision] = useState(0);
     const [socialRevision, setSocialRevision] = useState(0);
@@ -76,9 +79,12 @@ export function App({ api, scenarios, initial }: {
         setToasts(list => pushToast(list, { id, message, tone }));
         if (tone !== 'error') timers.current.set(id, setTimeout(() => dismiss(id), 7000));
     };
-    const navigate = (next: Page) => { setPage(next); setAutoPlay(false); stage.current?.scrollTo({ top: 0 }); };
+    const move = (next: (old: Route) => Route) => { setRoute(next); stage.current?.scrollTo({ top: 0 }); };
+    const navigate = (next: Page) => move(old => goTo(old, next));
+    const back = () => move(goBack);
     const openZap = (request: ZapRequest) => { setZapRequest(request); setModal('zap'); };
-    const open = (id: string, play = false) => { setPackageId(id); setAutoPlay(play); setPage('package'); stage.current?.scrollTo({ top: 0 }); };
+    const open = (id: string, play = false) => move(old => openPackage(old, id, play));
+    const summary = useSocialSummary(api, revision + settingsRevision + socialRevision, page === 'together');
     useEffect(() => { stage.current?.focus(); }, [page, packageId]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
@@ -91,23 +97,27 @@ export function App({ api, scenarios, initial }: {
         const pending = timers.current;
         return () => { window.removeEventListener('keydown', shortcut); pending.forEach(clearTimeout); pending.clear(); };
     }, []);
-    const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setPortScenario('missing-files'); setAutoPlay(false); refresh(); };
-    const setPortFixture = (next: PortScenario) => { scenarios.setPortScenario?.(next); setPortScenario(next); setAutoPlay(false); refresh(); };
-    return <SignerApprovalProvider api={api}><div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
-
+    const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setPortScenario('missing-files'); setRoute(old => ({ ...old, autoPlay: false })); refresh(); };
+    const setPortFixture = (next: PortScenario) => { scenarios.setPortScenario?.(next); setPortScenario(next); setRoute(old => ({ ...old, autoPlay: false })); refresh(); };
+    return <SignerApprovalProvider api={api}><div className="app"><a className="skip-link" href="#stage">Skip to content</a>
+    <NavRail page={page} section={railSection(route)} navigate={navigate} summary={summary} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
+    <div className="shell-main">
     <LabBanner api={api}/>
     <SignerApprovalBanner/>
-    <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
-      {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}
-      {page === 'library' && <Library api={api} revision={revision} open={open}/>}
+    <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
+      {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
+      {page === 'games' && <MyGames api={api} revision={revision} open={open}/>}
+      {page === 'discover' && <Discover api={api} revision={revision} open={open} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
+      {page === 'together' && features.friends && <PlayTogether api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} settings={() => navigate('profile')} changed={() => setSocialRevision(n => n + 1)} tip={openZap}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
-      {page === 'settings' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
-      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={() => navigate('discover')} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify}/>}
-    </ErrorBoundary></main>{features.friends && <Sidebar api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} showPackages={page === 'discover'} settings={() => navigate('settings')} changed={() => setSocialRevision(n => n + 1)} tip={openZap}/>}</div>
+      {page === 'profile' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
+      {page === 'how-checks' && <HowChecksScreen onBack={back}/>}
+      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify}/>}
+    </ErrorBoundary></main></div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'zap' && zapRequest && features.zapTips && <ZapDialog api={api} request={zapRequest} onClose={() => setModal(null)}/>}
-    {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label>{scenarios.setPortScenario && <label className="field">BO2Rust page<select value={portScenario} onChange={e => setPortFixture(e.target.value as PortScenario)}>{(Object.keys(portScenarioNames) as PortScenario[]).map(s => <option key={s} value={s}>{portScenarioNames[s]}</option>)}</select></label>}<p className="hint">Choose a screen from the top bar after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button>{scenarios.setPortScenario && <button className="btn" onClick={() => { setModal(null); open('bo2rust'); }}>Review BO2Rust</button>}<button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}
+    {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label>{scenarios.setPortScenario && <label className="field">BO2Rust page<select value={portScenario} onChange={e => setPortFixture(e.target.value as PortScenario)}>{(Object.keys(portScenarioNames) as PortScenario[]).map(s => <option key={s} value={s}>{portScenarioNames[s]}</option>)}</select></label>}<p className="hint">Choose a screen from the rail after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button>{scenarios.setPortScenario && <button className="btn" onClick={() => { setModal(null); open('bo2rust'); }}>Review BO2Rust</button>}<button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}
   </div></SignerApprovalProvider>;
 }

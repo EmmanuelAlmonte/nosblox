@@ -8,7 +8,8 @@ import { FriendsContent, FriendAvatar } from '../src/components/Friends';
 import { MockApi } from '../src/api/mock';
 import { App } from '../src/App';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
-import { Sidebar } from '../src/components/Sidebar';
+import { PlayTogether } from '../src/screens/PlayTogetherScreen';
+import { NavRail } from '../src/components/NavRail';
 import type { Identity, PublishReport, SignerAuthRequest, SocialSnapshot } from '../src/api/types';
 
 // Existing tests use server rendering. This small hook harness also exercises the
@@ -486,14 +487,16 @@ describe('profile and relay forms', () => {
         expect(next.props.initial).toEqual(relays); expect(next.key).toBe(JSON.stringify(relays)); expect(next.key).not.toBe(first.key);
         expect(identity).toHaveBeenCalledTimes(2); expect(cached).toHaveBeenCalledTimes(2); expect(sync).not.toHaveBeenCalled();
     });
-    it('passes friend sync revisions through App and SettingsScreen to SocialSettings', async () => {
+    it('passes friend sync revisions from Play together through App and the Profile screen to SocialSettings', async () => {
         vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
         const api = new MockApi(0);
-        mounted = mount(() => React.createElement(App, { api, scenarios: api, initial: { page: 'settings', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: null } }));
+        mounted = mount(() => React.createElement(App, { api, scenarios: api, initial: { page: 'together', packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal: null } }));
         await settle();
         const tree = mounted.render();
-        const sidebar = elements(tree).find(el => el.type === Sidebar)!;
-        (sidebar.props.changed as () => void)();
+        const together = elements(tree).find(el => el.type === PlayTogether)!;
+        (together.props.changed as () => void)();
+        const rail = elements(mounted.render()).find(el => el.type === NavRail)!;
+        (rail.props.navigate as (page: string) => void)('profile');
         const screen = elements(mounted.render()).find(el => el.type === SettingsScreen)!;
         expect(screen.props.revision).toBe(1);
         const settings = SettingsScreen(screen.props as Parameters<typeof SettingsScreen>[0]);

@@ -7,13 +7,21 @@ import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
 import { messageOf, Status, useLoad, type Notify } from '../components/shared';
 import { useDevMode } from '../devMode';
+import { themeChoices, themeNames, useTheme } from '../theme/theme';
 export function SettingsScreen({ api, revision, saved, notify }: {
     api: LauncherApi;
     revision: number;
     saved: () => void;
     notify: Notify;
 }) {
-    return <section><div className="section-head first"><h1 className="display">Settings</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
+    // Profile (hub-redesign.md 6.1): identity, privacy, tips and look; relays under Advanced.
+    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><ThemeSettings/><DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
+}
+/** Light, dark or the Windows setting, kept on this device only. */
+export function ThemeSettings() {
+    const [choice, setChoice] = useTheme();
+    const [error, setError] = useState('');
+    return <div className="panel settings-theme"><h2>Look</h2><fieldset className="theme-choice"><legend className="visually-hidden">Theme</legend>{themeChoices.map(value => <label className="check" key={value}><input type="radio" name="theme" value={value} checked={choice === value} onChange={() => setError(setChoice(value) ? '' : 'This device could not save the setting. It lasts until nosblox closes.')}/>{themeNames[value]}</label>)}</fieldset><p className="hint">Only this device.</p>{error && <p className="error-text" role="alert">{error}</p>}</div>;
 }
 /** Per-device switch for test-only controls. Off by default. */
 export function DeveloperSettings() {

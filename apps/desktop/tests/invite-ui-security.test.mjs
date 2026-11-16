@@ -15,18 +15,20 @@ describe('invite UI boundaries', () => {
         expect(invites).toContain('api.markJoined(invite.inviteId)');
         expect(invites).toContain('aria-label="Join details"');
     });
-    it('uses the invites feature gate in the app, package and sidebar', () => {
+    it('uses the invites feature gate in the app, package and Play together', () => {
         expect(source('features.ts')).toContain('invites: true');
-        for (const name of ['App.tsx', 'screens/PackageScreen.tsx', 'components/Sidebar.tsx']) {
+        for (const name of ['App.tsx', 'screens/PackageScreen.tsx', 'screens/PlayTogetherScreen.tsx']) {
             expect(source(name)).toContain('features.invites');
             expect(source(name)).not.toMatch(/features\.social\s*&&\s*<(InviteDialog|button)/);
         }
     });
-    it('wraps long join details and actions within the existing 280px rail at 1024px', () => {
+    it('wraps long join details and actions within the Play together invites column', () => {
         const css = source('components/invites.css');
         expect(css).toContain('overflow-wrap: anywhere'); expect(css).toContain('white-space: pre-wrap');
         expect(css).toContain('user-select: text'); expect(css).toContain('flex-wrap: wrap'); expect(css).toContain('min-width: 0');
         expect(css).not.toMatch(/min-width:\s*\d+px|width:\s*\d+px/);
-        expect(source('styles.css')).toContain('grid-template-columns:minmax(0,1fr) 280px');
+        const shell = source('components/shell.css');
+        expect(shell).toMatch(/\.together-grid \{[^}]*grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\)/);
+        expect(shell).toMatch(/\.together-grid > \* \{[^}]*min-width: 0/);
     });
 });

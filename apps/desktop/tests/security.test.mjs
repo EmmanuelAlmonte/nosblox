@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -41,14 +41,7 @@ describe('mock runtime boundary', () => {
     for (const name of ['zap.ts', 'reports.ts', 'tauri.ts'])
       expect(readFileSync(new URL(`../src/api/${name}`, import.meta.url), 'utf8'), name).not.toMatch(/lightning:|localStorage|sessionStorage|dangerouslySetInnerHTML/);
   });
-  it('bundles the three fonts and their OFL licences', () => { const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8'); for (const name of ['unbounded', 'onest', 'jetbrainsmono']) { expect(css).toContain(`/fonts/${name}.ttf`); expect(readFileSync(new URL(`../public/fonts/${name}.ttf`, import.meta.url)).length).toBeGreaterThan(10000); expect(readFileSync(new URL(`../public/fonts/${name}-OFL.txt`, import.meta.url), 'utf8')).toContain('SIL OPEN FONT LICENSE'); } });
+  it('bundles no fonts and requests none: system stacks only', () => { const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8'); expect(html).not.toMatch(/fonts\.googleapis|fonts\.gstatic|<link[^>]+font/i); expect(existsSync(new URL('../public/fonts', import.meta.url))).toBe(false); for (const name of ['styles.css', 'theme/tokens.css']) expect(readFileSync(new URL('../src/' + name, import.meta.url), 'utf8')).not.toMatch(/@font-face|url\([^)]*\.(ttf|woff2?|otf)/i); });
   it('keeps mock mode visible and scenario controls dev-only', () => { const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8'); expect(app).toContain('Mock data'); expect(app).toContain('import.meta.env.DEV'); expect(app).toContain("event.code === 'KeyD'"); });
 });
-describe('dark-theme text contrast', () => {
-  function luminance(hex) { const rgb = [1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16) / 255).map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4); return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722; }
-  it.each([
-    ['#ecebf3', '#0d0c12'], ['#aaa5bb', '#16141d'], ['#9b97ad', '#16141d'],
-    ['#bb9eff', '#2a2142'], ['#e0814a', '#33231a'], ['#5fd39a', '#15291f'],
-    ['#f2a65a', '#2e2216'], ['#ff6b6b', '#321818'], ['#120a24', '#a37bff'], ['#2a2100', '#ffd23f'],
-  ])('has AA contrast for %s on %s', (text, background) => { const a = luminance(text); const b = luminance(background); expect((Math.max(a, b) + .05) / (Math.min(a, b) + .05)).toBeGreaterThanOrEqual(4.5); });
-});
+// Text contrast for both themes is tested from tokens.css in a11y.test.mjs.
