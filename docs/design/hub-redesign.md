@@ -1,6 +1,10 @@
 # nosblox hub and UX redesign (draft)
 
-Status: **draft proposal, 2026-11-16. Nothing here is approved or built.** Emma asked
+Status: **decided, 2026-11-16; phase 1 in progress.** Emma delegated the choice ("you
+pick and work"); the coordinator took every recommended default of section 0 (D0-D12),
+listed under "Chosen" below. Approval gates are unchanged: each new pin is still a
+gate-1 download approval, and nothing here lets an agent cross a gate.
+Earlier status: draft proposal, 2026-11-16. Emma asked
 on 2026-11-16 for a full rethink: an intuitive, plug-and-play hub for verified mods,
 crossplay tools, game recompilations and trustworthy open-source projects, plus a
 complete UI/UX redesign. This draft records the evaluation, the research, a hub and
@@ -46,6 +50,16 @@ intended flow only.
 | D10 | Fewer confirmations | **One "Here's what will happen" screen per new hash, replacing the four separate dialogs; no confirmation to launch an unchanged approved hash** | none if per-hash approval stays; check D10 wording against AGENTS.md "explicit before install/launch" |
 | D11 | Crossplay scope | **Signaling only: nosblox sends addresses, invite codes or room codes; projects use their own servers. Exclude revival servers for publishers' online games** | none (fits multiplayer-m3) |
 | D12 | The parked M5 "vision alignment" branch (`docs/m5-vision`) | **Fold it into the D2-D5 wording rather than merge it as is** | backlog row M5 |
+
+**Chosen (coordinator, 2026-11-16, on Emma's "you pick and work"):** D1 A with C's
+setup stepper; D2 yes, curated, data in the repo, no server; D0 named checks, no
+verdict; D3 yes, OpenTTD, OpenRCT2, OpenMW first; D3b later; D4 Emma approves each pin
+once, then the player's click fetches exactly that pin; D5 yes, `pinned-release` for
+upstream releases, BO2Rust stays `local-dev`; D6 yes, local hash only; D6b yes,
+`run-pinned-extractor`; D7a yes, as stated; D7 later; D8 no; D9 no; D10 one consent
+screen per new hash, and launch of an unchanged approved hash still passes the
+per-launch blocklist and drift checks; D11 signaling only; D12 fold M5 into the
+wording. Emma can reverse any of these.
 
 Unchanged by this proposal: anti-cheat refusal list, never forwarding game bytes, never
 distributing game files or assets, the no-safety-claims rule, the local blocklist,

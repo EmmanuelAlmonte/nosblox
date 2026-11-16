@@ -199,3 +199,29 @@ Saved for later; not started. Each overturns a current rule, so each needs Emma'
   kind with the game session's own join code (multiplayer-m3.md D8).
 
 Pending: Slice 2 Q1 and Q2 (above).
+
+## Hub and UX redesign (docs/design/hub-redesign.md)
+
+Emma, 2026-11-16: full redesign of the app as a plug-and-play hub; Opus 5.5 subagents
+only. She delegated the decisions ("you pick and work"); the coordinator took the
+section 0 defaults the same day.
+
+| ID | Criterion | Depends on | Status | Evidence |
+|---|---|---|---|---|
+| HX1 | Visual direction (D1) | draft | done | A with C's setup stepper (coordinator, on Emma's delegation) |
+| HX2 | D2-D6 scope changes; AGENTS.md and architecture.md updated to match (fold in M5) | HX1 | partial | AGENTS.md "Current state" records the choices; architecture.md and M5 not yet folded |
+| HX3 | Design tokens and theme (light and dark) for direction A; no hard-coded colours | HX1 | todo | |
+| HX4 | New shell and IA: Home, My games, Discover, Play together, Profile | HX3 | todo | |
+| HX5 | Generic data-driven item page and setup stepper with one consent screen, for SkyCraft and BO2Rust | HX4 | todo | |
+| HX6 | In-app repair prompt at start-up (no terminal) | HX5 | todo | |
+| HX7 | Guided game-update fix instead of a blocked launch | HX5 | todo | |
+| HX8 | Manifest schema v2 with entry kinds; ADR | HX2 | todo | |
+| HX9 | `registry/catalog/` curated list with lifecycle states and review records | HX8 | todo | |
+| HX10 | Bring-your-own-file check: local hash only | HX8 | todo | |
+| HX11 | `execution: pinned-release` under the ports supervisor; ports-m4 amendment | HX8 | todo | |
+| HX12 | First picks pinned and listed: OpenTTD, OpenRCT2, OpenMW | HX9-HX11 | needs-emma | each pin is a gate-1 download approval |
+| HX13 | Badge set and "How checks work" page (spec 4.4) | HX5 | todo | |
+| HX14 | Updates view; every update through review and consent | HX9 | todo | |
+| HX15 | Curator review and revocation records over Nostr | HX9 | todo (later) | |
+| HX16 | Signature facts (Authenticode, signed tags) | HX9 | todo (later) | |
+

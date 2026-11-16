@@ -49,6 +49,18 @@ infrastructure"). Spec 3.15 and ADR 0013 are that work: a private regtest networ
 Docker (`lab/lightning`), a lab provider, and a lab build of the app made with the
 cargo feature `zap-lab`. Backlog rows ZT12 to ZT14 track it.
 
+On 2026-11-16 Emma also asked for a full hub and UX redesign (verified mods, crossplay
+tools, recompilations and trustworthy open-source projects, plug-and-play, a new visual
+style), with Opus 5.5 subagents only for that work. docs/design/hub-redesign.md is its
+specification. She delegated its decisions ("you pick and work"); the coordinator took
+the defaults of its section 0: direction A with C's setup stepper, a small curated
+catalog shipped as data in this repo (no catalog server), the first new titles OpenTTD,
+OpenRCT2 and OpenMW, `execution: pinned-release` for upstream releases, bring-your-own
+game files hashed on the player's PC only, one consent screen per new hash. These
+override the "no catalog", "additional titles" and `local-dev`-only lines below where
+they conflict; every approval gate still holds (each new pin is a gate-1 approval).
+Backlog rows HX1 to HX16 track it.
+
 ## Scope and specification
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
