@@ -208,7 +208,7 @@ section 0 defaults the same day.
 
 | ID | Criterion | Depends on | Status | Evidence |
 |---|---|---|---|---|
-| HX1 | Visual direction (D1) | draft | done | A with C's setup stepper (coordinator, on Emma's delegation) |
+| HX1 | Visual direction (D1) | draft | done | A with C's setup stepper: Emma chose it herself in the redesign session, 2026-11-16 ("A + C's setup"), matching the coordinator's pick on her delegation |
 | HX2 | D2-D6 scope changes; AGENTS.md and architecture.md updated to match (fold in M5) | HX1 | partial | AGENTS.md "Current state" records the choices; architecture.md and M5 not yet folded |
 | HX3 | Design tokens and theme (light and dark) for direction A; no hard-coded colours | HX1 | todo | |
 | HX4 | New shell and IA: Home, My games, Discover, Play together, Profile | HX3 | todo | |
