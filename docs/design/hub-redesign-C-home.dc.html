@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided Companion today</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#EEF1F7}
+a{color:#2F49D1}a:hover{color:#1E33A3}
+</style>
+</helmet>
+<div style="min-height: 820px; background: #EEF1F7; color: #18203A; font-family: Manrope, system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; padding: 28px 32px 48px; box-sizing: border-box;">
+  <div style="width: 100%; max-width: 1080px; display: flex; flex-direction: column; gap: 36px;">
+    <header style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
+      <span style="font-weight: 800; font-size: 20px; letter-spacing: -0.02em;">nosblox</span>
+      <div style="flex-grow: 1;"></div>
+      <a href="#" style="font-size: 15px; font-weight: 600; text-decoration: none; padding: 10px 14px; border-radius: 12px;">My games</a>
+      <a href="#" style="font-size: 15px; font-weight: 600; text-decoration: none; padding: 10px 14px; border-radius: 12px;">Friends · 2 online</a>
+      <button type="button" aria-label="Settings" style="width: 44px; height: 44px; border-radius: 12px; border: 0; background: #FFFFFF; color: #18203A; display: flex; align-items: center; justify-content: center;"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg></button>
+    </header>
+    <h1 style="margin: 0; font-size: 44px; font-weight: 800; letter-spacing: -0.03em; line-height: 1.1;">What do you want to do?</h1>
+    <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;">
+      <a href="#" style="text-decoration: none; color: #FFFFFF; background: #2F49D1; border-radius: 24px; padding: 28px; min-height: 200px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;">
+        <span style="font-size: 24px; font-weight: 800;">Play</span><span style="font-size: 16px; line-height: 1.45; color: #DDE3FF;">Skyrim + SkyCraft is ready. One click.</span>
+        <span style="flex-grow: 1;"></span><span style="font-size: 15px; font-weight: 700;">Start Skyrim →</span></a>
+      <a href="hub-redesign-C-setup.dc.html" style="text-decoration: none; color: #18203A; background: #FFFFFF; border-radius: 24px; padding: 28px; min-height: 200px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;">
+        <span style="font-size: 24px; font-weight: 800;">Try something new</span><span style="font-size: 16px; line-height: 1.45; color: #4A5370;">3 picks match games on this PC. We set them up for you.</span>
+        <span style="flex-grow: 1;"></span><span style="font-size: 15px; font-weight: 700; color: #2F49D1;">See picks →</span></a>
+      <a href="#" style="text-decoration: none; color: #18203A; background: #FFFFFF; border-radius: 24px; padding: 28px; min-height: 200px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;">
+        <span style="font-size: 24px; font-weight: 800;">Play with a friend</span><span style="font-size: 16px; line-height: 1.45; color: #4A5370;">Sam is online and has BO2Rust too.</span>
+        <span style="flex-grow: 1;"></span><span style="font-size: 15px; font-weight: 700; color: #2F49D1;">Invite Sam →</span></a>
+    </div>
+    <section aria-labelledby="c-picks" style="display: flex; flex-direction: column; gap: 16px;">
+      <h2 id="c-picks" style="margin: 0; font-size: 20px; font-weight: 800;">Picked for your games</h2>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;">
+        <div style="background: #FFFFFF; border-radius: 20px; padding: 20px; display: flex; gap: 16px; align-items: center;"><div aria-hidden="true" style="width: 64px; height: 64px; border-radius: 14px; background: #E4DCF6; flex-shrink: 0;"></div><div style="display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 700; font-size: 16px;">Zelda 64: Recompiled</span><span style="font-size: 14px; color: #4A5370;">You have the N64 file</span></div></div>
+        <div style="background: #FFFFFF; border-radius: 20px; padding: 20px; display: flex; gap: 16px; align-items: center;"><div aria-hidden="true" style="width: 64px; height: 64px; border-radius: 14px; background: #F3E3D3; flex-shrink: 0;"></div><div style="display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 700; font-size: 16px;">OpenMW</span><span style="font-size: 14px; color: #4A5370;">Morrowind found on Steam</span></div></div>
+        <div style="background: #FFFFFF; border-radius: 20px; padding: 20px; display: flex; gap: 16px; align-items: center;"><div aria-hidden="true" style="width: 64px; height: 64px; border-radius: 14px; background: #D7ECE4; flex-shrink: 0;"></div><div style="display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 700; font-size: 16px;">sm64coopdx</span><span style="font-size: 14px; color: #4A5370;">Online co-op · needs your N64 file</span></div></div>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":820}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

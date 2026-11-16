@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Open Catalog discover</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F6F7F9}
+a{color:#0B6B63}a:hover{color:#064C46}
+</style>
+</helmet>
+<div style="min-height: 820px; background: #F6F7F9; color: #15181E; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column;">
+  <header style="height: 64px; background: #FFFFFF; border-bottom: 1px solid #E3E6EB; display: flex; align-items: center; gap: 28px; padding: 0 32px; flex-wrap: wrap;">
+    <span style="font-weight: 700; font-size: 19px; letter-spacing: -0.02em;">nosblox</span>
+    <nav aria-label="Main" style="display: flex; gap: 4px; flex-wrap: wrap;">
+      <a href="#" style="padding: 10px 14px; border-radius: 8px; background: #E7F3F1; color: #0B6B63; font-weight: 600; font-size: 14px; text-decoration: none;">Discover</a>
+      <a href="#" style="padding: 10px 14px; border-radius: 8px; color: #424A57; font-size: 14px; text-decoration: none;">Library</a>
+      <a href="#" style="padding: 10px 14px; border-radius: 8px; color: #424A57; font-size: 14px; text-decoration: none;">Together</a>
+      <a href="#" style="padding: 10px 14px; border-radius: 8px; color: #424A57; font-size: 14px; text-decoration: none;">Friends</a>
+    </nav>
+    <div style="flex-grow: 1;"></div>
+    <button type="button" aria-label="Account" style="width: 36px; height: 36px; border-radius: 50%; border: 0; background: #0B6B63; color: #FFFFFF; font-weight: 700; font-family: inherit;">E</button>
+  </header>
+  <div style="padding: 28px 32px; display: flex; flex-direction: column; gap: 20px; box-sizing: border-box;">
+    <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+      <label for="b-search" style="position: absolute; left: -9999px;">Search the catalog</label>
+      <input id="b-search" type="search" value="zelda" style="flex: 1 1 420px; height: 48px; border-radius: 10px; border: 1px solid #CDD2DA; background: #FFFFFF; padding: 0 16px; font-size: 16px; font-family: inherit; color: #15181E;">
+      <span style="font-size: 14px; color: #5B6472;">4 results · curated list “nosblox picks” v12</span>
+    </div>
+    <div style="display: flex; gap: 28px; flex-wrap: wrap;">
+      <aside aria-label="Filters" style="flex: 1 1 200px; max-width: 220px; display: flex; flex-direction: column; gap: 18px; font-size: 14px;">
+        <fieldset style="border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;"><legend style="font-weight: 600; margin-bottom: 6px;">Type</legend>
+          <label><input type="checkbox" checked> Recompilations</label><label><input type="checkbox" checked> Source ports</label><label><input type="checkbox"> Mods</label><label><input type="checkbox"> Crossplay</label></fieldset>
+        <fieldset style="border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;"><legend style="font-weight: 600; margin-bottom: 6px;">Checks passed</legend>
+          <label><input type="checkbox" checked> Pinned hash</label><label><input type="checkbox"> Built in public CI</label><label><input type="checkbox"> Curator reviewed</label></fieldset>
+        <fieldset style="border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;"><legend style="font-weight: 600; margin-bottom: 6px;">Works on</legend>
+          <label><input type="checkbox" checked> This PC (Windows)</label><label><input type="checkbox"> Mac</label></fieldset>
+      </aside>
+      <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 12px;">
+        <a href="hub-redesign-B-detail.dc.html" style="text-decoration: none; color: inherit; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+          <div aria-hidden="true" style="width: 72px; height: 72px; border-radius: 10px; background: #D9D1EE; flex-shrink: 0;"></div>
+          <div style="flex: 1 1 280px; display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 600; font-size: 16px;">Zelda 64: Recompiled</span><span style="font-size: 14px; color: #5B6472;">Native PC Majora's Mask · needs your N64 file</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;"><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #E2F2EC; color: #0E5A3E;">Pinned hash</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #E2F2EC; color: #0E5A3E;">Public CI build</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #EEF0F3; color: #39404B;">Recompilation</span></div></div>
+          <span style="font-size: 14px; font-weight: 600; color: #0B6B63;">Set up</span>
+        </a>
+        <a href="#" style="text-decoration: none; color: inherit; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+          <div aria-hidden="true" style="width: 72px; height: 72px; border-radius: 10px; background: #CFE6DE; flex-shrink: 0;"></div>
+          <div style="flex: 1 1 280px; display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 600; font-size: 16px;">Ship of Harkinian</span><span style="font-size: 14px; color: #5B6472;">Ocarina of Time PC port · needs your N64 file</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;"><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #EEF0F3; color: #39404B;">Source port</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #FDF1DC; color: #7A4A06;">Online co-op add-on</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #FBE7E4; color: #8A2416;">Licence not confirmed · not listed yet</span></div></div>
+          <span style="font-size: 14px; font-weight: 600; color: #0B6B63;">Set up</span>
+        </a>
+        <a href="#" style="text-decoration: none; color: inherit; background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap;">
+          <div aria-hidden="true" style="width: 72px; height: 72px; border-radius: 10px; background: #E9DCCB; flex-shrink: 0;"></div>
+          <div style="flex: 1 1 280px; display: flex; flex-direction: column; gap: 4px;"><span style="font-weight: 600; font-size: 16px;">Archipelago (multiworld)</span><span style="font-size: 14px; color: #5B6472;">Randomizer you play with friends across games</span>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;"><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #E2F2EC; color: #0E5A3E;">Pinned hash</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #EEF0F3; color: #39404B;">Crossplay</span><span style="font-size: 12px; padding: 3px 8px; border-radius: 6px; background: #FBE7E4; color: #8A2416;">Not reviewed yet</span></div></div>
+          <span style="font-size: 14px; font-weight: 600; color: #5B6472;">Details</span>
+        </a>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":820}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Open Catalog item page</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F6F7F9}
+a{color:#0B6B63}a:hover{color:#064C46}
+</style>
+</helmet>
+<div style="min-height: 820px; background: #F6F7F9; color: #15181E; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column;">
+  <header style="height: 64px; background: #FFFFFF; border-bottom: 1px solid #E3E6EB; display: flex; align-items: center; gap: 16px; padding: 0 32px;">
+    <a href="hub-redesign-B-home.dc.html" style="font-size: 14px; text-decoration: none; padding: 10px 12px; border-radius: 8px;">← Results</a>
+  </header>
+  <div style="padding: 28px 32px; display: flex; gap: 28px; flex-wrap: wrap; box-sizing: border-box;">
+    <div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px;">
+      <div style="display: flex; gap: 20px; align-items: center; flex-wrap: wrap;">
+        <div aria-hidden="true" style="width: 96px; height: 96px; border-radius: 16px; background: #D9D1EE;"></div>
+        <div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 300px;">
+          <h1 style="margin: 0; font-size: 30px; letter-spacing: -0.02em;">Zelda 64: Recompiled</h1>
+          <span style="font-size: 14px; color: #5B6472;">by the project's maintainers on GitHub · Recompilation · Windows, Mac</span>
+        </div>
+        <button type="button" style="height: 48px; padding: 0 28px; border-radius: 10px; border: 0; background: #0B6B63; color: #FFFFFF; font-weight: 600; font-size: 16px; font-family: inherit;">Set up</button>
+      </div>
+      <nav aria-label="Item sections" style="display: flex; gap: 4px; border-bottom: 1px solid #E3E6EB;">
+        <a href="#" style="padding: 10px 14px; font-size: 14px; font-weight: 600; text-decoration: none; border-bottom: 2px solid #0B6B63;">Overview</a>
+        <a href="#" style="padding: 10px 14px; font-size: 14px; color: #424A57; text-decoration: none;">Checks</a>
+        <a href="#" style="padding: 10px 14px; font-size: 14px; color: #424A57; text-decoration: none;">Versions</a>
+        <a href="#" style="padding: 10px 14px; font-size: 14px; color: #424A57; text-decoration: none;">Changes on your PC</a>
+      </nav>
+      <p style="margin: 0; font-size: 15px; line-height: 1.6; color: #2F3540; max-width: 680px;">Majora's Mask, translated from N64 code into a native PC program. Supports widescreen, high frame rates and mods. You supply your own copy of the game; the app checks the file against the known release before using it.</p>
+      <div aria-hidden="true" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;">
+        <div style="aspect-ratio: 16 / 9; border-radius: 10px; background: #E4E0EF;"></div>
+        <div style="aspect-ratio: 16 / 9; border-radius: 10px; background: #E4E0EF;"></div>
+        <div style="aspect-ratio: 16 / 9; border-radius: 10px; background: #E4E0EF;"></div>
+      </div>
+    </div>
+    <aside aria-labelledby="b-checks" style="flex: 1 1 300px; max-width: 380px; display: flex; flex-direction: column; gap: 12px;">
+      <div style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 12px;">
+        <h2 id="b-checks" style="margin: 0; font-size: 15px;">Checks</h2>
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 14px;"><span>Pinned release hash</span><span style="color: #0E5A3E; font-weight: 600;">Matches</span></div>
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 14px;"><span>Build provenance</span><span style="color: #5B6472;">Not published</span></div>
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 14px;"><span>Curator review</span><span style="color: #0E5A3E; font-weight: 600;">Reviewed by Emma, [date]</span></div>
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 14px;"><span>Maintenance</span><span style="color: #39404B;">Last release Aug 2025</span></div>
+        <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 14px;"><span>Capability report</span><a href="#">Network, own folder</a></div>
+        <p style="margin: 4px 0 0; font-size: 13px; line-height: 1.5; color: #5B6472;">Checks describe origin and behaviour. None of them means “safe”.</p>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E3E6EB; border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 14px;">
+        <h2 style="margin: 0; font-size: 15px;">You'll need</h2>
+        <span>Your own Majora's Mask (US) N64 file</span>
+        <span style="color: #5B6472;">[SIZE FROM PINNED RELEASE] free space</span>
+      </div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":820}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided Companion setup</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#EEF1F7}
+a{color:#2F49D1}a:hover{color:#1E33A3}
+</style>
+</helmet>
+<div style="min-height: 820px; background: #EEF1F7; color: #18203A; font-family: Manrope, system-ui, sans-serif; display: flex; justify-content: center; padding: 40px 32px; box-sizing: border-box;">
+  <div style="width: 100%; max-width: 980px; display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start;">
+    <ol aria-label="Setup steps" style="flex: 1 1 220px; max-width: 260px; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px;">
+      <li style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 16px; background: #FFFFFF;"><span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; background: #1F8A5B; color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px;">✓</span><span style="font-weight: 700;">Your game file</span></li>
+      <li aria-current="step" style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 16px; background: #2F49D1; color: #FFFFFF;"><span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; background: #FFFFFF; color: #2F49D1; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px;">2</span><span style="font-weight: 700;">Review and agree</span></li>
+      <li style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 16px; color: #4A5370;"><span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; border: 2px solid #B9C1D6; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; box-sizing: border-box;">3</span><span style="font-weight: 700;">Install</span></li>
+      <li style="display: flex; gap: 12px; align-items: center; padding: 14px 16px; border-radius: 16px; color: #4A5370;"><span aria-hidden="true" style="width: 28px; height: 28px; border-radius: 50%; border: 2px solid #B9C1D6; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; box-sizing: border-box;">4</span><span style="font-weight: 700;">Play</span></li>
+    </ol>
+    <section aria-labelledby="c-review" style="flex: 999 1 480px; min-width: 0; background: #FFFFFF; border-radius: 28px; padding: 36px; box-sizing: border-box; display: flex; flex-direction: column; gap: 22px;">
+      <span style="font-size: 14px; font-weight: 700; color: #2F49D1;">ZELDA 64: RECOMPILED</span>
+      <h1 id="c-review" style="margin: 0; font-size: 34px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15;">Here's exactly what will happen</h1>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;">
+        <div style="background: #F4F6FB; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 6px;"><span style="font-size: 13px; font-weight: 700; color: #4A5370;">DOWNLOAD</span><span style="font-weight: 700; font-size: 15px;">[release file name]</span><span style="font-size: 14px; color: #4A5370;">[size] · from the project's GitHub release</span></div>
+        <div style="background: #F4F6FB; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 6px;"><span style="font-size: 13px; font-weight: 700; color: #4A5370;">ON YOUR PC</span><span style="font-weight: 700; font-size: 15px;">One new folder</span><span style="font-size: 14px; color: #4A5370;">Nothing else changes. Remove it any time.</span></div>
+        <div style="background: #F4F6FB; border-radius: 18px; padding: 18px; display: flex; flex-direction: column; gap: 6px;"><span style="font-size: 13px; font-weight: 700; color: #4A5370;">YOUR GAME FILE</span><span style="font-weight: 700; font-size: 15px;">Stays on your PC</span><span style="font-size: 14px; color: #4A5370;">Matched the known US copy.</span></div>
+      </div>
+      <details style="background: #F4F6FB; border-radius: 18px; padding: 16px 18px;">
+        <summary style="font-weight: 700; cursor: pointer;">What nosblox checked (4)</summary>
+        <p style="margin: 10px 0 0; font-size: 14px; line-height: 1.55; color: #4A5370;">Hash matches the pin · official GitHub release · licence recorded · capability report: network for updates, writes its own folder. These describe origin and behaviour; they don't mean “safe”.</p>
+      </details>
+      <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+        <button type="button" style="height: 60px; padding: 0 36px; border-radius: 18px; border: 0; background: #2F49D1; color: #FFFFFF; font-weight: 800; font-size: 18px; font-family: inherit; cursor: pointer;">Agree and set up</button>
+        <a href="hub-redesign-C-home.dc.html" style="font-size: 16px; font-weight: 700; text-decoration: none; padding: 16px;">Not now</a>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":820}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
