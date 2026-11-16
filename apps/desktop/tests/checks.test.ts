@@ -43,7 +43,7 @@ describe('fact derivation: SkyCraft-like package', () => {
         expect(hash.details).toContainEqual({ label: 'Recorded from', value: 'release-page.example.invalid/SkyCraft-0.1.2.zip', code: true });
         // The pin date does not reach the window: it says so instead of borrowing another date.
         expect(hash.details).toContainEqual({ label: 'Recorded on', value: 'Not recorded', code: false });
-        expect(hash.details.map(d => d.value)).toEqual(expect.arrayContaining(['SKSE: not on this PC yet', 'Address Library: not on this PC yet']));
+        expect(hash.details.map(d => d.value)).toEqual(expect.arrayContaining(['SKSE: no file matching its pin on this PC yet', 'Address Library: no file matching its pin on this PC yet']));
         expect(one(facts, 'licence')).toMatchObject({ label: 'Licence: MIT', tone: 'recorded' });
         expect(one(facts, 'licence').details).toContainEqual({ label: 'Notices', value: 'Not recorded', code: false });
         // The example reports list network, process-start, dynamic-code and native-library; one archive was read only in part.
@@ -71,7 +71,7 @@ describe('fact derivation: SkyCraft-like package', () => {
         const components = skycraft.components.map((c, i) => ({ ...c, verified: i === 0 }));
         const details = one(deriveCheckFacts({ pkg: { ...skycraft, components } }), 'hash').details.map(d => d.value);
         expect(details).toContain('SKSE: matches its pinned hash on this PC');
-        expect(details).toContain('Address Library: not on this PC yet');
+        expect(details).toContain('Address Library: no file matching its pin on this PC yet');
     });
 });
 
@@ -87,6 +87,10 @@ describe('fact derivation: BO2Rust-like port', () => {
         expect(caps.description).not.toContain('incomplete');
         expect(one(facts, 'approval').label).toBe('Needs your approval');
         expect(one(deriveCheckFacts({ pkg: bo2, port: builtPort(true) }), 'approval').label).toBe('You approved this version');
+    });
+    it('never claims an approval from the package flag alone', () => {
+        expect(byKind(deriveCheckFacts({ pkg: bare({ trustApprovalPending: false }) }), 'approval')).toEqual([]);
+        expect(one(deriveCheckFacts({ pkg: bare({ evidence: { level: 'unverified', checks: [{ id: 'local-approval', outcome: 'present' }] } }) }), 'approval').label).toBe('You approved this version');
     });
     it('ignores the port card\'s fixed approval flag: no built files, no approval fact', () => {
         const facts = deriveCheckFacts({ pkg: bo2, port: emptyPortStatus() });

@@ -46,6 +46,10 @@
 .checks-label { margin: 0; font-weight: 600; font-size: 0.875rem; line-height: 1.4; }
 .checks-fact[data-tone="missing"] .checks-label { color: var(--color-text-muted); }
 .checks-description { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--color-text-muted); }
+/* Tinted rows keep full-contrast text. */
+.checks-fact[data-tone="notice"] .checks-description, .checks-fact[data-tone="danger"] .checks-description,
+.checks-fact[data-tone="notice"] .checks-details summary, .checks-fact[data-tone="danger"] .checks-details summary,
+.checks-fact[data-tone="notice"] .checks-details dt, .checks-fact[data-tone="danger"] .checks-details dt { color: var(--color-text); }
 .checks-details summary {
   cursor: pointer; display: inline-flex; align-items: center; min-height: 44px;
   font-size: 0.8125rem; color: var(--color-text-muted);

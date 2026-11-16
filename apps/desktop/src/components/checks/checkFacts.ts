@@ -33,7 +33,7 @@ export const checkTexts = {
         mismatch: { label: 'Hash does not match', description: 'A file does not match the SHA-256 recorded for it.' },
         none: { label: 'Hash pin not recorded', description: 'nosblox has no recorded SHA-256 for this package here.' },
         componentMatches: (name: string) => `${name}: matches its pinned hash on this PC`,
-        componentMissing: (name: string) => `${name}: not on this PC yet`,
+        componentMissing: (name: string) => `${name}: no file matching its pin on this PC yet`,
     },
     source: {
         label: 'Official source',
@@ -248,7 +248,8 @@ function approvalFact(input: CheckInput, outcome: string | undefined): CheckFact
     if (outcome === 'present') return make('recorded', texts.present);
     if (outcome === 'missing') return make('notice', texts.missing);
     if (outcome === 'not-needed') return make('recorded', texts.notNeeded);
-    if (input.pkg.kind === 'passthrough' && outcome === undefined) return input.pkg.trustApprovalPending ? make('notice', texts.missing) : make('recorded', texts.present);
+    // Without evidence the flag can only say approval is still needed; it never claims an approval.
+    if (input.pkg.kind === 'passthrough' && outcome === undefined && input.pkg.trustApprovalPending) return make('notice', texts.missing);
     return null;
 }
 
