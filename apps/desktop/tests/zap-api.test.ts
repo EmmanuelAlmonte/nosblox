@@ -6,7 +6,8 @@ import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 import { exampleMatrix } from '../src/api/mockZap';
 import { socialErrorMessage } from '../src/api/socialErrors';
-import { amountProblem, commentLimit, readHistory, readInvoice, readReceiptState, readResolved, readReview, readSession, validMatrix, zapErrorCode, zapErrorMessage, zapTexts } from '../src/api/zap';
+import { amountProblem, commentLimit, readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession, validMatrix, zapErrorCode, zapErrorMessage, zapTexts } from '../src/api/zap';
+import { socialErrorCode } from '../src/api/socialErrors';
 import type { ZapRange } from '../src/api/types';
 
 function setup(handler: (command: string, args?: Record<string, unknown>) => unknown = () => null) {
@@ -178,6 +179,46 @@ describe('zap results as the Rust backend sends them', () => {
         // Without an identity the backend answers with the social code, which keeps its own fixed text.
         expect(zapErrorCode('IDENTITY_MISSING: Create or import an identity first.')).toBeNull();
         expect(zapErrorMessage('IDENTITY_MISSING: Create or import an identity first.')).toBe(socialErrorMessage('IDENTITY_MISSING: Create or import an identity first.'));
+    });
+});
+
+// The build's invoice network (`zap_network`). `apps/desktop/src-tauri/src/zap_tests.rs` compares the
+// real body of this build with one of these two literals and checks that this file holds both.
+const networkBodies = { mainnet: '{"network":"mainnet"}', regtest: '{"network":"regtest"}' };
+describe('the network of this build is a closed value', () => {
+    it('asks with no argument and reads the two bodies the backend can send', async () => {
+        const { api, invoke } = setup(() => JSON.parse(networkBodies.mainnet));
+        expect(await api.zap.network()).toBe('mainnet');
+        expect(invoke.mock.calls).toEqual([['zap_network', undefined]]);
+        expect(readNetwork(JSON.parse(networkBodies.mainnet))).toBe('mainnet');
+        expect(readNetwork(JSON.parse(networkBodies.regtest))).toBe('regtest');
+        expect(await setup(() => JSON.parse(networkBodies.regtest)).api.zap.network()).toBe('regtest');
+    });
+    it('refuses every other reply and never reads one as mainnet', async () => {
+        const bad = [undefined, null, '', 'mainnet', 'regtest', {}, [], ['mainnet'], { network: null }, { network: '' }, { network: 'testnet' }, { network: 'signet' },
+            { network: 'Mainnet' }, { network: 'MAINNET' }, { network: 'mainnet ' }, { network: 'bitcoin' }, { network: ['mainnet'] }, { network: { name: 'mainnet' } }, { name: 'mainnet' }, { Network: 'regtest' }];
+        for (const reply of bad) {
+            expect(() => readNetwork(reply), JSON.stringify(reply)).toThrow('does not understand');
+            await expect(setup(() => reply).api.zap.network(), JSON.stringify(reply)).rejects.toThrow('does not understand');
+        }
+        // A command the backend does not have is an error too, and it gets the generic fixed text.
+        const missing = setup(() => { throw new Error('Command zap_network not found'); });
+        await expect(missing.api.zap.network()).rejects.toThrow('not found');
+        expect(zapErrorMessage(new Error('Command zap_network not found'))).toBe(zapTexts.errorOther);
+    });
+    it('is mainnet in mock mode and is not a step of a tip', async () => {
+        const api = new MockApi(0);
+        expect(await api.zap.network()).toBe('mainnet');
+        expect(api.zap.calls).toEqual([]);
+    });
+    it('gives a lab build started without its folder and relays one fixed text', () => {
+        const error = 'LAB_ENV_REQUIRED: The lab build needs its own data folder and local relays. Start it with the lab script.';
+        const fixed = 'This lab build was started without its own data folder and local relays. Close it and start it with the lab script.';
+        expect(socialErrorCode(error)).toBe('LAB_ENV_REQUIRED');
+        expect(socialErrorMessage(new Error('LAB_ENV_REQUIRED: other words'))).toBe(fixed);
+        // It is a start-up error of the social backend, not a tip code: the tip dialog shows the same text.
+        expect(zapErrorCode(error)).toBeNull();
+        expect(zapErrorMessage(error)).toBe(fixed);
     });
 });
 

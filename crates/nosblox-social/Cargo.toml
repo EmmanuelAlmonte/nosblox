@@ -12,6 +12,20 @@ name = "dev-relay"
 path = "examples/dev_relay.rs"
 test = true
 
+# The regtest lab's LNURL provider (docs/design/verification-and-tips.md 3.15).
+# Lab tooling only: it is never part of the library or the app.
+[[example]]
+name = "lab-provider"
+path = "examples/lab_provider.rs"
+test = true
+
+[features]
+default = []
+# Regtest lab build (spec 3.15, ADR 0013). Replaces the production LNURL client
+# with one that accepts regtest invoices only and reaches one fixed name on this
+# PC only. Never enable it in a build that is given to anyone.
+zap-lab = []
+
 [dependencies]
 futures = { version = "=0.3.34", default-features = false, features = ["std"] }
 async-wsocket = { version = "=0.17.0", default-features = false }

@@ -109,6 +109,15 @@ fn validated_relays<'a>(
     if normalized.is_empty() || normalized.len() > MAX_SIGNER_RELAYS {
         return Err(invalid_uri());
     }
+    // The signer client dials with the SDK's own transport, so a regtest lab
+    // build (spec 3.15) refuses a signer relay that is not on this PC here.
+    #[cfg(feature = "zap-lab")]
+    if !normalized
+        .iter()
+        .all(|url| crate::transport::lab_relay(url))
+    {
+        return Err(invalid_uri());
+    }
     let relays = normalized
         .iter()
         .map(|url| RelayUrl::parse(url).map_err(|_| invalid_uri()))

@@ -5,10 +5,12 @@ import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZapDialog, recipientName } from '../src/components/ZapDialog';
+import { LabBanner } from '../src/components/LabBanner';
 import { MockApi } from '../src/api/mock';
 import { exampleMatrix } from '../src/api/mockZap';
 import { EXPIRY_TICK_MS, RECEIPT_POLL_MS, zapTexts } from '../src/api/zap';
-import type { TipApi, ZapInvoice, ZapReceiptState, ZapResolved, ZapSession, ZapTarget } from '../src/api/types';
+import type { TipApi, ZapInvoice, ZapNetwork, ZapReceiptState, ZapResolved, ZapSession, ZapTarget } from '../src/api/types';
+import appSource from '../src/App.tsx?raw';
 
 // Same DOM-free hook harness as the friends and invite tests; handlers, effects and cleanup are real.
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void)[], enabled: false,
@@ -105,6 +107,7 @@ function fake(over: Partial<TipApi> & { session?: ZapSession; invoice?: Partial<
         status: vi.fn(async (): Promise<ZapReceiptState> => 'waiting'),
         close: vi.fn(async () => undefined),
         history: vi.fn(async () => []),
+        network: vi.fn(async (): Promise<ZapNetwork> => 'mainnet'),
         ...over,
     } as TipApi };
 }
@@ -588,5 +591,142 @@ describe('tip dialog: the session ends with the dialog', () => {
         const { onClose } = await open();
         mounted!.click('Cancel');
         expect(onClose).toHaveBeenCalledOnce();
+    });
+});
+
+// A regtest lab build (cargo feature `zap-lab`): a private Lightning test network on this PC.
+// `zap.network()` names it. Nothing here contacts anything: the answers are given by the test.
+describe('lab build: the tip dialog on a test network', () => {
+    const regtest = () => fake({ network: vi.fn(async (): Promise<ZapNetwork> => 'regtest'), invoice: { invoice: 'lnbcrt5u1examplenotreal' } });
+    it('says the invoice is a test invoice and offers no wallet action', async () => {
+        const api = regtest();
+        await open(contact, api);
+        await toInvoice();
+        const html = mounted!.html();
+        // The test-invoice line stands in for the usual wallet line, so the two never contradict each other.
+        expect(html).toContain('<div><p>Test invoice. A real wallet cannot pay it. Pay it with the lab script.</p><div class="actions"><button class="btn">Copy invoice</button></div></div>');
+        expect(html).not.toContain(zapTexts.invoice.how); expect(html).not.toContain('wallet app'); expect(html).not.toContain(zapTexts.invoice.noQr);
+        expect(html.match(/Test invoice\./g)).toHaveLength(1);
+        expect(mounted!.button('Open in wallet')).toBeUndefined();
+        expect(html).not.toContain('Open in wallet');
+        // Copy, the code and the invoice text stay, as does the receipt line.
+        expect(mounted!.button('Copy invoice')).toBeDefined();
+        expect(html).toContain('>lnbcrt5u1examplenotreal</textarea>');
+        expect(html).toContain('aria-label="QR code of the invoice"');
+        expect(html).toContain(zapTexts.receipt.waiting);
+        expect(api.zap.openWallet).not.toHaveBeenCalled();
+    });
+    it('names no wallet when the test invoice does not fit a code', async () => {
+        const api = fake({ network: vi.fn(async (): Promise<ZapNetwork> => 'regtest'), invoice: { invoice: 'lnbcrt5u1examplenotreal', qr: null } });
+        await open(contact, api);
+        await toInvoice();
+        const html = mounted!.html();
+        expect(html).toContain('<p class="notice">Test invoice. Pay it with the lab script.</p>');
+        expect(html).not.toContain(zapTexts.invoice.noQr); expect(html).not.toContain('Open it in a wallet'); expect(html).not.toContain(zapTexts.invoice.how);
+        expect(html).not.toContain('<svg');
+        expect(mounted!.button('Open in wallet')).toBeUndefined(); expect(mounted!.button('Copy invoice')).toBeDefined();
+        // Control: a normal build keeps its own no-code line and the wallet action, as before.
+        reset();
+        await open(contact, fake({ invoice: { qr: null } }));
+        await toInvoice();
+        expect(mounted!.html()).toContain(`<p class="notice">${zapTexts.invoice.noQr}</p><div><p>${zapTexts.invoice.how}</p><div class="actions"><button class="btn">Open in wallet</button><button class="btn">Copy invoice</button></div></div>`);
+        expect(mounted!.html()).not.toContain('Test invoice');
+    });
+    it('says so on every invoice of a split', async () => {
+        const api = new MockApi(0);
+        vi.spyOn(api.zap, 'network').mockResolvedValue('regtest');
+        await open(pack, api);
+        await toInvoice('Public zap', '500');
+        await step('Next recipient');
+        expect(mounted!.html()).toContain(zapTexts.lab.invoice);
+        expect(mounted!.button('Open in wallet')).toBeUndefined();
+    });
+    it('changes nothing in a normal build: no test line, and the wallet action is offered', async () => {
+        const api = fake();
+        await open(contact, api);
+        expect(api.zap.network).toHaveBeenCalledExactlyOnceWith();
+        // Before the invoice no step differs between the two networks.
+        const before = mounted!.html();
+        await toInvoice();
+        const html = mounted!.html();
+        expect(html).toContain(`<div><p>${zapTexts.invoice.how}</p><div class="actions"><button class="btn">Open in wallet</button><button class="btn">Copy invoice</button></div></div>`);
+        for (const text of [html, before]) { expect(text).not.toContain('Test invoice'); expect(text).not.toContain('Lab build'); expect(text).not.toContain('regtest'); }
+        reset();
+        await open(contact, regtest());
+        expect(mounted!.html()).toBe(before);
+    });
+    it('keeps no session and shows no invoice when the network is not known', async () => {
+        for (const network of [
+            vi.fn(async (): Promise<ZapNetwork> => { throw new Error('unknown command zap_network'); }),
+            vi.fn(async (): Promise<ZapNetwork> => { throw new Error('The backend sent a tip result nosblox does not understand.'); }),
+            vi.fn((): Promise<ZapNetwork> => { throw new Error('thrown before any promise'); }),
+            undefined as unknown as TipApi['network'],
+        ]) {
+            reset();
+            const api = fake({ network });
+            await open(contact, api);
+            const html = mounted!.html();
+            expect(html).toContain(`<p class="error-text" role="alert">${zapTexts.errorOther}</p>`);
+            expect(html).not.toContain('zap_network'); expect(html).not.toContain('npub1examplefriend');
+            expect(mounted!.button('Continue')).toBeUndefined(); expect(mounted!.button('Confirm and get invoice')).toBeUndefined();
+            expect(mounted!.button('Close')).toBeDefined();
+            // The session that was opened alongside is ended; nothing later is asked.
+            expect(api.zap.close).toHaveBeenCalledExactlyOnceWith('fake-session');
+            for (const later of [api.zap.resolve, api.zap.review, api.zap.prepare, api.zap.openWallet, api.zap.status]) expect(later).not.toHaveBeenCalled();
+        }
+    });
+    it('shows the open error first when both fail, and the lab start error as its fixed text', async () => {
+        const failing = vi.fn(async (): Promise<ZapNetwork> => { throw new Error('unknown command'); });
+        const api = fake({ network: failing, open: vi.fn(async () => { throw new Error('LAB_ENV_REQUIRED: The lab build needs its own data folder and local relays. Start it with the lab script.'); }) });
+        await open(contact, api);
+        expect(mounted!.html()).toContain('This lab build was started without its own data folder and local relays. Close it and start it with the lab script.');
+        expect(api.zap.close).not.toHaveBeenCalled(); expect(api.zap.prepare).not.toHaveBeenCalled();
+    });
+});
+
+describe('lab build: the banner in the app shell', () => {
+    const shell = async (network: TipApi['network']) => {
+        const api = fake({ network });
+        mounted = mount(() => React.createElement(LabBanner, { api }));
+        const first = mounted.html();
+        await settle(); mounted.render();
+        return { api, first, html: mounted.html() };
+    };
+    it('shows one fixed line on a test network', async () => {
+        const { api, first, html } = await shell(vi.fn(async (): Promise<ZapNetwork> => 'regtest'));
+        // Nothing is drawn until the backend answered.
+        expect(first).toBe('');
+        expect(html).toBe('<p class="lab-banner" role="status">Lab build: Lightning test network (regtest). Coins here have no value.</p>');
+        expect(api.zap.network).toHaveBeenCalledExactlyOnceWith();
+        // It asks for the network and nothing else.
+        for (const other of [api.zap.open, api.zap.resolve, api.zap.prepare, api.zap.history]) expect(other).not.toHaveBeenCalled();
+    });
+    it('draws nothing in a normal build', async () => {
+        expect((await shell(vi.fn(async (): Promise<ZapNetwork> => 'mainnet'))).html).toBe('');
+        reset();
+        // Mock mode is never a lab build.
+        mounted = mount(() => React.createElement(LabBanner, { api: new MockApi(0) }));
+        await settle(); mounted.render();
+        expect(mounted.html()).toBe('');
+    });
+    it('draws nothing when the network cannot be read', async () => {
+        expect((await shell(vi.fn(async (): Promise<ZapNetwork> => { throw new Error('unknown command zap_network'); }))).html).toBe('');
+        reset();
+        expect((await shell(vi.fn((): Promise<ZapNetwork> => { throw new Error('thrown before any promise'); }))).html).toBe('');
+        reset();
+        expect((await shell(undefined as unknown as TipApi['network'])).html).toBe('');
+    });
+    it('is mounted once in the app shell, outside the scrolling stage and behind no feature gate', () => {
+        expect(appSource.match(/<LabBanner /g)).toHaveLength(1);
+        expect(appSource).toContain('\n    <LabBanner api={api}/>\n    <SignerApprovalBanner/>\n');
+        expect(appSource.indexOf('<LabBanner ')).toBeLessThan(appSource.indexOf('<main id="stage"'));
+    });
+    it('uses plain fixed texts without dashes', () => {
+        expect(zapTexts.lab).toEqual({
+            banner: 'Lab build: Lightning test network (regtest). Coins here have no value.',
+            invoice: 'Test invoice. A real wallet cannot pay it. Pay it with the lab script.',
+            noQr: 'Test invoice. Pay it with the lab script.',
+        });
+        for (const text of Object.values(zapTexts.lab)) expect(text).not.toMatch(/[\u2013\u2014]/);
     });
 });

@@ -62,11 +62,31 @@ impl TransportLimits {
 type NativeSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// A regtest lab build (cargo feature `zap-lab`, spec 3.15) uses relays on
+/// this PC only: plain `ws://` to the literal `127.0.0.1` with a port. The
+/// transport and the remote-signer code refuse every other relay URL in such
+/// a build, so it cannot contact a public relay.
+#[cfg(feature = "zap-lab")]
+pub(crate) fn lab_relay(url: &str) -> bool {
+    url.strip_prefix("ws://127.0.0.1:").is_some_and(|rest| {
+        let port = rest.split('/').next().unwrap_or_default();
+        !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 async fn bounded_connect(
     url: &Url,
     proxy: Option<SocketAddr>,
     limits: TransportLimits,
 ) -> Result<(WebSocketSink, WebSocketStream), Error> {
+    // A regtest lab build opens relay sockets on this PC only (spec 3.15),
+    // whatever relay list it was given, and never through a proxy.
+    #[cfg(feature = "zap-lab")]
+    if proxy.is_some() || !lab_relay(url.as_str()) {
+        return Err(Error::transport(
+            "A lab build connects to relays on this PC only.",
+        ));
+    }
     let mut request = url
         .as_str()
         .into_client_request()
@@ -1984,5 +2004,38 @@ mod tests {
         assert!(!socket.write(&answer(&keys, &temporary, "t1")));
         drop(scope);
         assert!(lock(&socket.sent.sent).is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "zap-lab"))]
+mod lab_tests {
+    use super::lab_relay;
+
+    /// ZL1: a lab build's relays are `ws://127.0.0.1:<port>` and nothing else.
+    #[test]
+    fn zl1_a_lab_relay_is_plain_ws_to_this_pc() {
+        for url in [
+            "ws://127.0.0.1:7447",
+            "ws://127.0.0.1:7447/",
+            "ws://127.0.0.1:1",
+        ] {
+            assert!(lab_relay(url), "{url}");
+        }
+        for url in [
+            "wss://relay.example.com",
+            "wss://127.0.0.1:7447",
+            "ws://127.0.0.1",
+            "ws://127.0.0.1:",
+            "ws://127.0.0.1:7447x",
+            "ws://127.0.0.1.example.com:7447",
+            "ws://127.0.0.2:7447",
+            "ws://localhost:7447",
+            "ws://[::1]:7447",
+            "ws://192.168.1.20:7447",
+            "ws://user@127.0.0.1:7447",
+            "",
+        ] {
+            assert!(!lab_relay(url), "{url}");
+        }
     }
 }

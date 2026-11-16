@@ -49,8 +49,10 @@ pub struct SocialService {
     /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
     auth: RelayAuth,
     signer: Mutex<SigningState>,
-    /// Zap tip sessions (`zap.rs`). Its LNURL client is the production one
-    /// unless a test passed another to `start_with_zap_client`.
+    /// Zap tip sessions (`zap.rs`). Its LNURL client is the build's own
+    /// (`ZapClient::for_build`: production, or the regtest lab's in a
+    /// `zap-lab` build) unless a test passed another to
+    /// `start_with_zap_client`.
     pub(crate) zap: ZapFlow,
 }
 
@@ -84,14 +86,14 @@ impl SocialService {
         identity: LoadedIdentity,
         auth: Option<Arc<dyn AuthUrlSink>>,
     ) -> Result<Self> {
-        Self::start_with_zap_client(config, identity, auth, ZapClient::production()).await
+        Self::start_with_zap_client(config, identity, auth, ZapClient::for_build()).await
     }
 
     /// Tests only: `start_with` with another LNURL client for zap tips. The
     /// client is an argument and never configuration: no `SocialConfig`
     /// field, environment variable or build profile selects it. Never call
     /// it from production code; `start` and `start_with` always pass
-    /// `ZapClient::production()`.
+    /// `ZapClient::for_build()`.
     #[doc(hidden)]
     pub async fn start_with_zap_client(
         config: SocialConfig,

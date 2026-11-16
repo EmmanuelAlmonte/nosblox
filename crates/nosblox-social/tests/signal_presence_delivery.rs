@@ -4,6 +4,11 @@
 //! depends on.
 //! In-process relays only; every socket is a loopback listener.
 
+// Normal builds only. These tests order a `ws://localhost` relay against a
+// `ws://127.0.0.1` one; a regtest lab build (cargo feature `zap-lab`, spec
+// 3.15) refuses every relay that is not `ws://127.0.0.1:<port>`.
+#![cfg(not(feature = "zap-lab"))]
+
 use futures::StreamExt as _;
 use nosblox_social::signal::{PresenceReport, PresenceState};
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService};

@@ -2272,6 +2272,75 @@ fn za10c_production_client_accepts_mainnet_only() {
     );
 }
 
+/// ZL1: a normal build's client is the production one. The lab client does
+/// not exist in it (the constructor is not compiled).
+#[cfg(not(feature = "zap-lab"))]
+#[test]
+fn zl1_a_normal_build_uses_the_production_client() {
+    assert_eq!(ZapClient::build_network(), ZapNetwork::Mainnet);
+    let client = ZapClient::for_build();
+    assert_eq!(client.network(), ZapNetwork::Mainnet);
+    let system_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let regtest = build_invoice(&InvoiceSpec {
+        currency: Currency::Regtest,
+        timestamp: system_now,
+        ..InvoiceSpec::zap(21_000, REQUEST_HASH)
+    });
+    assert_eq!(
+        code(client.check_invoice(&regtest, 21_000, zap_binding())),
+        ErrorCode::ZapInvoiceInvalid
+    );
+}
+
+/// ZL1: a lab build's client accepts regtest invoices and no other network,
+/// mainnet included, whatever its roots are. `for_build` gives that client.
+#[cfg(feature = "zap-lab")]
+#[test]
+fn zl1_a_lab_build_accepts_regtest_invoices_only() {
+    assert_eq!(ZapClient::build_network(), ZapNetwork::Regtest);
+    assert_eq!(ZapNetwork::Regtest.name(), "regtest");
+    let system_now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for client in [
+        ZapClient::lab(rustls::RootCertStore::empty()),
+        ZapClient::for_build(),
+    ] {
+        assert_eq!(client.network(), ZapNetwork::Regtest);
+        for currency in [
+            Currency::Bitcoin,
+            Currency::BitcoinTestnet,
+            Currency::Signet,
+        ] {
+            let pr = build_invoice(&InvoiceSpec {
+                currency,
+                timestamp: system_now,
+                ..InvoiceSpec::zap(21_000, REQUEST_HASH)
+            });
+            assert_eq!(
+                code(client.check_invoice(&pr, 21_000, zap_binding())),
+                ErrorCode::ZapInvoiceInvalid,
+                "{pr}"
+            );
+        }
+        let regtest = build_invoice(&InvoiceSpec {
+            currency: Currency::Regtest,
+            timestamp: system_now,
+            ..InvoiceSpec::zap(21_000, REQUEST_HASH)
+        });
+        assert!(regtest.starts_with("lnbcrt"));
+        assert!(
+            client
+                .check_invoice(&regtest, 21_000, zap_binding())
+                .is_ok()
+        );
+    }
+}
+
 // ---- ZA6: the receipt ---------------------------------------------------------
 
 struct Tip {

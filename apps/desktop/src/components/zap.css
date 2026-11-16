@@ -19,6 +19,11 @@
 .zap-history li { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; }
 .zap-history li:first-child { border: 0; padding-top: 0; }
 .zap-history b { color: var(--fg); font-weight: 500; }
+/* Regtest lab build only (LabBanner): a fixed line under the top bar, outside the scrolling stage. */
+.lab-banner {
+  margin: 12px 0 0; padding: 8px 14px; flex-shrink: 0; border-radius: 10px; font-size: 13px; font-weight: 600;
+  background: var(--warn-tint); color: var(--warn); border: 1px solid var(--warn); overflow-wrap: anywhere;
+}
 /* Friend rows: Tip sits before Unfollow and shows with it. */
 .social-tip {
   position: absolute; right: 74px; top: 50%; transform: translateY(-50%);

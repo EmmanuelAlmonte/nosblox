@@ -21,13 +21,18 @@
 //!
 //! Every error is a fixed sentence with a code. nosblox does not pay and never
 //! learns whether the player paid: nothing here words a payment result.
+//!
+//! `zap_network` names the invoice network this build accepts: `mainnet`, or
+//! `regtest` in a regtest lab build (cargo feature `zap-lab`). It reads a constant
+//! of the build and nothing else, so the window can label a lab build.
 use crate::{
     admit,
     ports::{lower_hex, PORT_PACKAGE},
     social::SocialHub,
 };
 use nosblox_social::zap::{
-    TipRecipient, TipRole, ZapInvoice, ZapOpened, ZapResolved, ZapReview, ZapStatus, ZapTarget,
+    build_network_name, TipRecipient, TipRole, ZapInvoice, ZapOpened, ZapResolved, ZapReview,
+    ZapStatus, ZapTarget,
 };
 use nosblox_social::zap_history::ZapHistoryEntry;
 use nosblox_social::zap_request::ZapMode;
@@ -469,6 +474,13 @@ pub(crate) async fn zap_history(
     hub: tauri::State<'_, Arc<SocialHub>>,
 ) -> Result<Vec<ZapHistoryEntry>, String> {
     hub.zap_history().await
+}
+
+/// `{ "network": "<name>" }`: the invoice network this build's tips accept. No
+/// argument, no I/O, no hub: the name is fixed when the app is built.
+#[tauri::command]
+pub(crate) fn zap_network() -> BTreeMap<&'static str, &'static str> {
+    BTreeMap::from([("network", build_network_name())])
 }
 
 #[cfg(test)]

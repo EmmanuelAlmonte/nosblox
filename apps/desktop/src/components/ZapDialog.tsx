@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { LauncherApi, ZapInvoice, ZapMode, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapSession, ZapShare, ZapTarget } from '../api/types';
+import type { LauncherApi, ZapInvoice, ZapMode, ZapNetwork, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapSession, ZapShare, ZapTarget } from '../api/types';
 import { shortNpub, untrustedText } from '../api/socialMapping';
 import { EXPIRY_TICK_MS, MAX_ADDRESS_TEXT, MAX_COMMENT, MAX_DOMAIN_TEXT, MAX_NAME_TEXT, RECEIPT_POLL_MS, amountProblem, commentLimit, sats, zapErrorCode, zapErrorMessage, zapTexts } from '../api/zap';
 import { Dialog } from './shared';
@@ -59,6 +59,8 @@ export function ZapDialog({ api, request, onClose }: {
     onClose: () => void;
 }) {
     const [session, setSession] = useState<ZapSession | null>(null);
+    /** The build's invoice network. Set together with the session: without it no session is kept. */
+    const [network, setNetwork] = useState<ZapNetwork | null>(null);
     const [resolved, setResolved] = useState<ZapResolved | null>(null);
     /** Set when Continue is pressed: from then on a provider may have been contacted, also when the step is refused. */
     const [contacted, setContacted] = useState(false);
@@ -84,11 +86,18 @@ export function ZapDialog({ api, request, onClose }: {
         // `open` belongs to this run of the effect: a session that arrives after it ended is closed, never shown.
         let current = true;
         live.current = true;
-        void api.zap.open(request.target).then(opened => {
-            if (!current) { void api.zap.close(opened.sessionId).catch(() => undefined); return; }
-            sessionId.current = opened.sessionId;
-            setSession(opened);
-        }, (e: unknown) => { if (current) setError(zapErrorMessage(e)); });
+        // The build's network is asked along with the session and contacts nothing. Without a known network
+        // the session is closed and an error is shown, so no invoice can follow (a lab build is never mistaken for a normal one).
+        const asked = (async () => api.zap.network())();
+        void Promise.allSettled([api.zap.open(request.target), asked]).then(([opened, found]) => {
+            if (opened.status === 'fulfilled' && (!current || found.status === 'rejected')) void api.zap.close(opened.value.sessionId).catch(() => undefined);
+            if (!current) return;
+            if (opened.status === 'rejected') { setError(zapErrorMessage(opened.reason)); return; }
+            if (found.status === 'rejected') { setError(zapErrorMessage(found.reason)); return; }
+            sessionId.current = opened.value.sessionId;
+            setNetwork(found.value);
+            setSession(opened.value);
+        });
         return () => {
             current = false;
             live.current = false;
@@ -147,7 +156,7 @@ export function ZapDialog({ api, request, onClose }: {
     });
     /** One invoice for the next recipient in order. A later failure stops the split where it is. */
     const prepare = async () => {
-        if (busy || !session || !shares) return;
+        if (busy || !session || !shares || !network) return;
         const index = invoices.length;
         setBusy(true); setError(''); setNote(''); setPrepareTried(true);
         try {
@@ -186,6 +195,8 @@ export function ZapDialog({ api, request, onClose }: {
     const domains = [...new Set(recipients.map(recipient => recipient.providerDomain))];
     const callbacks = [...new Set(ranges.map((range, index) => range.callbackDomain !== recipients[index]?.providerDomain ? range.callbackDomain : '').filter(Boolean))];
     const count = recipients.length;
+    /** A regtest lab build: the invoice is test money. Its own fixed lines stand in for the wallet lines, and no wallet app is asked to open it. */
+    const lab = network === 'regtest';
 
     return <Dialog title={title} onClose={onClose}>
         {!session && !error && <div className="state-box" role="status"><span className="loading-dot"/>Looking up who gets this tip…</div>}
@@ -238,9 +249,9 @@ export function ZapDialog({ api, request, onClose }: {
             <p><b><bdi>{recipientName(recipients[invoices.length - 1]!)}</bdi> · {sats(current.amountSat)} sats</b></p>
             {expired ? <p className="notice">{zapTexts.invoice.expired}</p> : <>
                 <div className="qr-wrap zap-pay">
-                    {current.qr ? <QrCode matrix={current.qr} label={current.example ? zapTexts.example : zapTexts.invoice.qrLabel} example={current.example === true}/> : <p className="notice">{zapTexts.invoice.noQr}</p>}
-                    <div><p>{zapTexts.invoice.how}</p>
-                        <div className="actions"><button className="btn" disabled={busy} onClick={() => void openWallet(current.zapId)}>Open in wallet</button><button className="btn" onClick={() => void copy(current.invoice)}>Copy invoice</button></div>
+                    {current.qr ? <QrCode matrix={current.qr} label={current.example ? zapTexts.example : zapTexts.invoice.qrLabel} example={current.example === true}/> : <p className="notice">{lab ? zapTexts.lab.noQr : zapTexts.invoice.noQr}</p>}
+                    <div><p>{lab ? zapTexts.lab.invoice : zapTexts.invoice.how}</p>
+                        <div className="actions">{!lab && <button className="btn" disabled={busy} onClick={() => void openWallet(current.zapId)}>Open in wallet</button>}<button className="btn" onClick={() => void copy(current.invoice)}>Copy invoice</button></div>
                         {note && <p className="hint" role="status">{note}</p>}
                     </div>
                 </div>

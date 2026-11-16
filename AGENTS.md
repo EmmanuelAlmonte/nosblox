@@ -42,6 +42,13 @@ only; the spec's status block says what is built, tested and not tested. No real
 provider was contacted and no real tip was paid (ZT10, gate 5). The rows of spec 2.8
 and everything spec 3.1 lists under "Not built" still need their own go-ahead.
 
+On 2026-11-16 Emma asked for a real test environment in place of fixtures ("Can't we
+set up a proper test environment using Lightning Network testnet accounts, wallets,
+and nodes?", "permanently set up the test accounts and necessary Lightning
+infrastructure"). Spec 3.15 and ADR 0013 are that work: a private regtest network in
+Docker (`lab/lightning`), a lab provider, and a lab build of the app made with the
+cargo feature `zap-lab`. Backlog rows ZT12 to ZT14 track it.
+
 ## Scope and specification
 
 - Milestone 1 only: original-game passthrough deployment, launch and exact
@@ -166,6 +173,12 @@ and everything spec 3.1 lists under "Not built" still need their own go-ahead.
   LNURL HTTPS requests for zap tips belong to `nosblox-social` only
   (verification-and-tips.md 3.3), never to core, the CLI, manifests, deploy or the
   desktop window.
+- The cargo feature `zap-lab` is off by default and stays off in every build that is
+  released, given to anyone or used day to day. A lab build accepts regtest invoices
+  only and reaches one fixed name on its own PC only (verification-and-tips.md 3.15).
+  Never add a run-time switch (environment variable, setting, debug profile) that
+  relaxes the zap client of a normal build. The lab's keys, certificates and data live
+  outside the repository.
 - Require repository/commit/licence/notices provenance and runtimeDownloads.
   True requires description/sources; SkyCraft's runtime code downloads escape
   install-time checks. tipRecipients are attribution data and the recipients of
@@ -230,6 +243,11 @@ Stop and ask Emma before each:
 4. Installing toolchains/system components or changing system settings.
 5. Contacting a real Lightning provider, opening a real invoice in a wallet, or
    any real payment: Emma only. Agents and tests never do these.
+   The regtest lab (verification-and-tips.md 3.15) is not a real provider and its
+   coins have no value: agents may run it and pay its invoices with its own payer
+   node. That is the coordinator's reading of Emma's 2026-11-16 request for the lab.
+   Anything on a public network (mainnet, testnet, signet), a hosted provider or a
+   real wallet stays hers.
 
 Implementation and fixture tests may proceed while a gate is pending.
 Approval for one gate does not approve another.
@@ -256,7 +274,11 @@ On 2026-11-15 Emma approved downloading `lightning-invoice` 0.34.2 and `qrcode`
 0.14.1 with their dependencies from crates.io (9 crates, 792,575 bytes; ADR 0012).
 The same day she considered the NDK and chose the Rust libraries instead; no NDK
 package was approved or downloaded. She also approved the `rustls` 0.23.46 security
-update (1 crate, 386,227 bytes). No other download is approved.
+update (1 crate, 386,227 bytes).
+On 2026-11-16 Emma approved ("Yes, download") the two Docker images of the regtest
+lab, pinned by digest in `lab/lightning/docker-compose.yml` (ADR 0013):
+`bitcoin/bitcoin:32.1` (103,488,605 bytes) and `lightninglabs/lnd:v0.21.8-beta`
+(62,510,199 bytes), from Docker Hub. No other download is approved.
 
 ## Required verification and delivery
 

@@ -47,7 +47,8 @@ struct Ready {
     #[cfg(test)]
     loaded: StdMutex<Option<nosblox_social::LoadedIdentity>>,
     /// Tests only: the LNURL client of zap tips. Production hubs have no such
-    /// member: their service always uses `ZapClient::production()`.
+    /// member: their service always uses `ZapClient::for_build()` (the production
+    /// client, or the regtest lab's in a `zap-lab` build).
     #[cfg(test)]
     zap_client: Option<nosblox_social::zap_http::ZapClient>,
 }
@@ -126,10 +127,42 @@ fn platform_store(dir: PathBuf) -> IdentityStore {
     IdentityStore::macos(dir)
 }
 
+/// A regtest lab build (cargo feature `zap-lab`) started without the lab's data
+/// folder or without the lab relay. A fixed sentence with its own code; it is not a
+/// code of `nosblox-social`.
+pub(crate) const LAB_ENV_REQUIRED: &str =
+    "LAB_ENV_REQUIRED: The lab build needs its own data folder and local relays. Start it with the lab script.";
+
+/// The lab data folder's name, and the file its parent folder holds: the lab folder
+/// made by `lab/lightning/setup.ps1`. The default nosblox folder has neither.
+const LAB_DATA_FOLDER: &str = "app-data";
+const LAB_CA_FILE: &str = "ca.der";
+/// The only relay address of a lab build: this PC by its IPv4 literal, with a port.
+const LAB_RELAY_PREFIX: &str = "ws://127.0.0.1:";
+
+/// The social configuration of this build. A normal build reads the environment
+/// hooks only when `debug`. A build whose tips are not on mainnet follows the lab
+/// rule of `config_for`: the social crate's own build decides, so the lab client
+/// never runs with the normal configuration, whichever crate's feature was named.
 pub(crate) fn config_from(
     var: impl Fn(&str) -> Option<OsString>,
     debug: bool,
 ) -> Result<SocialConfig, String> {
+    let lab = nosblox_social::zap::build_network_name() != "mainnet";
+    config_for(var, debug, lab)
+}
+
+/// `config_from` with the lab rule as an argument, so both rules are tested in
+/// every build. `lab` comes from how the social crate was built alone: no
+/// variable, file or IPC field sets it.
+fn config_for(
+    var: impl Fn(&str) -> Option<OsString>,
+    debug: bool,
+    lab: bool,
+) -> Result<SocialConfig, String> {
+    if lab {
+        return lab_config(var);
+    }
     let override_dir = debug.then(|| var("NOSBLOX_DATA_DIR")).flatten();
     let dir = match override_dir {
         Some(dir) => PathBuf::from(dir).join("social"),
@@ -158,6 +191,83 @@ pub(crate) fn config_from(
         }
     }
     Ok(config)
+}
+
+/// The lab rule. A lab build never opens the default data folder, which holds the
+/// player's real identity, and never contacts a relay outside this PC:
+///
+/// - `NOSBLOX_DATA_DIR` is required, absolute, without `..`, and not the default
+///   nosblox folder by its spelling;
+/// - it is the lab's own data folder, whatever its spelling: it is named
+///   `app-data` and the folder it is in holds a file `ca.der` (read from the disk);
+/// - `NOSBLOX_SOCIAL_RELAYS` is required, and every relay in it is
+///   `ws://127.0.0.1:<port>` and nothing more: no `localhost`, no `[::1]`, no path.
+///   The social crate's transport refuses every other relay in a lab build;
+/// - loopback relays are on and the discovery relays are cleared, whatever
+///   `NOSBLOX_SOCIAL_ALLOW_LOOPBACK` says.
+///
+/// Anything else is `LAB_ENV_REQUIRED`. It never falls back to the default folder
+/// or the default relays.
+fn lab_config(var: impl Fn(&str) -> Option<OsString>) -> Result<SocialConfig, String> {
+    let required = || LAB_ENV_REQUIRED.to_string();
+    let dir = var("NOSBLOX_DATA_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| {
+            dir.is_absolute()
+                && !dir
+                    .components()
+                    .any(|part| matches!(part, std::path::Component::ParentDir))
+        })
+        .ok_or_else(required)?;
+    if let Ok(root) = local_data_root(&var) {
+        if same_folder(&dir, &root.join("nosblox")) {
+            return Err(required());
+        }
+    }
+    let lab_folder = dir
+        .file_name()
+        .filter(|name| *name == std::ffi::OsStr::new(LAB_DATA_FOLDER))
+        .and_then(|_| dir.parent());
+    if !lab_folder.is_some_and(|folder| folder.join(LAB_CA_FILE).is_file()) {
+        return Err(required());
+    }
+    let relays = var("NOSBLOX_SOCIAL_RELAYS")
+        .and_then(|relays| relays.into_string().ok())
+        .ok_or_else(required)?;
+    let mut config = SocialConfig::production(dir.join("social"));
+    config.allow_loopback_ws = true;
+    config.default_relays = relays
+        .split(',')
+        .map(|url| {
+            // The crate's own rule first, then the lab's on the normalized URL:
+            // exactly the prefix and a port number.
+            nosblox_social::relays::validate_relay_url(url, true)
+                .ok()
+                .filter(|normalized| {
+                    normalized
+                        .strip_prefix(LAB_RELAY_PREFIX)
+                        .is_some_and(|port| {
+                            port.bytes().all(|digit| digit.is_ascii_digit())
+                                && port.parse::<u16>().is_ok_and(|port| port != 0)
+                        })
+                })
+                .map(|normalized| RelayEntry::public(normalized, true, true))
+                .ok_or_else(required)
+        })
+        .collect::<Result<_, _>>()?;
+    config.discovery_relays.clear();
+    Ok(config)
+}
+
+/// The same folder by its spelling, without reading the disk: the same parts, with
+/// letter case ignored (Windows and the default macOS volume ignore it).
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let parts = |path: &std::path::Path| -> Vec<String> {
+        path.components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    parts(a) == parts(b)
 }
 
 impl SocialHub {
@@ -224,8 +334,8 @@ impl SocialHub {
         Self::from_config(Ok(config))
     }
 
-    /// Tests only. The service of this hub uses the production LNURL client, as
-    /// every hub outside tests does.
+    /// Tests only. The service of this hub uses the build's own LNURL client
+    /// (`ZapClient::for_build()`), as every hub outside tests does.
     #[cfg(test)]
     pub(crate) fn from_loaded(
         config: SocialConfig,
@@ -346,8 +456,9 @@ impl SocialHub {
         Ok(Some(service))
     }
 
-    /// Outside tests the service always runs on the production LNURL client: this
-    /// build has no other constructor call.
+    /// Outside tests the service always runs on the build's own LNURL client
+    /// (`ZapClient::for_build()`: the production one, or the regtest lab's in a
+    /// `zap-lab` build): this crate has no other constructor call.
     #[cfg(not(test))]
     async fn start_service(
         self: &Arc<Self>,

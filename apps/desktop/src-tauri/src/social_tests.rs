@@ -74,6 +74,9 @@ fn local_root(root: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+// Not in a `zap-lab` build: there `config_from` follows the lab rule instead, which
+// the `lab_*` tests below cover in every build.
+#[cfg(not(feature = "zap-lab"))]
 #[test]
 fn release_ignores_environment_hooks() {
     let root = std::env::temp_dir();
@@ -95,6 +98,9 @@ fn release_ignores_environment_hooks() {
     assert!(!config.allow_loopback_ws);
 }
 
+// Not in a `zap-lab` build: there the data folder must be the lab's and every relay
+// `ws://127.0.0.1:<port>`; this test's folder and its `ws://localhost` relay are neither.
+#[cfg(not(feature = "zap-lab"))]
 #[test]
 fn debug_honors_environment_hooks() {
     let root = std::env::temp_dir();
@@ -117,6 +123,9 @@ fn debug_honors_environment_hooks() {
     assert!(config.default_relays.iter().all(|r| r.read && r.write));
 }
 
+// Not in a `zap-lab` build: there `config_from` follows the lab rule instead, which
+// the `lab_*` tests below cover in every build.
+#[cfg(not(feature = "zap-lab"))]
 #[test]
 fn relative_data_directory_is_rejected() {
     let error = config_from(
@@ -127,12 +136,456 @@ fn relative_data_directory_is_rejected() {
     assert_eq!(error, "IO: data directory must be absolute");
 }
 
+// Not in a `zap-lab` build: there `config_from` follows the lab rule instead, which
+// the `lab_*` tests below cover in every build.
+#[cfg(not(feature = "zap-lab"))]
 #[test]
 fn missing_or_relative_local_app_data_is_rejected() {
     assert!(config_from(|_| None, false).unwrap_err().starts_with("IO:"));
     assert_eq!(
         config_from(|name| (name == ROOT_VAR).then(|| "relative".into()), false,).unwrap_err(),
         "IO: data directory must be absolute"
+    );
+}
+
+// ---- The regtest lab rule (cargo feature `zap-lab`) -----------------------------------
+// `config_for` takes the rule as an argument, so these run in every build. They read
+// no real environment variable: every value is given here. The lab folders are
+// synthetic, in the temporary folder, and removed when each test ends.
+
+const LAB_RELAYS: &str = "ws://127.0.0.1:7777";
+
+/// A synthetic lab folder as `lab/lightning/setup.ps1` lays it out: `ca.der` beside
+/// where `app-data` goes. The file holds synthetic bytes, not a certificate.
+struct LabFolder(PathBuf);
+
+impl LabFolder {
+    /// The folder alone, without `ca.der`.
+    fn bare() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-desktop-lab-rule-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn new() -> Self {
+        let lab = Self::bare();
+        std::fs::write(lab.0.join("ca.der"), b"synthetic bytes, not a certificate").unwrap();
+        lab
+    }
+    fn path(&self, below: &str) -> String {
+        let path = self.0.join(below);
+        path.to_str().expect("a UTF-8 temporary folder").to_string()
+    }
+    /// `<lab>/app-data`: the one data folder the lab rule accepts.
+    fn data(&self) -> String {
+        self.path("app-data")
+    }
+}
+
+impl Drop for LabFolder {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).expect("remove the synthetic lab folder");
+    }
+}
+
+/// A folder name outside any lab folder. Nothing is created there.
+fn unmade_dir() -> String {
+    let dir = std::env::temp_dir().join("nosblox-lab-rule-test");
+    dir.to_str().expect("a UTF-8 temporary folder").to_string()
+}
+
+/// The configuration with exactly these variables set, by the lab rule or without.
+fn configured(vars: &[(&str, &str)], debug: bool, lab: bool) -> Result<SocialConfig, String> {
+    config_for(
+        |name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        },
+        debug,
+        lab,
+    )
+}
+
+fn lab_error(vars: &[(&str, &str)]) {
+    for debug in [false, true] {
+        let error = configured(vars, debug, true).unwrap_err();
+        assert_eq!(error, LAB_ENV_REQUIRED, "{vars:?}");
+    }
+}
+
+/// Control for the refusals: the same variables with a good value are accepted.
+fn lab_accepted(vars: &[(&str, &str)]) -> SocialConfig {
+    configured(vars, false, true).unwrap_or_else(|error| panic!("{vars:?}: {error}"))
+}
+
+#[test]
+fn lab_error_is_one_fixed_sentence_with_its_own_code() {
+    assert_eq!(
+        LAB_ENV_REQUIRED,
+        "LAB_ENV_REQUIRED: The lab build needs its own data folder and local relays. Start it with the lab script."
+    );
+    // The rule follows how the social crate was built, not this crate's own feature.
+    let source = include_str!("social.rs");
+    let lab = r#"let lab = nosblox_social::zap::build_network_name() != "mainnet";"#;
+    assert_eq!(source.matches(lab).count(), 1);
+    assert_eq!(source.matches("config_for(var, debug, lab)").count(), 1);
+    assert_eq!(source.matches("config_for(").count(), 2);
+    assert!(!source.contains("cfg!(feature"));
+}
+
+/// The lab rule applies exactly when the social crate's tips are not on mainnet, so
+/// the lab client never runs with the normal configuration (the real data folder and
+/// public relays), also when only the social crate's feature was named.
+#[test]
+fn the_lab_rule_follows_the_social_crates_build() {
+    let lab = nosblox_social::zap::build_network_name() != "mainnet";
+    let root = std::env::temp_dir();
+    let result = config_from(
+        |name| (name == ROOT_VAR).then(|| root.clone().into()),
+        false,
+    );
+    match result {
+        Err(error) => assert!(lab && error == LAB_ENV_REQUIRED, "{error}"),
+        Ok(config) => {
+            assert!(!lab);
+            assert_eq!(config.data_dir, local_root(&root).join("nosblox/social"));
+        }
+    }
+    // This crate's feature only forwards to the social crate's.
+    if cfg!(feature = "zap-lab") {
+        assert!(lab);
+    }
+    #[cfg(feature = "zap-lab")]
+    assert_eq!(LAB_CA_FILE, nosblox_social::zap_lab::LAB_CA_FILE);
+    assert_eq!((LAB_DATA_FOLDER, LAB_CA_FILE), ("app-data", "ca.der"));
+}
+
+#[test]
+fn lab_without_a_data_directory_is_refused() {
+    let lab = LabFolder::new();
+    let root = std::env::temp_dir();
+    let root_text = root.to_str().unwrap();
+    // The default folder is there to fall back to, and the lab rule never does.
+    lab_error(&[(ROOT_VAR, root_text), ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS)]);
+    lab_error(&[("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS)]);
+    for dir in ["", "relative", "lab\\data", "./lab", "app-data"] {
+        lab_error(&[
+            ("NOSBLOX_DATA_DIR", dir),
+            ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS),
+        ]);
+    }
+    // The default nosblox folder itself, however it is spelled.
+    let default = local_root(&root).join("nosblox");
+    let default = default.to_str().unwrap();
+    for dir in [
+        default.to_string(),
+        default.to_uppercase(),
+        format!("{default}{}", std::path::MAIN_SEPARATOR),
+    ] {
+        lab_error(&[
+            (ROOT_VAR, root_text),
+            ("NOSBLOX_DATA_DIR", &dir),
+            ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS),
+        ]);
+    }
+    assert!(same_folder(
+        std::path::Path::new(&default.to_uppercase()),
+        std::path::Path::new(default)
+    ));
+    assert!(!same_folder(
+        std::path::Path::new(&format!("{default}-lab")),
+        std::path::Path::new(default)
+    ));
+    // Any `..`, also one that leads to a real lab data folder: `<lab>/sub/../app-data`
+    // is named `app-data` and its parent holds `ca.der`, and it is refused all the same.
+    std::fs::create_dir(lab.0.join("sub")).unwrap();
+    let dotted = lab.0.join("sub").join("..").join("app-data");
+    assert!(dotted.parent().unwrap().join("ca.der").is_file());
+    lab_error(&[
+        ("NOSBLOX_DATA_DIR", dotted.to_str().unwrap()),
+        ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS),
+    ]);
+    // Control: the lab's own data folder is accepted with the same relays.
+    let config = lab_accepted(&[
+        (ROOT_VAR, root_text),
+        ("NOSBLOX_DATA_DIR", &lab.data()),
+        ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS),
+    ]);
+    assert_eq!(config.data_dir, lab.0.join("app-data").join("social"));
+}
+
+/// The positive rule, which does not depend on how a path is spelled: the data
+/// folder is named `app-data` and the folder it is in holds a file `ca.der`.
+#[test]
+fn lab_data_directory_must_be_the_lab_folders_app_data() {
+    let lab = LabFolder::new();
+    let relays = ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS);
+    // Accepted with the marker. The data folder itself need not exist yet.
+    assert!(!lab.0.join("app-data").exists());
+    let config = lab_accepted(&[("NOSBLOX_DATA_DIR", &lab.data()), relays]);
+    assert_eq!(config.data_dir, lab.0.join("app-data").join("social"));
+    let trailing = format!("{}{}", lab.data(), std::path::MAIN_SEPARATOR);
+    lab_accepted(&[("NOSBLOX_DATA_DIR", &trailing), relays]);
+
+    // Refused when the folder is not named `app-data`, though `ca.der` is beside it
+    // or in it.
+    std::fs::create_dir(lab.0.join("app-data")).unwrap();
+    std::fs::write(lab.0.join("app-data").join("ca.der"), b"synthetic").unwrap();
+    for dir in [
+        lab.path("data"),
+        lab.path("app-data-2"),
+        lab.path("App-Data"),
+        lab.path("nosblox"),
+        lab.0.to_str().unwrap().to_string(),
+        lab.0
+            .join("app-data")
+            .join("social")
+            .to_str()
+            .unwrap()
+            .to_string(),
+    ] {
+        lab_error(&[("NOSBLOX_DATA_DIR", &dir), relays]);
+    }
+
+    // Refused without `ca.der` in the parent folder: missing, or a folder of that name.
+    let empty = LabFolder::bare();
+    lab_error(&[("NOSBLOX_DATA_DIR", &empty.data()), relays]);
+    std::fs::create_dir(empty.0.join("ca.der")).unwrap();
+    lab_error(&[("NOSBLOX_DATA_DIR", &empty.data()), relays]);
+    // A `ca.der` inside the data folder is not the marker.
+    std::fs::create_dir(empty.0.join("app-data")).unwrap();
+    std::fs::write(empty.0.join("app-data").join("ca.der"), b"synthetic").unwrap();
+    lab_error(&[("NOSBLOX_DATA_DIR", &empty.data()), relays]);
+    // Control: the same folder is accepted once the file is there.
+    std::fs::remove_dir(empty.0.join("ca.der")).unwrap();
+    std::fs::write(empty.0.join("ca.der"), b"synthetic").unwrap();
+    lab_accepted(&[("NOSBLOX_DATA_DIR", &empty.data()), relays]);
+    // A folder that was never made, as the earlier rule would have accepted.
+    lab_error(&[("NOSBLOX_DATA_DIR", &unmade_dir()), relays]);
+}
+
+#[test]
+fn lab_without_relays_is_refused() {
+    let lab = LabFolder::new();
+    let dir = lab.data();
+    lab_error(&[("NOSBLOX_DATA_DIR", &dir)]);
+    // Allowing loopback is not a relay list.
+    lab_error(&[
+        ("NOSBLOX_DATA_DIR", &dir),
+        ("NOSBLOX_SOCIAL_ALLOW_LOOPBACK", "1"),
+    ]);
+    for relays in ["", " ", ",", "ws://127.0.0.1:7777,", ",ws://127.0.0.1:7777"] {
+        lab_error(&[
+            ("NOSBLOX_DATA_DIR", &dir),
+            ("NOSBLOX_SOCIAL_RELAYS", relays),
+        ]);
+    }
+    // Control: the folder is good, so only the relays were refused.
+    lab_accepted(&[
+        ("NOSBLOX_DATA_DIR", &dir),
+        ("NOSBLOX_SOCIAL_RELAYS", LAB_RELAYS),
+    ]);
+}
+
+#[test]
+fn lab_with_any_relay_but_127_0_0_1_and_a_port_is_refused() {
+    let lab = LabFolder::new();
+    let dir = lab.data();
+    for relays in [
+        "wss://relay.example.test",
+        "ws://relay.example.test",
+        "ws://192.168.1.20:7777",
+        "ws://127.0.0.2:7777",
+        "ws://127.0.0.1.example.test:7777",
+        "ws://localhost.example.test",
+        "ws://user@127.0.0.1:7777",
+        // The other names of this PC: the lab provider binds 127.0.0.1 only, and the
+        // social crate's transport refuses them in a lab build.
+        "ws://localhost:7777",
+        "ws://localhost",
+        "ws://LOCALHOST:7777",
+        "ws://[::1]:7777",
+        "ws://[::1]",
+        "ws://0.0.0.0:7777",
+        "ws://127.1:7777",
+        // No port, a port that is not a number from 1 to 65535, or anything after it.
+        "ws://127.0.0.1",
+        "ws://127.0.0.1:",
+        "ws://127.0.0.1:0",
+        "ws://127.0.0.1:65536",
+        "ws://127.0.0.1:7777/relay",
+        "ws://127.0.0.1:7777?x=1",
+        "ws://127.0.0.1:7777#x",
+        // A secure URL is never a lab relay, also to this PC.
+        "wss://127.0.0.1:7777",
+        "wss://localhost",
+        "http://127.0.0.1:7777",
+        "127.0.0.1:7777",
+        // One relay outside the rule refuses the whole list.
+        "ws://127.0.0.1:7777,wss://relay.example.test",
+        "wss://relay.example.test, ws://127.0.0.1:7778",
+        "ws://127.0.0.1:7777, ws://localhost:7778",
+        "ws://127.0.0.1:7777,ws://[::1]:7779",
+    ] {
+        lab_error(&[
+            ("NOSBLOX_DATA_DIR", &dir),
+            ("NOSBLOX_SOCIAL_RELAYS", relays),
+        ]);
+    }
+}
+
+#[test]
+fn lab_with_relays_on_127_0_0_1_is_accepted() {
+    let lab = LabFolder::new();
+    let dir = lab.data();
+    let relays = "ws://127.0.0.1:7777, ws://127.0.0.1:7778,WS://127.0.0.1:65535/";
+    // Loopback is on whatever the variable says, and the debug flag changes nothing.
+    for (loopback, debug) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+        let mut vars = vec![
+            ("NOSBLOX_DATA_DIR", dir.as_str()),
+            ("NOSBLOX_SOCIAL_RELAYS", relays),
+        ];
+        if let Some(value) = loopback {
+            vars.push(("NOSBLOX_SOCIAL_ALLOW_LOOPBACK", value));
+        }
+        let config = configured(&vars, debug, true).unwrap();
+        assert_eq!(config.data_dir, PathBuf::from(&dir).join("social"));
+        assert!(config.allow_loopback_ws);
+        assert!(config.discovery_relays.is_empty());
+        let urls: Vec<&str> = config
+            .default_relays
+            .iter()
+            .map(|relay| relay.url.as_str())
+            .collect();
+        // Each is held in the one spelling the rule names.
+        assert_eq!(
+            urls,
+            [
+                "ws://127.0.0.1:7777",
+                "ws://127.0.0.1:7778",
+                "ws://127.0.0.1:65535"
+            ]
+        );
+        assert!(config
+            .default_relays
+            .iter()
+            .all(|relay| relay.read && relay.write && !relay.private));
+        // Every relay it holds passes the crate's own rule for this configuration.
+        nosblox_social::relays::validate_relay_list(&config.default_relays, true).unwrap();
+    }
+}
+
+/// A lab build started without its folder and relays: nothing that needs the social
+/// configuration runs, no service starts, and the default folder is never opened.
+#[tokio::test]
+async fn lab_without_its_environment_answers_the_lab_error_and_starts_nothing() {
+    let hub = SocialHub::from_config(configured(&[], false, true));
+    assert_eq!(hub.social_config().unwrap_err(), LAB_ENV_REQUIRED);
+    assert_eq!(hub.identity_get().await.unwrap_err(), LAB_ENV_REQUIRED);
+    assert_eq!(hub.social_get().await.unwrap_err(), LAB_ENV_REQUIRED);
+    let target = BTreeMap::from([
+        ("kind".to_string(), "contact".to_string()),
+        ("pubkey".to_string(), "ab".repeat(32)),
+    ]);
+    assert_eq!(hub.zap_open(target).await.unwrap_err(), LAB_ENV_REQUIRED);
+    assert_eq!(hub.zap_history().await.unwrap_err(), LAB_ENV_REQUIRED);
+    // No service ever started, so no tip session is live.
+    assert!(hub.running_service().await.is_none());
+    let expired = hub.zap_resolve("0".repeat(32)).await.unwrap_err();
+    assert!(expired.starts_with("ZAP_SESSION_EXPIRED:"), "{expired}");
+    hub.shutdown().await;
+}
+
+#[test]
+fn without_the_lab_rule_nothing_changes() {
+    let root = std::env::temp_dir();
+    let root_text = root.to_str().unwrap();
+    let dir = unmade_dir();
+    let vars = [
+        (ROOT_VAR, root_text),
+        ("NOSBLOX_DATA_DIR", dir.as_str()),
+        ("NOSBLOX_SOCIAL_ALLOW_LOOPBACK", "1"),
+        ("NOSBLOX_SOCIAL_RELAYS", "wss://relay.example.test"),
+    ];
+    // Release: every hook is ignored, as `release_ignores_environment_hooks` says.
+    let production = SocialConfig::production(local_root(&root).join("nosblox/social"));
+    let release = configured(&vars, false, false).unwrap();
+    assert_eq!(release.data_dir, production.data_dir);
+    assert_eq!(release.default_relays, production.default_relays);
+    assert_eq!(release.discovery_relays, production.discovery_relays);
+    assert!(!release.allow_loopback_ws);
+    // Debug: the hooks are honoured, and a public relay is still allowed there. The
+    // folder needs no lab marker and the relays no fixed address.
+    let debug = configured(&vars, true, false).unwrap();
+    assert_eq!(debug.data_dir, PathBuf::from(&dir).join("social"));
+    assert!(debug.allow_loopback_ws);
+    assert_eq!(debug.default_relays[0].url, "wss://relay.example.test");
+    // Neither is the lab error, and nothing is required.
+    assert!(configured(&[(ROOT_VAR, root_text)], false, false).is_ok());
+    assert!(configured(&[(ROOT_VAR, root_text)], true, false).is_ok());
+    assert_eq!(
+        configured(&[("NOSBLOX_DATA_DIR", "relative")], true, false).unwrap_err(),
+        "IO: data directory must be absolute"
+    );
+}
+
+// ---- The manifest: the lab feature only forwards, and nothing turns it on ------------------
+
+/// `Cargo.toml` without its comments, line by line.
+fn manifest_lines() -> Vec<String> {
+    include_str!("../Cargo.toml")
+        .lines()
+        .map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or_default()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn the_manifest_keeps_the_lab_feature_off_and_forwarding_only() {
+    const FEATURE: &str = r#"zap-lab = ["nosblox-social/zap-lab"]"#;
+    let lines = manifest_lines();
+    // `[features]` holds exactly an empty default and the one forwarding feature.
+    let start = lines.iter().position(|line| line == "[features]").unwrap();
+    let features: Vec<&str> = lines[start + 1..]
+        .iter()
+        .map(String::as_str)
+        .take_while(|line| !line.starts_with('['))
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(features, ["default = []", FEATURE]);
+    assert_eq!(lines.iter().filter(|line| *line == "[features]").count(), 1);
+    // Outside that one line nothing names the feature: no dependency turns it on.
+    let named: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("zap-lab"))
+        .collect();
+    assert_eq!(named, [FEATURE]);
+    // The social crate is one plain path dependency, with no feature list.
+    let social: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("nosblox-social") && *line != FEATURE)
+        .collect();
+    assert_eq!(
+        social,
+        [r#"nosblox-social = { path = "../../../crates/nosblox-social" }"#]
+    );
+    assert!(!social[0].contains("features"));
+    // Control: with its comments the file names it no more often (twice on that line).
+    assert_eq!(include_str!("../Cargo.toml").matches("zap-lab").count(), 2);
+    // A lab build is a debug build only (main.rs refuses to compile it for release).
+    let main = include_str!("main.rs");
+    assert!(
+        main.contains("#[cfg(all(feature = \"zap-lab\", not(debug_assertions)))]\ncompile_error!(")
     );
 }
 

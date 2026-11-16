@@ -23,6 +23,8 @@ pub mod zap;
 pub mod zap_history;
 pub mod zap_http;
 pub mod zap_invoice;
+#[cfg(feature = "zap-lab")]
+pub mod zap_lab;
 pub mod zap_lnurl;
 pub mod zap_policy;
 pub mod zap_receipt;

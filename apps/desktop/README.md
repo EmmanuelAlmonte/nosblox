@@ -37,6 +37,15 @@ The CLI is a local dev dependency. Never install it globally. No Tauri plugins.
 The Rust crate has its own workspace and Cargo.lock; root Cargo files are untouched.
 Bundle/installer generation is disabled.
 
+## Lab build (regtest)
+
+`lab/lightning/run-app.ps1` starts the lab build of the app (cargo feature `zap-lab`, off by
+default; a debug build only, a release build does not compile): tips run on a private Lightning test
+network on this PC (coins without value). It requires `NOSBLOX_DATA_DIR` to be the lab's own data
+folder (absolute, named `app-data`, beside the lab's `ca.der`; never the default nosblox folder) and
+`NOSBLOX_SOCIAL_RELAYS` to hold `ws://127.0.0.1:<port>` relays only; otherwise it answers `LAB_ENV_REQUIRED`.
+It cannot reach a real Lightning provider: it accepts regtest invoices from the lab on this PC only.
+
 ## Review scenarios
 
 In development, open **Emma’s avatar menu → Mock scenarios…** at the top right

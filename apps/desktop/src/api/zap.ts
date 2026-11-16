@@ -1,5 +1,5 @@
 import { socialErrorCode, socialErrorMessage } from './socialErrors';
-import type { QrMatrix, ZapHistoryEntry, ZapInvoice, ZapMode, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapReview, ZapSession } from './types';
+import type { QrMatrix, ZapHistoryEntry, ZapInvoice, ZapMode, ZapNetwork, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapReview, ZapSession } from './types';
 // Zap tips paid from the player's own wallet (docs/design/verification-and-tips.md 3.2, 3.9 to 3.13).
 // nosblox resolves the recipient, gets and checks an invoice and shows it. It never pays and never
 // learns whether the player paid, so no text here words a payment result.
@@ -68,6 +68,13 @@ export const zapTexts = {
         stopped: (shown: string, count: string) => `${shown} of ${count} invoices shown; the rest were not created.`,
         notCreated: 'No invoice created',
         next: 'Next recipient',
+    },
+    /** A regtest lab build only (`zap_network` answers `regtest`). A normal build shows neither. */
+    lab: {
+        banner: 'Lab build: Lightning test network (regtest). Coins here have no value.',
+        invoice: 'Test invoice. A real wallet cannot pay it. Pay it with the lab script.',
+        /** In place of the usual line when the invoice does not fit a QR code. */
+        noQr: 'Test invoice. Pay it with the lab script.',
     },
     history: {
         title: 'Invoices shown',
@@ -200,6 +207,12 @@ export function readInvoice(value: unknown): ZapInvoice {
 export function readReceiptState(value: unknown): ZapReceiptState {
     const state = isRecord(value) ? value.state : undefined;
     return receiptStates.includes(state as ZapReceiptState) ? state as ZapReceiptState : malformed();
+}
+const networks: readonly ZapNetwork[] = ['mainnet', 'regtest'];
+/** `{ network }` from `zap_network`. Only the two known names pass: an unknown network is never read as mainnet. */
+export function readNetwork(value: unknown): ZapNetwork {
+    const network = isRecord(value) ? value.network : undefined;
+    return networks.includes(network as ZapNetwork) ? network as ZapNetwork : malformed();
 }
 /** A stored `waiting` reads as `watch-ended` (3.8). An entry with an unexpected shape is left out. */
 export function readHistory(value: unknown): ZapHistoryEntry[] {

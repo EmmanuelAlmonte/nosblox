@@ -4,6 +4,7 @@ import type { LauncherApi, PortScenario, ReviewState, Scenario, ScenarioControl 
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
+import { LabBanner } from './components/LabBanner';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
@@ -94,6 +95,7 @@ export function App({ api, scenarios, initial }: {
     const setPortFixture = (next: PortScenario) => { scenarios.setPortScenario?.(next); setPortScenario(next); setAutoPlay(false); refresh(); };
     return <SignerApprovalProvider api={api}><div className="app"><a className="skip-link" href="#stage">Skip to content</a><LauncherHeader api={api} revision={revision + socialRevision} settingsRevision={settingsRevision} page={page} navigate={navigate} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
 
+    <LabBanner api={api}/>
     <SignerApprovalBanner/>
     <div className={features.friends ? "layout" : "layout layout-full"}><main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
       {page === 'discover' && <Discover api={api} revision={revision} open={open}/>}

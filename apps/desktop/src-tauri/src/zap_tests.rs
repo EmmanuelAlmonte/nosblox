@@ -900,6 +900,7 @@ fn zap_commands_are_registered() {
         "zap::zap_status,",
         "zap::zap_close,",
         "zap::zap_history",
+        "zap::zap_network",
     ] {
         assert!(main.contains(command), "{command}");
     }
@@ -1028,6 +1029,47 @@ fn za10a_only_test_code_can_give_a_hub_another_lnurl_client() {
     ] {
         assert!(!zap.contains(network), "zap.rs holds {network}");
     }
+}
+
+// ---- The build's network ---------------------------------------------------------------
+
+/// The two bodies `zap_network` can send, pinned on both sides like the six below:
+/// `apps/desktop/tests/zap-api.test.ts` feeds the same two to the window's reader.
+const NETWORK_BODY_MAINNET: &str = r#"{"network":"mainnet"}"#;
+const NETWORK_BODY_REGTEST: &str = r#"{"network":"regtest"}"#;
+
+#[test]
+fn zap_network_names_the_network_of_this_build() {
+    // A normal build is mainnet. Only the social crate's cargo feature `zap-lab`
+    // makes it regtest, and this crate's feature of the same name turns that on.
+    let lab = !matches!(ZapClient::build_network(), ZapNetwork::Mainnet);
+    assert!(lab || !cfg!(feature = "zap-lab"));
+    let (name, expected) = if lab {
+        ("regtest", NETWORK_BODY_REGTEST)
+    } else {
+        ("mainnet", NETWORK_BODY_MAINNET)
+    };
+    assert_eq!(zap_network(), BTreeMap::from([("network", name)]));
+    assert_eq!(body(zap_network()), expected);
+    // The word comes from the social crate's own function, which builds no client.
+    assert_eq!(nosblox_social::zap::build_network_name(), name);
+    assert_eq!(ZapClient::build_network().name(), name);
+    let command = include_str!("zap.rs")
+        .split("pub(crate) fn zap_network()")
+        .nth(1)
+        .unwrap();
+    let body_text = command.split_once("\n}").unwrap().0;
+    assert!(body_text.contains(r#"BTreeMap::from([("network", build_network_name())])"#));
+    let window = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/zap-api.test.ts"),
+    )
+    .unwrap();
+    for literal in [NETWORK_BODY_MAINNET, NETWORK_BODY_REGTEST] {
+        assert!(window.contains(&format!("'{literal}'")), "{literal}");
+    }
+    // The command takes no argument and no state.
+    let signature = "pub(crate) fn zap_network() -> BTreeMap<&'static str, &'static str> {";
+    assert!(include_str!("zap.rs").contains(signature));
 }
 
 // ---- Commands ------------------------------------------------------------------------
@@ -1649,6 +1691,7 @@ impl Drop for Listener {
     }
 }
 
+// In a `zap-lab` build this hub has the lab client; the refusal then comes from the offline host rule.
 #[tokio::test]
 async fn za10b_a_debug_hub_with_every_hook_set_still_uses_the_production_client() {
     let (_relay, url) = local_relay().await;
@@ -1661,8 +1704,11 @@ async fn za10b_a_debug_hub_with_every_hook_set_still_uses_the_production_client(
     publish_profile(&url, &by_name, "Name", "lud16", "name@localhost").await;
     publish_profile(&url, &by_link, "Link", "lud06", &lud06).await;
 
-    // The configuration a debug build makes with every variable it reads set.
-    let (data, relays) = (dir.0.clone(), url.clone());
+    // The configuration a debug build makes with every variable it reads set. The
+    // data folder is laid out as a lab folder (`app-data` beside a synthetic `ca.der`),
+    // which a normal build does not look at and a `zap-lab` build requires.
+    fs::write(dir.0.join("ca.der"), b"synthetic bytes, not a certificate").unwrap();
+    let (data, relays) = (dir.0.join("app-data"), url.clone());
     let mut config = crate::social::config_from(
         move |name| match name {
             "NOSBLOX_DATA_DIR" => Some(data.clone().into()),

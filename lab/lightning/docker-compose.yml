@@ -1,0 +1,129 @@
+# The nosblox regtest Lightning lab (docs/design/verification-and-tips.md 3.15).
+#
+# A private Bitcoin network on this PC: one bitcoind and two LND nodes.
+# The coins have no value. Start it with up.ps1, not by hand.
+#
+# - regtest only;
+# - no port is published to the host: everything is driven with `docker exec`;
+# - the network is internal: the containers cannot reach the internet;
+# - images are pinned by tag and by index digest.
+#
+# The RPC user and password below are fixed and written here on purpose. They
+# guard nothing: the RPC port is reachable only from this compose network, and
+# the chain is regtest.
+
+name: nosblox-lab
+
+services:
+  bitcoind:
+    image: bitcoin/bitcoin:32.1@sha256:d2454aaf2ff4ce1ebbc49f4aa05ed044c907b849a80a3f4c0ad23e488e50bbe0
+    container_name: nosblox-lab-bitcoind
+    restart: unless-stopped
+    # The image's entrypoint runs `bitcoind` for arguments that start with a
+    # dash, adds -datadir=/home/bitcoin/.bitcoin and drops to user `bitcoin`.
+    command:
+      - -regtest=1
+      - -server=1
+      - -printtoconsole=1
+      # No peer-to-peer listener: this is the only node of its chain.
+      - -listen=0
+      # Regtest has no fee history; wallet sends need a fixed fee rate.
+      - -fallbackfee=0.0002
+      # RPC for the two LND nodes, from this compose network only.
+      # (Connections from inside the container are always allowed.)
+      - -rpcbind=0.0.0.0
+      - -rpcallowip=10.213.77.0/24
+      # user `lab`, password `nosblox-lab-regtest`, as salt$HMAC-SHA256.
+      # `$$` is a literal `$` in a compose file.
+      - -rpcauth=lab:6e6f73626c6f782d6c61622d72656774$$78c890a9dd9bd5b03f36a66e4285ead4b08b0e85957452e1f765c60496590483
+      # Block and transaction notifications for LND.
+      - -zmqpubrawblock=tcp://0.0.0.0:28332
+      - -zmqpubrawtx=tcp://0.0.0.0:28333
+    volumes:
+      - bitcoind:/home/bitcoin/.bitcoin
+    networks:
+      - lab
+    healthcheck:
+      test:
+        - CMD
+        - bitcoin-cli
+        - -regtest
+        - -rpcuser=lab
+        - -rpcpassword=nosblox-lab-regtest
+        - getblockchaininfo
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+
+  # Makes the invoices: the test account `tips@pay.nosblox-lab.test`.
+  lnd-recipient:
+    image: lightninglabs/lnd:v0.21.8-beta@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9
+    container_name: nosblox-lab-lnd-recipient
+    restart: unless-stopped
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+    # The image's entrypoint is `lnd`. gRPC stays on its default,
+    # localhost:10009 inside the container, where `lncli` finds it.
+    command:
+      # Regtest only: the wallet is made at start with no seed to back up.
+      - --noseedbackup
+      - --alias=nosblox-lab-recipient
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind:18443
+      - --bitcoind.rpcuser=lab
+      - --bitcoind.rpcpass=nosblox-lab-regtest
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --listen=0.0.0.0:9735
+      - --norest
+      - --nobootstrap
+    volumes:
+      - lnd-recipient:/root/.lnd
+    networks:
+      - lab
+
+  # Pays the invoices (pay.ps1). nosblox itself never pays.
+  lnd-payer:
+    image: lightninglabs/lnd:v0.21.8-beta@sha256:f17b2944b1b76396cccbe58feac469b6cefb5f407557ac77f0880f136fb935f9
+    container_name: nosblox-lab-lnd-payer
+    restart: unless-stopped
+    depends_on:
+      bitcoind:
+        condition: service_healthy
+    command:
+      - --noseedbackup
+      - --alias=nosblox-lab-payer
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind:18443
+      - --bitcoind.rpcuser=lab
+      - --bitcoind.rpcpass=nosblox-lab-regtest
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --listen=0.0.0.0:9735
+      - --norest
+      - --nobootstrap
+    volumes:
+      - lnd-payer:/root/.lnd
+    networks:
+      - lab
+
+networks:
+  lab:
+    name: nosblox-lab
+    # No route to the host's network or the internet, and no published ports.
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.213.77.0/24
+
+volumes:
+  bitcoind:
+    name: nosblox-lab-bitcoind
+  lnd-recipient:
+    name: nosblox-lab-lnd-recipient
+  lnd-payer:
+    name: nosblox-lab-lnd-payer

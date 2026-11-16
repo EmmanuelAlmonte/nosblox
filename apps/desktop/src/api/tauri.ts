@@ -2,7 +2,7 @@ import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinA
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
 import type { ActionConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
 import { evidenceTrust, unavailableFiles } from './reports';
-import { readHistory, readInvoice, readReceiptState, readResolved, readReview, readSession } from './zap';
+import { readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks } from './ports';
@@ -492,6 +492,7 @@ export class TauriApi implements LauncherApi, DataCache {
         status: async zapId => readReceiptState(await this.invoke('zap_status', { zapId })),
         close: async sessionId => { await this.invoke<null>('zap_close', { sessionId }); },
         history: async () => readHistory(await this.invoke('zap_history')),
+        network: async () => readNetwork(await this.invoke('zap_network')),
     };
     // The trio below is the mock-only preview of NWC, phone, caps and routing; real tips go through `zap`.
     async resolveTipRecipients(_id: string): Promise<TipRecipient[]> { return []; }

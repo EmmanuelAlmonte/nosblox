@@ -37,6 +37,7 @@ const messages: Record<SocialErrorCode, string> = {
     REMOTE_SIGNER_REJECTED: 'Your signer app refused the request, so nothing was changed.',
     REMOTE_SIGNER_MISMATCH: 'Your signer app answered with a different key. Remove this identity and connect again.',
     IDENTITY_REMOTE: 'Your key lives in your signer app. Back it up there.',
+    LAB_ENV_REQUIRED: 'This lab build was started without its own data folder and local relays. Close it and start it with the lab script.',
 };
 function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
 export function socialErrorCode(e: unknown): SocialErrorCode | null {

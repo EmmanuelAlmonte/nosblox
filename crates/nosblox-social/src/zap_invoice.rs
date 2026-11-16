@@ -20,7 +20,8 @@ pub const MIN_REMAINING_SECS: u64 = 60;
 pub const MAX_TIMESTAMP_AHEAD_SECS: u64 = 2 * 60 * 60;
 
 /// The network an invoice must be for. Production accepts `Mainnet` alone
-/// (`ZapClient::production`); the others exist for fixtures.
+/// (`ZapClient::production`); `Regtest` is also the regtest lab build's
+/// network (3.15); the others exist for fixtures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZapNetwork {
     /// Human-readable part `lnbc`.
@@ -34,6 +35,16 @@ pub enum ZapNetwork {
 }
 
 impl ZapNetwork {
+    /// The fixed lower-case word the desktop backend reports for this network.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mainnet => "mainnet",
+            Self::Testnet => "testnet",
+            Self::Signet => "signet",
+            Self::Regtest => "regtest",
+        }
+    }
+
     fn currency(self) -> Currency {
         match self {
             Self::Mainnet => Currency::Bitcoin,

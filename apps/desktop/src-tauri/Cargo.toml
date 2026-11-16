@@ -7,6 +7,13 @@ publish = false
 # Deliberately independent of Milestone 1's root workspace and lockfile.
 [workspace]
 
+# Regtest lab build (docs/design/verification-and-tips.md 3.15). Off by default.
+# It only forwards to the social crate: tips then accept regtest invoices only and
+# reach one fixed name on this PC only. Never enable it in a build given to anyone.
+[features]
+default = []
+zap-lab = ["nosblox-social/zap-lab"]
+
 [build-dependencies]
 tauri-build = { version = "=2.7.1", features = [] }
 

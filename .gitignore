@@ -50,6 +50,12 @@
 !crates/nosblox-social/tests/data/*.json
 !crates/nosblox-social/examples/
 !crates/nosblox-social/examples/dev_relay.rs
+!crates/nosblox-social/examples/lab_provider.rs
+!lab/
+!lab/lightning/
+!lab/lightning/README.md
+!lab/lightning/docker-compose.yml
+!lab/lightning/*.ps1
 !crates/nosblox-connect/
 !crates/nosblox-connect/Cargo.toml
 !crates/nosblox-connect/src/

@@ -405,7 +405,9 @@ export type SocialErrorCode =
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
     | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
-    | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE';
+    | 'REMOTE_SIGNER_MISMATCH' | 'IDENTITY_REMOTE'
+    // A regtest lab build that was started without its own data folder and local relays (desktop backend only).
+    | 'LAB_ENV_REQUIRED';
 /** The signer asks the player to approve in a browser (NIP-46 auth_url). */
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
@@ -553,6 +555,11 @@ export interface ZapInvoice {
     /** Mock only: example data, not a real invoice. */
     example?: boolean;
 }
+/**
+ * The invoice network of this build, as `zap_network` names it. `regtest` is a lab build: a private
+ * Lightning test network on this PC, with coins that have no value. Any other answer is refused.
+ */
+export type ZapNetwork = 'mainnet' | 'regtest';
 /** nosblox never pays and never learns whether the player paid; no state is a payment result (3.7). */
 export type ZapReceiptState = 'waiting' | 'receipt-seen' | 'watch-ended' | 'invoice-expired' | 'no-receipt-expected';
 /** One invoice that was shown (3.8). No invoice string and no secret. */
@@ -580,4 +587,6 @@ export interface TipApi {
     /** Ends the session and stops its receipt watches. */
     close(sessionId: string): Promise<void>;
     history(): Promise<ZapHistoryEntry[]>;
+    /** The invoice network this build accepts. Fixed when the app is built; contacts nothing. */
+    network(): Promise<ZapNetwork>;
 }

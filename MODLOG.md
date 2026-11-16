@@ -1133,3 +1133,44 @@ payment (ZT10: Emma only, approval gate 5); a `fetch` that downloads (gate 1);
 `inspect` on built BO2Rust outputs (VA16 b: no build of the pinned revision on this
 PC); the dialogs in a running window; public and anonymous zaps through the desktop backend. No real
 package lists tip recipients, so no real package can be tipped.
+
+## 2026-11-16 - Regtest Lightning lab and the lab build
+
+Emma asked for a real test environment in place of fixtures ("Can't we set up a proper
+test environment using Lightning Network testnet accounts, wallets, and nodes?",
+"permanently set up the test accounts and necessary Lightning infrastructure"). Spec
+3.15 and ADR 0013.
+
+- Why regtest and not the public testnet: a public test network is other people's
+  nodes and hosted providers. Regtest is a private chain on this PC: real Bitcoin Core,
+  real LND nodes, a real channel, real invoices and payments, coins without value.
+- The lab (`lab/lightning`): `bitcoin/bitcoin:32.1` and two `lightninglabs/lnd:v0.21.8-beta`
+  containers, pinned by digest, no port published, no internet route; a lab provider
+  (`crates/nosblox-social/examples/lab_provider.rs`) on `127.0.0.1:443` with a
+  certificate from the lab's own name-constrained CA; an in-memory relay on port 7447;
+  two throwaway Nostr keys. Emma approved the two image downloads ("Yes, download").
+- The lab build: cargo feature `zap-lab`, off by default. It replaces the production
+  LNURL client: regtest invoices only, one name resolved to `127.0.0.1` only, the lab
+  CA as the only root. The normal build is unchanged and tests pin that.
+- nosblox still never pays: `pay.ps1` tells the lab's second node to pay.
+- Also today: the dev server no longer watches `src-tauri` (it crashed with EBUSY while
+  the app binary was being linked).
+
+One independent review of the lab work found 12 points; all are corrected or written
+down as limits. The main ones: a lab build could be given public relays from its own
+window (now refused at the relay transport); the lab rule followed the desktop's own
+feature flag (now the social crate's build); a release lab build would have used the
+real CLI data folder (now a compile error); the lab app saw the real Steam library
+(now an empty folder); one older source-scan test was stale and failed.
+
+Tested, on Windows (coordinator, one full run on the final tree): root workspace 1,152 tests (13 ignored); `nosblox-social` with `--features zap-lab` 589 (1 ignored); desktop backend 155 (1 ignored) and 151 with the feature (1 ignored); frontend 1,088; clippy for both builds, formatting, typecheck, lint and build all clean.
+
+Tested for real, once: `up.ps1` from nothing, then `check.ps1 -Sats 21`: pay request
+over TLS 1.3, a real invoice that passed the 3.6 checks, "PAID, 21000 msat, fee 0
+msat" from the payer node, and a receipt that passed the 3.7 checks. LND 0.21.8-beta
+runs against Bitcoin Core 32.1.
+
+Not tested: the same tip through the lab build's window; macOS (the lab is Windows
+only); a third-party provider; a second start after a reboot; `reset.ps1 -Yes` against
+the real stack. ZT10 (the first real mainnet tip, Emma only) stays open: the lab does
+not check the bundled web roots, a real provider or a phone wallet.

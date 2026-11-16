@@ -54,6 +54,11 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+/// The fixed word for the invoice network this build's tips use (3.15). The
+/// desktop backend reports it (`zap_network`) so the window can label a lab
+/// build.
+pub use crate::zap_http::build_network_name;
+
 /// A session ends this long after it opened, and after each invoice shown.
 pub const ZAP_SESSION_SECS: u64 = 15 * 60;
 /// `zap_prepare` calls per recipient per session, failed ones included.

@@ -2973,7 +2973,8 @@ fn za10a_the_service_takes_a_test_client_only_as_an_argument() {
     let service = code_lines(&source("service.rs"));
     let flow = code_lines(&source("zap.rs"));
     let types = source("types.rs");
-    // One definition and one caller, which passes the production client.
+    // One definition and one caller, which passes the build's own client:
+    // the production one, or the regtest lab's in a `zap-lab` build (3.15).
     assert_eq!(service.matches("start_with_zap_client").count(), 2);
     assert_eq!(
         service
@@ -2982,7 +2983,7 @@ fn za10a_the_service_takes_a_test_client_only_as_an_argument() {
         1
     );
     assert!(service.contains(
-        "Self::start_with_zap_client(config, identity, auth, ZapClient::production()).await"
+        "Self::start_with_zap_client(config, identity, auth, ZapClient::for_build()).await"
     ));
     assert_eq!(flow.matches("start_with_zap_client").count(), 0);
     // The flow never builds a client of its own.

@@ -36,6 +36,14 @@ does. It needs no other file to be read with it.
     command was called over real IPC.
   - Public and anonymous zaps through the desktop backend (they are tested in
     `nosblox-social` only), and the wallet handoff with a real invoice.
+- **Regtest lab, 2026-11-16 (3.15).** Built: a private Lightning test network on this
+  PC (Bitcoin Core and two LND nodes in Docker, one channel), a lab provider, scripts,
+  and a lab build of the app (cargo feature `zap-lab`, off by default). Tested on
+  Windows: root workspace 1,152 tests (13 ignored); `nosblox-social` with `--features zap-lab` 589 (1 ignored); desktop backend 155 (1 ignored) and 151 with the feature (1 ignored); frontend 1,088; clippy for both builds, formatting, typecheck, lint and build all clean. One real regtest tip of 21 sats ran end to end without the window
+  (`check.ps1 -Sats 21`): the pay request, a real invoice that passed 3.6, a real
+  payment from the payer node and a signed receipt that passed 3.7. Not tested: the
+  same tip through the app window; macOS (the lab is Windows only); a third-party
+  provider; mainnet (ZT10 stays open).
 - Section 6 marks every acceptance row as tested, not tested or not built, and names
   what was added with the review corrections. Section 8 lists what waits for Emma.
 
@@ -1168,6 +1176,11 @@ these are nosblox rules, NIP-57 and the LUDs do not set them):
   nothing else.
   - `ZapClient::production()` takes none of them and hard-codes the TLS dialer, the
     system resolver, the system clock and mainnet.
+  - `ZapClient::for_build()` is what the service uses. It is `production()` in every
+    build made without the cargo feature `zap-lab`, which is off by default. A build
+    made with that feature gets the regtest lab client instead (3.15): regtest invoices
+    only, one fixed name on this PC only, the lab's own CA as the only root. The choice
+    is made when the program is compiled, never when it runs.
   - `ZapClient::with_test_parts(..)` is `#[doc(hidden)] pub`, because the tests in
     `crates/nosblox-social/tests` and the desktop's `*_tests.rs` are outside the crate
     and cannot reach its `#[cfg(test)]` items. The loopback dialer and the fake
@@ -1177,12 +1190,14 @@ these are nosblox rules, NIP-57 and the LUDs do not set them):
     the one function above.
   - The service's test constructor is
     `SocialService::start_with_zap_client(config, identity, auth, client)`, also
-    `#[doc(hidden)]`. `start` and `start_with` always pass `ZapClient::production()`.
+    `#[doc(hidden)]`. `start` and `start_with` always pass `ZapClient::for_build()`.
   - The parts are not `SocialConfig` fields. `allow_loopback_ws`, every `NOSBLOX_*`
-    variable and `cfg!(debug_assertions)` never reach the zap client, and `config_from`
-    reads no new variable. (`allow_loopback_ws` is set from an environment variable in
-    debug builds, and the Mac app in use is a debug build, so it must not reach here.)
-  - `SocialHub::from_env` and `from_config` always use `ZapClient::production()`.
+    variable and `cfg!(debug_assertions)` never reach the zap client of a normal build.
+    (`allow_loopback_ws` is set from an environment variable in debug builds, and the
+    Mac app in use is a debug build, so it must not reach here.) A lab build reads one
+    variable, `NOSBLOX_ZAP_LAB_DIR`, in `zap_lab.rs` only: it names the folder of the
+    lab CA file and can select nothing else.
+  - `SocialHub::from_env` and `from_config` always use `ZapClient::for_build()`.
     Desktop tests install a test client only through the `#[cfg(test)]` hub
     constructor `from_loaded_with_zap_client`.
 
@@ -1288,7 +1303,8 @@ anything is shown (architecture 4.10; BOLT 11 pinned 2026-11-14 from
    by a string-prefix test: it must be `lnbc` followed by the amount, so the currency
    is exactly `bc` (mainnet). `lnbcrt`, `lntb`, `lntbs` and every other currency are
    refused. A test network is accepted only by a client built with `with_test_parts`
-   (3.3); the production client accepts `bc` alone.
+   (3.3), or by the lab client of a `zap-lab` build, which accepts `bcrt` alone and
+   refuses `bc` (3.15); the production client accepts `bc` alone.
 2. The signature is valid: against the `n` field when present, otherwise by public-key
    recovery (BOLT 11 reader rules). The crate also requires a payment secret.
 3. An amount is present and equals the requested millisatoshi exactly, whatever
@@ -1567,7 +1583,10 @@ needs a real host and has never run, and a TLS 1.2 refusal cannot be staged beca
 no TLS 1.2 server can be built with that feature off. Through the desktop backend only
 the private tip is tested; public and anonymous zaps are tested in `nosblox-social`.
 The first real tip is Emma's (row ZT10), with a small amount, after everything else is
-reviewed: one tip to a friend whose provider supports zaps, by QR.
+reviewed: one tip to a friend whose provider supports zaps, by QR. The regtest lab
+(3.15) runs a real invoice, a real payment and a real receipt, but with our own
+provider, the lab's own CA and loopback addresses, so none of the gaps named above is
+closed by it.
 
 The ZT10 report records the machine it ran on (the other machine is reported as not
 tested live) and two results: "invoice shown and paid from her wallet" (tested or
@@ -1676,6 +1695,121 @@ registry, crates.io, GitHub and the OSV advisory database; nothing was downloade
 Found in the same check, and independent of this choice: `rustls` 0.23.45, which the
 relay transport already used, had eight low or moderate advisories. Emma approved the
 update to 0.23.46 the same day (backlog row SEC1).
+
+### 3.15 Regtest lab (ZT12 to ZT14)
+
+Emma, 2026-11-16: "Can't we set up a proper test environment using Lightning Network
+testnet accounts, wallets, and nodes?" and "permanently set up the test accounts and
+necessary Lightning infrastructure so we can test real transactions in a controlled
+environment". The lab is that environment. ADR 0013 records the choices.
+
+Why regtest and not the public testnet:
+
+- A public test network (testnet, signet) is other people's nodes, faucets and hosted
+  providers. They come and go, and no hosted provider there is under our control.
+- Regtest is a private Bitcoin network on this PC. The blocks, the nodes, the channel,
+  the invoices and the payments are real protocol runs by the real programs (Bitcoin
+  Core and LND). Only the coins are without value. Nothing leaves the PC.
+
+What the lab is made of (`lab/lightning`, `crates/nosblox-social/examples`):
+
+| Part | What it is | Where it runs |
+|---|---|---|
+| `bitcoind` | Bitcoin Core in regtest mode | Docker, no port published |
+| `lnd-recipient` | the Lightning node that makes the invoices | Docker, no port published |
+| `lnd-payer` | the Lightning node that pays; it stands in for the player's wallet | Docker, no port published |
+| channel | one channel from payer to recipient, opened and funded by `up.ps1` | on the two nodes |
+| lab provider | an LNURL-pay server with NIP-57 (`examples/lab_provider.rs`): pay request, callback, a real invoice from `lnd-recipient`, and a signed kind 9735 receipt once the node reports the invoice settled | a host process, `127.0.0.1:443`, TLS 1.3, a certificate from the lab's own CA |
+| lab relay | an in-memory relay inside the provider process | `ws://127.0.0.1:7447` |
+| test accounts | two throwaway Nostr keys in the lab folder: `recipient` (profile with `lud16` `tips@pay.nosblox-lab.test`) and `provider` (signs receipts); the player's lab identity is made in the lab app | lab folder |
+| lab folder | `%LOCALAPPDATA%\nosblox-lab`, or the folder `NOSBLOX_LAB_DIR` names: the CA certificate, the provider certificate and key, the keys, the lab app's data folder, logs. Never inside the repository | this PC |
+
+The images are pinned by tag and digest in `docker-compose.yml`. The lab CA is made by
+`setup.ps1` with the OpenSSL that ships with Git: its name constraint permits only
+`pay.nosblox-lab.test`, and its private key is deleted once the provider certificate
+is signed. The CA is never added to the Windows certificate store, and the hosts file
+is not changed.
+
+The lab build of nosblox. The shipped app cannot reach the lab, by design: it accepts
+mainnet invoices only, public addresses only and the bundled web roots only (3.3, 3.6).
+Testing against the lab therefore needs a separate build, made with the cargo feature
+`zap-lab` (off by default; `nosblox-social` and, forwarding it, the desktop backend).
+In that build `ZapClient::for_build()` returns the lab client in place of the
+production one. It replaces; it never adds:
+
+- Invoices: regtest (`bcrt`) only. A mainnet, testnet or signet invoice is refused.
+- Names: the resolver knows `pay.nosblox-lab.test` alone and gives it `127.0.0.1`. It
+  never asks DNS. Every other name fails as unreachable.
+- Addresses: `127.0.0.1` alone. A public address is refused.
+- Trust: the only root is `ca.der` in the folder `NOSBLOX_ZAP_LAB_DIR` names. A missing
+  or unreadable file leaves no root at all, so every handshake fails. There is no
+  fallback to the bundled web roots.
+- Unchanged: the URL and host rules, port 443, TLS 1.3, the one TLS configuration
+  function, no custom certificate verifier, the deadline and every cap, the pay
+  request, zap request, invoice and receipt checks, the history and the dialog.
+
+So a lab build cannot contact a real provider or show a real invoice, and a normal
+build cannot reach the lab. The lab build also:
+
+- requires `NOSBLOX_DATA_DIR` and `NOSBLOX_SOCIAL_RELAYS`, or fails with
+  `LAB_ENV_REQUIRED`. The data folder must be named `app-data`, sit beside the lab's
+  `ca.der`, and not be the default nosblox folder, so the lab build does not open the
+  player's real identity. Each relay must be `ws://127.0.0.1:<port>`;
+- opens relay sockets on this PC only, whatever relay list it is later given: the relay
+  transport refuses every URL that is not `ws://127.0.0.1:<port>`, and every proxy, and
+  the remote-signer code refuses a signer relay that is not one. A relay added in the
+  lab window, a friend's relay list or a published relay list therefore cannot make it
+  contact a public relay;
+- takes the lab rule from the social crate's build, not from its own feature flag, so
+  the lab client and the lab rule cannot be switched on separately;
+- is a debug build only: with the feature on, a release build of the desktop app does
+  not compile. (The CLI bridge honours the data-folder variable in debug builds only.)
+- is started by `run-app.ps1` with an empty folder as the Steam library, so it sees no
+  games: it is for tips only, and no real install can be made from it;
+- is Windows only for now. On macOS a lab build would share the login-keychain item
+  of the real app, so it must not be built there;
+- reports its network through the command `zap_network` (`mainnet` or `regtest`); the
+  window shows a fixed banner and a fixed line on the invoice step, and does not offer
+  the wallet handoff, when it is `regtest`.
+
+nosblox still never pays. In the lab the payment is made by `pay.ps1`, which tells
+`lnd-payer` to pay the newest open invoice of `lnd-recipient` and refuses any invoice
+that does not start with `lnbcrt`. It prints the amount and the hashes first, and
+`pay.ps1 -Show` prints them and pays nothing. No payment code is in a nosblox crate's
+`src`.
+
+Known limits of the lab itself. The relay on port 7447 has no sign-in: any program on
+this PC can read and write it. The provider makes an invoice for any local request (at
+most 8 unsettled at a time), and `pay.ps1` with no argument pays the newest open one,
+whoever asked for it; the coins have no value. The containers start again with Docker
+until `down.ps1` is run. The channel holds 1,000,000 sats, so tips above about 980,000
+sats fail.
+
+The scripts (`lab/lightning`): `setup.ps1` (folder, certificates, keys), `up.ps1`
+(start, fund, open the channel, start the provider; safe to run again), `status.ps1`,
+`pay.ps1`, `down.ps1` (stop; keep everything), `reset.ps1` (remove), `run-app.ps1`
+(start the lab build of the app), `check.ps1` (the whole exchange without the window:
+the lab build's own client asks for an invoice, the payer node pays it, and the check
+waits for a receipt that passes 3.7) and `common.ps1` (shared helpers). The volumes and
+the lab folder persist, so the lab is set up once and started again with `up.ps1`.
+`up.ps1` never downloads by itself: it names the missing images and stops, and only
+`up.ps1 -Pull` fetches them. LND stops reporting a synced chain when the newest block
+is over two hours old, so `up.ps1` and `pay.ps1` mine a block first.
+
+What a lab run proves, and what it does not:
+
+- Proves, with real nodes: the pay request and callback over TLS 1.3, a real invoice
+  that passes 3.6, a real payment, and a real signed receipt that passes 3.7, through
+  the real window over real IPC.
+- Does not prove: a third-party provider (the lab provider is our own reading of
+  LUD-06 and NIP-57), the bundled web roots, the public-address rule against a real
+  host, mainnet, a phone wallet scanning the QR, or the `lightning:` handoff. Those
+  stay with ZT10, the first real tip, which is Emma's (approval gate 5).
+
+Approval gates. The two images are downloads (gate 1). A lab payment moves regtest
+coins on this PC and contacts no one, so it is not a real payment and not a real
+provider in the sense of gate 5; agents may run lab payments. Anything on a public
+network, a hosted provider or mainnet stays Emma's.
 
 ## 4. Dependencies
 
@@ -1823,6 +1957,11 @@ Paths in the table: "core" is `crates/nosblox-core/tests`, "cli" is
 | ZA9 | ZT7, ZT8, rules 1.6 and 1.7 | Product rules still hold: a tip changes no friends, invites, order or trust; no provider is contacted before Continue (after open the connection, lookup and dial counts are zero; control: resolve makes exactly one) | Tested: social `zap_flow.rs` (`za9_*` and the open test), window `zap-api.test.ts`. Not tested: "install and launch need no wallet" has no test of its own; core and the CLI do not depend on `nosblox-social` |
 | ZA10 | ZT1, ZT7 | Test seam. (a) Source scans: the names that hand a client its test parts (`with_test_parts`, `start_with_zap_client`, `from_loaded_with_zap_client`) appear only at their definitions and in test code, in `nosblox-social` and in the desktop backend. (b) A hub built from `config_from` with debug on and `NOSBLOX_DATA_DIR`, `NOSBLOX_SOCIAL_ALLOW_LOOPBACK=1` and `NOSBLOX_SOCIAL_RELAYS` set refuses `name@localhost` and a `lud06` for `127.0.0.1`, and a loopback listener counts zero connections. (c) `ZapClient::production()` refuses regtest, testnet and signet invoices that a test client accepts | Tested: (a) social `zap_net.rs`, `zap_flow.rs` and backend `zap_tests.rs`; (b) backend `zap_tests.rs`; (c) social `zap_proto.rs` |
 | ZT10 | ZT10 | Live, Emma: one small real tip to a friend by QR, and the receipt appears (3.11) | Not tested. Emma only (gate 5) |
+| ZL1 | ZT12 | Lab client (3.15). A normal build: `for_build` is the production client and refuses a regtest invoice. A lab build: regtest invoices only (mainnet, testnet and signet refused); the resolver knows one name and gives `127.0.0.1`; the address rule accepts that address alone; another host fails at once with no socket; the roots are the one CA file or empty (missing, not a certificate, too large); a relay is `ws://127.0.0.1:<port>` or refused | Tested: social `zap_proto.rs` (`zl1_a_normal_build_uses_the_production_client`; in a lab build `zl1_a_lab_build_accepts_regtest_invoices_only`), social `zap_net.rs` (4 `zl1_*` tests in `mod lab`), `src/transport.rs` (`zl1_a_lab_relay_is_plain_ws_to_this_pc`). The lab tests run only with `--features zap-lab`. `tests/signal_presence_delivery.rs` is for normal builds only: it needs a `ws://localhost` relay |
+| ZL2 | ZT12 | Source scans, every build: the lab module, the lab constructor, the lab address rule and the lab relay rule are compiled only behind the feature gate; the feature is declared, is not a default feature and nothing in the manifest turns it on; the lab variable is named in `zap_lab.rs` alone; no test network is named as a value outside the two gated lines; the client, policy, invoice and LNURL files read no environment variable and no file | Tested: social `zap_net.rs` (`zl2_the_lab_client_exists_only_behind_its_feature`, and the added needles of `za10a_*`), social `zap_flow.rs` (`za10a_*`, now naming `for_build`) |
+| ZL3 | ZT12 | Desktop lab build. The lab rule: data folder and relays required, the folder named `app-data` beside `ca.der` and not the default folder, relays `ws://127.0.0.1:<port>` only, else `LAB_ENV_REQUIRED`; with the rule off nothing changes. The rule follows the social crate's build. `zap_network` returns the build's network. The desktop manifest keeps the feature off and forwarding only; the release guard line is present. Window: the banner shows only for `regtest`; the invoice step shows the test-invoice line in place of the wallet lines and offers no wallet handoff; an unknown network name is refused; a failed network call opens no invoice; mainnet markup is unchanged | Tested: backend `social_tests.rs` and `zap_tests.rs` in both builds, window `zap-api.test.ts` and `zap-dialog.test.ts`. Not tested: a running window; a release build with the feature (the guard was not tried) |
+| ZL4 | ZT13 | Lab provider and scripts. The provider's pure parts (request parsing, zap request checks, description hash, pay request, receipt tags) and the whole exchange against nosblox's own client code with a stand-in node. The certificates: name constraint, path length, key usage, no CA key left. HTTPS on `127.0.0.1:443` without admin rights: TLS 1.3 answers, TLS 1.2 fails, another CA or name fails. The scripts parse in PowerShell 5.1 and 7; `run-app.ps1` restores the environment and refuses without the lab folder; `reset.ps1` refuses when a deployment was made from the lab app | Tested: `examples/lab_provider.rs` (22 unit tests), and by hand on 2026-11-16 (the lab agent's runs against a scratch lab folder). Not tested: `reset.ps1 -Yes` and `pay.ps1 -Show` against the real stack; a lab folder path with a space |
+| ZL5 | ZT14 | The lab, for real. `up.ps1` from nothing: containers, 101 blocks, funding, a 1,000,000 sat channel, provider. `check.ps1 -Sats 21`: the lab build's client gets the pay request over TLS 1.3, gets a real invoice from `lnd-recipient` that passes 3.6, `lnd-payer` pays it, and a receipt arrives on the lab relay that passes 3.7 | Tested: run once by the coordinator on Emma's PC, 2026-11-16, with Bitcoin Core 32.1 and LND 0.21.8-beta: "PAID, 21000 msat, fee 0 msat", "receipt ok", exit 0. Not tested: the same tip through the app window over real IPC (it needs a person at the window); a second start after a reboot |
 
 Tests outside the ZA rows, all tested on Windows: the history store (`zt6_*` in social
 `zap_proto.rs`; the four end states in `zap_flow.rs`), the split (`zt11_*` in
@@ -1890,6 +2029,10 @@ AGENTS.md:
 - Every other line stays, in particular the manifest rules, the transaction rules and
   gates 1 to 4.
 
+Added on 2026-11-16 with the regtest lab (3.15): the "Current state" paragraph naming
+Emma's request; the `zap-lab` rule under "Manifest and admission"; the lab sentence
+under gate 5; and the image approval ("Yes, download") under "Approved so far".
+
 Other files:
 
 - docs/adr/0006-payment-and-trust-boundaries.md: a dated amendment note; its rules
@@ -1907,6 +2050,12 @@ Her decisions and her actions. Nothing here is done by an agent.
   provider supports zaps, by QR. Until then no real Lightning provider has been
   contacted, no real invoice has been shown and no real payment has been made. 3.11
   says what the report records.
+- **A lab tip in the app window.** The lab (3.15) ran one real regtest tip without the
+  window. The same tip through the lab build's window (`up.ps1`, `run-app.ps1`, tip the
+  test account, `pay.ps1`) has not run: it needs someone at the window. No money and no
+  outside party is involved.
+- **Agents paying lab invoices.** AGENTS.md now says agents may run the lab and pay its
+  invoices, as the coordinator's reading of her 2026-11-16 request. She can withdraw it.
 - **TV9, an antivirus scan at install.** Not built. A real test trips Defender on her
   PC, so it cannot be tried without her.
 - **Real `tipRecipients` keys.** Both real manifests have none, so no real package can

@@ -13,6 +13,12 @@
 //! nothing else. `ZapClient::production` takes none of them. They are not
 //! `SocialConfig` fields, and no environment variable, file, build profile or
 //! IPC field reaches them.
+//!
+//! Regtest lab (3.15): a build with the cargo feature `zap-lab` has one more
+//! constructor, `ZapClient::lab`, and `for_build` returns it in place of
+//! `production`. That build accepts regtest invoices only and connects to one
+//! fixed name on this PC only, so it can never request a real invoice. The
+//! feature is off by default and nothing in this file reads it at run time.
 
 use crate::util::unix_now;
 use crate::zap_invoice::{CheckedInvoice, InvoiceBinding, ZapNetwork, check_invoice};
@@ -210,6 +216,12 @@ fn invalid() -> SocialError {
     )
 }
 
+/// The fixed word for the invoice network this build's tips use: `mainnet`,
+/// or `regtest` in a `zap-lab` build (3.15). It builds no client.
+pub fn build_network_name() -> &'static str {
+    ZapClient::build_network().name()
+}
+
 /// The LNURL client. Cheap to clone.
 #[derive(Clone)]
 pub struct ZapClient {
@@ -217,6 +229,9 @@ pub struct ZapClient {
     resolver: Arc<dyn ZapResolver>,
     clock: Arc<dyn ZapClock>,
     network: ZapNetwork,
+    /// Which resolved addresses may be dialled. `check_addresses` (public
+    /// unicast only) in every client but the regtest lab's.
+    addresses: fn(&[IpAddr]) -> Result<()>,
 }
 
 impl ZapClient {
@@ -227,6 +242,48 @@ impl ZapClient {
             resolver: Arc::new(SystemResolver),
             clock: Arc::new(SystemClock),
             network: ZapNetwork::Mainnet,
+            addresses: check_addresses,
+        }
+    }
+
+    /// The client this build uses for tips. Every normal build: `production`.
+    /// A build with the `zap-lab` feature: the regtest lab client (3.15),
+    /// never the production one, so a lab build cannot ask for a real invoice
+    /// and a normal build cannot reach the lab.
+    pub fn for_build() -> Self {
+        #[cfg(not(feature = "zap-lab"))]
+        let client = Self::production();
+        #[cfg(feature = "zap-lab")]
+        let client = Self::lab(crate::zap_lab::roots());
+        client
+    }
+
+    /// The invoice network `for_build` accepts, without building a client:
+    /// mainnet in every normal build, regtest in a `zap-lab` build. The
+    /// window shows a fixed label when it is not mainnet.
+    pub fn build_network() -> ZapNetwork {
+        #[cfg(not(feature = "zap-lab"))]
+        let network = ZapNetwork::Mainnet;
+        #[cfg(feature = "zap-lab")]
+        let network = ZapNetwork::Regtest;
+        network
+    }
+
+    /// Regtest lab only (3.15). The given roots are the only trust anchors
+    /// (the lab's own CA; an empty store fails every handshake). The resolver
+    /// knows one name and gives it this PC's loopback address; the address
+    /// rule accepts that address alone; the invoice network is regtest. URL
+    /// and host policy, port 443, TLS 1.3, the deadline and every cap are the
+    /// production ones.
+    #[cfg(feature = "zap-lab")]
+    #[doc(hidden)]
+    pub fn lab(roots: RootCertStore) -> Self {
+        Self {
+            dialer: Arc::new(TlsDialer::from_roots(roots)),
+            resolver: Arc::new(crate::zap_lab::LabResolver),
+            clock: Arc::new(SystemClock),
+            network: ZapNetwork::Regtest,
+            addresses: crate::zap_lab::lab_addresses,
         }
     }
 
@@ -244,6 +301,7 @@ impl ZapClient {
             resolver,
             clock,
             network,
+            addresses: check_addresses,
         }
     }
 
@@ -306,7 +364,7 @@ impl ZapClient {
             .resolve(url.host())
             .await
             .map_err(|_| unreachable())?;
-        check_addresses(&addresses)?;
+        (self.addresses)(&addresses)?;
         // Only the validated addresses are dialled: their order changes, the
         // list does not, and the name is not resolved again.
         let attempts = dial_order(&addresses, MAX_CONNECT_ATTEMPTS);

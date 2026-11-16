@@ -9,6 +9,12 @@ mod social;
 mod spawn;
 mod zap;
 use tauri::Manager;
+
+// The CLI bridge honours `NOSBLOX_DATA_DIR` only in a debug build (bridge.rs, ports.rs),
+// so a release lab build would put the CLI's data in the real nosblox folder.
+#[cfg(all(feature = "zap-lab", not(debug_assertions)))]
+compile_error!("The regtest lab build (feature zap-lab) is a debug build only: it must never be built for release.");
+
 fn main() {
     tauri::Builder::default()
         .manage(social::SocialHub::from_env())
@@ -76,7 +82,8 @@ fn main() {
             zap::zap_open_wallet,
             zap::zap_status,
             zap::zap_close,
-            zap::zap_history
+            zap::zap_history,
+            zap::zap_network
         ])
         .build(tauri::generate_context!())
         .expect("nosblox could not open its window")

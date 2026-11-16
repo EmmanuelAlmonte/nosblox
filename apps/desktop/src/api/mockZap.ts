@@ -1,7 +1,7 @@
 import { splitTip } from './policy';
 import { contactName } from './socialMapping';
 import { MAX_COMMENT, MAX_RECIPIENTS, MAX_TIP_SATS } from './zap';
-import type { Contact, Identity, QrMatrix, TipApi, TipRecipient, ZapHistoryEntry, ZapInvoice, ZapMode, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapReview, ZapReviewInput, ZapSession, ZapTarget } from './types';
+import type { Contact, Identity, QrMatrix, TipApi, TipRecipient, ZapHistoryEntry, ZapInvoice, ZapMode, ZapNetwork, ZapRange, ZapReceiptState, ZapRecipient, ZapResolved, ZapReview, ZapReviewInput, ZapSession, ZapTarget } from './types';
 // EXAMPLE DATA: the mock tip flow. It contacts nothing, signs nothing and makes no invoice.
 // Every "invoice" is the text EXAMPLE-NOT-AN-INVOICE and every code is seeded noise that no
 // wallet can read. Names, npubs, addresses and provider domains are made up (.example.invalid).
@@ -138,4 +138,6 @@ export class MockZap implements TipApi {
         await this.source.wait();
         return structuredClone(this.entries.map(entry => entry.state === 'waiting' ? { ...entry, state: 'watch-ended' as const } : entry));
     }
+    /** Mock mode is never a lab build. Not a step of a tip, so it is not listed in `calls`. */
+    async network(): Promise<ZapNetwork> { return 'mainnet'; }
 }

@@ -28,6 +28,10 @@ Specification and the test status of every row: [docs/design/verification-and-ti
 - Local records, shown as "What nosblox checked on this PC": the pinned hash, your approval, your own blocklist and the capability report. The level is `unverified`, or `blocked` for a hash on your own blocklist. There is no antivirus scan and no reviewer statement.
 - Zap tips, in the desktop app. You can tip a friend, or a package's listed recipients, from your own Lightning wallet: nosblox finds the recipient's Lightning address, asks their provider for an invoice, checks it and shows it as a QR code. A provider is contacted only after you have seen its domain and pressed Continue. nosblox never pays, holds no funds or wallet secret, and cannot tell whether you paid. Limits: no real Lightning provider has been contacted and no real invoice or payment has been made yet (the first real tip is Emma's); no real package lists tip recipients, so today only friends can be tipped; there is no NWC, wallet vault or spending cap; the dialogs have not been checked in a running window.
 
+## Lightning test lab (2026-11-16)
+
+[lab/lightning/README.md](lab/lightning/README.md) sets up a private Lightning network on this PC (Bitcoin Core and two LND nodes in Docker, regtest) for testing tips with real invoices, real payments and real receipts. The coins have no value. A separate lab build of the app (cargo feature `zap-lab`, off by default, debug only) is the only build that can reach it, and it can reach nothing else. One 21-sat tip ran end to end on Windows without the window; a tip through the lab window has not run. The tip provider in the lab is our own, so a real provider, mainnet and a phone wallet are still untested. Windows only.
+
 ## Tested on a real game (2026-10-07)
 
 Exact tested versions: Steam Skyrim Special Edition **1.7.104.0**, SKSE64 **2.3.1** (Steam), Address Library All in One (1.7.104.0) **v13**, SkyCraft **0.1.2** with its bundled Prism. Emma acquired both Nexus archives herself; their pins are in `manifests/components.json`. Emma ran the install, launches, playtest and uninstall.

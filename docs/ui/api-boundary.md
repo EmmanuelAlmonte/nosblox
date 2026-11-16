@@ -13,6 +13,26 @@ window. They are tested with fixtures on Windows only; no real Lightning provide
 been contacted. `LauncherPackage.tipRecipientCount` replaced `recipients`: names,
 npubs and provider domains reach the window only in the `zap.open` result. The
 "Payment confirmation" section below describes the mock-only preview.
+Added 2026-11-16 (regtest lab build, docs/design/verification-and-tips.md 3.15):
+`zap.network()` / `zap_network` returns `{ "network": "mainnet" }` in a normal build
+and `{ "network": "regtest" }` in a build with the cargo feature `zap-lab`. It takes
+no argument and does no I/O. The window accepts those two names only; any other reply
+is an error and is never read as mainnet. On `regtest` the shell shows a fixed banner
+and the invoice step shows fixed test-invoice lines in place of the wallet lines,
+without "Open in wallet". If the
+call fails, the banner is not shown and the tip dialog keeps no session, so it shows
+no invoice. New error code `LAB_ENV_REQUIRED` (desktop backend): a lab build was
+started without the lab's data folder in `NOSBLOX_DATA_DIR` (absolute, without `..`,
+not the default nosblox folder, named `app-data`, and in a folder that holds a file
+`ca.der`) or without `NOSBLOX_SOCIAL_RELAYS` holding only `ws://127.0.0.1:<port>`
+relays (no `localhost`, no `[::1]`, no path). The rule applies whenever the social
+crate's tips are not on mainnet (`build_network_name`), whichever crate's feature was
+named, and a lab build is a debug build only: a release build does not compile. Every command
+that needs the social configuration answers it, among them `identity_get`,
+`social_get`, `zap_open` and `zap_history`; no service starts, so the other tip steps
+answer `ZAP_SESSION_EXPIRED` and `zap_network` still answers. The window shows one
+fixed text for it (`socialErrors.ts`). Tested with fixtures on Windows only; not
+tested on macOS, and not tested in a running window.
 
 Future names below are proposed shell command names, not existing M1 APIs.
 Existing CLI lifecycle concepts are noted where applicable. Core will own real
@@ -35,6 +55,7 @@ authorize a real payment or deployment. No mock result is migration-ready eviden
 | sendInvite(friend, id) | invite_send / signaling | Example result; no link or network send |
 | respondInvite(id, accept) | invite_respond / signaling | Explicit small UI extension: consume/dismiss incoming invite, return package id on accept |
 | zap.open(target), zap.resolve(sessionId), zap.review(input), zap.prepare(sessionId, recipientIndex), zap.openWallet(zapId), zap.status(zapId), zap.close(sessionId), zap.history() | `zap_open`, `zap_resolve`, `zap_review`, `zap_prepare`, `zap_open_wallet`, `zap_status`, `zap_close`, `zap_history` / `nosblox-social` zap flow. Real tips go through these: a tip paid from the player's own wallet | Example recipients, ranges and shares; "Example code, not a real invoice" |
+| zap.network() | `zap_network` / the invoice network fixed when the app is built (`nosblox_social::zap::build_network_name`): `mainnet`, or `regtest` in a `zap-lab` build. Read-only, no arguments, no I/O | Always `mainnet`; not listed among the mock's tip steps |
 | downloadFirst(id, confirmation) | `fetch` / CLI `fetch <package> --expect-plan <digest> --approve-download --json`: the download step, so reports can be shown before native consent. Optional: only `TauriApi` implements it | Not implemented in the mock |
 | resolveTipRecipients(id) | Mock-only preview (NWC, send to my phone, caps, routing); `TauriApi` keeps its stub. tip_resolve_recipients / package release + zaps | Detached example tip split; binds preparation target and clears stale preparation |
 | prepareTip({amount, comment, visibility}) | tip_prepare / zaps + constrained providers + vault | Integer validation, largest-remainder split, factual visibility; prepared data only |

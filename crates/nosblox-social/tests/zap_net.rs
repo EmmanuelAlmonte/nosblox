@@ -2197,6 +2197,12 @@ fn za10a_the_test_seam_is_named_only_where_it_is_defined() {
             "allow_loopback",
             "SocialConfig",
             "NOSBLOX_",
+            // Nor a file: nothing on disk can switch a check either.
+            "std::fs",
+            "File::",
+            "Path::new",
+            "read_to_string",
+            ".exists()",
         ] {
             assert!(!text.contains(needle), "{file} holds {needle}");
         }
@@ -2204,6 +2210,212 @@ fn za10a_the_test_seam_is_named_only_where_it_is_defined() {
     // Control: the scan reads the files and finds what is there.
     assert_eq!(holders(&sources, "pub fn production() -> Self {").len(), 2);
     assert!(!holders(&sources, "allow_loopback_ws").is_empty());
+}
+
+// ---- Regtest lab (3.15): ZL1 and ZL2 -----------------------------------------
+
+/// ZL2, every build: the lab parts exist only behind the cargo feature, the
+/// feature is off by default, and the one variable a lab build reads is named
+/// in the lab module alone.
+#[test]
+fn zl2_the_lab_client_exists_only_behind_its_feature() {
+    let sources = code_only(&sources());
+    // The module is declared once, in `lib.rs`, on the line after its gate.
+    let (_, lib) = sources.iter().find(|(name, _)| name == "lib.rs").unwrap();
+    assert_eq!(lib.matches("zap_lab").count(), 1);
+    assert!(lib.contains("#[cfg(feature = \"zap-lab\")]\npub mod zap_lab;"));
+    // Outside the module itself, only the client's file names it, and every
+    // line that does sits directly under the feature gate.
+    let mut named: Vec<&str> = sources
+        .iter()
+        .filter(|(_, text)| text.contains("zap_lab"))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, ["lib.rs", "zap_http.rs"]);
+    let (_, http) = sources
+        .iter()
+        .find(|(name, _)| name == "zap_http.rs")
+        .unwrap();
+    let lines: Vec<&str> = http.lines().collect();
+    let gate = "#[cfg(feature = \"zap-lab\")]";
+    let mut uses = 0;
+    for (index, line) in lines.iter().enumerate() {
+        if line.contains("zap_lab::") {
+            uses += 1;
+            let gated = (1..=12).any(|back| index >= back && lines[index - back].trim() == gate);
+            assert!(
+                gated,
+                "line {} is not behind the feature: {line}",
+                index + 1
+            );
+        }
+    }
+    assert_eq!(uses, 3, "for_build, the resolver and the address rule");
+    // The lab constructor: one definition, gated, and one caller (`for_build`).
+    assert_eq!(holders(&sources, "pub fn lab("), ["zap_http.rs"]);
+    assert!(http.contains(&format!(
+        "{gate}\n    #[doc(hidden)]\n    pub fn lab(roots: RootCertStore) -> Self {{"
+    )));
+    assert_eq!(holders(&sources, "Self::lab("), ["zap_http.rs"]);
+    assert!(http.contains(&format!(
+        "{gate}\n        let client = Self::lab(crate::zap_lab::roots());"
+    )));
+    // The only other address rule than `check_addresses` is the lab's.
+    assert_eq!(holders(&sources, "addresses: check_addresses,").len(), 2);
+    assert_eq!(
+        holders(&sources, "addresses: crate::zap_lab::lab_addresses,"),
+        ["zap_http.rs"]
+    );
+    // The variable a lab build reads is named in the lab module only, and no
+    // other zap file reads the environment (ZA10 a covers the four files).
+    assert_eq!(holders(&sources, "NOSBLOX_ZAP_LAB_DIR"), ["zap_lab.rs"]);
+    // The client's file names the regtest network twice, both times behind
+    // the gate: the lab constructor and the lab branch of `build_network`.
+    assert_eq!(http.matches("ZapNetwork::Regtest").count(), 2);
+    // No other source file names a test network as a value at all.
+    assert_eq!(holders(&sources, "ZapNetwork::Regtest").len(), 2);
+    assert_eq!(holders(&sources, "ZapNetwork::Testnet"), [""; 0]);
+    assert_eq!(holders(&sources, "ZapNetwork::Signet"), [""; 0]);
+    // The lab relay rule (relay sockets on this PC only) is compiled only
+    // behind the gate: its definition and its two callers.
+    let mut relay_rule = 0;
+    for (name, text) in &sources {
+        // The rule's own unit tests sit in a module that is gated as a whole.
+        let text = text
+            .split("#[cfg(all(test, feature = \"zap-lab\"))]")
+            .next()
+            .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            if line.contains("lab_relay(") {
+                relay_rule += 1;
+                let gated = (1..=4).any(|back| index >= back && lines[index - back].trim() == gate);
+                assert!(gated, "{name} line {}: {line}", index + 1);
+            }
+        }
+    }
+    assert_eq!(
+        relay_rule, 3,
+        "transport.rs (the rule and the dial) and remote.rs"
+    );
+    assert!(http.contains(&format!(
+        "{gate}
+        let network = ZapNetwork::Regtest;"
+    )));
+    // The feature is declared, and it is not a default feature.
+    let manifest =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("\n[features]\ndefault = []\n"));
+    assert!(manifest.contains("\nzap-lab = []\n"));
+    // Nothing else in the manifest turns it on.
+    assert_eq!(manifest.matches("zap-lab").count(), 1, "{manifest}");
+}
+
+#[cfg(feature = "zap-lab")]
+mod lab {
+    use super::*;
+    use nosblox_social::zap_lab::{
+        LAB_CA_FILE, LAB_HOST, LabResolver, lab_addresses, roots_from_dir,
+    };
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "nosblox-zap-lab-{tag}-{}-{}",
+                std::process::id(),
+                Keys::generate().public_key().to_hex()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// ZL1: the lab resolver knows one name and never asks DNS.
+    #[tokio::test]
+    async fn zl1_the_lab_resolver_knows_one_name() {
+        assert_eq!(LAB_HOST, "pay.nosblox-lab.test");
+        assert_eq!(
+            LabResolver.resolve(LAB_HOST).await.unwrap(),
+            [IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        );
+        for host in [
+            "pay.example.com",
+            "nosblox-lab.test",
+            "x.pay.nosblox-lab.test",
+            "pay.nosblox-lab.test.example.com",
+            "localhost",
+            "",
+        ] {
+            assert!(LabResolver.resolve(host).await.is_err(), "{host}");
+        }
+    }
+
+    /// ZL1: the lab address rule accepts 127.0.0.1 alone.
+    #[test]
+    fn zl1_the_lab_address_rule_accepts_one_loopback_address() {
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert!(lab_addresses(&[loopback]).is_ok());
+        for refused in [
+            vec![],
+            vec![PUBLIC_V4],
+            vec![loopback, PUBLIC_V4],
+            vec![loopback, loopback],
+            vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))],
+            vec![IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))],
+            vec![IpAddr::V6(Ipv6Addr::LOCALHOST)],
+        ] {
+            assert_eq!(
+                code(lab_addresses(&refused)),
+                ErrorCode::ZapHostRefused,
+                "{refused:?}"
+            );
+        }
+    }
+
+    /// ZL1: a lab client asks for no other host. The refusal is the
+    /// resolver's, so it comes at once and no socket is opened.
+    #[tokio::test]
+    async fn zl1_the_lab_client_requests_no_other_host() {
+        let client = ZapClient::lab(RootCertStore::empty());
+        for url in [
+            "https://pay.example.com/.well-known/lnurlp/tips",
+            "https://nosblox-lab.test/x",
+        ] {
+            let started = Instant::now();
+            let result = client.get(&ZapUrl::parse(url).unwrap()).await;
+            assert_eq!(code(result), ErrorCode::ZapProviderUnreachable, "{url}");
+            assert!(started.elapsed() < QUICK, "{url}");
+        }
+    }
+
+    /// ZL1: the lab roots are the one CA file or nothing. No failure falls
+    /// back to any other root.
+    #[test]
+    fn zl1_the_lab_roots_are_one_file_or_empty() {
+        let dir = TempDir::new("roots");
+        // No file.
+        assert!(roots_from_dir(&dir.0).is_empty());
+        // Not a certificate.
+        std::fs::write(dir.0.join(LAB_CA_FILE), b"not a certificate").unwrap();
+        assert!(roots_from_dir(&dir.0).is_empty());
+        // Too large to be one.
+        std::fs::write(dir.0.join(LAB_CA_FILE), vec![0x30; 16 * 1024 + 1]).unwrap();
+        assert!(roots_from_dir(&dir.0).is_empty());
+        // A CA certificate: exactly one root.
+        std::fs::write(dir.0.join(LAB_CA_FILE), TEST_CA_DER).unwrap();
+        assert_eq!(roots_from_dir(&dir.0).len(), 1);
+        // A folder that does not exist.
+        assert!(roots_from_dir(&dir.0.join("absent")).is_empty());
+    }
 }
 
 // ---- Synthetic TLS test keys --------------------------------------------------
