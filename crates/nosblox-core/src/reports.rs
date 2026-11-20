@@ -672,12 +672,15 @@ impl Collected {
     pub fn store(&self, store: &ReportStore) -> Vec<String> {
         let mut warnings = Vec::new();
         for sha256 in &self.computed {
-            if let Some(report) = self.reports.get(sha256)
-                && let Err(error) = store.write(report)
-            {
+            let Some(report) = self.reports.get(sha256) else {
+                continue;
+            };
+            if let Err(error) = store.write(report) {
                 warnings.push(format!(
                     "capability report {sha256} was not stored: {error}"
                 ));
+                // A fact is stored only beside a stored report.
+                continue;
             }
             if let Some(fact) = self.signatures.get(sha256)
                 && let Err(error) = store.write_signature(fact)

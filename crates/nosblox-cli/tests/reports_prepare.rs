@@ -499,6 +499,8 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
     );
     assert!(!fixture.data().join("reports").exists());
     assert!(!fixture.data().join("approvals").exists());
+    // HX16: nor is the source fact.
+    assert!(!fixture.runtime(0).join("source-signature.json").exists());
 }
 
 /// HX16: `prepare` records whether the pinned commit carries a signature, from

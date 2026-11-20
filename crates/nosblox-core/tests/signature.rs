@@ -242,7 +242,16 @@ fn va19_windows_answers_map_to_the_closed_set() {
         assert!(fact.text().ends_with("Revocation was not checked."));
     }
     // The check itself did not run.
-    for status in [0x800B_0003_u32, 0x800B_0001, 0x8007_0005, 0x8007_0020] {
+    // Codes outside the trust and crypto ranges never claim a signature.
+    for status in [
+        0x800B_0003_u32,
+        0x800B_0001,
+        0x8007_0005,
+        0x8007_0020,
+        0x8000_4005,
+        0x8001_0001,
+        1,
+    ] {
         let fact = classify(HASH, &outcome(status));
         assert_eq!(fact.reason, Some(NotCheckedReason::Error), "{status:x}");
         assert!(fact.signer.is_none());
@@ -522,6 +531,21 @@ fn va19_the_store_uses_only_well_formed_facts_of_their_own_file() {
     let mut bad = fact;
     bad.signer = Some("\u{7}".into());
     assert!(store.write_signature(&bad).is_err());
+
+    // A fact is stored only beside a stored report: a report the store refuses
+    // (here one of a file that was never read) takes its fact with it.
+    let other = "d".repeat(64);
+    let collected = reports::Collected {
+        slots: Vec::new(),
+        reports: [(other.clone(), too_large_report(&other, 1))].into(),
+        computed: [other.clone()].into(),
+        unavailable: Vec::new(),
+        signatures: [(other.clone(), signature::other_platform(&other))].into(),
+        hash_pin: reports::HashPin::Matches,
+        warnings: Vec::new(),
+    };
+    assert_eq!(collected.store(&store).len(), 1);
+    assert_eq!(store.read_signature(&other).unwrap(), None);
 }
 
 // ---------------------------------------------------------------- VA20: source signatures

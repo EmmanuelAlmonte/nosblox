@@ -568,9 +568,9 @@ and their output is unchanged.
 | `result` | When | Text after `signature: ` |
 |---|---|---|
 | `signed-valid` | `WinVerifyTrust` returned 0 for the file's embedded signature | "Windows accepted the embedded Authenticode signature, checked offline. Signed by <signer>[, certificate issued by <issuer>][, timestamp unix:<s>]. Revocation was not checked. A signature says who signed the file, not what it does." |
-| `signed-invalid` | any other answer about a present signature, with `status` (`0x` and 8 hex digits), for example `0x80096010` (bad digest) or `0x800b0109` (no root on this PC) | "Has an embedded Authenticode signature that Windows did not accept, checked offline (<status>). Revocation was not checked." |
+| `signed-invalid` | any other trust (`0x800bxxxx`) or crypto (`0x8009xxxx`) answer, with `status` (`0x` and 8 hex digits), for example `0x80096010` (bad digest) or `0x800b0109` (no root on this PC) | "Has an embedded Authenticode signature that Windows did not accept, checked offline (<status>). Revocation was not checked." |
 | `no-embedded-signature` | `TRUST_E_NOSIGNATURE` (`0x800b0100`). A file signed only through a Windows catalog gives this too: catalogs are not looked up | "No embedded signature. Windows catalog signatures are not checked." |
-| `not-checked` | `reason` says why: `not-pe` (the report's format is not `pe`), `inside-archive` (bytes decoded from an archive in memory), `too-large` (over the cap of 2.2), `other-platform` (not Windows), `error` (the file could not be opened again, no longer had the recorded hash, or Windows could not run the check: `0x800b0001` to `0x800b0003`, `0x80096001`, `0x80092003` and every `0x8007xxxx`, with `status`) | "Not checked: <reason text>." |
+| `not-checked` | `reason` says why: `not-pe` (the report's format is not `pe`), `inside-archive` (bytes decoded from an archive in memory), `too-large` (over the cap of 2.2), `other-platform` (not Windows), `error` (the file could not be opened again, no longer had the recorded hash, or Windows could not run the check: `0x800b0001` to `0x800b0003`, `0x80096001`, `0x80092003` and every answer outside the trust `0x800bxxxx` and crypto `0x8009xxxx` ranges, `0x8007xxxx` among them, with `status`) | "Not checked: <reason text>." |
 
 - Which files are asked about. Only a `pe` file read from disk: a kept-in-place file
   (the game folder), a port build output (the runtime folder) and a cached source
@@ -650,9 +650,11 @@ yet: prepare records it from the checkout."
 
 - `inspect` writes each fact beside its report as `<data>/reports/<sha256>.signature.json`
   (compact JSON, at most 16 KiB, atomic write), only for a hash whose report it
-  computed and stored in that run. A fact is never stored for a file over its cap.
-- `prepare` writes the source fact as `<data>/ports/<pkg>/runtime/<rev>/source-signature.json`.
-  `inspect` reads it; no other command does yet.
+  computed and stored in that run: when the report write fails, the fact is not
+  written either. A fact is never stored for a file over its cap.
+- `prepare` writes the source fact as `<data>/ports/<pkg>/runtime/<rev>/source-signature.json`,
+  after its blocklist and approval-store read succeeded, so a revoked hash stores no
+  source fact (as no report, 2.2). `inspect` reads it; no other command does yet.
 - Both have their own `schema_version` 1 and `deny_unknown_fields`. The report schema
   and `analyzer` are unchanged, so every stored report still loads. A reader uses a
   fact only when its schema, hash or rev and consistency rules hold and every name is

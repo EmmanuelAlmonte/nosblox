@@ -26,7 +26,8 @@ Three constraints shape the answer:
 
 1. **A fact, not a verdict, and not part of the report.** A `SignatureFact` names one
    check (`authenticode`) and a closed result: `signed-valid`, `signed-invalid` (with
-   Windows' status code), `no-embedded-signature`, or `not-checked` with a closed
+   Windows' status code; only a trust `0x800bxxxx` or crypto `0x8009xxxx` answer, any
+   other code is `not-checked`/`error`), `no-embedded-signature`, or `not-checked` with a closed
    reason (`not-pe`, `inside-archive`, `too-large`, `other-platform`, `error`). It is
    kept beside the report, never inside it. `Report`, its schema version and
    `analyzer` are unchanged, so every stored report still loads and VA4's
@@ -94,8 +95,12 @@ root not yet on this PC is not confirmed. Every fact therefore says "checked off
 and "Revocation was not checked", and a chain that needs a certificate not cached here
 shows as `signed-invalid` with its code rather than fetching it.
 
-The commit read contacts nothing: `cat-file` prints a stored object, and
-`GIT_NO_LAZY_FETCH=1` stops a partial clone from fetching a missing one.
+The commit read is meant to contact nothing: `cat-file` prints a stored object, and
+`GIT_NO_LAZY_FETCH=1` stops a partial clone from fetching a missing one. That variable
+is honoured only by a git recent enough to know it (an older git ignores it); nosblox
+does not check the installed git's version, and no partial clone was tested. `prepare`
+has already resolved the same commit (`rev-parse --verify <rev>^{commit}`) before this
+read, so the object is normally local.
 
 ## What a fact does not mean
 

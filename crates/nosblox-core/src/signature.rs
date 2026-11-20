@@ -347,9 +347,10 @@ pub struct Outcome {
 }
 
 pub const TRUST_E_NOSIGNATURE: u32 = 0x800B_0100;
-/// Answers that mean the check itself did not run, not that a signature was
-/// refused: an unknown provider, action or subject form, a system or file
-/// error, and every Win32 error wrapped as an HRESULT (facility 7).
+/// Trust and crypto answers that mean the check itself did not run, not that a
+/// signature was refused: an unknown provider, action or subject form, a
+/// system or file error. Every answer outside the trust (0x800B) and crypto
+/// (0x8009) ranges, a Win32 error (0x8007) among them, is such an error too.
 pub const CHECK_ERRORS: [u32; 5] = [
     0x800B_0001, // TRUST_E_PROVIDER_UNKNOWN
     0x800B_0002, // TRUST_E_ACTION_UNKNOWN
@@ -377,7 +378,11 @@ pub fn classify(sha256: &str, outcome: &Outcome) -> SignatureFact {
     if status == TRUST_E_NOSIGNATURE {
         return SignatureFact::new(sha256, AuthenticodeResult::NoEmbeddedSignature);
     }
-    if CHECK_ERRORS.contains(&status) || status & 0xFFFF_0000 == 0x8007_0000 {
+    // Only the trust (0x800B) and crypto (0x8009) answers speak about a
+    // signature; anything else, a Win32 error among them, means the check did
+    // not run.
+    let about_a_signature = matches!(status & 0xFFFF_0000, 0x800B_0000 | 0x8009_0000);
+    if CHECK_ERRORS.contains(&status) || !about_a_signature {
         let mut fact = SignatureFact::not_checked(sha256, NotCheckedReason::Error);
         fact.status = Some(status_text(status));
         return fact;
