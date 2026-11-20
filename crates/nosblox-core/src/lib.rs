@@ -12,6 +12,7 @@ pub mod reports;
 pub mod setup;
 pub mod supervisor;
 pub mod trust;
+pub mod userfiles;
 pub mod util;
 
 #[derive(Debug)]

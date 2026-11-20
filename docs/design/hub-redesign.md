@@ -285,6 +285,13 @@ checks work" page. It replaces the four scattered repeats today.
 4. **Bring your own file.** The player picks a file or nosblox finds it in a known
    location; it is hashed locally against the project's list; the project's own
    extractor runs locally. The file never leaves the PC.
+   *Built (HX10, CLI and core only, tested on Windows with synthetic files):* the
+   player gives the path; `nosblox user-file check | status | forget` compare size
+   first, then a streamed SHA-256, with the entry's `user_files` list; a match writes
+   one user-only record under the data root (the only place the path is kept), and
+   `userfiles::verified_path` re-checks it before use. *Not built:* finding the file in
+   a known location (no location list exists, and scanning a player's disk needs its
+   own decision), the project's own extractor (D6b) and the desktop surface.
 5. **Dependencies.** Tools (SKSE, Address Library) appear as steps in the same flow.
    Where Nexus is the only source, the flow opens the official page, the
    download-folder watcher picks the file up and checks it against the pin. This stays

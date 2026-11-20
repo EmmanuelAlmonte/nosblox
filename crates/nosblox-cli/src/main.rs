@@ -18,6 +18,7 @@ mod reports;
 #[cfg(test)]
 mod reports_tests;
 mod setup;
+mod user_files;
 use bridge::{cached_pin, check_digest, plan_digest, preview};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
@@ -232,6 +233,11 @@ enum Action {
         #[command(subcommand)]
         command: BlocklistAction,
     },
+    /// Your own game file for an entry: checked on this PC only (hub-redesign.md D6).
+    UserFile {
+        #[command(subcommand)]
+        command: user_files::UserFileAction,
+    },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
         #[arg(long)]
@@ -388,6 +394,9 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => path,
         None => util::data_dir()?,
     };
+    if let Action::UserFile { command } = &cli.command {
+        return user_files::run(&catalog, &data, command);
+    }
     if let Action::Prepare {
         package,
         source,
@@ -1035,6 +1044,7 @@ fn run(cli: Cli) -> Result<()> {
         | Action::Catalog { .. }
         | Action::Validate { .. }
         | Action::Prepare { .. }
+        | Action::UserFile { .. }
         | Action::Components {
             command: ComponentAction::List { json: false },
         } => unreachable!(),
