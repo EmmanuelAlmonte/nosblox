@@ -33,6 +33,8 @@
 !crates/nosblox-core/src/*.rs
 !crates/nosblox-core/src/ports/
 !crates/nosblox-core/src/ports/*.rs
+!crates/nosblox-core/src/catalog/
+!crates/nosblox-core/src/catalog/*.rs
 !crates/nosblox-cli/src/*.rs
 !crates/nosblox-core/tests/
 !crates/nosblox-cli/tests/

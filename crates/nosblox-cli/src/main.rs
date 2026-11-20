@@ -372,9 +372,12 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Validate { file } => {
             let package = Package::load(file)?;
-            return print_json(
-                json!({"valid":true,"package":package.id,"kind":package.kind,"execution":package.port.as_ref().map_or("not launched",|port|port.execution.as_str())}),
-            );
+            let mut report = json!({"valid":true,"package":package.id,"kind":package.kind,"execution":package.execution().unwrap_or("not launched")});
+            // Schema v2 only, so v1 output stays as it was (ADR 0014).
+            if let Some(entry_kind) = package.entry_kind {
+                report["entry_kind"] = entry_kind.as_str().into();
+            }
+            return print_json(report);
         }
         Action::Components {
             command: ComponentAction::List { json: false },

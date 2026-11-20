@@ -2,7 +2,10 @@
   "type": "object",
   "properties": {
     "schema_version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "id": {
       "type": "string",
@@ -200,6 +203,52 @@
         "$ref": "#/$defs/httpsUrl"
       },
       "description": "Declared official source pages or endpoints; listing them does not verify downloaded runtime code."
+    },
+    "entry_kind": {
+      "$ref": "#/$defs/entryKind",
+      "description": "v2: what the entry is for the hub. Each entry kind uses exactly one data model (kind)."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$",
+      "description": "v2: display name of the entry."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$",
+      "description": "v2: one-paragraph description; no trust or safety claim."
+    },
+    "licence_spdx": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^(?!.*UNRESOLVED)(?!(?:AND|OR|WITH)(?: |$))[A-Za-z0-9][A-Za-z0-9.+-]*(?: (?:AND|OR|WITH) (?!(?:AND|OR|WITH)(?: |$))[A-Za-z0-9][A-Za-z0-9.+-]*)*$",
+      "description": "v2: SPDX licence expression without parentheses. NOASSERTION is syntax-valid; listing is the catalog's decision."
+    },
+    "platforms": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/platform"
+      },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "v2: platforms the entry runs on."
+    },
+    "user_files": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/userFile"
+      },
+      "maxItems": 16,
+      "description": "v2, port model only: files the player supplies, matched by hash on the player's PC. Never a path."
+    },
+    "release": {
+      "$ref": "#/$defs/release",
+      "description": "v2, port model only: an upstream's pinned prebuilt release instead of a source build."
     }
   },
   "required": [
@@ -219,8 +268,8 @@
   ],
   "additionalProperties": false,
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "nosblox package manifest v1",
-  "description": "Data only. Rust additionally checks containment, reference integrity, runtime policy and complete component pins. UNRESOLVED pins are invalid.",
+  "title": "nosblox package manifest (schema v1 and v2)",
+  "description": "Data only. Rust additionally checks containment, reference integrity, runtime policy and complete component pins. UNRESOLVED pins are invalid. Schema v2 (ADR 0014) adds entry kinds, listing fields, pinned releases and bring-your-own-file requirements; a v1 manifest may not carry any v2 field.",
   "$defs": {
     "rootPath": {
       "type": "object",
@@ -972,6 +1021,282 @@
           }
         }
       ]
+    },
+    "entryKind": {
+      "enum": [
+        "mod-package",
+        "source-port",
+        "engine",
+        "recompilation",
+        "decomp-port",
+        "crossplay-addon",
+        "tool"
+      ]
+    },
+    "platform": {
+      "enum": [
+        "windows",
+        "macos"
+      ]
+    },
+    "releaseArtifact": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,80}$"
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?!.*UNRESOLVED|.*[/\\\\:])[^\\u0000-\\u001f]+$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8589934592
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "source_url": {
+          "$ref": "#/$defs/httpsUrl",
+          "description": "Official download URL on the project's own release host."
+        },
+        "checked_on": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+        },
+        "acquired_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$",
+          "description": "Who acquired or reviewed this pin; attribution, not a verdict."
+        },
+        "acquisition": {
+          "enum": [
+            "direct",
+            "manual"
+          ]
+        },
+        "format": {
+          "enum": [
+            "zip",
+            "7z"
+          ]
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            null
+          ],
+          "description": "Absent: the same file serves every listed platform."
+        }
+      },
+      "required": [
+        "id",
+        "filename",
+        "size",
+        "sha256",
+        "source_url",
+        "checked_on",
+        "acquired_by",
+        "acquisition",
+        "format"
+      ],
+      "additionalProperties": false
+    },
+    "releaseRun": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "$ref": "#/$defs/platform"
+        },
+        "artifact": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,80}$",
+          "description": "A release artifact id for this platform or for every platform."
+        },
+        "exe": {
+          "$ref": "#/$defs/safeRelative",
+          "description": "Relative to the artifact's extracted folder. Windows: a .exe; never a script, shortcut or shell (validator)."
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^(?!.*UNRESOLVED)(?!/)(?!.:)(?!(?:.*[/=])?\\.\\.(?:[/=]|$))[^{}\\\\\\u0000-\\u001f\\u007f]+$"
+          },
+          "description": "Fixed arguments as data, passed without a shell. No placeholders yet."
+        }
+      },
+      "required": [
+        "platform",
+        "artifact",
+        "exe",
+        "args"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "windows"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "exe": {
+                "pattern": "\\.[eE][xX][eE]$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exe": {
+                "not": {
+                  "pattern": "\\.[eE][xX][eE]$"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "execution": {
+          "const": "pinned-release"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/releaseArtifact"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "run": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/releaseRun"
+          },
+          "minItems": 1,
+          "maxItems": 2,
+          "description": "Exactly one per listed platform (validator)."
+        }
+      },
+      "required": [
+        "execution",
+        "artifacts",
+        "run"
+      ],
+      "additionalProperties": false
+    },
+    "acceptedFile": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 137438953472
+        },
+        "source_url": {
+          "$ref": "#/$defs/httpsUrl",
+          "description": "Where the project published this hash."
+        },
+        "checked_on": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+        }
+      },
+      "required": [
+        "label",
+        "sha256",
+        "size",
+        "source_url",
+        "checked_on"
+      ],
+      "additionalProperties": false
+    },
+    "userFile": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,80}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^(?!\\s)(?!.*\\s$)(?!.*UNRESOLVED)[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "accepted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/acceptedFile"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "accepted"
+      ],
+      "additionalProperties": false
+    },
+    "catalogClaimValidator": {
+      "description": "v2: lifecycle states and review records belong to catalog records (HX9), never to a package; refused recursively.",
+      "allOf": [
+        {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "propertyNames": {
+              "not": {
+                "pattern": "^[-_]*(?:[lL][-_]*[iI][-_]*[fF][-_]*[eE][-_]*[cC][-_]*[yY][-_]*[cC][-_]*[lL][-_]*[eE]|[rR][-_]*[eE][-_]*[vV][-_]*[iI][-_]*[eE][-_]*[wW]|[rR][-_]*[eE][-_]*[vV][-_]*[iI][-_]*[eE][-_]*[wW][-_]*[sS]|[rR][-_]*[eE][-_]*[vV][-_]*[iI][-_]*[eE][-_]*[wW][-_]*[eE][-_]*[dD]|[rR][-_]*[eE][-_]*[vV][-_]*[iI][-_]*[eE][-_]*[wW][-_]*[eE][-_]*[dD][-_]*[bB][-_]*[yY]|[rR][-_]*[eE][-_]*[vV][-_]*[iI][-_]*[eE][-_]*[wW][-_]*[eE][-_]*[rR]|[cC][-_]*[uU][-_]*[rR][-_]*[aA][-_]*[tT][-_]*[oO][-_]*[rR]|[cC][-_]*[uU][-_]*[rR][-_]*[aA][-_]*[tT][-_]*[eE][-_]*[dD]|[lL][-_]*[iI][-_]*[sS][-_]*[tT][-_]*[eE][-_]*[dD]|[rR][-_]*[eE][-_]*[vV][-_]*[oO][-_]*[kK][-_]*[eE][-_]*[dD]|[rR][-_]*[eE][-_]*[vV][-_]*[oO][-_]*[cC][-_]*[aA][-_]*[tT][-_]*[iI][-_]*[oO][-_]*[nN]|[aA][-_]*[pP][-_]*[pP][-_]*[rR][-_]*[oO][-_]*[vV][-_]*[eE][-_]*[dD]|[aA][-_]*[pP][-_]*[pP][-_]*[rR][-_]*[oO][-_]*[vV][-_]*[aA][-_]*[lL])[-_]*$"
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/catalogClaimValidator"
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "array"
+          },
+          "then": {
+            "items": {
+              "$ref": "#/$defs/catalogClaimValidator"
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [
@@ -993,7 +1318,22 @@
           },
           "port": {
             "type": "null"
-          }
+          },
+          "entry_kind": {
+            "enum": [
+              "mod-package",
+              "tool"
+            ]
+          },
+          "platforms": {
+            "const": [
+              "windows"
+            ]
+          },
+          "user_files": {
+            "maxItems": 0
+          },
+          "release": false
         }
       }
     },
@@ -1006,15 +1346,43 @@
         }
       },
       "then": {
-        "required": [
-          "port"
-        ],
         "properties": {
-          "port": {
-            "$ref": "#/$defs/port"
-          },
           "passthrough": {
             "type": "null"
+          },
+          "entry_kind": {
+            "enum": [
+              "source-port",
+              "engine",
+              "recompilation",
+              "decomp-port",
+              "crossplay-addon"
+            ]
+          }
+        },
+        "if": {
+          "required": [
+            "release"
+          ]
+        },
+        "then": {
+          "properties": {
+            "port": {
+              "type": "null"
+            },
+            "artifacts": {
+              "maxItems": 0
+            }
+          }
+        },
+        "else": {
+          "required": [
+            "port"
+          ],
+          "properties": {
+            "port": {
+              "$ref": "#/$defs/port"
+            }
           }
         }
       }
@@ -1056,6 +1424,83 @@
             "maxItems": 0
           }
         }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 1
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "entry_kind"
+              ]
+            },
+            {
+              "required": [
+                "title"
+              ]
+            },
+            {
+              "required": [
+                "summary"
+              ]
+            },
+            {
+              "required": [
+                "licence_spdx"
+              ]
+            },
+            {
+              "required": [
+                "platforms"
+              ]
+            },
+            {
+              "required": [
+                "user_files"
+              ]
+            },
+            {
+              "required": [
+                "release"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 2
+          }
+        },
+        "required": [
+          "schema_version"
+        ]
+      },
+      "then": {
+        "required": [
+          "entry_kind",
+          "title",
+          "summary",
+          "licence_spdx",
+          "platforms"
+        ],
+        "properties": {
+          "repo": {
+            "$ref": "#/$defs/httpsUrl"
+          }
+        },
+        "$ref": "#/$defs/catalogClaimValidator"
       }
     },
     {

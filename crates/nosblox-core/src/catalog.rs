@@ -5,6 +5,15 @@ use std::{
     path::Path,
 };
 
+mod v2;
+pub use v2::{
+    AcceptedFile, ENTRY_KINDS, EntryKind, MAX_RELEASE_BYTES, MAX_USER_FILE_BYTES, PINNED_RELEASE,
+    PLATFORMS, PinnedRelease, Platform, RELEASE_FORMATS, ReleaseArtifact, ReleaseRun, SCHEMA_V1,
+    SCHEMA_V2, UserFile, V2_FIELDS, spdx_expression,
+};
+
+/// The data model: where a package writes and how it runs. Schema v2 adds an
+/// [`EntryKind`] on top; it never adds a third model (ADR 0014).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -260,6 +269,22 @@ pub struct Package {
     pub artifacts: Vec<Artifact>,
     pub passthrough: Option<Passthrough>,
     pub port: Option<Port>,
+    // Schema v2 only (ADR 0014). Absent from v1 manifests and from their
+    // serialization; a v1 manifest carrying any of them is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_kind: Option<EntryKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence_spdx: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<Platform>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_files: Vec<UserFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<PinnedRelease>,
 }
 
 fn identifier(value: &str) -> Result<()> {
@@ -724,9 +749,18 @@ impl Package {
         let value: serde_json::Value = util::read_json(path)?;
         Self::from_value(value)
     }
+    /// The port model's execution value (`validate-only`, `local-dev` or
+    /// `pinned-release`); `None` for passthrough packages.
+    pub fn execution(&self) -> Option<&str> {
+        self.release
+            .as_ref()
+            .map(|release| release.execution.as_str())
+            .or_else(|| self.port.as_ref().map(|port| port.execution.as_str()))
+    }
     pub fn from_value(value: serde_json::Value) -> Result<Self> {
         reject_authored_claims(&value)?;
         strings_resolved(&value)?;
+        v2::raw(&value)?;
         let mut package: Self = serde_json::from_value(value)?;
         package.native_executables();
         package.validate()?;
@@ -757,7 +791,7 @@ impl Package {
         let value = serde_json::to_value(self)?;
         reject_authored_claims(&value)?;
         strings_resolved(&value)?;
-        if self.schema_version != 1
+        if !matches!(self.schema_version, SCHEMA_V1 | SCHEMA_V2)
             || self.version.is_empty()
             || self.creator.is_empty()
             || self.license.is_empty()
@@ -767,6 +801,7 @@ impl Package {
                 "Missing identity or unsupported schema version",
             ));
         }
+        v2::header(self, &value)?;
         if !bounded_text(&self.creator, 256) {
             return Err(Error::new(
                 "INVALID_CREATOR",
@@ -966,6 +1001,8 @@ impl Package {
                     util::validate_rel(&log.path)?;
                 }
             }
+            // v2 only (header refuses `release` in v1): the port model's pinned-release shape.
+            Kind::Port if self.release.is_some() => v2::release(self)?,
             Kind::Port => {
                 if self.passthrough.is_some() {
                     return Err(Error::new(
