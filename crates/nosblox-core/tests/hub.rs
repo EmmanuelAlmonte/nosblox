@@ -1190,6 +1190,24 @@ fn updates_reports_each_status_with_its_data() {
             .contains("not in the nosblox catalog")
     );
 
+    // A ledger without source artifacts (older ledgers) matches no pin, even at
+    // the pinned version.
+    let pc5 = Pc::new();
+    pc5.deploy("skycraft", "1.0.0", &json!({"artifacts": []}));
+    assert_eq!(items(&cat.root, &pc5)[0]["status"], "installed-pin-unknown");
+    // Only some of the pin's artifacts but not the entry's own: no match either.
+    let pc6 = Pc::new();
+    let mut partial = current.clone();
+    partial["artifacts"].as_array_mut().unwrap().remove(0);
+    pc6.deploy("skycraft", "1.0.0", &partial);
+    assert_eq!(items(&cat.root, &pc6)[0]["status"], "installed-pin-unknown");
+    // Negative control: the entry's own artifact alone (kept components) matches.
+    let pc7 = Pc::new();
+    let mut own = current.clone();
+    own["artifacts"].as_array_mut().unwrap().truncate(1);
+    pc7.deploy("skycraft", "1.0.0", &own);
+    assert_ne!(items(&cat.root, &pc7)[0]["status"], "installed-pin-unknown");
+
     // Uninstalled (restored) entries are not reported.
     pc.engine().uninstall("skycraft").unwrap();
     assert!(items(&cat.root, &pc).is_empty());
@@ -1299,10 +1317,37 @@ fn port_builds_are_compared_by_their_source_rev() {
         .iter()
         .map(|s| s["command"].clone())
         .collect();
-    assert_eq!(commands, [json!("remove"), json!("prepare")]);
+    assert_eq!(
+        commands,
+        [json!("remove"), json!("prepare"), json!("port-assets")],
+        "remove deletes the prepared folder, so it is imported again"
+    );
     let pc2 = Pc::new();
     pc2.port_build("fixture-source", &new_rev);
     assert_eq!(items(&cat.root, &pc2)[0]["status"], "up-to-date");
+    // prepare keeps the old rev folder after a repin: still one row, the current one.
+    pc2.port_build("fixture-source", &old_rev);
+    pc2.port_build("fixture-source", &rev('9'));
+    let rows = items(&cat.root, &pc2);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["status"], "up-to-date");
+    assert_eq!(rows[0]["installed"]["source_rev"], new_rev);
+    let mut others: Vec<_> = rows[0]["installed"]["other_builds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rev| rev.as_str().unwrap().to_owned())
+        .collect();
+    others.sort();
+    assert_eq!(others, [old_rev.clone(), rev('9')]);
+    // Without the current build the latest known pin's build is the row.
+    let pc5 = Pc::new();
+    pc5.port_build("fixture-source", &rev('9'));
+    pc5.port_build("fixture-source", &old_rev);
+    let rows = items(&cat.root, &pc5);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["status"], "update-available");
+    assert_eq!(rows[0]["installed"]["other_builds"], json!([rev('9')]));
     let pc3 = Pc::new();
     pc3.port_build("fixture-source", &rev('9'));
     assert_eq!(items(&cat.root, &pc3)[0]["status"], "installed-pin-unknown");

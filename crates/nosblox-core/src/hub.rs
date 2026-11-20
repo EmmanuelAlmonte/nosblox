@@ -1266,8 +1266,12 @@ struct Installed {
     version: Option<String>,
     source_rev: Option<String>,
     sha256: Vec<String>,
+    /// Deployments: the ledger's source artifacts as (id, SHA-256).
+    artifacts: Vec<(String, String)>,
     ledger_state: Option<LedgerState>,
     error: Option<String>,
+    /// Ports: other builds of the same entry still on this PC (their revs).
+    other_builds: Vec<String>,
 }
 
 fn deployments(engine: &Engine) -> Result<Vec<Installed>> {
@@ -1289,8 +1293,15 @@ fn deployments(engine: &Engine) -> Result<Vec<Installed>> {
                 version: Some(ledger.plan.package_version.clone()),
                 source_rev: None,
                 sha256,
+                artifacts: ledger
+                    .plan
+                    .source_artifacts
+                    .iter()
+                    .map(|artifact| (artifact.id.clone(), artifact.sha256.clone()))
+                    .collect(),
                 ledger_state: Some(ledger.state),
                 error: None,
+                other_builds: Vec::new(),
             }
         })
         .collect())
@@ -1337,8 +1348,10 @@ fn port_builds(data_dir: &Path) -> Result<Vec<Installed>> {
                 version: None,
                 source_rev: Some(rev),
                 sha256,
+                artifacts: Vec::new(),
                 ledger_state: None,
                 error,
+                other_builds: Vec::new(),
             });
         }
     }
@@ -1353,13 +1366,25 @@ fn matching_release<'a>(entry: &'a Entry, installed: &Installed) -> Option<&'a R
         release.state.is_pin()
             && match &installed.source_rev {
                 Some(rev) => release.source_rev.as_deref() == Some(rev.as_str()),
+                // A deployment names at least one source artifact, every one is a
+                // pin of this release (same id and hash), and the entry's own
+                // artifact, when the pin has one, is among them. A ledger without
+                // source artifacts matches no pin.
                 None => {
                     installed.version.as_deref() == Some(release.version.as_str())
                         && release.source_rev.is_none()
-                        && installed
-                            .sha256
+                        && !installed.artifacts.is_empty()
+                        && installed.artifacts.iter().all(|(id, hash)| {
+                            release
+                                .artifacts
+                                .iter()
+                                .any(|pin| &pin.id == id && &pin.sha256 == hash)
+                        })
+                        && release
+                            .artifacts
                             .iter()
-                            .all(|hash| release.artifacts.iter().any(|pin| &pin.sha256 == hash))
+                            .filter(|pin| pin.id == entry.record.id)
+                            .all(|pin| installed.artifacts.iter().any(|(_, h)| *h == pin.sha256))
                 }
             }
     })
@@ -1398,13 +1423,19 @@ fn update_steps(model: &Kind, id: &str) -> Vec<Value> {
                 1,
                 "remove",
                 &[id, "--json"],
-                "Remove the installed build; saves stay.",
+                "Remove the installed build and the prepared folder; saves stay.",
             ),
             step(
                 2,
                 "prepare",
                 &[id, "--source", "<source checkout>", "--json"],
                 "Build the new pinned rev after the player agrees; its new hashes need new approval (--approve-native).",
+            ),
+            step(
+                3,
+                "port-assets",
+                &[id, "--import", "<prepared folder>", "--json"],
+                "Import the prepared folder again; step 1 deleted it.",
             ),
         ],
     }
@@ -1422,7 +1453,7 @@ fn removal_steps(model: &Kind, id: &str) -> Vec<Value> {
             1,
             "remove",
             &[id, "--json"],
-            "Remove the revoked build; saves stay.",
+            "Remove the revoked build and the prepared folder; saves stay.",
         )],
     }
 }
@@ -1579,6 +1610,7 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
             "sha256": installed.sha256,
             "ledger_state": installed.ledger_state,
             "pin_state": matched.map(|release| release.state.as_str()),
+            "other_builds": installed.other_builds,
         },
         "status": status,
         "message": message,
@@ -1600,12 +1632,53 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
     })
 }
 
+/// `prepare` keeps older rev folders after a repin, so one port entry can have
+/// several builds. Report one row per entry: the current pin's build, else the
+/// latest known pin's, else the first; the others are listed in `other_builds`.
+fn one_build_per_entry(catalog: Option<&Catalog>, builds: Vec<Installed>) -> Vec<Installed> {
+    let mut grouped: BTreeMap<String, Vec<Installed>> = BTreeMap::new();
+    for build in builds {
+        grouped.entry(build.entry.clone()).or_default().push(build);
+    }
+    grouped
+        .into_values()
+        .map(|mut builds| {
+            let entry = catalog.and_then(|catalog| catalog.entry(&builds[0].entry));
+            let rank = |build: &Installed| -> usize {
+                let Some(entry) = entry else {
+                    return usize::MAX;
+                };
+                let Some(release) = matching_release(entry, build) else {
+                    return usize::MAX;
+                };
+                if entry.current().map(|r| &r.version) == Some(&release.version) {
+                    return 0;
+                }
+                let index = entry
+                    .record
+                    .releases
+                    .iter()
+                    .position(|r| r.version == release.version)
+                    .unwrap_or(0);
+                MAX_RELEASES + 1 - index
+            };
+            builds.sort_by_key(|build| rank(build));
+            let mut chosen = builds.remove(0);
+            chosen.other_builds = builds.into_iter().filter_map(|b| b.source_rev).collect();
+            chosen
+        })
+        .collect()
+}
+
 /// `nosblox updates --json` (HX14): each entry installed or set up on this PC
 /// against the catalog's current listed pin. Reads only; never asks any upstream.
 pub fn updates(catalog_dir: &Path, engine: &Engine) -> Result<Value> {
     let catalog = Catalog::load(catalog_dir)?;
     let mut installed = deployments(engine)?;
-    installed.extend(port_builds(&engine.data_dir)?);
+    installed.extend(one_build_per_entry(
+        catalog.as_ref(),
+        port_builds(&engine.data_dir)?,
+    ));
     Ok(json!({
         "schema": UPDATES_SCHEMA,
         "network": "none: nosblox never asks an upstream for releases; curators record them in the catalog",

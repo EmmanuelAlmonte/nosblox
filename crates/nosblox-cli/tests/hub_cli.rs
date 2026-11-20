@@ -352,3 +352,59 @@ fn entries_that_are_not_listed_cannot_be_installed_or_launched() {
         stderr(&output)
     );
 }
+
+#[test]
+fn repair_rollback_under_a_bundled_revocation_restores_exactly() {
+    let f = Fixture::new();
+    f.deploy();
+    let loader = util::sha256_file(&f.game.join("skse64_loader.exe")).unwrap();
+    f.revoked_tool(&loader);
+    // An interrupted deployment of the revoked hash.
+    let ledger_path = f.data.join("ledgers/skycraft.json");
+    let mut ledger: Value = serde_json::from_slice(&fs::read(&ledger_path).unwrap()).unwrap();
+    ledger["state"] = json!("applying");
+    fs::write(&ledger_path, serde_json::to_vec(&ledger).unwrap()).unwrap();
+    let repair = f.run(&f.catalog, &["repair", "skycraft", "--rollback", "--json"]);
+    assert_eq!(stdout_json(&repair)["state"], "restored");
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert!(!f.game.join("skse64_loader.exe").exists());
+    assert!(
+        f.run(&f.catalog, &["verify", "skycraft", "--full"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn a_broken_catalog_never_blocks_uninstall() {
+    let f = Fixture::new();
+    f.deploy();
+    fs::write(
+        f.catalog.join("registry/catalog/skycraft/entry.json"),
+        b"{\"schema\": \"broken\"}",
+    )
+    .unwrap();
+    // Gated commands refuse (fail closed) ...
+    let launch = f.run(&f.catalog, &["launch", "skycraft", "--yes"]);
+    assert!(
+        stderr(&launch).starts_with("INVALID_CATALOG"),
+        "{}",
+        stderr(&launch)
+    );
+    // ... and uninstall restores exactly.
+    let uninstall = f.run(&f.catalog, &["uninstall", "skycraft", "--yes"]);
+    assert!(uninstall.status.success(), "{}", stderr(&uninstall));
+    assert_eq!(
+        fs::read(f.game.join("original.ini")).unwrap(),
+        b"original settings"
+    );
+    assert!(!f.game.join("skse64_loader.exe").exists());
+    assert!(
+        f.run(&f.catalog, &["verify", "skycraft", "--full"])
+            .status
+            .success()
+    );
+}
