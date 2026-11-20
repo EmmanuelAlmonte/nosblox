@@ -316,7 +316,7 @@ fn bad_requests_are_errors_without_the_path() {
         record_path(Path::new("relative-data"), "a", "b")
             .unwrap_err()
             .code,
-        "DATA_DIR"
+        RECORD
     );
 }
 
@@ -833,4 +833,32 @@ fn no_copy_of_the_bytes_and_no_path_outside_the_one_record() {
     for file in &files {
         assert!(!file.to_string_lossy().contains(MARKER));
     }
+}
+
+#[test]
+fn record_write_and_read_failures_keep_closed_codes() {
+    let temp = Temp::new();
+    let content = bytes(1, 40);
+    let pkg = package(vec![accepted("Synthetic copy", &content)]);
+    let path = temp.file("good.bin", &content);
+    // A plain file where the package's record folder belongs.
+    fs::create_dir_all(temp.data().join(RECORD_DIR)).unwrap();
+    let blocker = temp.data().join(RECORD_DIR).join("fixture-release");
+    fs::write(&blocker, b"not a folder").unwrap();
+    let error = check(&temp.data(), &pkg, ID, &path).unwrap_err();
+    assert_eq!(error.code, RECORD);
+    assert!(ERROR_CODES.contains(&error.code));
+    assert!(!error.message.contains(MARKER));
+    let error = verified_path(&temp.data(), "fixture-release", ID, &list(&pkg)).unwrap_err();
+    assert!(ERROR_CODES.contains(&error.code), "{error}");
+    // Nothing is recorded there, so forget has nothing to remove (or a closed code).
+    match forget(&temp.data(), "fixture-release", ID) {
+        Ok(forgotten) => assert!(!forgotten),
+        Err(error) => assert!(ERROR_CODES.contains(&error.code), "{error}"),
+    }
+    assert_eq!(fs::read(&blocker).unwrap(), b"not a folder");
+    assert_eq!(fs::read(&path).unwrap(), content);
+    // Negative control: without the blocker the same check records.
+    fs::remove_file(&blocker).unwrap();
+    assert!(check(&temp.data(), &pkg, ID, &path).unwrap().recorded);
 }

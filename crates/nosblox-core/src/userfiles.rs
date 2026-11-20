@@ -50,9 +50,11 @@ pub const CHANGED_WHILE_READING: &str = "USER_FILE_CHANGED_WHILE_READING";
 pub const PATH: &str = "USER_FILE_PATH";
 /// The package has no player-file requirement with this id, or an id is malformed.
 pub const UNKNOWN: &str = "USER_FILE_UNKNOWN";
+/// The record could not be written or removed, or the data root is not absolute.
+pub const RECORD: &str = "USER_FILE_RECORD";
 
 /// Every error code this module returns, closed.
-pub const ERROR_CODES: [&str; 9] = [
+pub const ERROR_CODES: [&str; 10] = [
     MISSING,
     CHANGED,
     NOT_ACCEPTED,
@@ -62,6 +64,7 @@ pub const ERROR_CODES: [&str; 9] = [
     CHANGED_WHILE_READING,
     PATH,
     UNKNOWN,
+    RECORD,
 ];
 
 /// The result of one check, closed.
@@ -194,7 +197,7 @@ pub fn record_path(data_root: &Path, package_id: &str, user_file_id: &str) -> Re
         return Err(Error::new(UNKNOWN, "Invalid package or player-file id"));
     }
     if !data_root.is_absolute() {
-        return Err(Error::new("DATA_DIR", "Data directory must be absolute"));
+        return Err(Error::new(RECORD, "Data directory must be absolute"));
     }
     Ok(data_root
         .join(RECORD_DIR)
@@ -532,7 +535,19 @@ fn now_unix() -> u64 {
 
 /// Writes the record user-only and atomically: a new user-only temp file in the
 /// record folder (created, written, flushed), then renamed over the record.
+/// Every failure is [`RECORD`].
 fn write_record(data_root: &Path, record: &Record) -> Result<()> {
+    write_record_unmapped(data_root, record).map_err(|error| {
+        Error::new(
+            RECORD,
+            format!(
+                "The record could not be written ({}: {})",
+                error.code, error.message
+            ),
+        )
+    })
+}
+fn write_record_unmapped(data_root: &Path, record: &Record) -> Result<()> {
     let path = record_path(data_root, &record.package, &record.user_file)?;
     let dir = path
         .parent()
@@ -578,7 +593,12 @@ pub fn read_record(
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(_) => {
+            return Err(Error::new(
+                MISSING,
+                "The record of this file cannot be read; check the file again",
+            ));
+        }
     }
     let unusable = |why: &str| {
         Error::new(
@@ -863,14 +883,19 @@ pub fn forget(data_root: &Path, package_id: &str, user_file_id: &str) -> Result<
         )),
         // remove_file deletes a link itself, never its target.
         Ok(_) => {
-            fs::remove_file(&path)?;
+            fs::remove_file(&path).map_err(|error| {
+                Error::new(RECORD, format!("The record could not be removed: {error}"))
+            })?;
             if let Some(dir) = path.parent() {
                 let _ = fs::remove_dir(dir);
             }
             Ok(true)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(Error::new(
+            RECORD,
+            format!("The record could not be read: {error}"),
+        )),
     }
 }
 
