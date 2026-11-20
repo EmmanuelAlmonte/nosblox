@@ -1104,6 +1104,7 @@ pub fn plan_session(
         SessionRequest::Joiner { .. } => SessionKind::Joiner,
     };
     let port = port_of(package)?;
+    super::release::admit_port_games(package, &catalog::Registry::bundled()?)?;
     let layout = Layout::new(data_dir, &package.id)?;
     let mode = port
         .content_modes
@@ -2790,7 +2791,7 @@ fn check_output_bytes(file: &mut fs::File, output: &RuntimeOutput) -> Result<()>
 /// Windows: the session's processes live in one named Job Object with no
 /// kill-on-close limit. Other processes (`stop`, `port-status`) open it by name.
 #[cfg(windows)]
-mod sys {
+pub(in crate::ports) mod sys {
     use super::*;
     use std::{
         ffi::OsString,
@@ -2859,11 +2860,11 @@ mod sys {
         Ok(wide)
     }
 
-    pub(super) struct Job(Handle);
+    pub(in crate::ports) struct Job(Handle);
 
     impl Job {
         /// A new Job named `name`; an existing one is refused, never adopted.
-        pub(super) fn create(name: &str) -> Result<Self> {
+        pub(in crate::ports) fn create(name: &str) -> Result<Self> {
             let name = wide(name.as_ref())?;
             match unsafe { CreateJobObjectW(None, PCWSTR(name.as_ptr())) } {
                 Ok(job) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
@@ -2878,7 +2879,7 @@ mod sys {
             }
         }
 
-        pub(super) fn open(name: &str) -> Result<Option<Self>> {
+        pub(in crate::ports) fn open(name: &str) -> Result<Option<Self>> {
             let name = wide(name.as_ref())?;
             match unsafe {
                 OpenJobObjectW(
@@ -2898,7 +2899,7 @@ mod sys {
             }
         }
 
-        pub(super) fn active(&self) -> Result<u32> {
+        pub(in crate::ports) fn active(&self) -> Result<u32> {
             let mut value = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             unsafe {
                 QueryInformationJobObject(
@@ -2913,14 +2914,14 @@ mod sys {
             Ok(value.ActiveProcesses)
         }
 
-        pub(super) fn terminate(&self) -> Result<()> {
+        pub(in crate::ports) fn terminate(&self) -> Result<()> {
             unsafe { TerminateJobObject(self.0.0, TERMINATED_EXIT_CODE) }.map_err(api)
         }
 
         /// Asks every visible top-level window of `pids` to close (`WM_CLOSE`, as its
         /// close button does). Only processes still in the Job count: a recorded PID
         /// may belong to another program by now. Returns how many windows were asked.
-        pub(super) fn close_windows(&self, pids: &[u32]) -> Result<usize> {
+        pub(in crate::ports) fn close_windows(&self, pids: &[u32]) -> Result<usize> {
             let mut owned = Vec::new();
             for &pid in pids {
                 let Ok(process) =
@@ -2967,7 +2968,7 @@ mod sys {
 
         /// `exe` created suspended and assigned to this Job; it runs no code until
         /// [`Started::resume`]. Windows find their own windows, so `window` is unused.
-        pub(super) fn start(
+        pub(in crate::ports) fn start(
             &self,
             exe: &Path,
             args: &[OsString],
@@ -2992,14 +2993,14 @@ mod sys {
         }
     }
 
-    pub(super) struct Started {
+    pub(in crate::ports) struct Started {
         process: Handle,
         thread: Handle,
-        pub(super) pid: u32,
+        pub(in crate::ports) pid: u32,
     }
 
     impl Started {
-        pub(super) fn resume(self) -> Result<Proc> {
+        pub(in crate::ports) fn resume(self) -> Result<Proc> {
             if unsafe { ResumeThread(self.thread.0) } == u32::MAX {
                 let error = api(windows::core::Error::from_win32());
                 // Still suspended: it has run no code yet.
@@ -3012,10 +3013,10 @@ mod sys {
         }
     }
 
-    pub(super) struct Proc(Handle);
+    pub(in crate::ports) struct Proc(Handle);
 
     impl Proc {
-        pub(super) fn exit_code(&mut self) -> Result<Option<u32>> {
+        pub(in crate::ports) fn exit_code(&mut self) -> Result<Option<u32>> {
             match unsafe { WaitForSingleObject(self.0.0, 0) } {
                 WAIT_TIMEOUT => Ok(None),
                 WAIT_OBJECT_0 => {
@@ -3027,16 +3028,16 @@ mod sys {
             }
         }
 
-        pub(super) fn kill(&mut self) {
+        pub(in crate::ports) fn kill(&mut self) {
             unsafe {
                 let _ = TerminateProcess(self.0.0, TERMINATED_EXIT_CODE);
             }
         }
     }
 
-    pub(super) type Environment = Vec<u16>;
+    pub(in crate::ports) type Environment = Vec<u16>;
 
-    pub(super) fn environment() -> Result<Environment> {
+    pub(in crate::ports) fn environment() -> Result<Environment> {
         let mut block = vec![];
         for (key, value) in crate::supervisor::game_environment()? {
             block.extend(key.encode_wide());
@@ -3051,7 +3052,7 @@ mod sys {
         Ok(block)
     }
 
-    pub(super) fn null_input() -> Result<File> {
+    pub(in crate::ports) fn null_input() -> Result<File> {
         Ok(File::open("NUL")?)
     }
 
@@ -3186,16 +3187,16 @@ mod sys {
 
     /// Each output opened so it cannot be written, renamed or deleted, then hashed;
     /// the handles are kept for the whole session.
-    pub(super) struct OutputLocks(#[allow(dead_code)] Vec<File>);
+    pub(in crate::ports) struct OutputLocks(#[allow(dead_code)] Vec<File>);
 
     impl OutputLocks {
         /// Nothing to check: the open handles deny every change.
-        pub(super) fn check(&self) -> Result<()> {
+        pub(in crate::ports) fn check(&self) -> Result<()> {
             Ok(())
         }
     }
 
-    pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+    pub(in crate::ports) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
         let mut locks = vec![];
         for output in &plan.outputs {
             let path = util::safe_join(&plan.runtime_dir, &output.path)?;

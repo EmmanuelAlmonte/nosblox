@@ -14,6 +14,7 @@ mod blocklist;
 mod bridge;
 mod fetch;
 mod ports;
+mod release;
 mod reports;
 #[cfg(test)]
 mod reports_tests;
@@ -232,6 +233,11 @@ enum Action {
         #[command(subcommand)]
         command: BlocklistAction,
     },
+    /// Entries with `execution: pinned-release` (ports-m4.md amendment HX11).
+    Release {
+        #[command(subcommand)]
+        command: release::ReleaseAction,
+    },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
         #[arg(long)]
@@ -388,6 +394,9 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => path,
         None => util::data_dir()?,
     };
+    if let Action::Release { command } = &cli.command {
+        return release::run(&catalog, &data, command);
+    }
     if let Action::Prepare {
         package,
         source,
@@ -1035,6 +1044,7 @@ fn run(cli: Cli) -> Result<()> {
         | Action::Catalog { .. }
         | Action::Validate { .. }
         | Action::Prepare { .. }
+        | Action::Release { .. }
         | Action::Components {
             command: ComponentAction::List { json: false },
         } => unreachable!(),
