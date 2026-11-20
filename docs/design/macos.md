@@ -1,6 +1,9 @@
 # nosblox on macOS: Windows and Mac play BO2Rust together
 
-Status: plan, 2026-10-26 (coordinator). Emma's request, 2026-10-26: "I want the OASIS
+Status: built through MP7 on 2026-10-26; state rechecked on 2026-11-19 (section "State
+on 2026-11-19" below). Open: the app window on the Mac and the first Windows + Mac game
+(MP4, MP7, MP8), which need Emma at the Mac and its Black Ops 2 folder. Plan of
+2026-10-26 (coordinator). Emma's request, 2026-10-26: "I want the OASIS
 but it's called Nosblox. I want to start with BO2Rust and have players from two
 different PCs, windows PC and mac should be able to play with eachother. The first test
 should be two different pcs joining lobby not in the middle of a match and play a
@@ -25,6 +28,31 @@ off, so its lobby server and the dev relay (`dev-relay --bind 10.0.0.32:7777`, p
 the Windows Public profile and has no rule for the new `t6-session.exe`; a joining PC
 only opens outbound connections. A PC-hosted run needs Emma to answer the Windows
 firewall prompt (E7), so it is the second run.
+
+## State on 2026-11-19
+
+Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was changed.
+
+- The Mac's checkout `~/dev/nosblox` had gone missing. It was recreated from `main`
+  (cab839b). Its cargo cache lacked the 10 crates Emma approved on 2026-11-15; they
+  were copied from the PC's cache, SHA-256 checked against `Cargo.lock`, with no
+  internet fetch.
+- MP3: the real login-keychain round trip passed in a Terminal window of the desktop
+  session. Over SSH the same test still fails with status -25308, as expected.
+- MP4: the app builds offline and its 127 backend tests pass. Started in the desktop
+  session it stayed up and loaded its page, then macOS asked for access to the
+  "nosblox identity key", because a rebuilt, unsigned app is a new program to the
+  keychain (ADR 0011). Only a person at the Mac can answer that prompt, once per
+  rebuild. Nothing in the window was tested.
+- MP7: Play needs the Black Ops 2 folder, which is missing on the Mac
+  (`~/Games/SteamLibrary`). `port-status` still shows the 5211c776 runtime built and
+  approved and the prepared folder complete. Game files are never copied between
+  machines by an agent; restoring the folder is Emma's.
+- "Why the Mac hosts first" below no longer holds as written: the Mac's application
+  firewall is now on, its address is 10.0.0.118, and its saved relay still points at
+  `ws://10.0.0.32:7777`. Recheck all three before MP8.
+- On macOS the `nosblox-social` suite needs `ulimit -n 4096`: at the default limit of
+  256 open files `tests/signal_private.rs` fails with "Too many open files".
 
 ## Evidence so far (2026-10-26, this session)
 
