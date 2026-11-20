@@ -23,6 +23,16 @@
 !manifests/*.json
 !registry/
 !registry/*.json
+# The curated catalog (HX9): records and pinned manifests only.
+!registry/catalog/
+!registry/catalog/README.md
+!registry/catalog/index.json
+!registry/catalog/*/
+!registry/catalog/*/entry.json
+!registry/catalog/*/reviews.json
+!registry/catalog/*/revocations.json
+!registry/catalog/*/pins/
+!registry/catalog/*/pins/*.json
 !crates/
 !crates/nosblox-core/
 !crates/nosblox-cli/

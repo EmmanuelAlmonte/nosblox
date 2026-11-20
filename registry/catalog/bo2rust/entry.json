@@ -1,0 +1,25 @@
+{
+  "schema": "nosblox-catalog-entry/v1",
+  "id": "bo2rust",
+  "display_kind": "engine",
+  "title": "BO2Rust",
+  "summary": "A native Rust port of Black Ops II, built on this PC from a pinned commit of your own BO2Rust checkout. It reads your own Black Ops II files and never copies or shares them.",
+  "platforms": [
+    "windows",
+    "macos"
+  ],
+  "note": "listed 2026-11-19 by the coordinator on Emma's delegation, hub-redesign.md D2",
+  "current": "0.2.0",
+  "releases": [
+    {
+      "version": "0.2.0",
+      "state": "listed",
+      "manifest": "manifests/bo2rust.json",
+      "artifacts": [],
+      "source_rev": "5211c776e89616b8694ce2e3301f390d29bb899d",
+      "pinned_by": "the coordinator, on Emma's approval of 2026-10-26",
+      "pinned_on": "2026-10-26",
+      "evidence": "Repin to BO2Rust 5211c776 in commit 4f7fde4 (docs/design/macos.md MP6, MODLOG.md 2026-10-26, docs/backlog.md MP6). A source build: no artifact hash is pinned."
+    }
+  ]
+}

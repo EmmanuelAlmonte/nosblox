@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod components;
 pub mod deploy;
 pub mod detect;
+pub mod hub;
 pub mod inspect;
 mod inspect_archive;
 mod inspect_jvm;
