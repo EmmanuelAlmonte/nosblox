@@ -15,6 +15,7 @@ use crate::components::{self, ArchiveFormat};
 use crate::deploy::{self, Change, Plan};
 use crate::inspect::{self, Analysis, Capability, Format, Limits, Note, Reason, Report};
 use crate::ports::runtime::{self, RuntimeRecord};
+use crate::signature::{self, MAX_FACT_BYTES, Origin, SignatureFact, SourceSignatureFact};
 use crate::util::{self, valid_hash};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ const LINEAGE_SCHEMA: u32 = 1;
 const REPORTS_DIR: &str = "reports";
 const LINEAGE_FILE: &str = "lineage.json";
 const LINEAGE_LOCK: &str = "lineage.lock";
+/// The source fact of a port, in its runtime folder (HX16).
+pub const SOURCE_SIGNATURE_FILE: &str = "source-signature.json";
 
 // ---------------------------------------------------------------------------
 // Reading pinned bytes
@@ -307,6 +310,52 @@ impl ReportStore {
         util::atomic_write(&path, &bytes)
     }
 
+    fn signature_path(&self, sha256: &str) -> Result<PathBuf> {
+        if !valid_hash(sha256) {
+            return Err(Error::new("INVALID_HASH", "Expected lowercase SHA-256"));
+        }
+        Ok(self.dir.join(format!("{sha256}.signature.json")))
+    }
+
+    /// Writes a signature fact beside its report, `<sha256>.signature.json`,
+    /// over whatever is stored. A fact that is not well formed is not stored.
+    pub fn write_signature(&self, fact: &SignatureFact) -> Result<()> {
+        let path = self.signature_path(&fact.sha256)?;
+        if !fact.is_well_formed() {
+            return Err(Error::new(
+                "REPORT_NOT_STORED",
+                "A signature fact that is not well formed is never stored",
+            ));
+        }
+        let bytes = serde_json::to_vec(fact)?;
+        if bytes.len() > MAX_FACT_BYTES {
+            return Err(Error::new(
+                "REPORT_TOO_LARGE",
+                "A signature fact over 16 KiB is not stored",
+            ));
+        }
+        check_reports_dir(&self.dir)?;
+        util::atomic_write(&path, &bytes)
+    }
+
+    /// The stored signature fact of a hash: `Ok(None)` when there is none, an
+    /// error for a file that cannot be used (treat it as missing).
+    pub fn read_signature(&self, sha256: &str) -> Result<Option<SignatureFact>> {
+        let path = self.signature_path(sha256)?;
+        check_reports_dir(&self.dir)?;
+        let Some(bytes) = read_bounded(&path, MAX_FACT_BYTES)? else {
+            return Ok(None);
+        };
+        let fact: SignatureFact = serde_json::from_slice(&bytes)?;
+        if fact.sha256 != sha256 || !fact.is_well_formed() {
+            return Err(Error::new(
+                "REPORT_UNREADABLE",
+                "The stored signature fact is not well formed or names another file",
+            ));
+        }
+        Ok(Some(fact))
+    }
+
     /// Never fails: a file that cannot be used is `Missing` or `Unreadable`.
     pub fn read(&self, sha256: &str) -> Stored {
         let Ok(path) = self.path(sha256) else {
@@ -528,6 +577,9 @@ pub struct Options {
     pub file_cap: u64,
     /// Cap of a cached source archive.
     pub archive_cap: u64,
+    /// Also compute the Authenticode fact of each file read from disk
+    /// (`inspect` only, TV12). Off for every other command.
+    pub signatures: bool,
 }
 
 impl Default for Options {
@@ -536,6 +588,7 @@ impl Default for Options {
             limits: Limits::default(),
             file_cap: components::MAX_FILE_BYTES,
             archive_cap: cache::MAX_ARTIFACT_BYTES,
+            signatures: false,
         }
     }
 }
@@ -551,6 +604,9 @@ pub struct Collected {
     /// Only these are ever written to the store.
     pub computed: BTreeSet<String>,
     pub unavailable: Vec<Unavailable>,
+    /// Authenticode facts keyed by SHA-256, when `Options::signatures` is on.
+    /// Never part of a report, a diff or the evidence.
+    pub signatures: BTreeMap<String, SignatureFact>,
     pub hash_pin: HashPin,
     /// One line each, for stderr.
     pub warnings: Vec<String>,
@@ -563,25 +619,35 @@ impl Collected {
             reports: BTreeMap::new(),
             computed: BTreeSet::new(),
             unavailable: Vec::new(),
+            signatures: BTreeMap::new(),
             hash_pin,
             warnings: Vec::new(),
         }
     }
 
-    fn add_computed(&mut self, sha256: &str, bytes: &[u8], limits: &Limits) {
+    fn add_computed(&mut self, sha256: &str, bytes: &[u8], options: &Options, origin: Origin<'_>) {
         if !self.reports.contains_key(sha256) {
-            self.reports.insert(
-                sha256.to_owned(),
-                inspect::analyze_with(sha256, bytes, limits),
-            );
+            let report = inspect::analyze_with(sha256, bytes, &options.limits);
+            if options.signatures {
+                self.signatures
+                    .insert(sha256.to_owned(), signature::authenticode(&report, origin));
+            }
+            self.reports.insert(sha256.to_owned(), report);
             self.computed.insert(sha256.to_owned());
         }
     }
 
-    fn add_too_large(&mut self, sha256: &str, size: u64) {
-        self.reports
-            .entry(sha256.to_owned())
-            .or_insert_with(|| too_large_report(sha256, size));
+    fn add_too_large(&mut self, sha256: &str, size: u64, options: &Options) {
+        if !self.reports.contains_key(sha256) {
+            let report = too_large_report(sha256, size);
+            if options.signatures {
+                self.signatures.insert(
+                    sha256.to_owned(),
+                    signature::authenticode(&report, Origin::Member),
+                );
+            }
+            self.reports.insert(sha256.to_owned(), report);
+        }
     }
 
     fn miss(&mut self, slot: &Slot, reason: UnavailableReason) {
@@ -600,8 +666,9 @@ impl Collected {
             .map(|entry| entry.reason)
     }
 
-    /// Writes every report computed in this run over whatever is stored.
-    /// Returns one warning per report that could not be stored.
+    /// Writes every report computed in this run over whatever is stored, and
+    /// beside it the signature fact computed from the same file, if any.
+    /// Returns one warning per file that could not be stored.
     pub fn store(&self, store: &ReportStore) -> Vec<String> {
         let mut warnings = Vec::new();
         for sha256 in &self.computed {
@@ -611,6 +678,11 @@ impl Collected {
                 warnings.push(format!(
                     "capability report {sha256} was not stored: {error}"
                 ));
+            }
+            if let Some(fact) = self.signatures.get(sha256)
+                && let Err(error) = store.write_signature(fact)
+            {
+                warnings.push(format!("signature fact {sha256} was not stored: {error}"));
             }
         }
         warnings
@@ -692,7 +764,7 @@ pub fn collect_plan(
             None => open.push(index),
             Some(changes) => match changes.iter().find(|change| change.path == slot.name) {
                 Some(change) if util::sha256(&change.bytes) == slot.sha256 => {
-                    out.add_computed(&slot.sha256, &change.bytes, &options.limits);
+                    out.add_computed(&slot.sha256, &change.bytes, options, Origin::Member);
                 }
                 Some(_) => {
                     mismatch = true;
@@ -722,7 +794,7 @@ pub fn collect_plan(
             CacheRead::TooLarge { size } => {
                 undecoded = true;
                 if let Some(slot) = slot {
-                    out.add_too_large(&slot.sha256, size);
+                    out.add_too_large(&slot.sha256, size, options);
                 }
                 continue;
             }
@@ -742,7 +814,17 @@ pub fn collect_plan(
             }
         };
         if let Some(slot) = slot {
-            out.add_computed(&slot.sha256, &bytes, &options.limits);
+            let cache_dir = data_dir.join("cache");
+            out.add_computed(
+                &slot.sha256,
+                &bytes,
+                options,
+                Origin::File {
+                    root: &cache_dir,
+                    rel: &slot.sha256,
+                    cap: options.archive_cap,
+                },
+            );
         }
         if open.is_empty() {
             continue;
@@ -759,7 +841,7 @@ pub fn collect_plan(
                         if slot.sha256 != member.sha256 {
                             return true;
                         }
-                        out.add_computed(&slot.sha256, &member.bytes, &options.limits);
+                        out.add_computed(&slot.sha256, &member.bytes, options, Origin::Member);
                         false
                     });
                 }
@@ -789,8 +871,17 @@ pub fn collect_plan(
     }
     for slot in slots.iter().filter(|slot| slot.kind == SlotKind::Kept) {
         match read_pinned(&plan.game_root, &slot.name, &slot.sha256, options.file_cap) {
-            PinnedRead::Bytes(bytes) => out.add_computed(&slot.sha256, &bytes, &options.limits),
-            PinnedRead::TooLarge { size } => out.add_too_large(&slot.sha256, size),
+            PinnedRead::Bytes(bytes) => out.add_computed(
+                &slot.sha256,
+                &bytes,
+                options,
+                Origin::File {
+                    root: &plan.game_root,
+                    rel: &slot.name,
+                    cap: options.file_cap,
+                },
+            ),
+            PinnedRead::TooLarge { size } => out.add_too_large(&slot.sha256, size, options),
             PinnedRead::Missing => {
                 mismatch = true;
                 out.miss(slot, UnavailableReason::FileMissing);
@@ -854,8 +945,17 @@ pub fn collect_port(
     let mut mismatch = false;
     for slot in out.slots.clone() {
         match read_pinned(&root, &slot.name, &slot.sha256, options.file_cap) {
-            PinnedRead::Bytes(bytes) => out.add_computed(&slot.sha256, &bytes, &options.limits),
-            PinnedRead::TooLarge { size } => out.add_too_large(&slot.sha256, size),
+            PinnedRead::Bytes(bytes) => out.add_computed(
+                &slot.sha256,
+                &bytes,
+                options,
+                Origin::File {
+                    root: &root,
+                    rel: &slot.name,
+                    cap: options.file_cap,
+                },
+            ),
+            PinnedRead::TooLarge { size } => out.add_too_large(&slot.sha256, size, options),
             PinnedRead::Missing => {
                 mismatch = true;
                 out.miss(&slot, UnavailableReason::FileMissing);
@@ -897,6 +997,56 @@ pub fn collect_stored(
     }
     out.slots = slots;
     out
+}
+
+// ---------------------------------------------------------------------------
+// Source signature facts (HX16)
+
+/// Writes the source fact of a port into its runtime folder
+/// (`<runtime>/source-signature.json`). Only `prepare` calls this.
+pub fn write_source_signature(runtime_dir: &Path, fact: &SourceSignatureFact) -> Result<()> {
+    absolute_data_dir(runtime_dir)?;
+    if !fact.is_well_formed() {
+        return Err(Error::new(
+            "REPORT_NOT_STORED",
+            "A source fact that is not well formed is never stored",
+        ));
+    }
+    reject_link_chain(runtime_dir)?;
+    if !fs::symlink_metadata(runtime_dir)?.is_dir() {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "The runtime folder is not a directory",
+        ));
+    }
+    util::atomic_write(
+        &runtime_dir.join(SOURCE_SIGNATURE_FILE),
+        &serde_json::to_vec(fact)?,
+    )
+}
+
+/// The source fact recorded for `rev`: `Ok(None)` when there is none or the
+/// runtime folder is absent, an error for a file that cannot be used.
+pub fn read_source_signature(runtime_dir: &Path, rev: &str) -> Result<Option<SourceSignatureFact>> {
+    absolute_data_dir(runtime_dir)?;
+    match fs::symlink_metadata(runtime_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    reject_link_chain(runtime_dir)?;
+    let Some(bytes) = read_bounded(&runtime_dir.join(SOURCE_SIGNATURE_FILE), MAX_FACT_BYTES)?
+    else {
+        return Ok(None);
+    };
+    let fact: SourceSignatureFact = serde_json::from_slice(&bytes)?;
+    if fact.rev != rev || !fact.is_well_formed() {
+        return Err(Error::new(
+            "REPORT_UNREADABLE",
+            "The source fact is not well formed or names another commit",
+        ));
+    }
+    Ok(Some(fact))
 }
 
 // ---------------------------------------------------------------------------

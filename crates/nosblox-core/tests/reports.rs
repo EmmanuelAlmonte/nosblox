@@ -1173,6 +1173,7 @@ fn collected_for(slots: Vec<Slot>, files: &[&[u8]]) -> Collected {
             .collect(),
         computed: Default::default(),
         unavailable: Vec::new(),
+        signatures: Default::default(),
         hash_pin: HashPin::Matches,
         warnings: Vec::new(),
     }

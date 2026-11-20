@@ -652,6 +652,51 @@ pub fn check_source(tools_git: &Path, source: &Path, rev: &str, work: &Path) -> 
     Ok(canonical)
 }
 
+/// The raw commit object of `rev` (`git cat-file commit`), read-only from the
+/// checkout's own objects, for the source signature fact (HX16). The same
+/// isolation as every other git call here, plus `GIT_NO_LAZY_FETCH=1` so a
+/// partial clone never fetches a missing object. Standard output only, at most
+/// [`crate::signature::MAX_COMMIT_BYTES`]. No hook, signing program or key
+/// store is involved: `cat-file` only prints the stored object.
+pub fn read_commit_object(
+    tools_git: &Path,
+    source: &Path,
+    rev: &str,
+    work: &Path,
+) -> Result<Vec<u8>> {
+    if rev.len() != 40
+        || !rev
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(refused("Expected a 40-hex rev"));
+    }
+    let mut args: Vec<OsString> = vec![
+        "-C".into(),
+        util::ordinary_child_path(source)?.into_os_string(),
+        "-c".into(),
+        "core.autocrlf=false".into(),
+    ];
+    args.extend(["cat-file", "commit", rev].map(OsString::from));
+    let mut env = git_environment(source)?;
+    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+    let run = run_tool(
+        tools_git,
+        &args,
+        &env,
+        work,
+        std::time::Duration::from_secs(120),
+        crate::signature::MAX_COMMIT_BYTES,
+    )?;
+    if run.code != 0 {
+        return Err(Error::new(
+            "COMMIT_UNREADABLE",
+            format!("git cat-file commit {rev} exited with {}", run.code),
+        ));
+    }
+    Ok(run.stdout)
+}
+
 /// Exports exactly `rev` into `dest` with `git archive`, read-only on the checkout.
 /// Skips `private/` and `.git/`; refuses links, traversal and oversized archives.
 pub fn export(

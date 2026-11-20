@@ -231,6 +231,13 @@ One manifest schema, extended with a `kind` per entry (schema v2, ADR needed):
 3. Licence and notices present; repository and commit provenance.
 4. Capability report (built: imports, network calls, declared runtime downloads).
 5. Signature facts, when present: "signed by X" (new work, about 1-3 days).
+   Status (HX16 with TV12, 2026-11-19): built in core and `inspect`, fixture-tested on
+   Windows only, not yet in the desktop (verification-and-tips.md 2.1.1, ADR 0015).
+   Authenticode: Windows says whether it accepted a PE file's embedded signature,
+   offline, and names the signer only then; revocation and catalog signatures are not
+   checked. Ports: whether the pinned commit carries a signature header, never checked
+   against a key (no manifest pins one); tags are not looked up (no tag field). A fact
+   changes no level, approval or blocklist result.
 6. Build provenance attestation, only where the upstream publishes one (new dependency
    and ADR; about 1-2 weeks; few projects publish them today).
 7. Rebuilt-and-matched, only for ports nosblox itself builds.
@@ -262,6 +269,8 @@ or the local blocklist.
 | Official source | Downloaded from the project's own release page. |
 | Build provenance | A signed attestation says <workflow> in <repo> built this at <commit>. It says how it was built, not whether it is harmless. |
 | Rebuilt and matched | Rebuilt from <commit> on <date> with identical bytes. |
+| Signed by <signer> | Windows accepted this file's embedded signature on this PC, offline; revocation was not checked. It says who signed the file, not what it does. Shown for `signed-valid` only; other results are listed in the checks panel as their fact text (verification-and-tips.md 2.1.1). |
+| Commit signature present | The pinned commit carries a signature that nosblox did not check: no key is pinned. |
 | Capabilities: network · runs programs · downloads at run time | Neutral disclosure. |
 | Reviewed by <curator>, <date> | A person read the scripts and capability report for this exact file. An opinion, not a guarantee. |
 | Not reviewed | Default; shown plainly. |
@@ -395,7 +404,7 @@ written, so these rows are listed here for the coordinator to add. Status for al
 | HX13 | Badge set and "How checks work" page per section 4.4 | HX5 | proposed |
 | HX14 | Updates view; every update goes through review and consent | HX9 | proposed |
 | HX15 | Curator review and revocation records over Nostr (D7) | HX9, D7 | proposed |
-| HX16 | Signature facts (Authenticode, signed tags) | HX9 | proposed |
+| HX16 | Signature facts (Authenticode, signed tags) | HX9 | core and `inspect` built 2026-11-19 (4.1 item 5); desktop not built |
 
 ---
 

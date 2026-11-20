@@ -8,7 +8,12 @@ does. It needs no other file to be read with it.
 - **Built, verification.** The analyser (TV1), the report store, lineage and diff
   (TV2), evidence and level (TV3), the new CLI members and the `inspect` and `fetch`
   commands (TV4), the `blocklist` commands (TV5) and the desktop surface (TV8). The
-  rows of 2.8 (TV6, TV7, TV9 to TV13) are not built.
+  rows of 2.8 (TV6, TV7, TV9 to TV11, TV13) are not built.
+- **Built, signature facts, 2026-11-19 (2.1.1).** TV12 (Authenticode, Windows only)
+  and hub row HX16 (a signature header on the pinned commit of a port): the core
+  module `signature.rs`, `inspect` text and JSON, the source fact that `prepare`
+  records, and ADR 0015. Fixture-tested on Windows only (VA19, VA20). The desktop does
+  not show them yet.
 - **Built, zap tips.** Rows ZT1 to ZT8 and ZT11: a tip paid from the player's own
   wallet, to a friend or to a package's recipients. The zap client is written in Rust
   in `nosblox-social`, with the `lightning-invoice` and `qrcode` crates (Emma,
@@ -449,7 +454,7 @@ capabilities. The CLI and the desktop show the same fixed text for each:
 | `no-imports` | both PE import walks ended normally with no entry | "lists no imports, which does not show what it can do" |
 | `high-entropy-section` | the PE rule above | "has code that looks compressed or encrypted" |
 | `packer-section` | the PE rule above | "has a section name that packers use" |
-| `signature-block-present` | a PE has a certificate table; nosblox does not check it | "has a signature block, which nosblox does not check" |
+| `signature-block-present` | a PE has a certificate table; the analyser does not check it (`inspect` shows a separate Authenticode fact, 2.1.1; the note and its text are unchanged) | "has a signature block, which nosblox does not check" |
 | `managed-code-not-analysed` | a PE has a CLR header | "holds .NET code, which nosblox does not read yet" |
 | `uses-reflection` | JVM: any class reference under `java/lang/reflect/`, a method reference to `java/lang/Class.forName` or `java/lang/ClassLoader.loadClass`, or a method reference on `java/lang/invoke/MethodHandles$Lookup` whose method name starts with `find` (the one prefix rule on a method name). This is the slice 1 form of architecture 4.11's "heavy reflection"; obfuscation detection is not built. | "uses reflection, so the reference list is not the whole picture" |
 | `members-skipped` | `members.skipped` is above 0 | "some files inside could not be read" |
@@ -538,6 +543,120 @@ those bytes give one entry.
 - `capabilities` and `notes` are sorted by id. The same bytes always give the same
   report.
 - `analyzer` is bumped whenever a table or parser change can alter a report. It is 1.
+
+### 2.1.1 Signature facts (TV12, HX16)
+
+Built 2026-11-19; ADR 0015 is the record. A signature fact names a check and its
+result. It is never a verdict and never part of a `Report`: an Authenticode answer
+depends on this PC's certificate store and clock, so it is not a function of the bytes
+alone, and "the same bytes always give the same report" (2.1) stays true. The module
+is `crates/nosblox-core/src/signature.rs`.
+
+**What a fact never does.** It never changes `evidence` (2.4: the nine checks and the
+level are unchanged, so a fact cannot raise a level), never replaces the player's
+per-hash approval, never skips the blocklist, never blocks an install or a launch by
+itself and is never shown as "trusted" or "safe". A `signed-invalid` result is shown
+plainly and does not block: many legitimate mods are unsigned or self-signed, and an
+offline chain failure is not proof of tampering (ADR 0015).
+
+**Who computes it.** Only `inspect` (`Options::signatures`, off by default). `plan`,
+`status`, `port-status`, `install`, `prepare` and `launch` compute no Authenticode fact,
+and their output is unchanged.
+
+**Authenticode (TV12).** One fact per file of the report set that has a report:
+
+| `result` | When | Text after `signature: ` |
+|---|---|---|
+| `signed-valid` | `WinVerifyTrust` returned 0 for the file's embedded signature | "Windows accepted the embedded Authenticode signature, checked offline. Signed by <signer>[, certificate issued by <issuer>][, timestamp unix:<s>]. Revocation was not checked. A signature says who signed the file, not what it does." |
+| `signed-invalid` | any other answer about a present signature, with `status` (`0x` and 8 hex digits), for example `0x80096010` (bad digest) or `0x800b0109` (no root on this PC) | "Has an embedded Authenticode signature that Windows did not accept, checked offline (<status>). Revocation was not checked." |
+| `no-embedded-signature` | `TRUST_E_NOSIGNATURE` (`0x800b0100`). A file signed only through a Windows catalog gives this too: catalogs are not looked up | "No embedded signature. Windows catalog signatures are not checked." |
+| `not-checked` | `reason` says why: `not-pe` (the report's format is not `pe`), `inside-archive` (bytes decoded from an archive in memory), `too-large` (over the cap of 2.2), `other-platform` (not Windows), `error` (the file could not be opened again, no longer had the recorded hash, or Windows could not run the check: `0x800b0001` to `0x800b0003`, `0x80096001`, `0x80092003` and every `0x8007xxxx`, with `status`) | "Not checked: <reason text>." |
+
+- Which files are asked about. Only a `pe` file read from disk: a kept-in-place file
+  (the game folder), a port build output (the runtime folder) and a cached source
+  archive (`<data>/cache/<sha256>`, which is a ZIP or 7z today, so `not-pe`). A written
+  file's bytes come from its archive member, so it is `inside-archive`, also when it is
+  already deployed; checking the deployed copy on disk is not built.
+- Binding to the hashed bytes. The file is opened again without following links
+  (`util::safe_join`, `reject_link`, the reparse-point flag), with share mode read only
+  so no writer can change it while it is open. Its bytes are read through that handle
+  (cap of 2.2) and must have the recorded SHA-256; the same handle, moved back to the
+  start, is the `hFile` that `WinVerifyTrust` reads.
+- No network. Every call passes `WTD_UI_NONE`, `WTD_REVOKE_NONE`, `WTD_CHOICE_FILE`
+  (one file's embedded signature; no catalog), `WTD_STATEACTION_VERIFY` and
+  `dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_NONE`, and closes
+  the state with `WTD_STATEACTION_CLOSE` on every path. A test reads these values back
+  from the structure the code builds. No traffic capture was made (ADR 0015).
+- Signer and issuer: the leaf certificate's simple display names
+  (`CertGetNameStringW`), read for `signed-valid` only. A refused signature never shows
+  a name: anyone can write any name into a certificate. Names are untrusted text: a
+  name over 16,384 UTF-16 units is not read, and a name is escaped as report strings
+  are (2.1) and cut to 256 escaped bytes at an escape boundary. It is display data
+  only, never a path, a key or a command.
+- `timestamp`: `unix:<seconds>`, the time Windows checked the signature as of
+  (`sftVerifyAsOf` of the signer), given only when the signature has a timestamp
+  countersignature. Measured once on this PC: for `ntoskrnl.exe` it was 2026-11-08,
+  before the file's write time (2026-11-10) and not the time of the check.
+- Only the primary signature is asked about.
+
+JSON of one fact (all members always present):
+
+```json
+{ "schema_version": 1, "sha256": "<64 hex>", "check": "authenticode",
+  "result": "signed-valid", "reason": null, "status": null,
+  "signer": "Microsoft Windows", "issuer": "Microsoft Windows Production PCA ...",
+  "timestamp": "unix:1794179965", "revocation": "not-checked", "catalog": "not-checked" }
+```
+
+`reason` is set exactly when `result` is `not-checked`; `status` always for
+`signed-invalid`, only with `reason: error` for `not-checked`, else null; `signer`,
+`issuer` and `timestamp` only for `signed-valid`.
+
+**Source signature (HX16).** For a port nosblox builds from a pinned commit:
+
+- `prepare` reads the commit object with `git cat-file commit <rev>` from the
+  player's checkout (`runtime::read_commit_object`): the same git isolation as the
+  build (`GIT_CONFIG_NOSYSTEM`, no prompt, no optional locks, a ceiling directory) plus
+  `GIT_NO_LAZY_FETCH=1`, standard output only, at most 1 MiB, 120 s. No gpg, ssh-keygen
+  or key store is called and no key is imported. It runs on both paths of `prepare`
+  (built now, or already built) after the source check, and before the approval step.
+- Only header lines before the first empty line are read. A `gpgsig` or
+  `gpgsig-sha256` header gives `commit: present-not-checked` with `format` from the
+  armour line (`openpgp`, `ssh`, `x509` or `unknown`). No such header gives `none`. A
+  `gpgsig` written in the message, or in a continuation line, is not a signature. No
+  object, an object that does not start with `tree `, a rev that is not 40 hex or an
+  object over 1 MiB gives `not-read`.
+- Checked against a key: never. There is no `verified` (or "checked") value: the
+  manifest pins no signing key from an official source, so that state cannot be
+  reached, and a stored file that claims it is refused. `key` is always `none-pinned`.
+- Tags: the manifest has no tag field, so `tag` is always `not-named` and no tag is
+  looked up. A tag lookup is not built.
+- A failure is one `warning:` line on stderr and records `not-read` when it can; it
+  never changes the result, output or exit code of `prepare`.
+
+```json
+{ "schema_version": 1, "rev": "<40 hex>", "commit": "present-not-checked",
+  "format": "ssh", "tag": "not-named", "key": "none-pinned" }
+```
+
+Texts: "The pinned commit carries a signature (<OpenPGP|SSH|X.509|of a kind nosblox
+does not name>). nosblox did not check it: no key is pinned to check it against.", "The
+pinned commit carries no signature.", "The pinned commit could not be read from the
+checkout, so no signature was looked for.", then "The manifest names no tag, so no tag
+signature was looked for." With no stored fact: "No source signature fact recorded
+yet: prepare records it from the checkout."
+
+**Storage.** Local same-user records, like reports (2.2):
+
+- `inspect` writes each fact beside its report as `<data>/reports/<sha256>.signature.json`
+  (compact JSON, at most 16 KiB, atomic write), only for a hash whose report it
+  computed and stored in that run. A fact is never stored for a file over its cap.
+- `prepare` writes the source fact as `<data>/ports/<pkg>/runtime/<rev>/source-signature.json`.
+  `inspect` reads it; no other command does yet.
+- Both have their own `schema_version` 1 and `deny_unknown_fields`. The report schema
+  and `analyzer` are unchanged, so every stored report still loads. A reader uses a
+  fact only when its schema, hash or rev and consistency rules hold and every name is
+  in escaped form; anything else is treated as missing.
 
 ### 2.2 Where the bytes come from, and storage (TV2)
 
@@ -805,6 +924,10 @@ with no lineage entry counts as missing there. `inspect` prints no `evidence`.
   existing `check_execution_approval` result has code `REVOKED_HASH`
   (`native_approved` and `approval_error` are unchanged), and `port-status --json`
   when a recorded output hash is listed (`runtime.approved` is unchanged).
+- Signature facts (2.1.1) are not a check of `evidence`. `checks` keeps its nine ids,
+  `EvidenceInput` has no signature member, and no Authenticode or commit signature
+  result can change `level`. `signed-valid` is not `scanned`, `source-matched` or
+  `reviewed`.
 - No timestamp in `evidence`: outcomes are computed when the command runs.
   Per-artifact detail stays in `required_approvals.native` and `capability_reports`.
 - The desktop titles the list "What nosblox checked on this PC. These are local
@@ -846,6 +969,12 @@ and `<data>/downloads`. `plan`, `status` and `port-status` write nothing.
   - `reason` is one of `archive-not-cached`, `runtime-not-built`, `file-missing`,
     `hash-mismatch`, `unreadable`. A file over its size cap is not unavailable: it has
     the `too-large` report of 2.2.
+  - Since 2026-11-19 (2.1.1) it also prints `signatures: {<sha256>: SignatureFact}`,
+    one fact per hash in `reports`, and, for a port only, `source_signature`: the
+    stored source fact of the pinned rev, or null when none is recorded or the file
+    cannot be used (one warning). Human `inspect` adds `  signature: <fact text>` after
+    each file's evidence lines and, for a port, a block `SOURCE <package> | rev <rev>`
+    with the commit line and the tag line, or the not-recorded line.
 - New `fetch <package> --expect-plan <digest> [--approve-download] [--game-dir <folder>]
   [--full-baseline] [--json]` (`skycraft` only): the download step, apart from
   `install`. `--game-dir` and `--full-baseline` mean what they mean for `install`,
@@ -1003,7 +1132,7 @@ rule). A removed entry needs the same confirmation.
 | TV9 | Antivirus scan at install (Windows attachment scanning) | a real test trips Defender on Emma's PC: needs Emma |
 | TV10 | Online revocation and malware reports (NIP-56) | NIP-56 `x` reports need an event that holds the file; no such events exist yet |
 | TV11 | Curator attestations (NIP-32) and reproducible-build evidence | needs a verifier service and curators. NIP-32 labels target only `e`, `p`, `a`, `r` or `t`, so an attestation also needs a published release event (or URL) to label, with the artifact hashes carried as label data. No such events exist yet |
-| TV12 | Authenticode verification (`WinVerifyTrust`) | needs a new `windows` feature and an ADR |
+| TV12 | Authenticode verification (`WinVerifyTrust`) | **Built 2026-11-19** as a signature fact (2.1.1, ADR 0015), shown by `inspect` only. Not built: the desktop surface, checking a deployed written file on disk, catalog signatures, revocation |
 | TV13 | PE export-forwarder analysis (a DLL that forwards its exports to a listed API adds nothing to a report today) | needs its own bounds, a VA2 hostile case and `X.#ordinal` handling, and must not change `imported_functions` or `no-imports` |
 
 ### 2.9 Windows and macOS
@@ -1026,6 +1155,14 @@ rule). A removed entry needs the same confirmation.
   the `capability-report` outcome is `not-analysed`, the diff reason is `no-baseline`
   on the first approval and `not-analysed` once an earlier entry exists, and the
   dialog shows the fixed `none` sentence (2.5). Approval stays possible.
+- Signature facts (2.1.1). Authenticode is asked on Windows only (`cfg(windows)`); every
+  other platform reports `not-checked` with `reason: other-platform`, so on the Mac a
+  BO2Rust output is `not-pe` (Mach-O) and anything else is `other-platform`. The pure
+  parts (the answer-to-fact mapping, name escaping, the commit parser and the stores)
+  compile everywhere and their tests run on every platform; the tests that call
+  `WinVerifyTrust`, the flag test and the `prepare` test of VA20 are Windows only.
+  The commit read runs on macOS through the same `run_tool` as the build, but has not
+  been compiled or run there.
 - Port fixtures take output names from the loaded package, never a hard-coded `.exe`.
 - Zap backend tests build the hub with the test-only constructors `from_loaded` and
   `from_loaded_with_zap_client`, not the Windows-only `new_for_tests`.
@@ -1819,6 +1956,13 @@ crates/nosblox-social/Cargo.toml, the nine crates Emma approved on 2026-11-15, t
 
 - Capability reports add no dependency. The analyser reuses the `zip` and
   `sevenz-rust2` crates that core already has.
+- Signature facts (2.1.1, ADR 0015) add no package. Core's Windows dependency line
+  enables four more features of the already-locked `windows` 0.58.0:
+  `Win32_Security_WinTrust`, `Win32_Security_Cryptography`,
+  `Win32_Security_Cryptography_Catalog` and `Win32_Security_Cryptography_Sip` (the last
+  two only because the `windows` crate puts `CRYPT_PROVIDER_DATA` and
+  `WTHelperProvDataFromStateData` behind them). `cargo build --offline` resolved with
+  `Cargo.lock` unchanged.
 - The zap client uses `tokio` (`net`, `io-util`), `tokio-rustls`, `rustls`,
   `webpki-roots`, `httparse`, `bech32` and `sha2`, which were already locked, and two
   new crates with their dependencies: `lightning-invoice` for the invoice checks (3.6)
@@ -1870,6 +2014,7 @@ a commit; new files go only where an allow rule exists, and never with `git add 
 |---|---|
 | Analyser (TV1) | `crates/nosblox-core/src/inspect.rs` (report types, format detection, merge), `inspect_pe.rs` (PE parser and table), `inspect_jvm.rs` (constant-pool parser and table), `inspect_archive.rs` (ZIP, JAR and 7z walk). Tests: `crates/nosblox-core/tests/inspect.rs`, and unit tests beside the code in `inspect.rs`, `inspect_archive.rs` and `inspect_jvm.rs`. Fixtures: `tests/inspect_support.rs`, which uses only `std`, builds PE, class, ZIP, stored 7z, Mach-O and ELF bytes, and is included by path from the CLI tests too |
 | Report store, lineage, diff, evidence (TV2, TV3) | `crates/nosblox-core/src/reports.rs`. Tests: `crates/nosblox-core/tests/reports.rs` |
+| Signature facts (TV12, HX16) | `crates/nosblox-core/src/signature.rs` (facts, Authenticode, commit parser), the fact stores and `Options::signatures` in `reports.rs`, `runtime::read_commit_object`, `inspect` and `record_source_signature` in `crates/nosblox-cli/src/reports.rs`, the hook in `prepare_port` (`main.rs`). Tests: `crates/nosblox-core/tests/signature.rs`, unit tests in `signature.rs`, the `inspect` cases in cli `tests/reports_cli.rs`, `tests/reports_prepare.rs` (VA20) |
 | Blocklist writer (TV5) | `crates/nosblox-core/src/trust.rs` |
 | Guarded reader | `crates/nosblox-core/src/components.rs`: `read_archive_bytes`, `guard_coder` and `guard_seven_header` are `pub(crate)`. One change of behaviour, on the install path too: the 7z guard refuses a coder that declares 0 input or 0 output streams (`INVALID_ARCHIVE`), and the per-coder size check uses the crate's bounds-checked lookup. Test: `crates/nosblox-core/tests/components.rs` |
 | CLI (TV4, TV5) | `crates/nosblox-cli/src/reports.rs`, `fetch.rs`, `blocklist.rs`, and the hooks in `main.rs` and `ports.rs`. Tests: `src/reports_tests.rs`, `tests/reports_cli.rs`, `tests/reports_prepare.rs` (Windows only) |
@@ -1945,6 +2090,8 @@ Paths in the table: "core" is `crates/nosblox-core/tests`, "cli" is
 | VA16 | TV1-TV5 | Real artifacts, read-only: no download, no game-folder write, no launch. (a) An `#[ignore]` test takes the path of the cached SkyCraft archive from `NOSBLOX_TEST_SKYCRAFT_ARCHIVE`, checks SHA-256 `1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3` first, fails (not skips) when the file is absent and never reads the real data directory implicitly. Its expected values: `analysis: full`, `truncated: false`, `members.total` 3,630, `pe` 37, `class` 2,556, `archives` 52, `skipped` 0, and no `nested-too-deep`, `archive-appended`, `archive-unreadable` or `managed-code-not-analysed` note. The review corrections (the PE section-layout rule, bytes after an end record, the ZIP64-block refusal, the compressed-size charge) did not change them. (b) The coordinator copies the BO2Rust runtime record and its recorded outputs into a temporary data folder, runs `inspect bo2rust --data-dir <temp>` there, records format, `analysis`, member counts and capabilities, and deletes the folder. The default data folder is only read | (a) Tested: core `reports.rs`, run once by the coordinator on Emma's PC on 2026-11-15 against the cached archive, on the corrected code: passed with exactly these values; the report lists `native-library`, `network`, `process-injection`, `process-start` and `registry-write`. (b) Not tested: this PC holds BO2Rust builds of older pins only, none of the pinned revision |
 | VA17 | TV1-TV5, TV8, rule 1.5 | Fixed strings: the strings added by TV rows (capability texts, note texts, check names, outcomes, state sentences, diff texts, blocklist texts) live in one table per surface. A test checks, by whole word and ignoring case, that none contains `safe`, `clean`, `clear`, `verified`, `trusted`, `malware` or `virus`, or the phrase "no capabilities". Excluded: the level name `unverified`, the fixed "not a safety result" and "not a safety verdict" sentences, file-derived evidence strings and `blocklist --reason` text. Each fixed text has a test. Control: adding "clean" to a table fails the test | Tested: a unit test in `crates/nosblox-core/src/inspect.rs` (capability and note texts), cli `src/reports_tests.rs` (the CLI's report and blocklist constants), window `capability-reports.test.ts` (the desktop table). Not tested: CLI text outside those constants. One older refusal text, "import a verified local copy", holds a listed word; it predates this work and was not changed |
 | VA18 | TV4, TV8 | `fetch`. Through the CLI on a fixture: a wrong digest gives `PLAN_CHANGED`; a revoked hash gives `REVOKED_HASH`; each run leaves the data folder and the game tree byte-identical. Through the function `fetch` calls after its digest check: an uncached `direct` artifact without approval returns `DOWNLOAD_APPROVAL_REQUIRED` and creates no file and no folder; with every `direct` artifact pre-cached it returns the `cached` list with no network; a `manual` artifact is not requested; the game tree, `<data>/ledgers`, `<data>/approvals` and `<data>/reports` are unchanged. A source check finds no call to the approval step, the confirmation or the install in the `fetch` code. The desktop `fetch` bridge command builds exactly the 2.7 arguments and refuses without the download consent | Tested: cli `src/reports_tests.rs` (2 `va18_*` tests), cli `tests/reports_cli.rs` (1), backend `bridge_tests.rs` (the argument test on every platform; the real-CLI wrong-digest test on Windows only), window `capability-reports.test.ts`. Not tested: a download that succeeds. It first happens as an approved real download (gate 1) |
+| VA19 | TV12 | Authenticode facts (2.1.1). The flags read back from the built `WINTRUST_DATA` are exactly no UI, no revocation, one file (no catalog), verify then close, cache-only URL retrieval plus revocation-check-none. An unsigned synthetic PE gives `no-embedded-signature`; a non-PE (text, ELF, ZIP) gives `not-pe`; a PE from an archive member gives `inside-archive` (control: the same bytes on disk do not); over the cap gives `too-large` before any read (control: at the cap it is asked); bytes without the recorded hash, a missing file and a path leaving its root give `error`; the other-platform fact. Every answer maps to the closed set; a refused signature keeps its code and drops the names. Hostile signer names (terminal escapes, backslash paths, bidi controls, NUL and line breaks, 10,000 bytes) are escaped, at most 256 bytes and printable. A real system file with an embedded signature, copied to a temporary folder under a name with no extension, gives `signed-valid` with a signer; the copy with one DOS-stub byte changed gives `signed-invalid` `0x80096010`. Only `Options::signatures` computes facts, the reports are identical with and without it, and the store keeps a fact beside its report and refuses planted facts (an unknown member, `verified`, a checked revocation, an unescaped or over-long name, another hash, another schema, a refused signature with a signer). `inspect --json` and human `inspect` carry the facts, and the stored files are exactly the reports and their facts | Tested on Windows, 2026-11-19, by the lane run: core `tests/signature.rs` (12 `va19_*` tests; the system-file test used `System32\ntoskrnl.exe`), 2 unit tests in `src/signature.rs`, cli `tests/reports_cli.rs` (the two `inspect` tests, extended), cli `src/reports_tests.rs` VA17 (now with the fact texts). Not tested: macOS; a signature chain that needs a certificate not cached on this PC; that the flags stop all network traffic (no capture was made); the desktop |
+| VA20 | HX16 | Source facts (2.1.1). A `gpgsig` or `gpgsig-sha256` header in OpenPGP, SSH, X.509 or another armour gives `present-not-checked` with its format, `key: none-pinned` and `tag: not-named`; no header, a header only in the message or in a continuation line gives `none`; no object, another object type, a bad rev or an object over 1 MiB gives `not-read`. No value says checked or verified, and a stored file that claims it, another key state, a missing format or an unknown member is refused. The commit object is read byte for byte from a local repository through `read_commit_object`; a commit not in the checkout is an error. Through the real `prepare` on the fixture repository: the fact is recorded on a declined and an approved run with no warning and an unchanged `prepare` output; a hand-written signed commit gives `present-not-checked`/`ssh`; `inspect` shows it in JSON and as the `SOURCE` block; a planted `verified` fact gives one warning and `source_signature: null` | Tested on Windows, 2026-11-19, by the lane run: core `tests/signature.rs` (4 `va20_*` tests), cli `tests/reports_prepare.rs` (1, Windows only). Not tested: a commit signed by a real gpg or ssh key; a partial clone; macOS; the desktop. Not built: tag signatures (the manifest names no tag) and any check against a key |
 | ZA1 | ZT1 | Address policy table: every refused range and name form is refused, each alone and mixed with a public address, with no connection made; the neighbours of each range are accepted. URL and host forms: other ports, userinfo, a fragment, an upper-case scheme, IP literals in every spelling, over-long labels and names. Control: public answers are dialled | Tested: social `zap_proto.rs` (8 `za1_*` tests and the percent-encoding test), `zap_net.rs` (1) |
 | ZA2 | ZT1 | HTTPS client: every 3xx, a non-200 status, headers over 8 KiB, a body over 64 KiB, more than 80 KiB from the socket, a chunked body, a content encoding, missing or doubled framing headers, and seven kinds of stall are each refused or bounded: a lookup that never answers and five kinds of slow or missing reply end at the 5-second deadline, and connect attempts that never complete end at the 4-second connect budget. The name is resolved once per request. When the first address family does not answer, an address of the other family is tried next, and the reply still arrives inside the deadline; the dial order alternates the families, at most four attempts. Each case has a passing control | Tested: social `zap_net.rs` (11 `za2_*` tests). Added with the review corrections: the address-family case (`za2_a_stalled_address_family_does_not_hide_the_other_one`), and the "no connection" case of `za2_slow_and_stalled_replies_end_at_the_one_deadline` now expects three dials and an end at about 4 seconds, where it was about 5. Its upper time bounds could fail on a heavily loaded PC |
 | ZA2b | ZT1 | The production dialer, called with a loopback address and the server name `pay.example.test`. (a) A plain-TCP server fails with a TLS error at once, not a timeout. (b) A TLS server with a certificate from a synthetic CA fails with an unknown-issuer certificate error. (c) Control: the same config function, given only the test CA as root, completes the handshake at TLS 1.3 for `pay.example.test` and refuses another name. (d) A source scan finds no `dangerous(` and one caller of the config function. The CA, leaf and leaf key are DER constants in the test file | Tested: social `zap_net.rs` (4 `za2b_*` tests). Not tested: a handshake against the bundled web roots; a TLS 1.2 refusal |

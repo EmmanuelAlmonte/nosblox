@@ -1238,6 +1238,8 @@ fn prepare_port(
         }
         Err(error) => return Err(error),
     };
+    // HX16: whether the pinned commit carries a signature. A warning at most.
+    reports::record_source_signature(data, &package, source, &recipe.rev, &mut io::stderr());
     let missing = runtime::missing_approvals(data, &package, &record)?;
     // The reports are stored before the consent prompt, also when every hash is
     // already approved. A report problem is a warning only.
