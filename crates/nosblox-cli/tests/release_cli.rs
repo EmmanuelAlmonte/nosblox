@@ -62,6 +62,9 @@ fn the_release_journey_through_the_cli() {
     assert_eq!(plan["run"]["exe"], "bin/game.exe");
     assert_eq!(plan["run"]["args"], json!(["--level", "one"]));
     assert_eq!(plan["remove"]["remove"], Value::Null);
+    assert_eq!(plan["runtimeDownloads"]["declared"], false);
+    assert_eq!(plan["setupReplaces"], json!([]));
+    assert_eq!(plan["run"]["userFiles"], json!([]));
 
     // Setup needs confirmation and a pinned file.
     let refused = error(&run(

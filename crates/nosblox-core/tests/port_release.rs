@@ -738,7 +738,18 @@ fn a_drifted_or_planted_program_refuses_launch_with_a_remedy() {
             .is_some()
     );
     // The remedy: setup unpacks the pinned file again; the approval still matches.
-    release::setup(&package, &fixture.data).unwrap();
+    // What the program wrote in that folder is named first and goes with it.
+    let plan = release::plan(&package, &fixture.data).unwrap();
+    assert_eq!(plan.setup_replaces, ["win/settings.cfg"]);
+    let report = release::setup(&package, &fixture.data).unwrap();
+    assert_eq!(report.replaced, ["win/settings.cfg"]);
+    assert!(!dir.join("settings.cfg").exists());
+    assert!(
+        release::plan(&package, &fixture.data)
+            .unwrap()
+            .setup_replaces
+            .is_empty()
+    );
     release::plan_play(&package, &fixture.data, quick()).unwrap();
 
     for (name, bytes) in [
@@ -787,7 +798,11 @@ fn an_elevated_session_host_refuses_before_starting_anything() {
     assert!(!fixture.unpacked(&package).join("fixture-run.txt").exists());
     // Negative control.
     let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    start_with(&fixture, &session, false).unwrap();
+    let report = start_with(&fixture, &session, false).unwrap();
+    assert_eq!(
+        final_state(&fixture, &package, &report.session_id).exit_code,
+        Some(7)
+    );
 }
 
 #[test]
@@ -957,4 +972,94 @@ fn a_release_without_a_run_target_for_this_platform_is_refused() {
         code(release::plan(&package, &fixture.data)),
         "UNSUPPORTED_PLATFORM"
     );
+}
+
+#[test]
+fn empty_files_need_no_approval_but_refuse_launch_once_they_gain_content() {
+    let fixture = Fixture::new("empty");
+    let archive = release_zip(&[("scripts/__init__.py", b""), ("web/app.js", b"")]);
+    let package = fixture.package("fixture-release", &archive, &["--exit"]);
+    fixture.cache(&package, &archive);
+    let plan = release::plan(&package, &fixture.data).unwrap();
+    let names: Vec<_> = plan.approvals.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["win/bin/game.exe", "win/bin/plugin.dll"]);
+    release::setup(&package, &fixture.data).unwrap();
+    let digest = release::plan(&package, &fixture.data)
+        .unwrap()
+        .digest
+        .unwrap();
+    release::approve(&package, &fixture.data, &digest, true).unwrap();
+    release::plan_play(&package, &fixture.data, quick()).unwrap();
+    fs::write(fixture.unpacked(&package).join("web/app.js"), b"run()").unwrap();
+    assert_eq!(
+        code(release::plan_play(&package, &fixture.data, quick())),
+        "RELEASE_CHANGED"
+    );
+}
+
+#[test]
+fn the_plan_carries_the_runtime_download_disclosure_in_its_digest() {
+    let fixture = Fixture::new("runtime-downloads");
+    let archive = release_zip(&[]);
+    let package = fixture.package("fixture-release", &archive, &[]);
+    fixture.cache(&package, &archive);
+    let quiet = release::plan(&package, &fixture.data).unwrap();
+    assert!(!quiet.runtime_downloads.declared);
+    let mut value = fixture.manifest_value("fixture-release", &archive, "zip", &[]);
+    value["runtimeDownloads"] = true.into();
+    value["runtimeDownloadDescription"] = "Downloads free graphics on first run.".into();
+    value["runtimeDownloadSources"] = json!(["https://example.test/fixture/content"]);
+    let declared = fixture.write_manifest(&value);
+    let plan = release::plan(&declared, &fixture.data).unwrap();
+    assert!(plan.runtime_downloads.declared);
+    assert_eq!(
+        plan.runtime_downloads.sources,
+        ["https://example.test/fixture/content"]
+    );
+    assert_ne!(plan.digest, quiet.digest);
+}
+
+#[test]
+fn the_player_file_placeholder_exists_only_in_release_run_arguments() {
+    let user_files = json!([{
+        "id": "game-data",
+        "label": "Your game file",
+        "accepted": [{
+            "label": "Synthetic copy",
+            "sha256": "1".repeat(64),
+            "size": 3,
+            "source_url": "https://example.test/fixture/hashes",
+            "checked_on": "2026-11-19"
+        }]
+    }]);
+    let v2 = |mut value: Value, entry_kind: &str, platforms: Value| {
+        value["schema_version"] = 2.into();
+        value["entry_kind"] = entry_kind.into();
+        value["title"] = "Fixture Title".into();
+        value["summary"] = "Fixture summary.".into();
+        value["licence_spdx"] = "MIT".into();
+        value["platforms"] = platforms;
+        value["repo"] = "https://example.test/fixture/project".into();
+        value
+    };
+    // A v2 source build that declares the player file: its role arguments keep
+    // their own closed placeholder vocabulary.
+    let bo2rust: Value =
+        serde_json::from_str(include_str!("../../../manifests/bo2rust.json")).unwrap();
+    let mut port = v2(bo2rust, "engine", json!(["windows", "macos"]));
+    port["user_files"] = user_files;
+    Package::from_value(port.clone()).unwrap();
+    let mut placed = port;
+    placed["port"]["roles"][0]["args"]
+        .as_array_mut()
+        .unwrap()
+        .push("{user-file:game-data}".into());
+    assert!(Package::from_value(placed).is_err());
+    // A passthrough launch argument.
+    let skycraft: Value =
+        serde_json::from_str(include_str!("../../../manifests/skycraft.json")).unwrap();
+    let mut mod_package = v2(skycraft, "mod-package", json!(["windows"]));
+    Package::from_value(mod_package.clone()).unwrap();
+    mod_package["passthrough"]["launch"]["args"] = json!(["{user-file:game-data}"]);
+    assert!(Package::from_value(mod_package).is_err());
 }

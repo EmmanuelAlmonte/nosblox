@@ -785,17 +785,22 @@ A file needs the player's per-hash approval when any reason applies: `run-target
 the exe), `native-code` (PE, ELF, Mach-O or class by content), `container` (zip or 7z by
 content, or a `.zip`, `.jar` or `.7z` name), `native-name` (`.exe`, `.dll`, `.sys`, `.ocx`,
 `.asi`, `.so`, `.dylib`, `.bundle`, `.node`, `.efi`, `.drv`), `script-name` (ADR 0014's
-script suffixes) or `partial-analysis` (an analysed format whose report is not full).
+script suffixes) or `partial-analysis` (an analysed format whose report is not full). An
+empty file needs none (it has no code); once it gains content the drift rule refuses it.
 Capability reports are stored for these files at setup. Approvals use the existing trust
 store (name `<artifact id>/<path>`, size, SHA-256, the artifact's official URL); a new
 hash needs a new approval; approval is consent, not a safety claim.
 
 One consent per new hash set: `release plan --json` carries what will be obtained (name,
 bytes, SHA-256, official source, acquisition), where it unpacks, the run target and
-arguments, the player files, every file to approve with its reasons and capabilities, and
-a `digest` over the pins, the run target and the approval set. The set is known once every
-pinned file is cached (`approvalsKnown`); `release approve --expect-plan <digest>` approves
-exactly that set and refuses any other digest (`PLAN_CHANGED`).
+arguments, the player files, the manifest's runtime-download disclosure, every file to
+approve with its reasons and capabilities, the files a fresh unpack would delete
+(`setupReplaces`), and a `digest` over the pins, the run target, the runtime-download
+disclosure and the approval set. The set is known once every pinned file is cached
+(`approvalsKnown`; `plan` then reads the cached archives in memory, `status` never does);
+`release approve --expect-plan <digest>` approves exactly that set and refuses any other
+digest (`PLAN_CHANGED`). The desktop therefore needs two consents when a file must be
+downloaded first (download, then hashes), one when every file is already cached.
 
 ### Blocklist and drift
 
@@ -811,7 +816,9 @@ write data into its folder), must not be native, runnable or a container by name
 first 64 KiB; a file that cannot be read is refused. Links and reparse points anywhere in
 the folder are refused. Each refusal is `RELEASE_CHANGED` with the remedy "run `nosblox
 release setup <id> --yes`", which unpacks the pinned file again; unchanged hashes keep
-their approval.
+their approval. Unpacking fresh deletes what the program wrote inside that folder (its
+own settings or portable saves): the plan lists those files as `setupReplaces`, the CLI
+names them before its confirmation, and the setup report lists them as `replaced`.
 
 ### Launch
 

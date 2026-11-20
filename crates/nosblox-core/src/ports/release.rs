@@ -433,7 +433,13 @@ fn classify(members: &[ArchiveMember], run: Option<(&str, Platform)>) -> Result<
     let mut found_exe = false;
     for member in members {
         let report = inspect::analyze(&member.path, &member.bytes);
-        let mut reasons = merge(name_reasons(&member.path), content_reasons(&report));
+        // An empty file holds no code; it has no hash to approve. Once it gains
+        // content, its stamp changes and the name and content rule refuse it.
+        let mut reasons = if member.bytes.is_empty() {
+            vec![]
+        } else {
+            merge(name_reasons(&member.path), content_reasons(&report))
+        };
         if let Some((exe, platform)) = run
             && member.path == exe
         {
@@ -876,6 +882,9 @@ pub struct SetupReport {
     pub version: String,
     pub platform: Platform,
     pub unpacked: Vec<UnpackedSummary>,
+    /// `<artifact id>/<path>` of files the program had written inside a folder that
+    /// was unpacked fresh; they were deleted with it (the plan's `setupReplaces`).
+    pub replaced: Vec<String>,
     /// Folders a crash or an earlier change left that could not be deleted yet.
     pub leftovers: Vec<PathBuf>,
 }
@@ -939,6 +948,7 @@ pub fn setup_with(
     }
     let store = ReportStore::new(data_dir)?;
     let mut unpacked = vec![];
+    let mut replaced = vec![];
     for (artifact, exe, trusted, source) in work {
         let (Some(path), None) = (source, &trusted) else {
             if let Some(record) = &trusted {
@@ -954,12 +964,22 @@ pub fn setup_with(
         for report in classified.iter().filter_map(|c| c.report.as_ref()) {
             store.write(report)?;
         }
-        // Neither a record nor a folder of this hash is trusted now.
+        // Neither a record nor a folder of this hash is trusted now. What the
+        // program wrote inside that folder goes with it; the report names it.
+        let dir = layout.unpacked_dir(&artifact.sha256);
+        if fs::symlink_metadata(&dir).is_ok() {
+            let old = read_record(&layout, artifact).ok().flatten();
+            replaced.extend(
+                unrecorded_files(&dir, old.as_ref())
+                    .into_iter()
+                    .map(|path| format!("{}/{path}", artifact.id)),
+            );
+        }
         let record = layout.record_path(&artifact.sha256);
         if fs::symlink_metadata(&record).is_ok() {
             fs::remove_file(&record)?;
         }
-        left.extend(discard(&layout, &layout.unpacked_dir(&artifact.sha256))?);
+        left.extend(discard(&layout, &dir)?);
         let files = classified.into_iter().map(|c| c.file).collect();
         let record = unpack(&layout, artifact, files, &members, hook)?;
         unpacked.push(summary(&layout, &record, false));
@@ -969,6 +989,7 @@ pub fn setup_with(
         version: package.version.clone(),
         platform: target.platform,
         unpacked,
+        replaced,
         leftovers: left,
     })
 }
@@ -1302,9 +1323,67 @@ pub struct ReleasePlan {
     pub writes: Vec<PathBuf>,
     /// What set-up and removal never touch.
     pub keeps: Vec<String>,
-    /// SHA-256 over the pins, the run target and the approval set; `approve`
-    /// needs it back (`--expect-plan`). Null until `approvalsKnown`.
+    /// The manifest's runtime-download disclosure (what the program itself may
+    /// download when it runs; nosblox does not check those files).
+    pub runtime_downloads: RuntimeDownloads,
+    /// Files that `setup` would delete because it unpacks a folder fresh: files
+    /// the program wrote inside a folder that is not trusted or has drifted.
+    pub setup_replaces: Vec<String>,
+    /// SHA-256 over the pins, the run target, the runtime-download disclosure and
+    /// the approval set; `approve` needs it back (`--expect-plan`). Null until
+    /// `approvalsKnown`.
     pub digest: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDownloads {
+    pub declared: bool,
+    pub description: String,
+    pub sources: Vec<String>,
+}
+
+/// Most file names listed in `setupReplaces` and `unrecorded`.
+const MAX_LISTED: usize = 1000;
+
+/// Files in `dir` (relative, `/`-separated) that `record` does not list; every
+/// file without a record. Bounded; links are listed, never followed.
+fn unrecorded_files(dir: &Path, record: Option<&UnpackRecord>) -> Vec<String> {
+    let recorded: BTreeSet<String> = record
+        .iter()
+        .flat_map(|record| &record.files)
+        .map(|file| file.path.to_ascii_uppercase())
+        .collect();
+    let mut found = vec![];
+    let mut seen = 0usize;
+    let mut pending = vec![(dir.to_path_buf(), String::new())];
+    while let Some((folder, prefix)) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_SCAN_ENTRIES || found.len() >= MAX_LISTED {
+                found.sort();
+                return found;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            match fs::symlink_metadata(entry.path()) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                    pending.push((entry.path(), rel));
+                }
+                _ if recorded.contains(&rel.to_ascii_uppercase()) => {}
+                _ => found.push(rel),
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn artifact_name(artifact: &ReleaseArtifact, path: &str) -> String {
@@ -1328,11 +1407,15 @@ fn inventory<'a>(package: &'a Package, layout: &ReleaseLayout) -> Result<Invento
     Ok(Inventory { target, entries })
 }
 
-/// The approval set from the records, or from the cached archives in memory
-/// when something is not unpacked yet. `None` while a file is not cached.
+/// The approval set from the records, or, with `read_archives`, from the cached
+/// archives in memory when something is not unpacked yet. `None` while a file is
+/// not unpacked and not read.
 type ApprovalSet<'a> = Vec<(&'a ReleaseArtifact, UnpackedFile, Option<inspect::Report>)>;
 
-fn approval_set<'a>(inventory: &Inventory<'a>) -> Result<Option<ApprovalSet<'a>>> {
+fn approval_set<'a>(
+    inventory: &Inventory<'a>,
+    read_archives: bool,
+) -> Result<Option<ApprovalSet<'a>>> {
     let mut set = vec![];
     for (artifact, cache, record) in &inventory.entries {
         let exe = (artifact.id == inventory.target.run.artifact)
@@ -1343,7 +1426,7 @@ fn approval_set<'a>(inventory: &Inventory<'a>) -> Result<Option<ApprovalSet<'a>>
             }
             continue;
         }
-        let Some(cache) = cache else {
+        let Some(cache) = cache.as_ref().filter(|_| read_archives) else {
             return Ok(None);
         };
         let members = read_pinned_archive(cache, artifact)?;
@@ -1362,6 +1445,14 @@ fn native_artifact(artifact: &ReleaseArtifact, file: &UnpackedFile) -> NativeArt
         size: file.size,
         sha256: file.sha256.clone(),
         source: artifact.source_url.clone(),
+    }
+}
+
+fn runtime_downloads(package: &Package) -> RuntimeDownloads {
+    RuntimeDownloads {
+        declared: package.runtime_downloads,
+        description: package.runtime_download_description.clone(),
+        sources: package.runtime_download_sources.clone(),
     }
 }
 
@@ -1397,6 +1488,11 @@ fn plan_digest(
         "platform": target.platform,
         "artifacts": pins,
         "run": [target.run.artifact, target.run.exe, target.run.args],
+        "runtimeDownloads": [
+            package.runtime_downloads,
+            package.runtime_download_description,
+            package.runtime_download_sources,
+        ],
         "approvals": set,
     });
     Ok(util::sha256(&serde_json::to_vec(&canonical)?))
@@ -1419,13 +1515,25 @@ pub fn plan_with(
     data_dir: &Path,
     resolve: &UserFileResolver<'_>,
 ) -> Result<ReleasePlan> {
+    plan_inner(package, data_dir, resolve, true)
+}
+
+/// `read_archives`: when a file is cached but not unpacked, read and classify
+/// the archive in memory (up to the cache bound) to know the approval set.
+/// `status` passes false and stays cheap.
+fn plan_inner(
+    package: &Package,
+    data_dir: &Path,
+    resolve: &UserFileResolver<'_>,
+    read_archives: bool,
+) -> Result<ReleasePlan> {
     admit(package, &Registry::bundled()?)?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
     let inventory = inventory(package, &layout)?;
     let trust = TrustStore::new(data_dir)?;
     trust.check_hashes(&archive_hashes(&inventory.target))?;
     let store = ReportStore::new(data_dir)?;
-    let set = approval_set(&inventory)?;
+    let set = approval_set(&inventory, read_archives)?;
     let approvals_known = set.is_some();
     let mut approvals = vec![];
     for (artifact, file, report) in set.unwrap_or_default() {
@@ -1509,6 +1617,26 @@ pub fn plan_with(
     } else {
         None
     };
+    let mut setup_replaces = vec![];
+    for (artifact, _, record) in &inventory.entries {
+        let dir = layout.unpacked_dir(&artifact.sha256);
+        if fs::symlink_metadata(&dir).is_err() {
+            continue;
+        }
+        let exe = (artifact.id == inventory.target.run.artifact)
+            .then_some(inventory.target.run.exe.as_str());
+        let fresh = match record {
+            Some(record) => check_record(&layout, record, exe).is_err(),
+            None => true,
+        };
+        if fresh {
+            setup_replaces.extend(
+                unrecorded_files(&dir, record.as_ref())
+                    .into_iter()
+                    .map(|path| format!("{}/{path}", artifact.id)),
+            );
+        }
+    }
     Ok(ReleasePlan {
         schema: PLAN_SCHEMA.into(),
         package: package.id.clone(),
@@ -1572,6 +1700,8 @@ pub fn plan_with(
             "Folders the program writes outside its release folder (saves, settings)".into(),
             "The downloaded files in nosblox's cache".into(),
         ],
+        runtime_downloads: runtime_downloads(package),
+        setup_replaces,
         digest,
     })
 }
@@ -1632,7 +1762,7 @@ pub fn approve(
     let inventory = inventory(package, &layout)?;
     check_all(&layout, &inventory)?;
     let trust = TrustStore::new(data_dir)?;
-    let artifacts: Vec<NativeArtifact> = approval_set(&inventory)?
+    let artifacts: Vec<NativeArtifact> = approval_set(&inventory, true)?
         .unwrap_or_default()
         .into_iter()
         .map(|(artifact, file, _)| native_artifact(artifact, &file))
@@ -2210,9 +2340,16 @@ pub struct ReleaseStatus {
     pub session: SessionStatus,
 }
 
-/// Read-only. Never creates the data folder or any session file.
+/// Read-only and cheap: never reads a cached archive, so `approvalsKnown` and
+/// `digest` stay false and null until setup (`plan` reads the archives). Never
+/// creates the data folder or any session file.
 pub fn status(package: &Package, data_dir: &Path) -> Result<ReleaseStatus> {
-    let plan = plan(package, data_dir)?;
+    let plan = plan_inner(
+        package,
+        data_dir,
+        &|id, accepted| userfiles::verified_path(data_dir, &package.id, id, accepted),
+        false,
+    )?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
     let problem = if matches!(plan.stage, Stage::Approve | Stage::Ready) {
         check_all(&layout, &inventory(package, &layout)?)

@@ -275,17 +275,36 @@ fn setup(
         for item in before.unpack.iter().filter(|item| !item.unpacked) {
             println!("Unpack into {}", item.into.display());
         }
+        for path in &before.setup_replaces {
+            println!("Delete (written by the program inside a folder unpacked fresh): {path}");
+        }
     }
     confirm_output(
         yes,
-        &format!(
-            "Set up {}: obtain and unpack its pinned files into nosblox's own folder?",
-            package.id
-        ),
+        &if before.setup_replaces.is_empty() {
+            format!(
+                "Set up {}: obtain and unpack its pinned files into nosblox's own folder?",
+                package.id
+            )
+        } else {
+            format!(
+                "Set up {}: obtain and unpack its pinned files into nosblox's own folder, deleting {} files the program wrote there?",
+                package.id,
+                before.setup_replaces.len()
+            )
+        },
         !json,
     )?;
     let downloads: Vec<PathBuf> = nosblox_core::setup::downloads_dir().into_iter().collect();
     let obtained = release::import_files(package, data, files, &downloads)?;
+    for file in files {
+        if !obtained.iter().any(|item| &item.from == file) {
+            eprintln!(
+                "{} does not match a pinned file that is still needed (size or SHA-256); it was not used",
+                file.display()
+            );
+        }
+    }
     let layout = ReleaseLayout::new(data, &package.id)?;
     let target = release::target(
         package,
