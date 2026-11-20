@@ -80,8 +80,8 @@ is empty.
   artifact's extracted folder; `args` is a list of at most 64 fixed strings. A Windows
   target ends in `.exe`; no target may be a script, shortcut, installer or shell
   (`.bat`, `.cmd`, `.ps1`, `.sh`, `.command`, `.lnk`, `.msi`, `.jar` and others).
-  Arguments have no placeholders yet and refuse `{`, `}`, absolute paths, drive letters,
-  backslashes and `..` components.
+  Arguments have no placeholders yet and refuse `{`, `}`, absolute paths and drive
+  letters (also after `=`, as in `--dir=/x`), backslashes and `..` components.
 - `user_files`: at most 16 requirements, each an `id`, a plain `label` and 1 to 64
   accepted files (`label`, distinct `sha256`, `size` from 1 byte to 128 GiB,
   `source_url`, `checked_on`). Port model only.
@@ -99,9 +99,15 @@ URLs and repository; malformed hashes and dates; zero or oversized sizes; duplic
 and hashes; and any field that could carry a command or a path on the player's PC.
 Manifests stay data: no field becomes a shell command.
 
-Anti-cheat policy is unchanged: `Registry::admit` refuses a policy-listed host game
-before deployment, and a v2 manifest naming one is refused there (test). Validation
-does not consult the registry, as in v1.
+The v1-shaped blocks a v2 entry may still carry get the same v2 checks: top-level
+`artifacts` need an HTTPS `source_url` by `https_url`, a valid date and at most 8 GiB, and
+a source build's `runtime.git` must be an HTTPS URL. v1 keeps its looser checks.
+
+Anti-cheat policy is unchanged and still enforced at admission, not validation:
+`Registry::admit` refuses a policy-listed host game before a passthrough deployment
+(tested for a v2 mod package). Validation does not consult the registry, as in v1. No
+code calls admission for port-model entries today, so a pinned release that names a
+policy-listed game has no refusal point yet; HX11 must add one before it runs anything.
 
 ## Out of scope
 
@@ -122,7 +128,8 @@ only into the entry's own folder, so it reuses the `release` artifact pins and t
 
 - `schemas/package.schema.json` describes both versions; a Rust test keeps its closed
   lists (entry kinds, platforms, formats, execution values, size limits, v1-forbidden
-  and v2-required fields) equal to the validator's constants.
+  and v2-required fields) equal to the validator's constants. No JSON Schema crate is
+  available, so full agreement on sample manifests was checked by hand, not by a test.
 - `nosblox validate` prints `entry_kind` for v2 manifests and `execution` from
   `Package::execution()`, which includes `pinned-release`; v1 output is byte-identical.
 - Capability reports, inspection and trust code read v1 `artifacts` only. A pinned

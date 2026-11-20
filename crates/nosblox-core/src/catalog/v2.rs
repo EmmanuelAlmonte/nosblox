@@ -341,6 +341,27 @@ pub(crate) fn header(package: &Package, value: &serde_json::Value) -> Result<()>
             "A v2 manifest's repo is the upstream's HTTPS repository URL",
         ));
     }
+    // The v1-shaped blocks a v2 entry may still carry get the v2 pin checks.
+    for artifact in &package.artifacts {
+        let size = artifact.size.resolved()?;
+        if !https_url(&artifact.source_url)
+            || !iso_date(&artifact.checked_on)
+            || size > MAX_RELEASE_BYTES
+        {
+            return Err(invalid(format!(
+                "Invalid v2 artifact pin {:?}: HTTPS source, date or 1 byte to 8 GiB",
+                artifact.id
+            )));
+        }
+    }
+    if let Some(port) = &package.port
+        && !https_url(&port.runtime.git)
+    {
+        return Err(Error::new(
+            "INVALID_PROVENANCE",
+            "A v2 source build names an HTTPS repository",
+        ));
+    }
     let platforms: BTreeSet<_> = package.platforms.iter().collect();
     if platforms.is_empty() || platforms.len() != package.platforms.len() {
         return Err(invalid("platforms must list distinct platforms"));
@@ -407,10 +428,12 @@ fn run_arg(value: &str) -> Result<()> {
         return Err(invalid("Invalid run argument"));
     }
     // No placeholder vocabulary exists for releases yet; adding one widens this.
+    // Each `=`-separated part, so `--dir=/x` and `--dir=C:/x` are refused too.
+    let absolute =
+        |part: &str| part.starts_with('/') || (part.len() >= 2 && part.as_bytes()[1] == b':');
     if value.contains(['{', '}'])
-        || value.starts_with('/')
         || value.contains('\\')
-        || (value.len() >= 2 && value.as_bytes()[1] == b':')
+        || value.split('=').any(absolute)
         || value.split(['/', '=']).any(|part| part == "..")
     {
         return Err(Error::new(

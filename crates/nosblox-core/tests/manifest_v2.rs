@@ -188,6 +188,40 @@ fn v1_refuses_every_v2_field_in_any_form() {
 }
 
 #[test]
+fn v2_fields_are_refused_before_tolerated_unresolved_pins_in_v1() {
+    // CLI preview tolerates UNRESOLVED and then deserializes directly.
+    let mut value = skycraft();
+    value["artifacts"][1]["sha256"] = "UNRESOLVED".into();
+    assert_eq!(code(value.clone()), "UNRESOLVED");
+    value["title"] = "Fixture".into();
+    assert_eq!(code(value), "INVALID_MANIFEST");
+}
+
+#[test]
+fn v1_shaped_blocks_of_a_v2_entry_get_the_v2_pin_checks() {
+    for (field, bad) in [
+        ("source_url", json!("https://bad host/x.zip")),
+        ("source_url", json!("https://user@example.test/x.zip")),
+        ("checked_on", json!("2026-13-01")),
+        ("checked_on", json!("today")),
+        ("size", json!(MAX_RELEASE_BYTES + 1)),
+    ] {
+        let mut value = v2_mod();
+        value["artifacts"][0][field] = bad.clone();
+        assert_eq!(code(value), "INVALID_MANIFEST", "{field} = {bad}");
+        // The same values stay as they were for v1.
+        let mut value = skycraft();
+        if field != "size" {
+            value["artifacts"][0][field] = bad.clone();
+            Package::from_value(value).unwrap();
+        }
+    }
+    let mut value = v2_port();
+    value["port"]["runtime"]["git"] = "https://bad host/project".into();
+    assert_eq!(code(value), "INVALID_PROVENANCE");
+}
+
+#[test]
 fn unknown_schema_versions_are_refused() {
     for version in [json!(0), json!(3), json!("2"), Value::Null] {
         let mut value = release();
@@ -570,6 +604,9 @@ fn run_targets_are_native_programs_with_fixed_arguments() {
         "../x",
         "a/../b",
         "--dir=..",
+        "--dir=/abs",
+        "--dir=C:/x",
+        "-o=c:x",
         "line\nbreak",
         "nul\0",
     ] {

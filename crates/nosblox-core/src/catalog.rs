@@ -759,8 +759,10 @@ impl Package {
     }
     pub fn from_value(value: serde_json::Value) -> Result<Self> {
         reject_authored_claims(&value)?;
-        strings_resolved(&value)?;
+        // Before UNRESOLVED: callers that tolerate UNRESOLVED and then deserialize
+        // directly (CLI preview) must still see a v1 manifest with v2 fields refused.
         v2::raw(&value)?;
+        strings_resolved(&value)?;
         let mut package: Self = serde_json::from_value(value)?;
         package.native_executables();
         package.validate()?;

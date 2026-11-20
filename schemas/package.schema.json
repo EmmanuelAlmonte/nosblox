@@ -1132,7 +1132,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "pattern": "^(?!.*UNRESOLVED)(?!/)(?!.:)(?!(?:.*[/=])?\\.\\.(?:[/=]|$))[^{}\\\\\\u0000-\\u001f\\u007f]+$"
+            "pattern": "^(?!.*UNRESOLVED)(?!/)(?!.:)(?!.*=/)(?!.*=.:)(?!(?:.*[/=])?\\.\\.(?:[/=]|$))[^{}\\\\\\u0000-\\u001f\\u007f]+$"
           },
           "description": "Fixed arguments as data, passed without a shell. No placeholders yet."
         }
@@ -1498,6 +1498,38 @@
         "properties": {
           "repo": {
             "$ref": "#/$defs/httpsUrl"
+          },
+          "artifacts": {
+            "items": {
+              "properties": {
+                "source_url": {
+                  "$ref": "#/$defs/httpsUrl"
+                },
+                "checked_on": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"
+                },
+                "size": {
+                  "maximum": 8589934592
+                }
+              }
+            }
+          },
+          "port": {
+            "if": {
+              "type": "object"
+            },
+            "then": {
+              "properties": {
+                "runtime": {
+                  "properties": {
+                    "git": {
+                      "$ref": "#/$defs/httpsUrl"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "$ref": "#/$defs/catalogClaimValidator"
