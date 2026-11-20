@@ -17,8 +17,10 @@ github.com/phoenixfire808/rustports and the SkyCraft README.
    runtime subprocess at 30 Hz, owns the two-player roster, carries a "builder tool"
    between worlds, and relays guest inputs over WebRTC. In nosblox **the game is
    always the runtime**: the original executable for passthrough, the native port
-   for Rust ports. The launcher prepares, verifies, launches, supervises, restores
-   and connects people. It never steps a simulation and never carries game traffic.
+   for Rust ports, and the new game's own runtime for native packages. The launcher
+   prepares, verifies, launches, supervises, restores and connects people. The
+   **launcher process** never steps a game and never carries game traffic; a native
+   game or a hub world runs as its own process, like a port (M5, 2026-10-25).
    Reversing that relationship is the main architectural change.
 2. **What survives is the engineering posture and a few leaf modules.** That means
    bounded parsers, fail-closed checks, hash-pinned executables, manifests treated as
@@ -136,6 +138,12 @@ nosblox:       UI ─► nosblox-core ──install / verify / launch / supervis
                                                    └─► join address/ticket ──► game's own networking
 ```
 
+The rule is about the **launcher process** (M5, 2026-10-25): nosblox's own process
+never steps a game and never carries its traffic. A port, a native game or a hub
+world is a separate game process (or a sandboxed runtime, research R2) that nosblox
+supervises. The rule was written against Bridgeworks' launcher-hosted simulation;
+it does not forbid nosblox-distributed games.
+
 Four planes stay separate:
 
 | Plane | Carries | Technology |
@@ -218,8 +226,8 @@ Installation               a detected local copy; machine-local only
   baseline                 tree hash recorded before nosblox first touches it
   state                    clean | nosblox-managed | modified-unknown
 
-Package                    signed by creator npub; one schema, two kinds
-  id, version, kind: "passthrough" | "port"
+Package                    signed by creator npub; one schema, three kinds (ADR 0010)
+  id, version, kind: "passthrough" | "port" | "native"
   creator (npub), repo, license, notices, provenance[], status {works[], missing[]}
   requires.games[]         {gameId, versions[], role: host|companion|content-source}
   requires.components[]    {componentId, versionRange}      (e.g. skse64 for the resolved game version)
@@ -227,6 +235,7 @@ Package                    signed by creator npub; one schema, two kinds
   multiplayer?             MultiplayerSpec
   passthrough?             PassthroughSpec
   port?                    PortSpec
+  native?                  NativeSpec               (sketch; specified in M8)
 
 PassthroughSpec
   operations[]             closed set: extract-to(gameRel|profileRel), copy, ini-set, require-file
@@ -241,6 +250,12 @@ PortSpec
   launch                   args/env template: {game_dir} {assets_dir} {save_dir} {session_file}
   saves                    {dir template, portable?: bool}
   contract                 none | port-sdk-v1          (ports that know nothing about nosblox still work)
+
+NativeSpec                 a new game: its own runtime and assets, no owned game
+  runtime                  {prebuilt: artifact per platform} | {source: git+rev, build recipe} | {wasm: artifact}   (research R1)
+  assets[]                 its own artifacts, sha256-pinned
+  launch, saves, contract  as PortSpec; no content source
+  sandbox                  decided by research R2 before untrusted native code runs by default
 
 Component                  loader/runtime, a package-like record
   id, perGameVersion map → artifact, acquisition: direct | manual | delegated
@@ -350,6 +365,40 @@ What Nostr can and cannot enforce:
   are small and closed.
 - This replaces Bridgeworks' "one reviewed adapter in code per world" pattern, which
   does not scale.
+
+### 4.10 Hub: curated catalog, entry kinds and pinned releases (2026-11-16)
+
+Emma asked on 2026-11-16 for a plug-and-play hub and delegated its decisions;
+docs/design/hub-redesign.md section 0 lists each choice (D0 to D12) and is the
+specification. This section records what those choices change in this document.
+
+- **Entry kinds.** Manifest schema v2 (ADR 0014) adds an entry kind to the one schema:
+  `mod-package`, `source-port`, `engine`, `recompilation`, `decomp-port`,
+  `crossplay-addon` and `tool`. The data models of section 4.3 stay as they are; an
+  entry kind says what the entry is to the player and maps onto one of them (ADR 0014
+  has the table). Schema v1 manifests keep loading unchanged. The `native` kind of
+  ADR 0010 is still a sketch outside the schema.
+- **Curated catalog, no service.** "nosblox picks" is a small list kept as data in this
+  repository (`registry/catalog/`) and shipped with the app. Each entry pins exact
+  files (name, bytes, SHA-256, official URL, date checked, who acquired or reviewed
+  them) and moves through `candidate`, `evaluated`, `pinned`, `listed`,
+  `update-pending` and `revoked`. A new upstream release never replaces a listed pin by
+  itself. There is no catalog server, no upload, no publishing service and no
+  third-party catalog API. This replaces "catalog" as a later phase for the curated
+  list only; a public catalog stays M10.
+- **Review records are not manifest fields.** A dated record says who looked at which
+  hash. It lives beside the catalog entry, never inside a manifest, so a package still
+  cannot make a claim about itself (section 5 and ADR 0006 are unchanged).
+- **Pinned releases.** `execution: pinned-release` runs an upstream's own pinned
+  release under the ports supervisor (docs/design/ports-m4.md, amendment HX11).
+  BO2Rust stays `local-dev`: nobody hosts its binaries.
+- **Bring your own file.** A player's own file is hashed on their PC against the list
+  the project publishes. It is never uploaded, copied off the PC or shared.
+- **Checks, not verdicts.** The app names each check it ran and never calls a package
+  safe (hub-redesign.md 4.3 and 4.4). Approval stays per hash and stays consent.
+- **Unchanged.** The anti-cheat refusal list, never forwarding game bytes, never
+  distributing game files, the local blocklist, exact uninstall, the zap boundaries
+  and every approval gate. Each new pin is still a gate-1 approval by Emma.
 
 ### 4.10 Zaps (NIP-57 tips for creators and other users)
 
@@ -818,16 +867,26 @@ game files.
 
 ---
 
-## 6. Phased roadmap
+## 6. Roadmap
 
-| Phase | Goal | Exit criterion |
+Revised 2026-10-25 (M5) and 2026-11-19 (hub redesign, HX2). The original phase table
+(phases 0-5, 2026-10-05) is in git history; its trust, zap and catalog items moved into
+the rows below. docs/backlog.md tracks every row's status and evidence.
+
+| Milestone | Goal | Exit criterion |
 |---|---|---|
-| **0. Freeze and seed** (days) | Commit or branch the current WIP; tag `bridgeworks-final`; create the `nosblox` repo; write ADRs (execution models, four planes, manifest v1); decide the shell | ADRs accepted; Bridgeworks archived, not deleted |
-| **1. Foundation + SkyCraft** | `nosblox-core` and CLI: registry, detect, components, cache, deploy, supervisor; SkyCraft single-player | §7 acceptance passes on this PC |
-| **2. First Rust port** | `ports` subsystem; **BO2Rust** as a local dev package (owned content verification, launch contract, saves, LAN host/join with its own server). The rust-sandbox Source frontend serves as a contract-less third-party port test. Minimal Tauri library UI. **Trust layers 2–3:** local antivirus scan at install and capability reports (PE and JVM first), plus runtime-download declarations, with SkyCraft and BO2Rust as test subjects. | Both ports launch from nosblox with no port-side changes beyond reading args; BO2Rust two-client LAN session started by nosblox; an EICAR test file is blocked before deployment; capability reports are generated for SkyCraft's DLL/jars and BO2Rust's binaries |
-| **3. Nostr layer for both** | Identity (NIP-46/keychain), NIP-65, friends, invites carrying `SessionDescriptor`, join → auto-install → launch for SkyCraft (address) and BO2Rust (address+token); **profile zaps** with combinable payment methods (QR to any device, `lightning:`/copy, NWC sub-wallet or budget connection through the vault, amount-based routing rules) and signing methods (NIP-46 remote signer, vault key, throwaway key) (constrained LNURL requests, invoice verification, receipt validation, public/anonymous/private modes, configurable friend-list visibility); **mid-game tip panel** for the running package's creator and session members; **trust layer 7:** revocation/blocklist checks before install and launch, and NIP-56 malware reports | Two machines with separate npubs join each title through a live relay; regtest/testnet zaps through a test NWC sub-wallet and an external test wallet both produce validated receipts; a non-elevated test process cannot read the vault's memory or decrypt the stored secret without Hello, and synthetic input cannot confirm a payment; a revoked test hash is blocked at launch |
-| **4. Connectivity and presence** | Measure WAN failure rates; add a tunnel helper only if needed; private and public presence; parties across sessions | Documented WAN success matrix |
-| **5. Catalog** | Signed package events (with `zap` split tags), package zaps (splits), optional zap totals as social information (never ranking), optional NIP-75 zap goals, **trust layers 4–6 and 8** (dependency scans, reproducible-build verifier service, NIP-32 curator attestations, update capability diffs, trust-level policy UI), curator lists, Blossom/GitHub artifacts, publish lint, creator dev loop; import research entries as listings; add a BepInEx/Unity title and ror2l to prove generality | A third-party creator publishes a package that installs through curation |
+| **M1** (done 2026-10-07) | nosblox-core and CLI: SkyCraft install, launch and exact restore | Live acceptance on Emma's Skyrim |
+| **M2-M3** (implemented) | Nostr identity, friends, presence, private invites and relays | Two-PC live acceptance (S8.2, needs Emma) |
+| **M4** (slices 1-2, Mac play) | BO2Rust built, approved and played from nosblox on Windows and macOS; join a friend | One-PC journey passed (JF7); two-PC and Windows + Mac playtests (JF8, MP8, need Emma) |
+| **M5** Vision alignment | Docs state both halves of the vision; the launcher-process rule; ADR 0010 | Folded into AGENTS.md and this document on 2026-11-19 (hub-redesign.md D12); Emma reviews the vision wording |
+| **Verification and tips** (2026-11-14) | Capability reports, evidence levels, local blocklist commands; zap tips paid from the player's own wallet | docs/design/verification-and-tips.md section 6; a real tip is Emma's (ZT10) |
+| **Hub redesign** (2026-11-16) | New shell and item page, schema v2 with entry kinds, the curated catalog, bring-your-own-file check, pinned releases, Updates view | docs/design/hub-redesign.md; first picks need Emma's pin approvals (HX12) |
+| **M6** Generic package pipeline | One manifest-driven library, package page and lifecycle per kind instead of per-title code | Largely delivered by the hub redesign (HX4, HX5, HX8); SkyCraft and BO2Rust keep passing their live tests |
+| **M7** Share with friends | Signed package events and artifacts by hash, sent to friends over invites; install through the existing trust gates | A friend installs a package shared from your PC |
+| **M8** First native game | One small multiplayer native game, or the hub world (V1), as `kind: native` | Invites and presence work for it unchanged |
+| **M9** Creation path | Creator workflow: template, local dev loop, publish lint, AI-use note | A new game goes from template to a friend's PC |
+| **M10** Public catalog and curation | Curator lists and attestations beyond the bundled list | A third-party creator publishes a package that installs through curation |
+| Ongoing | port-sdk (names, avatars and status inside games); WAN connectivity when measured | Each by its own spec |
 
 ---
 

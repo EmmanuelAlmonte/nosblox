@@ -14,6 +14,24 @@ skills, goals or data to this one. If a memory or note mentions nosblox and
 predates 2026-10-05, or refers to QBitNostrW, treat it as the old project and
 ignore it.
 
+## Product vision (Emma, 2026-10-25)
+
+nosblox aims to be an OASIS-like platform on Nostr: one identity, one friends list
+and one way to invite people, across two kinds of games.
+
+- **Existing games:** play the games you own, mod them, and share mods and setups
+  with friends. Passthrough mods (SkyCraft), native ports (BO2Rust) and the curated
+  hub entries (docs/design/hub-redesign.md) are this half.
+- **New games:** create, publish, discover and play new games, including AI-made
+  ones. These would be native packages with their own runtime and assets (ADR 0010,
+  a sketch; nothing in the schema yet).
+
+Milestones deliver this step by step (docs/design/architecture.md section 6). A limit
+under "Scope and specification" belongs to the current work, not to the product. A
+later milestone changes it through its own spec and Emma's approval. Emma approved the
+vision on 2026-10-25; this wording was folded in from the parked M5 branch on
+2026-11-19 (hub-redesign.md D12) and still awaits her read.
+
 ## Current state
 
 Read docs/recon-m1.md and docs/implementation-m1.md before continuing. Emma approved
@@ -56,10 +74,19 @@ specification. She delegated its decisions ("you pick and work"); the coordinato
 the defaults of its section 0: direction A with C's setup stepper, a small curated
 catalog shipped as data in this repo (no catalog server), the first new titles OpenTTD,
 OpenRCT2 and OpenMW, `execution: pinned-release` for upstream releases, bring-your-own
-game files hashed on the player's PC only, one consent screen per new hash. These
-override the "no catalog", "additional titles" and `local-dev`-only lines below where
-they conflict; every approval gate still holds (each new pin is a gate-1 approval).
-Backlog rows HX1 to HX16 track it.
+game files hashed on the player's PC only, one consent screen per new hash. The lines
+under "Scope and specification" and "Manifest and admission" now state these choices;
+every approval gate still holds (each new pin is a gate-1 approval). Backlog rows HX1
+to HX16 track it.
+
+On 2026-11-19 Emma set the goal "complete all" of: HX2, HX8 to HX11, HX13, HX14, the
+later rows HX15 and HX16, the Mac rows MP0, MP3, MP4 and MP7, TV6, TV7, the later rows
+TV10 to TV12, S8.3 and the eight open S8.1 findings. That is the go-ahead to build
+those rows, including the ones marked "later". It approves no gate: no download, no
+real pin, no real payment and no setting change came with it. Where a later row needs
+something that does not exist (events that hold a file, a verifier service, other
+curators), only its local, fixture-tested part is built and the backlog says what is
+missing.
 
 ## Scope and specification
 
@@ -81,15 +108,21 @@ Backlog rows HX1 to HX16 track it.
   before that d60deaa7, the ports-m4.md `<PIN>` of JF0, and 26e88487, Emma,
   2026-10-17); nosblox builds and runs it only as ports-m4.md specifies, never
   from the BO2Rust checkout's own scripts, and never writes to that checkout.
-- The game or port owns its simulation and networking. The launcher never steps
-  simulation, relays gameplay traffic, or owns game authority.
+- The game or port owns its simulation and networking. The launcher process never
+  steps a game, relays gameplay traffic, or owns game authority. A port, a pinned
+  release or a later native game runs as its own supervised process.
 - Keep identity/social, signaling, optional connectivity and game data separate.
   Multiplayer support is limited to docs/design/multiplayer-m3.md (Emma,
   2026-10-09): private presence, invites and session signaling over Nostr, and
   connectivity that reaches the game's own networking. Never forward game bytes.
-  Do not implement a catalog or publishing service, port execution beyond
-  ports-m4.md, additional stores/titles beyond Black Ops 2 as a read-only content
-  source, or a virtual file system.
+- The hub follows docs/design/hub-redesign.md (Emma, 2026-11-16; decisions D0 to D12
+  taken by the coordinator on her delegation). In scope: a small curated catalog kept
+  as data in this repository (`registry/catalog/`) and shipped with the app; titles
+  beyond SkyCraft and BO2Rust only as entries of that catalog, each pin a gate-1
+  approval; the bring-your-own-file check, which hashes the player's file on their PC
+  and never uploads, copies or shares it. Do not implement a catalog server, an upload
+  or publishing service, third-party catalog APIs, detection of more stores, port
+  execution beyond ports-m4.md and its amendments, or a virtual file system.
 - Nostr identity and friends (milestone 2, phase 1) is implemented in
   `crates/nosblox-social` and the desktop app (Emma approved, 2026-10-08).
   docs/design/social-m2.md is its specification. Presence, invites and private
