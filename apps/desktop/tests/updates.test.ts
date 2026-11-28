@@ -76,13 +76,15 @@ describe('Updates wording (hub-redesign.md 4.3)', () => {
     const banned = ['safe', 'clean', 'clear', 'verified', 'trusted', 'malware', 'virus', 'ok', 'pass', 'passed', 'secure', 'harmless', 'certified', 'guaranteed', 'sandboxed', 'virus-free', 'malware-free'];
     const strings = (value: unknown): string[] => typeof value === 'string' ? [value] : typeof value === 'function' ? [String((value as (...args: unknown[]) => unknown)(1, 'x'))]
         : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+    const verdicts = (all: string[]) => all.filter(entry => banned.some(word => new RegExp(`\\b${word}\\b`, 'i').test(entry)));
     it('carries no verdict word in any fixed string', () => {
         const all = strings(updateTexts);
         expect(all.length).toBeGreaterThan(30);
-        expect(all.filter(entry => banned.some(word => new RegExp(`\\b${word}\\b`, 'i').test(entry)))).toEqual([]);
+        expect(verdicts(all)).toEqual([]);
     });
-    it('control: a verdict word is caught', () => {
-        expect(strings({ a: 'Matches and is safe' }).filter(entry => /\bsafe\b/i.test(entry))).toHaveLength(1);
+    it('control: a verdict word added to the table, or to a status, is caught by the same check', () => {
+        expect(verdicts(strings({ ...updateTexts, extra: 'Matches and is safe' }))).toEqual(['Matches and is safe']);
+        expect(verdicts(strings({ status: { x: { label: 'Verified', description: 'Looks OK' } } }))).toEqual(['Verified', 'Looks OK']);
     });
 });
 
@@ -131,6 +133,16 @@ describe('UpdatesContent', () => {
         expect(open).toHaveBeenCalledExactlyOnceWith('skycraft');
         // OpenRCT2 lists a step but has no flow in this app: it says so instead of a button.
         expect(decode(renderToStaticMarkup(tree))).toContain(updateTexts.noFlow);
+        // SkyCraft's uninstall, plan and install all have flows on its page: no gap note.
+        expect(decode(renderToStaticMarkup(tree))).not.toContain(updateTexts.someNoFlow);
+    });
+    it('says so when the item page lacks a step (port remove), while still linking there', () => {
+        const port = { ...item('update-available'), entry: 'bo2rust', title: 'BO2Rust', steps: [
+            { order: 1, command: 'remove', args: ['bo2rust', '--json'], what: '' },
+            { order: 2, command: 'prepare', args: ['bo2rust', '--json'], what: '' },
+        ] };
+        const html = decode(renderToStaticMarkup(React.createElement(UpdateRow, { item: port, openable: true, open: () => {} })));
+        expect(html).toContain(updateTexts.someNoFlow); expect(html).toContain(updateTexts.openEntry('BO2Rust'));
     });
     it('the screen reads only: its API calls are getUpdates and listCatalog', () => {
         expect([...new Set([...updatesSource.matchAll(/\bapi\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(['getUpdates', 'listCatalog']);

@@ -76,6 +76,7 @@ export const updateTexts = {
     interrupted: 'A change was interrupted. Repair it first.',
     openEntry: (title: string) => `Open ${title}`,
     noFlow: 'This app cannot do these steps yet.',
+    someNoFlow: 'The game page cannot do every step here yet.',
     status: {
         'up-to-date': { label: 'Matches the listed version', description: 'What is installed is the version the catalog lists now.' },
         'update-available': { label: 'Newer version listed', description: 'The catalog lists a newer version. Its new files need your approval before they run.' },
@@ -101,6 +102,11 @@ export const updateTexts = {
 export const updateBadgeKind: Record<UpdateStatus, 'ok' | 'warn' | 'bad' | 'plain'> = {
     'up-to-date': 'ok', 'update-available': 'warn', 'update-pending-review': 'plain', 'installed-pin-revoked': 'bad', 'installed-pin-unknown': 'plain',
 };
+/**
+ * Whether the item page has a flow for this step. The desktop host registers no port `remove`
+ * and no `release …` command, so those steps exist only in the CLI for now.
+ */
+export const hasWindowFlow = (step: UpdateStep): boolean => step.command !== 'release' && step.command !== 'remove';
 /** The plain name of one step; a command this build does not know shows the CLI's own sentence. */
 export function stepLabel(step: UpdateStep): string {
     const key = step.command === 'release' ? `release ${step.args[0] ?? ''}` : step.command;

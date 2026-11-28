@@ -29,14 +29,21 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [offlineUndelivered, setOfflineUndelivered] = useState<{ pubkey: string; npub: string }[]>([]);
-    const [recheck, setRecheck] = useState(0);
     useEffect(() => {
         let current = true;
         setPresence(off); setLoading(true); setError(''); setQuery(''); setOfflineUndelivered([]);
         void api.getPresence().then(value => { if (current) setPresence(value); }, e => { if (current) setError(presenceErrorMessage(e)); })
             .finally(() => { if (current) setLoading(false); });
         return () => { current = false; };
-    }, [api, identity?.pubkey, revision, recheck]);
+    }, [api, identity?.pubkey, revision]);
+    /** Check again: reads the view once more and changes nothing else on the panel. */
+    const [checking, setChecking] = useState(false);
+    const recheck = async () => {
+        setChecking(true);
+        try { setPresence(await api.getPresence()); }
+        catch (e) { setError(presenceErrorMessage(e)); }
+        finally { setChecking(false); }
+    };
     const relays = presence.enabled ? presence.relays ?? [] : [];
     const notLive = relays.filter(relay => !relay.live);
     const shared = presence.shared.map(contact => contact.pubkey);
@@ -76,7 +83,7 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
             <p className="hint">{presenceRelayTexts.summary(relays.length - notLive.length, relays.length)}</p>
             {notLive.length > 0 && <details><summary>{presenceRelayTexts.details(notLive.length)}</summary><ul>{notLive.map(relay =>
                 <li key={relay.url}><bdi className="mono">{untrustedText(relay.url, MAX_RELAY_TEXT)}</bdi><span className="hint">{relayReason(relay.error)}</span></li>)}</ul></details>}
-            {notLive.length > 0 && <button className="small-btn" disabled={loading || busy} onClick={() => setRecheck(n => n + 1)}>{presenceRelayTexts.recheck}</button>}
+            {notLive.length > 0 && <button className="small-btn" disabled={loading || busy || checking} onClick={() => void recheck()}>{presenceRelayTexts.recheck}</button>}
         </div>}
         {snapshot?.privateOnly && <p className="hint">Friends receive your status only through a private relay you both added.</p>}
         <fieldset disabled={disabled || identity?.kind !== 'local'}>

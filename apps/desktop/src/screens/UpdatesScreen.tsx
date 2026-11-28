@@ -1,5 +1,5 @@
 import type { LauncherApi, UpdateItem, UpdatesReport } from '../api/types';
-import { stepLabel, updateBadgeKind, updateTexts } from '../api/updates';
+import { hasWindowFlow, stepLabel, updateBadgeKind, updateTexts } from '../api/updates';
 import { Badge, Status, useLoad, type LoadState } from '../components/shared';
 import './updates.css';
 // HX14 Updates view (hub-redesign.md 3.3, 5.7): one row per installed entry, read from
@@ -51,7 +51,8 @@ export function UpdateRow({ item, openable, open }: { item: UpdateItem; openable
         {item.interrupted && <p className="warn-text">{updateTexts.interrupted}</p>}
         {item.steps.length > 0 && <><h3>{updateTexts.stepsTitle}</h3><ol className="update-steps">{item.steps.map(step =>
             <li key={step.order}><bdi>{stepLabel(step)}</bdi></li>)}</ol></>}
-        {openable ? <div className="actions"><button className="btn" onClick={() => open(item.entry)}>{updateTexts.openEntry(name)}</button></div>
-            : item.steps.length > 0 && <p className="hint">{updateTexts.noFlow}</p>}
+        {openable && <div className="actions"><button className="btn" onClick={() => open(item.entry)}>{updateTexts.openEntry(name)}</button></div>}
+        {item.steps.length > 0 && (!openable ? <p className="hint">{updateTexts.noFlow}</p>
+            : item.steps.some(step => !hasWindowFlow(step)) && <p className="hint">{updateTexts.someNoFlow}</p>)}
     </article>;
 }

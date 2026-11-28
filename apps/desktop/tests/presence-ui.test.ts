@@ -244,12 +244,19 @@ describe('per-relay presence report', () => {
         await mountWith(view(undefined));
         expect(mounted!.html()).not.toContain('presence-relays');
     });
-    it('Check again reads the presence view once more', async () => {
+    it('Check again reads the presence view once more and keeps the rest of the panel as it is', async () => {
         const api = await mountWith(view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]));
         const read = vi.mocked(api.getPresence); const before = read.mock.calls.length;
+        mounted!.search('Casey'); mounted!.render();
+        read.mockResolvedValue(view([{ url: 'wss://auth.example.test', live: true, error: null }]));
         const button = elements(mounted!.render()).find(el => el.type === 'button' && text(el) === presenceRelayTexts.recheck)!;
-        (button.props.onClick as () => void)(); mounted!.render(); await settle(); mounted!.render();
+        (button.props.onClick as () => void)(); mounted!.render();
+        // While it reads, the switch stays on and the search stays.
+        expect(mounted!.input('Online status').props.checked).toBe(true);
+        await settle(); mounted!.render();
         expect(read.mock.calls.length).toBe(before + 1);
+        expect(mounted!.input('Search friends').props.value).toBe('Casey');
+        expect(mounted!.html().replaceAll('&#x27;', "'")).toContain(presenceRelayTexts.summary(1, 1));
     });
     it('mock path: the relay-auth preview reports two relays with the sign-in reasons', async () => {
         const api = new MockApi(0); api.setSignalScenario('relay-auth');
