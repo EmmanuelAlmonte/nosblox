@@ -2605,6 +2605,12 @@ fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
         new_id()
     ));
     fs::create_dir_all(catalog.join("manifests")).unwrap();
+    // macOS: the temp folder is under /var, a symbolic link the CLI refuses.
+    let catalog = if cfg!(windows) {
+        catalog
+    } else {
+        catalog.canonicalize().unwrap()
+    };
     let platform = if cfg!(windows) { "windows" } else { "macos" };
     fs::write(
         catalog.join("manifests/fixture-release.json"),
