@@ -1260,3 +1260,14 @@ server); the push of the docs commits (no GitHub sign-in over SSH on either mach
   `nosblox-social` tests passed in three full runs after the fix.
 - Mac and PC 1 apps and CLIs rebuilt from these commits (playtest kit, "Mac app build").
   The stray BO2Rust server (pid 25090) had stopped by 13:39; no agent here stopped it.
+
+## 2026-11-28 - RV5: installation lock files no longer pile up on the Mac
+
+- Found 11,855 empty `nosblox-installation-<hash>.lock` files in the Mac's temp folder,
+  all from that day's test runs: the unix installation lock never removed its file.
+- Lane `deploy/rv5-lock-files`: the holder removes the file before releasing; a taker
+  re-checks the file after locking and starts over if it was removed; a link at the
+  lock path is refused. Windows unchanged. Four tests and four negative controls.
+- Full Mac run passed (workspace 1339, Tauri 149); passing runs leave nothing in the
+  temp folder. One independent review: nothing blocking. Waits for Emma's yes before
+  merge (deploy work). The old files were removed lock-first; none was held.

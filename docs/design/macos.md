@@ -98,7 +98,7 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
 | Cross-process stop and status | Open the Job by name | The state file's recorded PIDs, each used only while its process still runs the planned runtime output (`proc_pidpath`), so a reused PID is never signalled |
 | Runtime output lock | Outputs opened deny-write/deny-delete for the whole session, then hashed | No mandatory locks on macOS. Hash at session start as now, then before every spawn check that file identity, size and modification time are unchanged (`RUNTIME_CHANGED` otherwise). Weaker than Windows against a same-user process racing the check; recorded as a known difference |
 | Secret files (`ports/secret.rs`) | New file, protected DACL with one full-access entry for the user | New file (`create_new`) with mode `0600` in a `0700` session folder; check: regular file, not a link, owner is the effective user, no group or other bits |
-| Installation lock (`util::installation_lock`) | Named mutex `Local\nosblox-installation-<hash>` | `File::try_lock` on `<temp>/nosblox-installation-<hash>.lock` (per-user `TMPDIR`), keyed by the lower-cased canonical path |
+| Installation lock (`util::installation_lock`) | Named mutex `Local\nosblox-installation-<hash>` | `File::try_lock` on `<temp>/nosblox-installation-<hash>.lock` (per-user `TMPDIR`), keyed by the lower-cased canonical path. The holder removes the file before it releases the lock; a taker checks after locking that the path still names the file it locked and otherwise starts over (8 tries); a symbolic link at the path is refused (RV5) |
 | Child paths (`util::ordinary_child_path`) | Strip the verbatim prefix, refuse UNC/device/long paths | The canonical absolute path as is |
 | Game environment (`supervisor::game_environment`) | Allowlist with Windows folders | `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG` when set, and `PATH=/usr/bin:/bin:/usr/sbin:/sbin` |
 | Elevation (`supervisor::is_elevated`) | Token elevation | Effective user is root |
@@ -164,7 +164,10 @@ review fixes"); these three stay open, each with why:
   Object). Fix: a `SIGTERM` the CLI turns into ending its tool groups.
 - The installation lock file lives in the temp folder from `TMPDIR`. The app and SSH
   sessions resolve the same per-user folder today; a caller with another `TMPDIR`
-  would lock a different file.
+  would lock a different file. A build from before RV5 does not make the after-lock
+  check, so a pre-RV5 and an RV5 build working on one installation at once could both
+  hold it: replace the app and the CLI together. Deleting the file from outside while
+  it is held still lets a second taker in, as before RV5.
 
 ## Out of scope
 

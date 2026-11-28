@@ -51,7 +51,10 @@ pub struct InstallationGuard {
     handle: windows::Win32::Foundation::HANDLE,
     /// The locked file; closing it releases the lock.
     #[cfg(unix)]
-    _file: File,
+    file: File,
+    /// Where the lock file lives; removed again before the lock is released.
+    #[cfg(unix)]
+    path: PathBuf,
 }
 impl Drop for InstallationGuard {
     fn drop(&mut self) {
@@ -60,7 +63,38 @@ impl Drop for InstallationGuard {
             let _ = windows::Win32::System::Threading::ReleaseMutex(self.handle);
             let _ = windows::Win32::Foundation::CloseHandle(self.handle);
         }
+        // Remove the lock file while it is still locked, so lock files do not pile up
+        // in the temp folder (RV5). A taker that opened this file before the removal
+        // finds, after locking it, that the path no longer names it and starts over
+        // (`installation_lock`). Remove only the file this guard holds.
+        #[cfg(unix)]
+        if lock_path_names(&self.path, &self.file) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
+}
+/// True when `path` still names the open file `file` (same device and inode).
+#[cfg(unix)]
+fn lock_path_names(path: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(path), file.metadata()) {
+        (Ok(at_path), Ok(held)) => at_path.dev() == held.dev() && at_path.ino() == held.ino(),
+        _ => false,
+    }
+}
+/// The per-user lock file of one installation root (unix). Public for tests.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn installation_lock_path(root: &Path) -> Result<PathBuf> {
+    // Keyed like the Windows mutex (lower case: the default macOS volume is
+    // case-insensitive too).
+    let key = sha256(
+        root.canonicalize()?
+            .to_string_lossy()
+            .to_lowercase()
+            .as_bytes(),
+    );
+    Ok(std::env::temp_dir().join(format!("nosblox-installation-{key}.lock")))
 }
 pub fn installation_lock(root: &Path) -> Result<InstallationGuard> {
     #[cfg(windows)]
@@ -98,31 +132,50 @@ pub fn installation_lock(root: &Path) -> Result<InstallationGuard> {
     }
     #[cfg(unix)]
     {
-        // An advisory lock on a per-user temp file, keyed like the Windows mutex
-        // (lower case: the default macOS volume is case-insensitive too).
-        let key = sha256(
-            root.canonicalize()?
-                .to_string_lossy()
-                .to_lowercase()
-                .as_bytes(),
-        );
-        let path = std::env::temp_dir().join(format!("nosblox-installation-{key}.lock"));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
-        match file.try_lock() {
-            Ok(()) => Ok(InstallationGuard { _file: file }),
-            Err(fs::TryLockError::WouldBlock) => Err(Error::new(
-                "INSTALLATION_BUSY",
-                "Another nosblox operation owns this installation",
-            )),
-            Err(fs::TryLockError::Error(error)) => {
-                Err(Error::new("INSTALLATION_BUSY", error.to_string()))
+        // An advisory lock on a per-user temp file. The holder removes the file
+        // before it lets go, so a taker checks after locking that the path still
+        // names the file it locked; if not, the file it opened was already released
+        // and removed, and it starts over with the file now at the path.
+        let path = installation_lock_path(root)?;
+        for _ in 0..8 {
+            // A link at the lock path would be followed by `open` but never match the
+            // locked file, so say what it is instead of retrying.
+            if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+                return Err(Error::new(
+                    "INSTALLATION_BUSY",
+                    format!(
+                        "The installation lock {} is a symbolic link; nosblox does not follow it",
+                        path.display()
+                    ),
+                ));
+            }
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)?;
+            match file.try_lock() {
+                Ok(()) => {
+                    if lock_path_names(&path, &file) {
+                        return Ok(InstallationGuard { file, path });
+                    }
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(Error::new(
+                        "INSTALLATION_BUSY",
+                        "Another nosblox operation owns this installation",
+                    ));
+                }
+                Err(fs::TryLockError::Error(error)) => {
+                    return Err(Error::new("INSTALLATION_BUSY", error.to_string()));
+                }
             }
         }
+        Err(Error::new(
+            "INSTALLATION_BUSY",
+            "Another nosblox operation kept taking and releasing this installation; try again",
+        ))
     }
     #[cfg(not(any(windows, unix)))]
     {
