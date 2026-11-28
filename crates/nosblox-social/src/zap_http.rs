@@ -232,6 +232,9 @@ pub struct ZapClient {
     /// Which resolved addresses may be dialled. `check_addresses` (public
     /// unicast only) in every client but the regtest lab's.
     addresses: fn(&[IpAddr]) -> Result<()>,
+    /// The port dialled: 443 in every client but the regtest lab's
+    /// (the lab's `LAB_HTTPS_PORT`).
+    port: u16,
 }
 
 impl ZapClient {
@@ -243,6 +246,7 @@ impl ZapClient {
             clock: Arc::new(SystemClock),
             network: ZapNetwork::Mainnet,
             addresses: check_addresses,
+            port: HTTPS_PORT,
         }
     }
 
@@ -272,9 +276,9 @@ impl ZapClient {
     /// Regtest lab only (3.15). The given roots are the only trust anchors
     /// (the lab's own CA; an empty store fails every handshake). The resolver
     /// knows one name and gives it this PC's loopback address; the address
-    /// rule accepts that address alone; the invoice network is regtest. URL
-    /// and host policy, port 443, TLS 1.3, the deadline and every cap are the
-    /// production ones.
+    /// rule accepts that address alone; the invoice network is regtest; the
+    /// port is the lab's `LAB_HTTPS_PORT` (443 on Windows). URL and host policy,
+    /// TLS 1.3, the deadline and every cap are the production ones.
     #[cfg(feature = "zap-lab")]
     #[doc(hidden)]
     pub fn lab(roots: RootCertStore) -> Self {
@@ -284,6 +288,7 @@ impl ZapClient {
             clock: Arc::new(SystemClock),
             network: ZapNetwork::Regtest,
             addresses: crate::zap_lab::lab_addresses,
+            port: crate::zap_lab::LAB_HTTPS_PORT,
         }
     }
 
@@ -302,6 +307,7 @@ impl ZapClient {
             clock,
             network,
             addresses: check_addresses,
+            port: HTTPS_PORT,
         }
     }
 
@@ -377,7 +383,7 @@ impl ZapClient {
         for address in attempts {
             let dial = self
                 .dialer
-                .dial(SocketAddr::new(address, HTTPS_PORT), url.host());
+                .dial(SocketAddr::new(address, self.port), url.host());
             if let Ok(Ok(connected)) = tokio::time::timeout(share, dial).await {
                 stream = Some(connected);
                 break;

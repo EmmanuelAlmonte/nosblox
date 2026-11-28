@@ -4,6 +4,7 @@ A private Lightning network on this PC, for testing tips end to end with
 coins that have no value. Spec: `docs/design/verification-and-tips.md` 3.15.
 
 Run the scripts from this folder in PowerShell (5.1 or 7). No admin rights.
+On macOS, use `lab.sh` instead (see "On macOS" below).
 
 ## What is real
 
@@ -98,8 +99,8 @@ certificate store.
   only.
 - `pay.ps1` with no invoice pays the newest open invoice, whoever asked
   for it. `pay.ps1 -Show` prints it and pays nothing.
-- Windows only for now. On macOS a lab build would share the real app's
-  login-keychain item, so do not build it there.
+- The lab app (`run-app.ps1`) is Windows only. On macOS a lab build of the app
+  would share the real app's login-keychain item, so `lab.sh run-app` refuses.
 
 ## Reset
 
@@ -111,3 +112,30 @@ certificate store.
 
 After a reset, run `up.ps1` again. `reset.ps1` refuses when the lab app's
 data holds a deployment record: uninstall that in the lab app first.
+
+## On macOS
+
+`lab.sh` is the shell form of the scripts above, with the same steps and refusals.
+No root. Docker comes from colima (`colima start`); set `DOCKER_CONFIG` if your
+Docker CLI config needs it (on Emma's Mac: `~/.docker-nosblox`).
+
+```sh
+./lab.sh up              # setup when needed, containers, channel, provider
+./lab.sh check --sats 21 # invoice, payment and receipt, in one go
+./lab.sh pay [--show] [INVOICE]
+./lab.sh status
+./lab.sh down
+./lab.sh reset [--yes] [--app-data]
+```
+
+Differences from Windows:
+
+- Lab folder: `~/Library/Application Support/nosblox-lab` (or `NOSBLOX_LAB_DIR`),
+  mode 700.
+- The provider listens on `127.0.0.1:8443`, not 443: macOS lets a program that is
+  not root listen below 1024 only on the wildcard address, and the provider must
+  listen on loopback alone. A lab build dials 8443 off Windows
+  (`zap_lab::LAB_HTTPS_PORT`); the URL, Host header and TLS name are unchanged.
+- OpenSSL is the one on `PATH` (Homebrew's on Emma's Mac).
+- `run-app` refuses (keychain, above). `check` covers the whole exchange without
+  the window.

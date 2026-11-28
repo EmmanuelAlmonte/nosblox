@@ -2779,10 +2779,10 @@ What the lab is made of (`lab/lightning`, `crates/nosblox-social/examples`):
 | `lnd-recipient` | the Lightning node that makes the invoices | Docker, no port published |
 | `lnd-payer` | the Lightning node that pays; it stands in for the player's wallet | Docker, no port published |
 | channel | one channel from payer to recipient, opened and funded by `up.ps1` | on the two nodes |
-| lab provider | an LNURL-pay server with NIP-57 (`examples/lab_provider.rs`): pay request, callback, a real invoice from `lnd-recipient`, and a signed kind 9735 receipt once the node reports the invoice settled | a host process, `127.0.0.1:443`, TLS 1.3, a certificate from the lab's own CA |
+| lab provider | an LNURL-pay server with NIP-57 (`examples/lab_provider.rs`): pay request, callback, a real invoice from `lnd-recipient`, and a signed kind 9735 receipt once the node reports the invoice settled | a host process, `127.0.0.1:443` on Windows and `127.0.0.1:8443` elsewhere (`zap_lab::LAB_HTTPS_PORT`: macOS lets a program that is not root listen below 1024 only on the wildcard address), TLS 1.3, a certificate from the lab's own CA |
 | lab relay | an in-memory relay inside the provider process | `ws://127.0.0.1:7447` |
 | test accounts | two throwaway Nostr keys in the lab folder: `recipient` (profile with `lud16` `tips@pay.nosblox-lab.test`) and `provider` (signs receipts); the player's lab identity is made in the lab app | lab folder |
-| lab folder | `%LOCALAPPDATA%\nosblox-lab`, or the folder `NOSBLOX_LAB_DIR` names: the CA certificate, the provider certificate and key, the keys, the lab app's data folder, logs. Never inside the repository | this PC |
+| lab folder | `%LOCALAPPDATA%\nosblox-lab` (macOS: `~/Library/Application Support/nosblox-lab`), or the folder `NOSBLOX_LAB_DIR` names: the CA certificate, the provider certificate and key, the keys, the lab app's data folder, logs. Never inside the repository | this PC |
 
 The images are pinned by tag and digest in `docker-compose.yml`. The lab CA is made by
 `setup.ps1` with the OpenSSL that ships with Git: its name constraint permits only
@@ -2801,10 +2801,13 @@ production one. It replaces; it never adds:
 - Names: the resolver knows `pay.nosblox-lab.test` alone and gives it `127.0.0.1`. It
   never asks DNS. Every other name fails as unreachable.
 - Addresses: `127.0.0.1` alone. A public address is refused.
+- Port: `zap_lab::LAB_HTTPS_PORT`, 443 on Windows and 8443 elsewhere (2026-11-28, for
+  macOS). The URL, the Host header and the TLS name carry no port; only the port
+  dialled on `127.0.0.1` differs. A normal build always dials 443.
 - Trust: the only root is `ca.der` in the folder `NOSBLOX_ZAP_LAB_DIR` names. A missing
   or unreadable file leaves no root at all, so every handshake fails. There is no
   fallback to the bundled web roots.
-- Unchanged: the URL and host rules, port 443, TLS 1.3, the one TLS configuration
+- Unchanged: the URL and host rules (a URL port must still be absent or 443), TLS 1.3, the one TLS configuration
   function, no custom certificate verifier, the deadline and every cap, the pay
   request, zap request, invoice and receipt checks, the history and the dialog.
 
@@ -2855,6 +2858,9 @@ the lab folder persist, so the lab is set up once and started again with `up.ps1
 `up.ps1` never downloads by itself: it names the missing images and stops, and only
 `up.ps1 -Pull` fetches them. LND stops reporting a synced chain when the newest block
 is over two hours old, so `up.ps1` and `pay.ps1` mine a block first.
+On macOS `lab/lightning/lab.sh` does the same with subcommands (`setup`, `up`,
+`status`, `pay`, `check`, `down`, `reset`); `lab.sh run-app` refuses there, because a
+lab build of the app would share the real app's login-keychain item (2026-11-28).
 
 What a lab run proves, and what it does not:
 

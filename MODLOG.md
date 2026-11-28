@@ -1292,3 +1292,22 @@ approvals list).
   temp folder. One independent review: nothing blocking. Merged into `main` with Emma's
   yes ("Yes, merge RV5", 2026-11-28). The old files were removed lock-first; none was
   held.
+
+## 2026-11-28 - The Lightning lab runs on the Mac
+
+Emma: "Yes, port them" (the lab scripts).
+- `lab/lightning/lab.sh`: the PowerShell scripts' steps and refusals in bash 3.2
+  (`setup`, `up`, `status`, `pay`, `check`, `down`, `reset`). `run-app` refuses on
+  macOS: a lab build of the app would share the real app's login-keychain item.
+- Port: macOS refused `127.0.0.1:443` to the provider ("Permission denied (os error
+  13)"); it allows a non-root listener below 1024 only on the wildcard address, which
+  the lab must not use. `zap_lab::LAB_HTTPS_PORT` is now 443 on Windows and 8443
+  elsewhere; the lab client dials it (`ZapClient.port`; every other client 443) and the
+  provider listens on it. URL, Host header and TLS name are unchanged. Spec 3.15 says so.
+- Tested on the Mac: `lab.sh up` from nothing in about 11 s after the first build;
+  `lab.sh check --sats 21` PASSED (pay request, regtest invoice, "PAID, 21000 msat, fee 0
+  msat", receipt); refusals of a mainnet invoice and a non-invoice; `reset` dry run.
+  `nosblox-social` 622 passed (lab build) and 620 passed (normal build), clippy clean
+  in both, fmt clean; desktop backend `cargo check --features zap-lab` clean.
+- Not tested: the Windows lab after the port change (Windows keeps 443, by `cfg`); the
+  lab window on the Mac (refused).

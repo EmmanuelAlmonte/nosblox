@@ -2251,7 +2251,10 @@ fn zl2_the_lab_client_exists_only_behind_its_feature() {
             );
         }
     }
-    assert_eq!(uses, 3, "for_build, the resolver and the address rule");
+    assert_eq!(
+        uses, 4,
+        "for_build, the resolver, the address rule and the port"
+    );
     // The lab constructor: one definition, gated, and one caller (`for_build`).
     assert_eq!(holders(&sources, "pub fn lab("), ["zap_http.rs"]);
     assert!(http.contains(&format!(

@@ -7,7 +7,8 @@
 //! replaces the production client; it never adds to it:
 //!
 //! - the only name it resolves is `LAB_HOST`, and only to `127.0.0.1`;
-//! - the only address it dials is `127.0.0.1` (port 443, as always);
+//! - the only address it dials is `127.0.0.1`, on `LAB_HTTPS_PORT` (443 on
+//!   Windows; 8443 elsewhere, see there);
 //! - the only trust anchor is the lab's own CA, read from one file;
 //! - the only invoice network it accepts is regtest.
 //!
@@ -38,6 +39,13 @@ pub const LAB_CA_FILE: &str = "ca.der";
 const MAX_CA_BYTES: u64 = 16 * 1024;
 
 const LAB_ADDRESS: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// The lab provider's HTTPS port. 443 on Windows, like every provider. macOS
+/// lets a program that is not root listen below port 1024 only on the
+/// wildcard address, and the lab must listen on loopback alone, so elsewhere
+/// the lab uses 8443. The URL, the Host header and TLS name stay
+/// `LAB_HOST` with no port; only the port dialled on `127.0.0.1` differs.
+pub const LAB_HTTPS_PORT: u16 = if cfg!(windows) { 443 } else { 8443 };
 
 /// Resolves `LAB_HOST` to this PC and nothing else. It never asks DNS.
 pub struct LabResolver;

@@ -4,7 +4,8 @@
 //! Lab tooling only: it is never part of the library or the app. It serves
 //! one fixed test account, `tips@pay.nosblox-lab.test`, on this PC:
 //!
-//! - HTTPS on `127.0.0.1:443`, TLS 1.3 only, with the lab's own certificate;
+//! - HTTPS on `127.0.0.1:443` (8443 off Windows, see `HTTPS_PORT`), TLS 1.3
+//!   only, with the lab's own certificate;
 //! - a `LocalRelay` on `127.0.0.1:7447`, in memory;
 //! - invoices from the lab's recipient LND node, reached with `docker exec`.
 //!
@@ -49,7 +50,11 @@ const LAB_ADDRESS: &str = "tips@pay.nosblox-lab.test";
 const PAY_PATH: &str = "/.well-known/lnurlp/tips";
 const PAY_PREFIX: &str = "/.well-known/lnurlp/";
 const CALLBACK_PATH: &str = "/lnurlp/tips/callback";
-const HTTPS_PORT: u16 = 443;
+/// 443 on Windows; 8443 elsewhere, because macOS lets a program that is not
+/// root listen below 1024 only on the wildcard address and the provider listens
+/// on loopback alone. The same as `nosblox_social::zap_lab::LAB_HTTPS_PORT`
+/// (a lab-build test checks that).
+const HTTPS_PORT: u16 = if cfg!(windows) { 443 } else { 8443 };
 const DEFAULT_RELAY_PORT: u16 = 7447;
 const DEFAULT_CONTAINER: &str = "nosblox-lab-lnd-recipient";
 
@@ -1449,6 +1454,14 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// The provider listens where a lab build dials.
+    #[cfg(feature = "zap-lab")]
+    #[test]
+    fn https_port_is_the_lab_clients_port() {
+        assert_eq!(super::HTTPS_PORT, nosblox_social::zap_lab::LAB_HTTPS_PORT);
+        assert_eq!(super::HTTPS_PORT, if cfg!(windows) { 443 } else { 8443 });
+    }
+
     use super::*;
     use lightning_invoice::{InvoiceBuilder, PayeePubKey, PaymentSecret};
     use nosblox_social::zap_invoice::{InvoiceBinding, ZapNetwork, check_invoice};
@@ -1737,10 +1750,11 @@ mod tests {
             ],
         );
         assert_eq!(parse_request(&good).unwrap().path, PAY_PATH);
-        let with_port = head("GET /x HTTP/1.1", &["host: PAY.nosblox-lab.test:443"]);
+        let with_port = format!("host: PAY.nosblox-lab.test:{HTTPS_PORT}");
+        let with_port = head("GET /x HTTP/1.1", &[with_port.as_str()]);
         assert_eq!(parse_request(&with_port).unwrap().path, "/x");
 
-        let other_port = "Host: pay.nosblox-lab.test:8443";
+        let other_port = "Host: pay.nosblox-lab.test:9443";
         let cases: [(Vec<u8>, u16); 10] = [
             (head("POST /x HTTP/1.1", &[host]), 405),
             (head("HEAD /x HTTP/1.1", &[host]), 405),
@@ -2300,6 +2314,7 @@ mod tests {
     fn the_command_line_is_closed() {
         let dir = std::env::temp_dir().join("lab");
         let dir_text = dir.to_str().unwrap();
+        let https_port = HTTPS_PORT.to_string();
         let serve = parse_args(&arguments(&["serve", "--dir", dir_text])).unwrap();
         assert_eq!(serve.action, Action::Serve);
         assert_eq!(serve.dir, dir);
@@ -2330,7 +2345,13 @@ mod tests {
             vec!["serve", "--dir", dir_text, "--dir", dir_text],
             vec!["serve", "--dir", dir_text, "--bind", "0.0.0.0"],
             vec!["serve", "--dir", dir_text, "--relay-port", "0"],
-            vec!["serve", "--dir", dir_text, "--relay-port", "443"],
+            vec![
+                "serve",
+                "--dir",
+                dir_text,
+                "--relay-port",
+                https_port.as_str(),
+            ],
             vec!["serve", "--dir", dir_text, "--relay-port", "65536"],
             vec!["serve", "--dir", dir_text, "--container", "-it"],
             vec!["serve", "--dir", dir_text, "--container", "a b"],

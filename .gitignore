@@ -68,6 +68,7 @@
 !lab/lightning/README.md
 !lab/lightning/docker-compose.yml
 !lab/lightning/*.ps1
+!lab/lightning/lab.sh
 !crates/nosblox-connect/
 !crates/nosblox-connect/Cargo.toml
 !crates/nosblox-connect/src/
