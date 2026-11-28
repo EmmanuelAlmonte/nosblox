@@ -19,7 +19,7 @@ fn va40_passthrough_revocation_and_tamper_leave_uninstall_and_rollback_usable() 
         fs::create_dir_all(&game).unwrap();
         fs::write(
             f.base.join("steam/steamapps/appmanifest_489830.acf"),
-            b"\"AppState\" { \"appid\" \"489830\" \"installdir\" \"FixtureSkyrim\" }",
+            b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Fixture\" \"installdir\" \"FixtureSkyrim\" }",
         )
         .unwrap();
         fs::write(game.join("SkyrimSE.exe"), b"fixture game").unwrap();
