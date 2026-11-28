@@ -634,8 +634,38 @@ JSON of one fact (all members always present):
 - Checked against a key: never. There is no `verified` (or "checked") value: the
   manifest pins no signing key from an official source, so that state cannot be
   reached, and a stored file that claims it is refused. `key` is always `none-pinned`.
-- Tags: the manifest has no tag field, so `tag` is always `not-named` and no tag is
-  looked up. A tag lookup is not built.
+- Tags (HX16, built 2026-11-28, fixture-tested; VA45). A `local-dev` source port may
+  name an optional `port.runtime.tag`, a local Git tag:
+  - The name is at most 255 ASCII bytes, starts with `refs/tags/`, and uses
+    slash-separated non-empty components of letters, digits, `.`, `_` or `-`.
+  - A component may not start or end with `.` or end with `.lock`. `..` and
+    UNRESOLVED are refused, and so are spaces, control characters, revision
+    expressions and unknown fields. This holds in both manifest schemas, with their
+    other rules unchanged.
+  - The real BO2Rust manifest names no tag, because upstream has no tag for its pin.
+  - `prepare` reads the tag from local Git objects only. Every lookup uses the same
+    Git isolation as the commit read, plus `GIT_NO_LAZY_FETCH=1`.
+  - The peeled object must equal `runtime.rev` exactly. Otherwise `prepare` refuses
+    with `TAG_REV_MISMATCH` before any build or approval, on the cached-runtime path
+    too.
+  - The tag object is read with `git cat-file tag <name>`, capped at 1 MiB and 120 s.
+  - Tag states:
+    - a lightweight tag (no tag object) or an unsigned annotated tag: `none`;
+    - signature armour in an annotated tag's message: `present-not-checked`, with
+      `tag_format` `openpgp`, `ssh`, `x509` or `other`;
+    - a missing or unreadable tag: `not-read`;
+    - no tag in the manifest: `not-named`.
+  - `source-signature.json` keeps `schema_version` 1. Beside the commit fact it
+    records an optional `tag_name`, required for every named-tag state, and a
+    `tag_format`, present exactly for `present-not-checked`.
+  - `key` stays `none-pinned`. No value says checked or verified.
+  - VA20's size, schema, unknown-field and consistency refusals apply to these
+    members. `inspect` also refuses a stored fact that names another manifest tag.
+  - JSON and human `inspect` show the fact. The desktop does not display source
+    signatures, so it is unchanged.
+  - No evidence level, consent rule or blocklist rule changes.
+  - Not built: checking a signature against a pinned key, and showing the source
+    signature in the desktop.
 - A failure is one `warning:` line on stderr and records `not-read` when it can; it
   never changes the result, output or exit code of `prepare`.
 
@@ -2974,6 +3004,7 @@ Paths in the table: "core" is `crates/nosblox-core/tests`, "cli" is
 | VA23 | TV7 | Tables and texts. Every accepted name gives its capability or note from every source; `keychain-read` has its fixed text in core, the CLI and the window table and passes VA17. Control: a PE importing `CredReadW` still gives `credential-store`, and a Mach-O importing `SecItemCopyMatching` never does | Tested on the Mac (core and CLI tables); the window table test ran on Windows, 2026-11-28 (1351 vitest) |
 | VA24 | TV7 | Analyser 2. A stored `analyzer: 1` report is not used by `status --json` (`not-available`) and gives `analyzer-changed` as a baseline; `inspect` replaces it. Control: a stored analyzer-2 report with a lineage entry is used | Tested on the Mac, 2026-11-28 (cli `tests/reports_cli.rs`) |
 | VA25 | TV7 | Mac acceptance over SSH: the required cargo checks; `va4_the_running_test_program_is_read_as_its_platform_format` passes in its macOS branch (`macho`, `full`); VA16(b) on a temporary copy of the pinned BO2Rust runtime record and outputs: every output `format: macho`, `analysis: full`, `unavailable` empty; `network` for `t6-session` and `t6-client`, none for `t6-prepare` (it imports no network call; `nm -u` agrees); control: one flipped byte gives `hash-mismatch` and no stored report; the temporary folder is removed and the default data folder listing is byte-identical | Tested on the Mac, 2026-11-28 by the lane over the real pinned 5211c776 outputs (temporary copy; real folder unchanged): t6-session network and process-start, t6-client network, t6-prepare none; arm64 thin executables; the flipped-byte control gave `hash-mismatch` |
+| VA45 | HX16 | Source tags (2.1.1). A fixture Git repository is generated at test time. It covers: signed annotated tags with hand-written OpenPGP, SSH, X.509 and other armour; unsigned annotated, lightweight and nested tags; a tag at another commit (`TAG_REV_MISMATCH`); a missing tag (`not-read`). Closed tag names and the 255-byte boundary are tested under v1 and v2. Refused: planted verified or checked values, unknown members, an inconsistent tag name or format, another rev, another manifest tag. Real `prepare` records the fact and refuses a mismatch, with and without cached runtime outputs. Inspect JSON and human output show the tag facts. The shared Git isolation includes `GIT_NO_LAZY_FETCH=1`. Every new test is mutation-checked | Fixture-tested on the Mac, 2026-11-28 (16d5ab5): 7 core and 3 CLI integration tests and 1 core unit test; 11/11 production mutations caught and restored; whole workspace 1304 passed. Windows: 1414 passed, 13 ignored, fmt and clippy clean (cc7f3ce). No real signing key and no signature check; partial-clone behaviour not tested |
 | ZA1 | ZT1 | Address policy table: every refused range and name form is refused, each alone and mixed with a public address, with no connection made; the neighbours of each range are accepted. URL and host forms: other ports, userinfo, a fragment, an upper-case scheme, IP literals in every spelling, over-long labels and names. Control: public answers are dialled | Tested: social `zap_proto.rs` (8 `za1_*` tests and the percent-encoding test), `zap_net.rs` (1) |
 | ZA2 | ZT1 | HTTPS client: every 3xx, a non-200 status, headers over 8 KiB, a body over 64 KiB, more than 80 KiB from the socket, a chunked body, a content encoding, missing or doubled framing headers, and seven kinds of stall are each refused or bounded: a lookup that never answers and five kinds of slow or missing reply end at the 5-second deadline, and connect attempts that never complete end at the 4-second connect budget. The name is resolved once per request. When the first address family does not answer, an address of the other family is tried next, and the reply still arrives inside the deadline; the dial order alternates the families, at most four attempts. Each case has a passing control | Tested: social `zap_net.rs` (11 `za2_*` tests). Added with the review corrections: the address-family case (`za2_a_stalled_address_family_does_not_hide_the_other_one`), and the "no connection" case of `za2_slow_and_stalled_replies_end_at_the_one_deadline` now expects three dials and an end at about 4 seconds, where it was about 5. Its upper time bounds could fail on a heavily loaded PC |
 | ZA2b | ZT1 | The production dialer, called with a loopback address and the server name `pay.example.test`. (a) A plain-TCP server fails with a TLS error at once, not a timeout. (b) A TLS server with a certificate from a synthetic CA fails with an unknown-issuer certificate error. (c) Control: the same config function, given only the test CA as root, completes the handshake at TLS 1.3 for `pay.example.test` and refuses another name. (d) A source scan finds no `dangerous(` and one caller of the config function. The CA, leaf and leaf key are DER constants in the test file | Tested: social `zap_net.rs` (4 `za2b_*` tests). Not tested: a handshake against the bundled web roots; a TLS 1.2 refusal |
