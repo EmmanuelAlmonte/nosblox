@@ -2468,16 +2468,8 @@ impl Engine {
             State::Restored => self.verify_restored(&ledger, full),
             State::Deployed => {
                 // RV2: a game executable that is not there at all means the game was
-                // uninstalled or moved, not updated; launch checks this too.
-                if executable_absent(&ledger) {
-                    return Err(Error::new(
-                        "GAME_MISSING",
-                        format!(
-                            "{} is missing from the game folder. {GAME_MISSING_REMEDY}",
-                            ledger.plan.game_executable
-                        ),
-                    ));
-                }
+                // uninstalled or moved, not updated. The CLI's launch asks first too.
+                refuse_missing_game(&ledger)?;
                 for entry in &ledger.plan.writes {
                     if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
                         != Some(&entry.post_sha256)
@@ -2607,6 +2599,21 @@ pub fn missing_game_files(ledger: &Ledger) -> Result<Vec<String>> {
         .filter(|e| !present.contains(&e.path))
         .map(|e| e.path.clone())
         .collect())
+}
+
+/// RV2: `GAME_MISSING` with the remedy when the game executable is certainly not
+/// there, so a launch or a check does not call a removed game an update.
+pub fn refuse_missing_game(ledger: &Ledger) -> Result<()> {
+    if executable_absent(ledger) {
+        return Err(Error::new(
+            "GAME_MISSING",
+            format!(
+                "{} is missing from the game folder. {GAME_MISSING_REMEDY}",
+                ledger.plan.game_executable
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// True only when the game executable is certainly not there: any other error (no

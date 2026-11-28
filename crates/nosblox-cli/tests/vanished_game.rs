@@ -155,6 +155,16 @@ fn a_vanished_game_refuses_repair_and_uninstall_and_writes_nothing() {
         refused.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
         "{refused}"
     );
+    // With the store manifest gone too, launch refuses at the installation check,
+    // which names the missing executable and the remedy, not the update remedy.
+    let out = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    let launch = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        launch.starts_with("INSTALLATION_AUTHORITY:") && launch.contains("SkyrimSE.exe is missing"),
+        "{launch}"
+    );
+    assert!(!launch.contains("Re-plan"), "{launch}");
     let tree = f.tree();
     let ledger = ledger_bytes(&f);
     let status = json(&f.run(&["status", "--json"]));
@@ -313,6 +323,27 @@ fn one_missing_game_file_fails_the_quick_verify_and_a_gone_folder_names_the_reme
         "{err}"
     );
     assert!(!f.game.exists());
+}
+
+#[test]
+fn launch_with_only_the_game_executable_gone_says_game_missing_not_update() {
+    let f = Fixture::new();
+    f.deploy();
+    // The store manifest stays, so the installation is still detected; before RV2
+    // the drift check called this a game update ("Re-plan for the current game version").
+    fs::remove_file(f.game.join("SkyrimSE.exe")).unwrap();
+    let tree = f.tree();
+    let ledger = ledger_bytes(&f);
+    let out = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    let launch = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        launch.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
+        "{launch}"
+    );
+    assert!(!launch.contains("Re-plan"), "{launch}");
+    assert_eq!(f.tree(), tree, "launch changed the game folder");
+    assert_eq!(ledger_bytes(&f), ledger, "launch changed the ledger");
 }
 
 #[test]

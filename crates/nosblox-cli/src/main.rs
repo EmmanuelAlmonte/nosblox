@@ -719,6 +719,9 @@ fn run(cli: Cli) -> Result<()> {
                     "Package is not deployed; install or repair first",
                 ));
             }
+            // RV2: a removed game is not an update; say so before the session and
+            // drift checks (metadata only).
+            deploy::refuse_missing_game(&ledger)?;
             if supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root)? {
                 return Err(Error::new(
                     "GAME_ACTIVE",
