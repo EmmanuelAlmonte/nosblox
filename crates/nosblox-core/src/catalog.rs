@@ -1838,7 +1838,10 @@ mod tests {
         );
         let build = &port.runtime.build;
         assert!(build.args.windows(2).any(|w| w == ["-p", "t6-prepare"]));
-        assert_eq!(build.outputs.last().unwrap().path, "release/t6-prepare.exe");
+        assert_eq!(
+            build.outputs.last().unwrap().path,
+            format!("release/t6-prepare{}", std::env::consts::EXE_SUFFIX)
+        );
         // ports-m4.md JF0 role table, exactly.
         let words = |text: &str| text.split(' ').map(str::to_owned).collect::<Vec<_>>();
         let s = "{session_dir}";
@@ -1896,7 +1899,11 @@ mod tests {
         ];
         for (id, exe, expected) in table {
             let role = &port.roles[at(id)];
-            assert_eq!(role.exe.path, format!("release/{exe}.exe"), "{id}");
+            assert_eq!(
+                role.exe.path,
+                format!("release/{exe}{}", std::env::consts::EXE_SUFFIX),
+                "{id}"
+            );
             assert_eq!(role.args, words(&expected), "{id}");
             assert!(role.args_by_content_mode.is_empty(), "{id}");
             assert_eq!(role.count, if id == SLOT_ROLE { 2 } else { 1 }, "{id}");

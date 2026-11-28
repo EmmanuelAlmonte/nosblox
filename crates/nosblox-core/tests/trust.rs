@@ -11,7 +11,8 @@ struct Temp {
 }
 impl Temp {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-trust-test-{}", util::unique_id()));
+        let root =
+            test_paths::temp_root().join(format!("nosblox-trust-test-{}", util::unique_id()));
         fs::create_dir(&root).unwrap();
         Self {
             root,
@@ -72,7 +73,7 @@ impl Drop for Temp {
             #[cfg(unix)]
             let _ = fs::remove_file(link);
         }
-        if self.root.parent() == Some(std::env::temp_dir().as_path())
+        if self.root.parent() == Some(test_paths::temp_root().as_path())
             && self
                 .root
                 .file_name()
@@ -722,3 +723,6 @@ fn hardlinked_approval_and_blocklist_files_fail_closed() {
     .unwrap();
     code(store.check_blocklist(&item.sha256), "PATH_ESCAPE");
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

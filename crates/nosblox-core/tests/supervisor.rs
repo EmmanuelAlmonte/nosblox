@@ -12,7 +12,8 @@ use std::{
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("nosblox-supervisor-{}", util::unique_id()));
+        let path =
+            test_paths::temp_root().join(format!("nosblox-supervisor-{}", util::unique_id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -1100,3 +1101,6 @@ fn game_child_has_only_allowlisted_environment_and_no_inheritable_parent_file_ha
     assert!(environment.contains(fixture.0.join("isolated-local").to_str().unwrap()));
     assert!(environment.contains(fixture.0.join("isolated-temp").to_str().unwrap()));
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

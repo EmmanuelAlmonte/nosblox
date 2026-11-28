@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-setup-test-{}", unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-setup-test-{}", unique_id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -399,31 +399,51 @@ fn mo2_download_folders_come_from_instance_settings() {
         }
         dir
     };
+    let absolute = if cfg!(windows) {
+        PathBuf::from("D:/Modding/Downloads")
+    } else {
+        temp.0.join("Modding/Downloads")
+    };
+    let base = if cfg!(windows) {
+        PathBuf::from("C:/MO2/Base")
+    } else {
+        temp.0.join("MO2/Base")
+    };
+    let quoted = if cfg!(windows) {
+        PathBuf::from(r"C:\Mods\dl")
+    } else {
+        temp.0.join("Mods/dl")
+    };
     let a = instance(
         "A",
-        Some(
-            "[General]\ngameName=Skyrim Special Edition\n[Settings]\ndownload_directory=@ByteArray(D:/Modding/Downloads)\n",
-        ),
+        Some(&format!(
+            "[General]\ngameName=Skyrim Special Edition\n[Settings]\ndownload_directory=@ByteArray({})\n",
+            absolute.display()
+        )),
     );
     let b = instance(
         "B",
-        Some("[Settings]\nbase_directory=C:/MO2/Base\ndownload_directory=%BASE_DIR%/downloads\n"),
+        Some(&format!(
+            "[Settings]\nbase_directory={}\ndownload_directory=%BASE_DIR%/downloads\n",
+            base.display()
+        )),
     );
     let c = instance("C", None);
     let d = instance("D", Some("[Settings]\nmod_directory=%BASE_DIR%/mods\n"));
     let e = instance(
         "E",
-        Some(
-            "[Other]\ndownload_directory=X:/ignored\n[Settings]\ndownload_directory=\"C:\\\\Mods\\\\dl\"\n",
-        ),
+        Some(&format!(
+            "[Other]\ndownload_directory=X:/ignored\n[Settings]\ndownload_directory=\"{}\"\n",
+            quoted.to_string_lossy().replace('\\', "\\\\")
+        )),
     );
     let dirs = setup::mo2_download_dirs(&root);
     assert_eq!(dirs.len(), 5);
-    assert_eq!(dirs[0], PathBuf::from("D:/Modding/Downloads"));
-    assert_eq!(dirs[1], PathBuf::from("C:/MO2/Base").join("downloads"));
+    assert_eq!(dirs[0], absolute);
+    assert_eq!(dirs[1], base.join("downloads"));
     assert_eq!(dirs[2], c.join("downloads"));
     assert_eq!(dirs[3], d.join("downloads"));
-    assert_eq!(dirs[4], PathBuf::from("C:\\Mods\\dl"));
+    assert_eq!(dirs[4], quoted);
     assert_eq!(
         setup::parse_mo2_download_dir("[Settings]\ndownload_directory=dl\n", &a),
         a.join("dl")
@@ -792,3 +812,6 @@ fn network_and_device_folders_are_never_searched() {
     #[cfg(windows)]
     assert!(!Location::new(Source::Mo2, dirs[0].clone()).exists);
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

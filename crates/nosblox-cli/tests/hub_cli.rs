@@ -24,7 +24,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-hub-cli-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-hub-cli-{}", util::unique_id()));
         let data = root.join("data");
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
         let catalog = root.join("catalog");
@@ -272,24 +272,28 @@ fn a_bundled_revocation_blocks_launch_and_uninstall_still_restores_exactly() {
     // Without the loader's approval nothing can be launched in either run; the
     // revocation check comes before the approval check.
     fs::remove_file(f.data.join("approvals").join(format!("{loader}.json"))).unwrap();
-    let launch = f.run(&catalog, &["launch", "skycraft", "--yes"]);
-    assert!(!launch.status.success());
-    assert!(
-        stderr(&launch).contains("REVOKED_HASH"),
-        "{}",
-        stderr(&launch)
-    );
-    assert!(stderr(&launch).contains("Synthetic bundled revocation."));
-    assert!(!f.data.join("sessions").exists());
-    // Negative control: the repository catalog revokes nothing, so the same launch
-    // passes the revocation check and stops at the missing approval.
-    let control = f.run(&repo(), &["launch", "skycraft", "--yes"]);
-    assert!(
-        stderr(&control).contains("CONFIRMATION_REQUIRED"),
-        "{}",
-        stderr(&control)
-    );
-    assert!(!f.data.join("sessions").exists());
+    // SkyCraft launch checks require Windows Job Objects; catalog/restore stay portable.
+    #[cfg(windows)]
+    {
+        let launch = f.run(&catalog, &["launch", "skycraft", "--yes"]);
+        assert!(!launch.status.success());
+        assert!(
+            stderr(&launch).contains("REVOKED_HASH"),
+            "{}",
+            stderr(&launch)
+        );
+        assert!(stderr(&launch).contains("Synthetic bundled revocation."));
+        assert!(!f.data.join("sessions").exists());
+        // Negative control: the repository catalog revokes nothing, so the same launch
+        // passes the revocation check and stops at the missing approval.
+        let control = f.run(&repo(), &["launch", "skycraft", "--yes"]);
+        assert!(
+            stderr(&control).contains("CONFIRMATION_REQUIRED"),
+            "{}",
+            stderr(&control)
+        );
+        assert!(!f.data.join("sessions").exists());
+    }
     let uninstall = f.run(&catalog, &["uninstall", "skycraft", "--yes"]);
     assert!(uninstall.status.success(), "{}", stderr(&uninstall));
     assert_eq!(
@@ -408,3 +412,6 @@ fn a_broken_catalog_never_blocks_uninstall() {
             .success()
     );
 }
+
+#[path = "../../nosblox-core/tests/test_paths.rs"]
+mod test_paths;

@@ -5,7 +5,9 @@
 #[path = "../../nosblox-core/tests/release_fixture.rs"]
 mod release_fixture;
 
-use release_fixture::{Fixture, files_holding, release_zip, wait_until};
+use release_fixture::{Fixture, release_zip};
+#[cfg(windows)]
+use release_fixture::{files_holding, wait_until};
 use serde_json::{Value, json};
 use std::{fs, process::Output};
 
@@ -60,7 +62,7 @@ fn the_release_journey_through_the_cli() {
         plan["obtain"][0]["sourceUrl"],
         "https://example.test/fixture/releases/fixture-win.zip"
     );
-    assert_eq!(plan["run"]["exe"], "bin/game.exe");
+    assert_eq!(plan["run"]["exe"], release_fixture::EXE);
     assert_eq!(plan["run"]["args"], json!(["--level", "one"]));
     assert_eq!(plan["remove"]["remove"], Value::Null);
     assert_eq!(plan["runtimeDownloads"]["declared"], false);
@@ -91,7 +93,10 @@ fn the_release_journey_through_the_cli() {
     let digest = setup["plan"]["digest"].as_str().unwrap().to_owned();
     let approvals = setup["plan"]["approvals"].as_array().unwrap();
     assert_eq!(approvals.len(), 2);
-    assert_eq!(approvals[0]["name"], "win/bin/game.exe");
+    assert_eq!(
+        approvals[0]["name"],
+        format!("win/{}", release_fixture::EXE)
+    );
     assert_eq!(approvals[0]["approved"], false);
     assert!(
         approvals[0]["reasons"]
@@ -117,11 +122,15 @@ fn the_release_journey_through_the_cli() {
         ])
     );
 
-    let play = error(&run(
-        &fixture,
-        &["release", "play", "fixture-release", "--yes", "--json"],
-    ));
-    assert!(play.starts_with("NATIVE_APPROVAL_REQUIRED:"), "{play}");
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let play = error(&run(
+            &fixture,
+            &["release", "play", "fixture-release", "--yes", "--json"],
+        ));
+        assert!(play.starts_with("NATIVE_APPROVAL_REQUIRED:"), "{play}");
+    }
     let wrong = error(&run(
         &fixture,
         &[
@@ -165,66 +174,70 @@ fn the_release_journey_through_the_cli() {
     assert_eq!(approved["digest"], digest.as_str());
     assert_eq!(approved["approved"].as_array().unwrap().len(), 2);
 
-    // Play returns once the program started; the CLI exits and the program runs on.
-    let unconfirmed = error(&run(
-        &fixture,
-        &["release", "play", "fixture-release", "--json"],
-    ));
-    assert!(
-        unconfirmed.starts_with("CONFIRMATION_REQUIRED:"),
-        "{unconfirmed}"
-    );
-    let started = json(&run(
-        &fixture,
-        &["release", "play", "fixture-release", "--yes", "--json"],
-    ));
-    assert_eq!(started["package"], "fixture-release");
-    assert!(started["pid"].as_u64().unwrap() > 0);
-    let session = started["sessionId"].as_str().unwrap().to_owned();
-    let status = json(&run(
-        &fixture,
-        &["release", "status", "fixture-release", "--json"],
-    ));
-    assert_eq!(status["stage"], "running");
-    assert_eq!(status["session"]["running"], true);
-    assert_eq!(status["session"]["id"], session.as_str());
-    assert_eq!(status["session"]["pid"], started["pid"]);
-    let run_file = fixture.unpacked_dir_of(&archive).join("fixture-run.txt");
-    wait_until("the program's run file", 20_000, || run_file.is_file());
-    let removal = error(&run(
-        &fixture,
-        &["release", "remove", "fixture-release", "--yes", "--json"],
-    ));
-    assert!(removal.starts_with("SESSION_RUNNING:"), "{removal}");
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        // Play returns once the program started; the CLI exits and the program runs on.
+        let unconfirmed = error(&run(
+            &fixture,
+            &["release", "play", "fixture-release", "--json"],
+        ));
+        assert!(
+            unconfirmed.starts_with("CONFIRMATION_REQUIRED:"),
+            "{unconfirmed}"
+        );
+        let started = json(&run(
+            &fixture,
+            &["release", "play", "fixture-release", "--yes", "--json"],
+        ));
+        assert_eq!(started["package"], "fixture-release");
+        assert!(started["pid"].as_u64().unwrap() > 0);
+        let session = started["sessionId"].as_str().unwrap().to_owned();
+        let status = json(&run(
+            &fixture,
+            &["release", "status", "fixture-release", "--json"],
+        ));
+        assert_eq!(status["stage"], "running");
+        assert_eq!(status["session"]["running"], true);
+        assert_eq!(status["session"]["id"], session.as_str());
+        assert_eq!(status["session"]["pid"], started["pid"]);
+        let run_file = fixture.unpacked_dir_of(&archive).join("fixture-run.txt");
+        wait_until("the program's run file", 20_000, || run_file.is_file());
+        let removal = error(&run(
+            &fixture,
+            &["release", "remove", "fixture-release", "--yes", "--json"],
+        ));
+        assert!(removal.starts_with("SESSION_RUNNING:"), "{removal}");
 
-    let stopped = json(&run(
-        &fixture,
-        &["release", "stop", "fixture-release", "--json"],
-    ));
-    assert_eq!(stopped["stopped"], true);
-    let status = json(&run(
-        &fixture,
-        &["release", "status", "fixture-release", "--json"],
-    ));
-    assert_eq!(status["session"]["running"], false);
-    assert_eq!(status["stage"], "ready");
-    let again = error(&run(
-        &fixture,
-        &["release", "stop", "fixture-release", "--json"],
-    ));
-    assert!(again.starts_with("SESSION_NOT_RUNNING:"), "{again}");
+        let stopped = json(&run(
+            &fixture,
+            &["release", "stop", "fixture-release", "--json"],
+        ));
+        assert_eq!(stopped["stopped"], true);
+        let status = json(&run(
+            &fixture,
+            &["release", "status", "fixture-release", "--json"],
+        ));
+        assert_eq!(status["session"]["running"], false);
+        assert_eq!(status["stage"], "ready");
+        let again = error(&run(
+            &fixture,
+            &["release", "stop", "fixture-release", "--json"],
+        ));
+        assert!(again.starts_with("SESSION_NOT_RUNNING:"), "{again}");
 
-    let plan = json(&run(
-        &fixture,
-        &["release", "plan", "fixture-release", "--json"],
-    ));
-    assert!(
-        plan["remove"]["remove"]["unrecorded"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|path| path.as_str().unwrap().ends_with("fixture-run.txt"))
-    );
+        let plan = json(&run(
+            &fixture,
+            &["release", "plan", "fixture-release", "--json"],
+        ));
+        assert!(
+            plan["remove"]["remove"]["unrecorded"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|path| path.as_str().unwrap().ends_with("fixture-run.txt"))
+        );
+    }
     let removed = json(&run(
         &fixture,
         &["release", "remove", "fixture-release", "--yes", "--json"],
@@ -245,9 +258,11 @@ fn release_fixture_sha(bytes: &[u8]) -> String {
     nosblox_core::util::sha256(bytes)
 }
 
+#[cfg(windows)]
 trait UnpackedOf {
     fn unpacked_dir_of(&self, archive: &[u8]) -> std::path::PathBuf;
 }
+#[cfg(windows)]
 impl UnpackedOf for Fixture {
     fn unpacked_dir_of(&self, archive: &[u8]) -> std::path::PathBuf {
         self.data
@@ -329,19 +344,23 @@ fn refusals_through_the_cli() {
         "{source_build}"
     );
 
-    // The hidden host refuses a folder that is not a release session folder.
-    let outside = fixture.root.join("not-a-session");
-    fs::create_dir(&outside).unwrap();
-    let host = error(&run(
-        &fixture,
-        &[
-            "release",
-            "__host",
-            "--session-dir",
-            outside.to_str().unwrap(),
-        ],
-    ));
-    assert!(host.starts_with("PATH_ESCAPE:"), "{host}");
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        // The hidden host refuses a folder that is not a release session folder.
+        let outside = fixture.root.join("not-a-session");
+        fs::create_dir(&outside).unwrap();
+        let host = error(&run(
+            &fixture,
+            &[
+                "release",
+                "__host",
+                "--session-dir",
+                outside.to_str().unwrap(),
+            ],
+        ));
+        assert!(host.starts_with("PATH_ESCAPE:"), "{host}");
+    }
 }
 
 /// A catalog that lists `fixture-release`, and the manifest of `fixture-unlisted`
@@ -484,12 +503,15 @@ fn stop_and_remove_still_work_for_a_revoked_package() {
             "--json",
         ],
     ));
-    let started = json(&run(
-        &fixture,
-        &["release", "play", "fixture-release", "--yes", "--json"],
-    ));
-    assert!(started["pid"].as_u64().unwrap() > 0);
-
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let started = json(&run(
+            &fixture,
+            &["release", "play", "fixture-release", "--yes", "--json"],
+        ));
+        assert!(started["pid"].as_u64().unwrap() > 0);
+    }
     // The curator revokes the entry's own pin while its program runs: the release
     // is `revoked`, its archive hash has a bundled revocation, nothing is listed.
     fixture.revoke_entry("fixture-release");
@@ -513,11 +535,15 @@ fn stop_and_remove_still_work_for_a_revoked_package() {
         );
     }
     // Like uninstall, stop and remove are never gated.
-    let stopped = json(&run(
-        &fixture,
-        &["release", "stop", "fixture-release", "--json"],
-    ));
-    assert_eq!(stopped["stopped"], true);
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let stopped = json(&run(
+            &fixture,
+            &["release", "stop", "fixture-release", "--json"],
+        ));
+        assert_eq!(stopped["stopped"], true);
+    }
     let removed = json(&run(
         &fixture,
         &["release", "remove", "fixture-release", "--yes", "--json"],
@@ -570,13 +596,20 @@ fn user_file_check_then_release_play_passes_the_checked_file_to_the_program() {
     );
     let player = fixture.root.join(format!("{TOKEN}.bin"));
     fs::write(&player, own).unwrap();
+    // Play arguments are used only by the Windows pinned-release host.
+    #[cfg(windows)]
     let play = ["release", "play", "fixture-release", "--yes"];
+    #[cfg(windows)]
     let play_json = ["release", "play", "fixture-release", "--yes", "--json"];
     let status = ["release", "status", "fixture-release", "--json"];
 
     // Not checked yet: Play fails closed.
-    let refused = error(&run(&fixture, &play_json));
-    assert!(refused.starts_with("USER_FILE_MISSING:"), "{refused}");
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let refused = error(&run(&fixture, &play_json));
+        assert!(refused.starts_with("USER_FILE_MISSING:"), "{refused}");
+    }
     assert_eq!(
         json(&run(&fixture, &status))["userFiles"][0]["verified"],
         false
@@ -601,30 +634,34 @@ fn user_file_check_then_release_play_passes_the_checked_file_to_the_program() {
     let shown = run(&fixture, &status);
     assert_eq!(json(&shown)["userFiles"][0]["verified"], true);
 
-    // Play (plain output): the player sees the requirement, the program gets the path.
-    let started = run(&fixture, &play);
-    assert!(
-        started.status.success(),
-        "{}",
-        String::from_utf8_lossy(&started.stderr)
-    );
-    let text = String::from_utf8_lossy(&started.stdout).into_owned();
-    assert!(
-        text.contains("--data {user-file:game-data} --exit"),
-        "{text}"
-    );
-    let run_file = fixture.unpacked_dir_of(&archive).join("fixture-run.txt");
-    wait_until("the program's run file", 20_000, || run_file.is_file());
-    let lines: Vec<String> = fs::read_to_string(&run_file)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(&lines[1..], ["--data", player.to_str().unwrap(), "--exit"]);
-    wait_until("the session to end", 20_000, || {
-        json(&run(&fixture, &status))["session"]["running"] == false
-    });
-
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    let (started, run_file) = {
+        // Play (plain output): the player sees the requirement, the program gets the path.
+        let started = run(&fixture, &play);
+        assert!(
+            started.status.success(),
+            "{}",
+            String::from_utf8_lossy(&started.stderr)
+        );
+        let text = String::from_utf8_lossy(&started.stdout).into_owned();
+        assert!(
+            text.contains("--data {user-file:game-data} --exit"),
+            "{text}"
+        );
+        let run_file = fixture.unpacked_dir_of(&archive).join("fixture-run.txt");
+        wait_until("the program's run file", 20_000, || run_file.is_file());
+        let lines: Vec<String> = fs::read_to_string(&run_file)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(&lines[1..], ["--data", player.to_str().unwrap(), "--exit"]);
+        wait_until("the session to end", 20_000, || {
+            json(&run(&fixture, &status))["session"]["running"] == false
+        });
+        (started, run_file)
+    };
     // The same bytes with another modification time: status reports it without
     // hashing, Play refuses until the file is checked again.
     let file = fs::OpenOptions::new().write(true).open(&player).unwrap();
@@ -641,33 +678,44 @@ fn user_file_check_then_release_play_passes_the_checked_file_to_the_program() {
             .starts_with("USER_FILE_CHANGED:"),
         "{item}"
     );
-    let refused = run(&fixture, &play_json);
-    assert!(
-        error(&refused).starts_with("USER_FILE_CHANGED:"),
-        "{}",
-        error(&refused)
-    );
-
-    // None of that output names the path, and on disk only the record holds it,
-    // beside the file the fixture program wrote from its own arguments.
-    for output in [&plan, &shown, &started, &changed, &refused] {
+    // Plan/status path privacy and the player's bytes are portable guarantees.
+    for output in [&plan, &shown, &changed] {
         for stream in [&output.stdout, &output.stderr] {
             assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
         }
     }
-    let mut expected = vec![
-        fixture
-            .data
-            .join("user-files/fixture-release/game-data.json"),
-        run_file,
-    ];
-    expected.sort();
-    assert_eq!(files_holding(&fixture.data, TOKEN), expected);
-    assert_eq!(
-        files_holding(&fixture.data.join("ports/fixture-release/sessions"), TOKEN),
-        Vec::<std::path::PathBuf>::new()
-    );
     assert_eq!(fs::read(&player).unwrap(), own);
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let refused = run(&fixture, &play_json);
+        assert!(
+            error(&refused).starts_with("USER_FILE_CHANGED:"),
+            "{}",
+            error(&refused)
+        );
+
+        // None of that output names the path, and on disk only the record holds it,
+        // beside the file the fixture program wrote from its own arguments.
+        for output in [&plan, &shown, &started, &changed, &refused] {
+            for stream in [&output.stdout, &output.stderr] {
+                assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
+            }
+        }
+        let mut expected = vec![
+            fixture
+                .data
+                .join("user-files/fixture-release/game-data.json"),
+            run_file,
+        ];
+        expected.sort();
+        assert_eq!(files_holding(&fixture.data, TOKEN), expected);
+        assert_eq!(
+            files_holding(&fixture.data.join("ports/fixture-release/sessions"), TOKEN),
+            Vec::<std::path::PathBuf>::new()
+        );
+        assert_eq!(fs::read(&player).unwrap(), own);
+    }
 }
 
 #[test]
@@ -679,6 +727,7 @@ fn a_bundled_revocation_of_a_release_hash_blocks_setup_and_play_but_not_remove()
     fixture.list(&["fixture-release"]);
     fixture.download("fixture-win.zip", &archive);
     let setup = ["release", "setup", "fixture-release", "--yes", "--json"];
+    #[cfg(windows)]
     let play = ["release", "play", "fixture-release", "--yes", "--json"];
     let revoked = |output: &Output| {
         let refused = error(output);
@@ -709,6 +758,8 @@ fn a_bundled_revocation_of_a_release_hash_blocks_setup_and_play_but_not_remove()
     // The revocation arrives after set-up and approval: Play is refused before any
     // session exists, and set-up is refused again.
     fixture.revoked_tool(&sha256);
+    // Play admission uses the Windows-only pinned-release supervisor.
+    #[cfg(windows)]
     revoked(&run(&fixture, &play));
     assert!(!fixture.data.join("ports/fixture-release/sessions").exists());
     revoked(&run(&fixture, &setup));

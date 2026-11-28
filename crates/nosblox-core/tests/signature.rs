@@ -8,7 +8,7 @@ mod inspect_support;
 use inspect_support::*;
 use nosblox_core::{
     catalog::Package,
-    inspect::{self, Format, Note},
+    inspect::{self, Format},
     ports::runtime::{RuntimeOutput, RuntimeRecord, SCHEMA},
     reports::{
         self, Options, ReportStore, SOURCE_SIGNATURE_FILE, collect_plan, collect_port,
@@ -730,3 +730,7 @@ fn va20_the_commit_object_is_read_from_the_checkout() {
     );
     let _ = reports::SOURCE_SIGNATURE_FILE;
 }
+
+// Authenticode signature notes are produced by the Windows verifier only.
+#[cfg(windows)]
+use nosblox_core::inspect::Note;

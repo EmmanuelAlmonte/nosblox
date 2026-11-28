@@ -26,7 +26,8 @@ struct Fx {
 }
 impl Fx {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-hook-{name}-{}", util::unique_id()));
+        let root =
+            test_paths::temp_root().join(format!("nosblox-hook-{name}-{}", util::unique_id()));
         let steam = root.join("steam");
         let game = steam.join("steamapps/common/FixtureSkyrim");
         fs::create_dir_all(&game).unwrap();
