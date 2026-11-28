@@ -1,9 +1,11 @@
 import { MockSocialApi } from './mockSocial';
 import { identityProfile, inviteCard } from './socialMapping';
-import { catalogFixtures, defaultSettings, exampleDiffs, exampleReportFiles, exampleReports, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles, tipRecipientFixtures } from './fixtures';
+import { catalogFixtures, defaultSettings, exampleDiffs, exampleReportFiles, exampleReports, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles, tipRecipientFixtures, updatesFixture } from './fixtures';
+import { readUpdates } from './updates';
 import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
+import type { SignalScenario } from './types';
 import type { ActionConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
@@ -76,6 +78,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         this.review = review;
         this.packages = copy(catalogFixtures);
         this.inviteApi.reset();
+        this.setPresenceRelayErrors({});
         this.tipTarget = null;
         this.prepared = null;
         this.zap.reset();
@@ -98,6 +101,17 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         }
         pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
         this.setPortScenario('missing-files');
+    }
+    /** Mock only: a signaling state. `clock-behind` refuses sync and sends until a confirmed reset;
+     *  `relay-auth` reports two read relays that do not carry friends' status. */
+    setSignalScenario(scenario: SignalScenario): void {
+        this.inviteApi.setClockBehind(scenario === 'clock-behind');
+        // EXAMPLE DATA: the backend's codes with made-up reasons, on the example relays.
+        const [first, second] = defaultSettings.relays;
+        this.setPresenceRelayErrors(scenario === 'relay-auth' ? {
+            [`wss://${first}`]: 'RELAY_AUTH_REQUIRED: the relay asked for a sign-in; it is not one of your relays, so nosblox did not sign in.',
+            [`wss://${second}`]: 'RELAY_AUTH_REFUSED: the relay refused the sign-in.',
+        } : {});
     }
     /** Mock only: puts the BO2Rust page in one state. Saved folders follow the state. */
     setPortScenario(scenario: PortScenario): void {
@@ -432,6 +446,8 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private packageJoinability(id: string) {
         return joinability(this.find(id).games, gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim').map(g => g.id));
     }
+    /** HX14, read-only: the example rows go through the same reader as the CLI's JSON. */
+    async getUpdates() { await this.read(); return readUpdates(this.review === 'empty' ? { schema: 'nosblox-updates/v1', catalog: true, items: [] } : updatesFixture()); }
     async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures.map(friend => ({ ...friend, ...(friend.packageId ? { joinability: this.packageJoinability(friend.packageId) } : {}) }))); }
     async getInvites() { await this.read(); const book = await this.inviteApi.getInvites(); return this.review === 'empty' ? { hosted: [], received: [] } : book; }
     async syncInvites() { await this.read(); return this.inviteApi.syncInvites(); }
@@ -440,6 +456,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     async sendJoinDetails(id: string, join: Join) { await this.read(); return this.inviteApi.sendJoinDetails(id, join); }
     async revokeInvite(id: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
     async markJoined(id: string) { await this.read(); return this.inviteApi.markJoined(id); }
+    async resetSignalClockFloor(confirmed: true) { await this.wait(); return this.inviteApi.resetSignalClockFloor(confirmed); }
     async joinCandidates(port: number) { await this.read(); return this.inviteApi.joinCandidates(port); }
     async checkJoinAddress(host: string, port: number) { await this.read(); return this.inviteApi.checkJoinAddress(host, port); }
     override async removeIdentity(confirmed: boolean) { await super.removeIdentity(confirmed); this.inviteApi.clear(); }

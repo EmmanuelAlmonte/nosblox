@@ -1,11 +1,13 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PresenceSettings } from '../src/components/PresenceSettings';
+import { PresenceSettings, presenceRelayTexts, relayReason } from '../src/components/PresenceSettings';
 import { PresenceStatus } from '../src/components/PresenceStatus';
 import { SocialFriends } from '../src/components/SocialFriends';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
+/** RIGHT-TO-LEFT OVERRIDE, built at run time so the source stays plain. */
+const RLO = String.fromCodePoint(0x202e);
 import type { ContactPresence, PresenceState, PresenceView, SocialSnapshot } from '../src/api/types';
 
 // The project's DOM-free harness exercises real handlers and async state.
@@ -206,5 +208,62 @@ describe('fresh presence in friends', () => {
         await vi.advanceTimersByTimeAsync(5000); mounted.render(); expect(mounted.html()).not.toContain('presence-dot');
         mounted.unmount(); const calls = get.mock.calls.length;
         await vi.advanceTimersByTimeAsync(5000); expect(get).toHaveBeenCalledTimes(calls);
+    });
+});
+// A6/B4 (S7.2a rule 4): relays that do not carry friends' status are listed, each with a plain reason.
+describe('per-relay presence report', () => {
+    const view = (relays: PresenceView['relays']): PresenceView => ({ enabled: true, shared: [], contacts: [], live: true, relays, settingsError: null });
+    const mountWith = async (presence: PresenceView) => {
+        const api = new MockApi(0); vi.spyOn(api, 'getPresence').mockResolvedValue(presence);
+        await settings(api); return api;
+    };
+    it('maps both sign-in codes and any other reason, and lists only relays that are not live', async () => {
+        await mountWith(view([
+            { url: 'wss://live.example.test', live: true, error: null },
+            { url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: raw relay text' },
+            { url: 'wss://refused.example.test', live: false, error: 'RELAY_AUTH_REFUSED: raw relay text' },
+            { url: 'wss://other.example.test', live: false, error: 'The presence subscription is not running.' },
+        ]));
+        const html = mounted!.html().replaceAll('&#x27;', "'");
+        expect(html).toContain(presenceRelayTexts.summary(1, 4));
+        expect(html).toContain(presenceRelayTexts.details(3));
+        expect(html).toContain(presenceRelayTexts.reasons.RELAY_AUTH_REQUIRED); expect(html).toContain(presenceRelayTexts.reasons.RELAY_AUTH_REFUSED);
+        expect(html).toContain(presenceRelayTexts.fallback);
+        expect(html).not.toContain('wss://live.example.test'); expect(html).not.toContain('raw relay text'); expect(html).not.toContain('not running');
+    });
+    it('wraps an untrusted relay URL in bdi with direction and control characters escaped', async () => {
+        await mountWith(view([{ url: `wss://evil${RLO}.example.test/\n`, live: false, error: null }]));
+        const html = mounted!.html();
+        expect(html).toContain('<bdi class="mono">wss://evil\\u{202E}.example.test/\\u{A}</bdi>');
+        expect(html).not.toContain(RLO);
+    });
+    it('shows nothing while sharing is off or when the view has no relay list', async () => {
+        await mountWith({ ...view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]), enabled: false });
+        expect(mounted!.html()).not.toContain('presence-relays');
+        mounted!.unmount(); hooks.states = []; hooks.deps = []; hooks.cleanups = []; hooks.effects = [];
+        await mountWith(view(undefined));
+        expect(mounted!.html()).not.toContain('presence-relays');
+    });
+    it('Check again reads the presence view once more', async () => {
+        const api = await mountWith(view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]));
+        const read = vi.mocked(api.getPresence); const before = read.mock.calls.length;
+        const button = elements(mounted!.render()).find(el => el.type === 'button' && text(el) === presenceRelayTexts.recheck)!;
+        (button.props.onClick as () => void)(); mounted!.render(); await settle(); mounted!.render();
+        expect(read.mock.calls.length).toBe(before + 1);
+    });
+    it('mock path: the relay-auth preview reports two relays with the sign-in reasons', async () => {
+        const api = new MockApi(0); api.setSignalScenario('relay-auth');
+        await api.setPresence(true, []);
+        const relays = (await api.getPresence()).relays!;
+        expect(relays.filter(relay => !relay.live).map(relay => relay.error?.split(':')[0])).toEqual(['RELAY_AUTH_REQUIRED', 'RELAY_AUTH_REFUSED']);
+        await settings(api);
+        const html = mounted!.html().replaceAll('&#x27;', "'");
+        expect(html).toContain(presenceRelayTexts.summary(1, 3));
+        expect(html).toContain(presenceRelayTexts.reasons.RELAY_AUTH_REQUIRED);
+    });
+    it('relayReason never shows the raw text or an Object.prototype member', () => {
+        expect(relayReason(null)).toBe(presenceRelayTexts.fallback);
+        expect(relayReason('constructor: x')).toBe(presenceRelayTexts.fallback);
+        expect(relayReason('RELAY_AUTH_REFUSED: x')).toBe(presenceRelayTexts.reasons.RELAY_AUTH_REFUSED);
     });
 });

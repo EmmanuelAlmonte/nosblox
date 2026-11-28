@@ -50,7 +50,7 @@ describe('presence IPC contract', () => {
 describe('mock presence consent and memory', () => {
     it('defaults off with nobody picked, allows receive-only and simulates fresh contacts', async () => {
         const api = new MockApi(0, { now: () => 1000 });
-        expect(await api.getPresence()).toEqual({ enabled: false, shared: [], contacts: [], live: false, settingsError: null });
+        expect(await api.getPresence()).toEqual({ enabled: false, shared: [], contacts: [], live: false, relays: [], settingsError: null });
         const { presence: receiveOnly } = await api.setPresence(true, []);
         expect(receiveOnly.enabled).toBe(true); expect(receiveOnly.live).toBe(true);
         expect(receiveOnly.shared).toEqual([]); expect(api.presenceMessages).toEqual([]);
@@ -79,7 +79,7 @@ describe('mock presence consent and memory', () => {
         const other = (await api.getSocial())!.contacts[0]!;
         await api.setPresence(true, [other.pubkey]); await api.removeIdentity(true);
         expect(api.presenceMessages.filter(message => message.state === 'offline')).toHaveLength(2);
-        await api.createIdentity(); expect(await api.getPresence()).toEqual({ enabled: false, shared: [], contacts: [], live: false, settingsError: null });
+        await api.createIdentity(); expect(await api.getPresence()).toEqual({ enabled: false, shared: [], contacts: [], live: false, relays: [], settingsError: null });
     });
     it('validates the whole selection before changing settings or sending anything', async () => {
         const api = new MockApi(0);
@@ -104,7 +104,7 @@ describe('mock presence consent and memory', () => {
         const status: ContactPresence = { npub: friend.npub, state: 'away', packageId: null, packageTitle: null, sentAt: 1001, expiresAt: 1200 };
         api.simulatePresence({ ...status, secret: 'synthetic-forbidden-field' } as ContactPresence);
         let view = await api.getPresence(); expect(view.contacts[0]!.state).toBe('away');
-        expect(Object.keys(view)).toEqual(['enabled', 'live', 'settingsError', 'shared', 'contacts']);
+        expect(Object.keys(view)).toEqual(['enabled', 'live', 'relays', 'settingsError', 'shared', 'contacts']);
         expect(Object.keys(view.contacts[0]!)).toEqual(['npub', 'state', 'packageId', 'packageTitle', 'sentAt', 'expiresAt']);
         api.simulatePresence({ ...status, state: 'offline' }); api.simulatePresence(status);
         expect((await api.getPresence()).contacts[0]!.state).toBe('offline');

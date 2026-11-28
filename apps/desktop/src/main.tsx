@@ -1,10 +1,10 @@
 import { createRoot } from 'react-dom/client';
-import { App, portScenarioNames, type InitialReview } from './App';
+import { App, portScenarioNames, signalScenarioNames, type InitialReview } from './App';
 import { pageFromName } from './router';
 import { MockApi } from './api/mock';
 import { TauriApi } from './api/tauri';
 import { mockMode, windowTitle } from './features';
-import type { PortScenario, Scenario, ReviewState } from './api/types';
+import type { PortScenario, Scenario, ReviewState, SignalScenario } from './api/types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { applyTheme, readTheme } from './theme/theme';
 import './theme/tokens.css';
@@ -22,6 +22,7 @@ if (import.meta.env.DEV && api instanceof MockApi) {
     const review = params.get('review-state');
     const modal = params.get('review-modal');
     const port = params.get('review-port');
+    const signal = params.get('review-signal');
     initial = {
         page: pageFromName(page) ?? 'home',
         packageId: params.get('review-package') ?? 'skycraft',
@@ -30,8 +31,10 @@ if (import.meta.env.DEV && api instanceof MockApi) {
         modal: modal === 'tip' || modal === 'invite' ? modal : null,
         // Every BO2Rust page scenario the mock knows (the names are exhaustive by type).
         portScenario: (port !== null && Object.hasOwn(portScenarioNames, port) ? port : 'missing-files') as PortScenario,
+        signalScenario: (signal !== null && Object.hasOwn(signalScenarioNames, signal) ? signal : 'normal') as SignalScenario,
     };
     api.setScenario(initial.scenario, initial.review);
     api.setPortScenario(initial.portScenario!);
+    api.setSignalScenario(initial.signalScenario!);
 }
 createRoot(document.getElementById('root')!).render(<ErrorBoundary scope="window"><App api={api} scenarios={api instanceof MockApi ? api : { setScenario() { throw new Error('Mock scenarios are unavailable in the desktop app.'); } }} initial={initial}/></ErrorBoundary>);

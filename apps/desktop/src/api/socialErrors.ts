@@ -23,7 +23,7 @@ const messages: Record<SocialErrorCode, string> = {
     IO: "Your saved social data couldn't be read or written.",
     INTERNAL: 'The action could not finish. Try again.',
     SIGNAL_FLOW: 'This invite cannot take that action now. Refresh your invites.',
-    SIGNAL_CLOCK_BEHIND: 'Your PC clock is behind the time nosblox last saw. Correct the clock, then try again.',
+    SIGNAL_CLOCK_BEHIND: 'Your PC clock is behind the time nosblox last saw, so nothing was sent or synced. Fix the clock, then reset the signaling clock in Play together.',
     RELAY_AUTH_REQUIRED: 'This relay requires sign-in, which nosblox does not give it.',
     RELAY_AUTH_REFUSED: 'nosblox signed in to this relay with your identity, and the relay refused it.',
     INSTALL_REQUIRED: 'Install or update this game on this PC to the invited version first.',
@@ -65,4 +65,23 @@ export function inviteErrorMessage(e: unknown): string {
     return socialErrorCode(e) === 'IDENTITY_REMOTE'
         ? 'Invites need a key on this PC for now. Your signer app cannot encrypt them yet.'
         : socialErrorMessage(e);
+}
+
+/** S7.2b F3: the "Reset signaling clock" action and its confirmation (Play together, Invites). */
+export const clockResetTexts = {
+    action: 'Reset signaling clock',
+    title: 'Reset the signaling clock?',
+    body: 'Use this only after you fixed your PC clock. Messages you already received stay received.',
+    kept: 'Invites that already ended stay ended. nosblox then checks your invites again.',
+    confirm: 'Reset',
+    cancel: 'Cancel',
+    done: 'Signaling clock reset. Checking invites again.',
+    busy: 'Signaling is busy. Try the reset again in a moment.',
+    times: (wall: string, floor: string) => `Your PC clock: ${wall}. Saved signaling time: ${floor}.`,
+} as const;
+/** The two times a SIGNAL_CLOCK_BEHIND error names (Unix seconds), or null when it names none. */
+export function clockBehindTimes(e: unknown): { wall: number; floor: number } | null {
+    if (socialErrorCode(e) !== 'SIGNAL_CLOCK_BEHIND') return null;
+    const [wall, floor] = [...errorText(e).matchAll(/\((\d{1,12}) seconds since Unix epoch\)/g)].map(match => Number(match[1]));
+    return wall !== undefined && floor !== undefined ? { wall, floor } : null;
 }

@@ -11,6 +11,9 @@ import type { LauncherApi } from '../src/api/types';
 function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, notify, true) }); }
 import { PORT_ID } from '../src/api/ports';
 import { MockApi } from '../src/api/mock';
+import { TauriApi } from '../src/api/tauri';
+import { clockResetTexts, socialErrorMessage } from '../src/api/socialErrors';
+const clockResetMessage = socialErrorMessage('SIGNAL_CLOCK_BEHIND: x');
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
 import type { Compat, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ReceivedInvite } from '../src/api/types';
 
@@ -547,5 +550,78 @@ describe('PortJoinDialog', () => {
         expect(html).toContain('Join Alex&#x27;s BO2Rust lobby?');
         expect(html).toContain('builds the world on this PC (about 1–2 minutes)');
         expect(html).toContain('You don&#x27;t type an address or code.');
+    });
+});
+// S7.2b F3: SIGNAL_CLOCK_BEHIND offers a confirmed signaling clock reset, then a fresh sync.
+describe('signaling clock reset (F3)', () => {
+    const clockError = 'SIGNAL_CLOCK_BEHIND: Your PC clock (1700000000 seconds since Unix epoch) is more than 5 minutes behind the saved signaling time (1700000900 seconds since Unix epoch). Check the clock, then confirm a signaling clock reset, or wait for the clock to catch up. Nothing was sent or synced.';
+    const behind = async () => {
+        const opened = await panel(receivedBook({ state: 'pending' }));
+        opened.sync.mockRejectedValueOnce(clockError); mounted!.click('Sync'); await settle(); mounted!.render();
+        return opened;
+    };
+    it('shows the refusal where invite errors appear, with both times and the reset action', async () => {
+        const { notify } = await behind();
+        const page = text(mounted!.tree());
+        expect(page).toContain(clockResetMessage); expect(notify).toHaveBeenCalledWith(clockResetMessage, 'error');
+        expect(page).toContain(clockResetTexts.times(new Date(1700000000_000).toLocaleString(), new Date(1700000900_000).toLocaleString()));
+        expect(mounted!.button(clockResetTexts.action)).toBeDefined();
+        expect(mounted!.button(clockResetTexts.confirm)).toBeUndefined();
+    });
+    it('offers no reset for other errors', async () => {
+        const { sync } = await panel(receivedBook({ state: 'pending' }));
+        sync.mockRejectedValueOnce('RELAY_UNREACHABLE: detail'); mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(mounted!.button(clockResetTexts.action)).toBeUndefined();
+    });
+    it('asks first; Cancel resets nothing', async () => {
+        const { api } = await behind();
+        const reset = vi.spyOn(api, 'resetSignalClockFloor');
+        mounted!.click(clockResetTexts.action); mounted!.render();
+        expect(text(mounted!.tree())).toContain(clockResetTexts.body);
+        expect(clockResetTexts.body).toBe('Use this only after you fixed your PC clock. Messages you already received stay received.');
+        mounted!.click(clockResetTexts.cancel); await settle(); mounted!.render();
+        expect(reset).not.toHaveBeenCalled();
+        expect(mounted!.button(clockResetTexts.confirm)).toBeUndefined(); expect(mounted!.button(clockResetTexts.action)).toBeDefined();
+    });
+    it('a confirmed reset calls the host once with true, then syncs and clears the refusal', async () => {
+        const { api, sync, notify } = await behind();
+        const reset = vi.spyOn(api, 'resetSignalClockFloor').mockResolvedValue();
+        const before = sync.mock.calls.length;
+        mounted!.click(clockResetTexts.action); mounted!.render();
+        mounted!.click(clockResetTexts.confirm); await settle(); mounted!.render();
+        expect(reset).toHaveBeenCalledExactlyOnceWith(true);
+        expect(sync.mock.calls.length).toBe(before + 1);
+        expect(notify).toHaveBeenCalledWith(clockResetTexts.done, 'success');
+        expect(mounted!.button(clockResetTexts.action)).toBeUndefined();
+        expect(text(mounted!.tree())).not.toContain(clockResetMessage);
+    });
+    it('a busy refusal says so in its own words and keeps the action for a retry', async () => {
+        const { api, sync } = await behind();
+        vi.spyOn(api, 'resetSignalClockFloor').mockRejectedValue('SIGNAL_FLOW: Signaling is busy. Try resetting its clock again when it finishes.');
+        const before = sync.mock.calls.length;
+        mounted!.click(clockResetTexts.action); mounted!.render();
+        mounted!.click(clockResetTexts.confirm); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain(clockResetTexts.busy);
+        expect(sync.mock.calls.length).toBe(before);
+        expect(mounted!.button(clockResetTexts.action)).toBeDefined();
+    });
+    it('mock path: the clock-behind preview refuses sync until the confirmed reset', async () => {
+        const api = new MockApi(0); api.setSignalScenario('clock-behind');
+        expect((await api.getIdentity())?.kind).toBe('local');
+        await expect(api.syncInvites()).rejects.toThrow(/^SIGNAL_CLOCK_BEHIND:/);
+        mounted = mount(() => React.createElement(Invites, { api, revision: 0, open: vi.fn(), notify: vi.fn() })); await settle(); mounted.render();
+        expect(mounted.button(clockResetTexts.action)).toBeDefined();
+        mounted.click(clockResetTexts.action); mounted.render();
+        mounted.click(clockResetTexts.confirm); await settle(); mounted.render();
+        expect(mounted.button(clockResetTexts.action)).toBeUndefined();
+        await expect(api.syncInvites()).resolves.toBeDefined();
+    });
+    it('the desktop app sends signal_reset_clock_floor with confirmed true and keeps host errors verbatim', async () => {
+        const invoke = vi.fn(async () => null);
+        vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+        await new TauriApi().resetSignalClockFloor(true);
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('signal_reset_clock_floor', { confirmed: true });
+        invoke.mockRejectedValueOnce('SIGNAL_FLOW: Signaling is busy.');
+        await expect(new TauriApi().resetSignalClockFloor(true)).rejects.toThrow('SIGNAL_FLOW: Signaling is busy.');
     });
 });

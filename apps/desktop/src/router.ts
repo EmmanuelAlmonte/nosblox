@@ -2,11 +2,11 @@
 // Pure functions so the back behaviour is tested without a DOM.
 export const navPages = ['home', 'games', 'discover', 'together', 'profile'] as const;
 export type NavPage = typeof navPages[number];
-/** `create` is the mock-only Create preview; `package` and `how-checks` are opened from other pages. */
-export type Page = NavPage | 'create' | 'package' | 'how-checks';
+/** `create` is the mock-only Create preview; `package`, `how-checks` and `updates` are opened from other pages. */
+export type Page = NavPage | 'create' | 'package' | 'how-checks' | 'updates';
 export const pageNames: Record<Page, string> = {
     home: 'Home', games: 'My games', discover: 'Discover', together: 'Play together', profile: 'Profile',
-    create: 'Create', package: 'Game', 'how-checks': 'How checks work',
+    create: 'Create', package: 'Game', 'how-checks': 'How checks work', updates: 'Updates',
 };
 export interface Route {
     page: Page;
@@ -23,7 +23,9 @@ export function pageFromName(name: string | null | undefined): Page | null {
     return name && Object.hasOwn(pageNames, name) ? name as Page : null;
 }
 export function startRoute(page: Page = 'home', packageId = 'skycraft'): Route {
-    return { page, packageId, autoPlay: false, trail: page === 'package' || page === 'how-checks' ? ['home'] : [] };
+    // Updates opens from My games (hub-redesign.md 6.1: installed entries live there).
+    const trail: Page[] = page === 'updates' ? ['games'] : page === 'package' || page === 'how-checks' ? ['home'] : [];
+    return { page, packageId, autoPlay: false, trail };
 }
 /** A rail choice: that page, with nothing to go back to. */
 export function goTo(route: Route, page: Page): Route {

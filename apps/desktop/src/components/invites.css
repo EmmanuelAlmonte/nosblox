@@ -19,3 +19,6 @@
 .invite-results { padding-left: 20px; }
 .friend-invite-row { min-width: 0; }
 .friend-invite-row > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+/* S7.2b F3: the clock reset offered after a SIGNAL_CLOCK_BEHIND refusal. */
+.clock-reset { display: grid; justify-items: start; gap: var(--space-2); margin-top: var(--space-2); }
+.clock-reset p { margin: 0; }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Compat, HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
 import { MAX_PACKAGE_TEXT, boundedText, contactName, shortNpub, visibleText } from '../api/socialMapping';
-import { inviteErrorMessage } from '../api/socialErrors';
+import { clockBehindTimes, clockResetTexts, inviteErrorMessage, socialErrorCode } from '../api/socialErrors';
 import { PORT_ID } from '../api/ports';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
@@ -54,6 +54,9 @@ const isIpLiteral = (host: string): boolean => {
     const bytes = host.split('.');
     return bytes.length === 4 && bytes.every(byte => /^(0|[1-9][0-9]{0,2})$/.test(byte) && Number(byte) <= 255);
 };
+/** The raw host error when it is SIGNAL_CLOCK_BEHIND (S7.2b F3), else null. */
+const clockBehind = (e: unknown): string | null => socialErrorCode(e) === 'SIGNAL_CLOCK_BEHIND' ? (typeof e === 'string' ? e : e instanceof Error ? e.message : '') : null;
+const localTime = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 const validPort = (port: string) => /^[0-9]+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 
 export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }: {
@@ -143,6 +146,10 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [checks, setChecks] = useState<Record<string, string>>({});
     const [details, setDetails] = useState<HostedInvite | null>(null);
     const [joining, setJoining] = useState<ReceivedInvite | null>(null);
+    /** The last SIGNAL_CLOCK_BEHIND refusal; it offers the confirmed clock reset (S7.2b F3). */
+    const [clockError, setClockError] = useState<string | null>(null);
+    const [confirmReset, setConfirmReset] = useState(false);
+    const [resetError, setResetError] = useState('');
     const session = useRef(0);
     const bookRevision = useRef(0);
     const working = useRef(false);
@@ -155,7 +162,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         const current = () => request === session.current;
         working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
         setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
-        const fail = (e: unknown) => { if (current()) { const message = inviteErrorMessage(e); setError(message); notifyRef.current(message, 'error'); } };
+        setClockError(null); setConfirmReset(false); setResetError('');
+        const fail = (e: unknown) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); notifyRef.current(message, 'error'); } };
         const sync = async () => {
             if (!current() || working.current) return;
             working.current = true; setBusy(true); setError('');
@@ -169,7 +177,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
-                    setSnapshot(social);
+                    setSnapshot(social); setClockError(null);
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
                     setPartial(syncIncomplete(report.summary));
                 }
@@ -212,9 +220,24 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         const request = session.current;
         working.current = true; setBusy(true); setError('');
         try { await operation(); if (message) notifyRef.current(message, 'success'); }
-        catch (e) { if (request === session.current) { const text = inviteErrorMessage(e); setError(text); notifyRef.current(text, 'error'); } }
+        catch (e) { if (request === session.current) { const text = inviteErrorMessage(e); setError(text); setClockError(old => clockBehind(e) ?? old); notifyRef.current(text, 'error'); } }
         finally { if (request === session.current) { working.current = false; setBusy(false); } }
     };
+    /** S7.2b F3: the confirmed reset, under the same guard as every other signaling call, then a sync. */
+    const resetClock = async () => {
+        setConfirmReset(false);
+        if (working.current) { setResetError(clockResetTexts.busy); return; }
+        const request = session.current;
+        working.current = true; setBusy(true); setResetError('');
+        let reset = false;
+        try { await api.resetSignalClockFloor(true); reset = true; }
+        catch (e) { if (request === session.current) setResetError(socialErrorCode(e) === 'SIGNAL_FLOW' ? clockResetTexts.busy : inviteErrorMessage(e)); }
+        finally { if (request === session.current) { working.current = false; setBusy(false); } }
+        if (!reset || request !== session.current) return;
+        setClockError(null); setError(''); notifyRef.current(clockResetTexts.done, 'success');
+        await syncRef.current();
+    };
+    const clockTimes = clockError === null ? null : clockBehindTimes(clockError);
     const canAct = identity?.kind === 'local';
     const note = inviteIdentityNote(identity);
     return <section className="panel invites-panel" aria-label="Invites">
@@ -260,6 +283,16 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 </li>;
             })}</ul></>}
         </>}{error && <p className="error-text" role="alert">{error}</p>}
+        {clockError !== null && canAct && <div className="clock-reset">
+            {clockTimes && <p className="hint">{clockResetTexts.times(localTime(clockTimes.wall), localTime(clockTimes.floor))}</p>}
+            <button className="small-btn" disabled={busy} onClick={() => { setResetError(''); setConfirmReset(true); }}>{clockResetTexts.action}</button>
+            {resetError && <p className="error-text" role="alert">{resetError}</p>}
+        </div>}
+        {confirmReset && canAct && <Dialog title={clockResetTexts.title} onClose={() => setConfirmReset(false)}>
+            <p>{clockResetTexts.body}</p>
+            <p className="hint">{clockResetTexts.kept}</p>
+            <div className="actions"><button className="btn btn-play" onClick={() => void resetClock()}>{clockResetTexts.confirm}</button><button className="btn" onClick={() => setConfirmReset(false)}>{clockResetTexts.cancel}</button></div>
+        </Dialog>}
         {joining && canAct && <PortJoinDialog name={person(joining.host, joining.hostNpub)} cancel={() => setJoining(null)} confirm={() => {
             const invite = joining; setJoining(null);
             // The join runs on; the BO2Rust page shows its progress and outcome.
