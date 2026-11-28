@@ -1547,13 +1547,26 @@ impl Drop for SocialDir {
 }
 
 async fn local_relay() -> (LocalRelay, String) {
-    // Reserve a loopback port first so a restricted sandbox fails promptly.
-    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .expect("LocalRelay fixtures require permission to bind a loopback socket");
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let relay = LocalRelay::builder().port(port).build();
-    relay.run().await.unwrap();
+    // Reserve a loopback port first so a restricted sandbox fails promptly. Another
+    // test can take the port between the probe and the bind; that race (AddrInUse)
+    // is retried with a fresh port.
+    let mut started = None;
+    for _ in 0..16 {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .expect("LocalRelay fixtures require permission to bind a loopback socket");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let relay = LocalRelay::builder().port(port).build();
+        match relay.run().await {
+            Ok(_) => {
+                started = Some(relay);
+                break;
+            }
+            Err(error) if format!("{error:?}").contains("AddrInUse") => continue,
+            Err(error) => panic!("LocalRelay did not start: {error}"),
+        }
+    }
+    let relay = started.expect("no free loopback port for LocalRelay after 16 tries");
     let url = relay
         .url()
         .await

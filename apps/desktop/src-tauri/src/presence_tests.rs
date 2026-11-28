@@ -571,15 +571,12 @@ async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_ne
         record: Arc::default(),
         hold: Arc::default(),
     };
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .write_policy(gate.clone())
-        .query_policy(gate.clone())
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay = relay_on_free_port(|builder| {
+        builder
+            .write_policy(gate.clone())
+            .query_policy(gate.clone())
+    })
+    .await;
     let url = relay.url().await.to_string();
     let dir = TestDir::new();
     let hub = SocialHub::from_loaded(
@@ -738,14 +735,8 @@ async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_ne
 /// that the relay is the player's own.
 #[tokio::test]
 async fn the_hub_names_the_own_relays_to_signaling_in_all_three_places() {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .nip42(LocalRelayBuilderNip42::read_and_write())
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay =
+        relay_on_free_port(|builder| builder.nip42(LocalRelayBuilderNip42::read_and_write())).await;
     let url = relay.url().await.to_string();
     let owner = Keys::generate();
     let dir = TestDir::new();
@@ -888,14 +879,7 @@ impl WritePolicy for ConnectionPeers {
 #[tokio::test]
 async fn presence_refresh_uses_one_relay_client_for_every_friend() {
     let peers = ConnectionPeers::default();
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .write_policy(peers.clone())
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay = relay_on_free_port(|builder| builder.write_policy(peers.clone())).await;
     let dir = TestDir::new();
     let hub = SocialHub::from_loaded(
         dir.config(relay.url().await.as_str()),
@@ -921,14 +905,7 @@ async fn presence_refresh_uses_one_relay_client_for_every_friend() {
 #[tokio::test]
 async fn presence_status_is_sent_when_no_relay_takes_the_subscription() {
     let peers = ConnectionPeers::default();
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .write_policy(peers.clone())
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay = relay_on_free_port(|builder| builder.write_policy(peers.clone())).await;
     let dir = TestDir::new();
     let mut config = dir.config(relay.url().await.as_str());
     config.default_relays = vec![RelayEntry::public(relay.url().await.as_str(), false, true)];
@@ -1146,14 +1123,7 @@ impl WritePolicy for PresencePolicy {
     }
 }
 async fn policy_relay(policy: PresencePolicy) -> LocalRelay {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .write_policy(policy)
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay = relay_on_free_port(|builder| builder.write_policy(policy.clone())).await;
     relay
 }
 
@@ -1660,13 +1630,7 @@ async fn sees_within(
 
 #[tokio::test]
 async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("presence LocalRelay test needs loopback sockets");
-    let relay = LocalRelay::builder()
-        .port(listener.local_addr().unwrap().port())
-        .build();
-    drop(listener);
-    relay.run().await.unwrap();
+    let relay = relay_on_free_port(|builder| builder).await;
     let url = relay.url().await.to_string();
     let da = TestDir::new();
     let db = TestDir::new();
@@ -2251,4 +2215,27 @@ async fn hublock_exit_waits_for_offline_but_has_one_deadline_and_frees_other_wor
     assert!(exited.load(Ordering::SeqCst), "lock acquisition hung exit");
     drop(lock);
     hub.shutdown().await;
+}
+
+/// Starts a LocalRelay on a free loopback port. The port is found by binding port 0
+/// and closing it, so another test can take it before the relay binds; that race
+/// (AddrInUse) is retried with a fresh port instead of failing the test.
+async fn relay_on_free_port(
+    options: impl Fn(
+        nostr_sdk::local_relay::LocalRelayBuilder,
+    ) -> nostr_sdk::local_relay::LocalRelayBuilder,
+) -> LocalRelay {
+    for _ in 0..16 {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("presence LocalRelay test needs loopback sockets");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let relay = options(LocalRelay::builder().port(port)).build();
+        match relay.run().await {
+            Ok(_) => return relay,
+            Err(error) if format!("{error:?}").contains("AddrInUse") => continue,
+            Err(error) => panic!("LocalRelay did not start: {error}"),
+        }
+    }
+    panic!("no free loopback port for LocalRelay after 16 tries");
 }
