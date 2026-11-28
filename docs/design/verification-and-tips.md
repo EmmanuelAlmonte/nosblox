@@ -1402,7 +1402,7 @@ Each row names a mutation that must make it fail.
 
 ### 2.11 Curator records: the local slice (HX15, TV10, TV11)
 
-**Status.** Specified 2026-11-28 (coordinator, from a design pass); not built.
+**Status.** Built 2026-11-28 (merge 4485e0a, fixture-tested on the Mac and Windows; independent review and one fix round). The relay fetch, real keys and real records are still missing (2.11.13).
 
 **What it does.** A curator's review, revocation, malware report, build-provenance attestation or rebuild record reaches nosblox as a signed Nostr event, in one of two ways:
 - a bundled file in `registry/catalog/`;
