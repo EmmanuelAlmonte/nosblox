@@ -851,12 +851,14 @@ fn the_cli_process_ending_does_not_end_the_program() {
 fn the_player_file_placeholder_is_validated_and_resolved_only_at_launch() {
     let fixture = Fixture::new("placeholder");
     let archive = release_zip(&[]);
-    let base = fixture.manifest_value(
+    let mut base = fixture.manifest_value(
         "fixture-release",
         &archive,
         "zip",
         &["--data", "{user-file:game-data}", "--exit"],
     );
+    // The requirement accepts exactly the bytes the player's file has below.
+    base["user_files"][0]["accepted"][0]["sha256"] = util::sha256(b"own").into();
     // Validator: whole argument, declared id only.
     Package::from_value(base.clone()).unwrap();
     for arg in [
@@ -894,7 +896,7 @@ fn the_player_file_placeholder_is_validated_and_resolved_only_at_launch() {
         true,
     )
     .unwrap();
-    // The real resolver (HX10's stub here) has no verified file: fail closed.
+    // No file has been checked yet (`userfiles`, HX10): fail closed.
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "USER_FILE_MISSING"
@@ -920,10 +922,18 @@ fn the_player_file_placeholder_is_validated_and_resolved_only_at_launch() {
             Ok(file.clone())
         })
         .unwrap();
-    assert_eq!(
-        session.args,
-        ["--data", player_file.to_str().unwrap(), "--exit"]
-    );
+    // The plan keeps the placeholder and the declared requirement, never the path:
+    // the host resolves it with the real check right before it starts the program.
+    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
+    assert_eq!(session.user_files.len(), 1);
+    assert_eq!(session.user_files[0].id, "game-data");
+    // The player's file was never checked, so the host refuses to start.
+    assert_eq!(code(start(&fixture, &session)), "USER_FILE_MISSING");
+    let check =
+        nosblox_core::userfiles::check(&fixture.data, &package, "game-data", &player_file).unwrap();
+    assert_eq!(check.result, nosblox_core::userfiles::Outcome::Matched);
+    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
     let report = start(&fixture, &session).unwrap();
     let state = final_state(&fixture, &package, &report.session_id);
     assert_eq!(state.exit_code, Some(7));
@@ -1159,5 +1169,134 @@ fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
             .run
             .user_files[0]
             .verified
+    );
+}
+
+fn files_under(root: &Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Every file under `root` whose bytes hold `token`, as UTF-8 or UTF-16LE.
+fn files_holding(root: &Path, token: &str) -> Vec<std::path::PathBuf> {
+    let narrow = token.as_bytes().to_vec();
+    let wide: Vec<u8> = token.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut files = vec![];
+    files_under(root, &mut files);
+    files.retain(|path| {
+        let bytes = fs::read(path).unwrap();
+        [&narrow, &wide].iter().any(|needle| {
+            bytes
+                .windows(needle.len())
+                .any(|window| window == &needle[..])
+        })
+    });
+    files.sort();
+    files
+}
+
+#[test]
+fn the_player_file_path_is_kept_in_its_record_only() {
+    use nosblox_core::userfiles;
+    // The token is in the file's name, so it is in every form of its path.
+    const TOKEN: &str = "player-path-token-9f3c7";
+    let (fixture, package, player_file) = with_checked_player_file(
+        "path-stays",
+        &format!("{TOKEN}.bin"),
+        b"own synthetic bytes",
+    );
+    let record = userfiles::record_path(&fixture.data, &package.id, "game-data").unwrap();
+    let sessions = fixture.layout(&package).sessions_dir();
+
+    // What the player sees before Play names the requirement, never the path.
+    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
+    assert!(!serde_json::to_string(&session).unwrap().contains(TOKEN));
+    let lines = session.describe().join(" | ");
+    assert!(
+        lines.contains("{user-file:game-data}") && !lines.contains(TOKEN),
+        "{lines}"
+    );
+    let plan = release::plan(&package, &fixture.data).unwrap();
+    assert!(!serde_json::to_string(&plan).unwrap().contains(TOKEN));
+
+    // A first session ends at once (`--exit`). A second one starts after the file
+    // got another modification time, so the host re-hashes it (the hashing check).
+    let report = start(&fixture, &session).unwrap();
+    assert_eq!(
+        final_state(&fixture, &package, &report.session_id).exit_code,
+        Some(7)
+    );
+    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&player_file)
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(file);
+    let report = start(&fixture, &session).unwrap();
+    assert_eq!(
+        final_state(&fixture, &package, &report.session_id).exit_code,
+        Some(7)
+    );
+    // The program got the path as its argument.
+    let run_file = fixture.unpacked(&package).join("fixture-run.txt");
+    let lines: Vec<String> = fs::read_to_string(&run_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        &lines[1..],
+        ["--data", player_file.to_str().unwrap(), "--exit"]
+    );
+
+    // A third session whose file is gone when the host looks: refused by the host
+    // with the check's own code, and still no path anywhere.
+    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+    let moved = fixture.root.join("moved-away.bin");
+    fs::rename(&player_file, &moved).unwrap();
+    let error = start(&fixture, &session).unwrap_err();
+    assert_eq!(error.code, "USER_FILE_MISSING");
+    assert!(!error.message.contains(TOKEN), "{error}");
+    fs::rename(&moved, &player_file).unwrap();
+
+    // Search the bytes: three session folders, none holds the path.
+    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 3);
+    assert_eq!(
+        files_holding(&sessions, TOKEN),
+        Vec::<std::path::PathBuf>::new()
+    );
+    // Under the whole data root only the record holds it, and the file the fixture
+    // program itself wrote from its own arguments.
+    let mut expected = vec![record, run_file];
+    expected.sort();
+    assert_eq!(files_holding(&fixture.data, TOKEN), expected);
+
+    // A path that is not a regular file is refused by naming the requirement.
+    let folder = fixture.root.join(format!("{TOKEN}-folder"));
+    fs::create_dir(&folder).unwrap();
+    let wrong = folder.clone();
+    let plan = release::plan_with(&package, &fixture.data, &move |_, _| Ok(wrong.clone())).unwrap();
+    let problem = plan.run.user_files[0].problem.clone().unwrap();
+    assert!(
+        problem.contains("game-data") && !problem.contains(TOKEN),
+        "{problem}"
+    );
+    let error = release::plan_play_with(&package, &fixture.data, quick(), &move |_, _| {
+        Ok(folder.clone())
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "USER_FILE_MISSING");
+    assert!(
+        error.message.contains("game-data") && !error.message.contains(TOKEN),
+        "{error}"
     );
 }

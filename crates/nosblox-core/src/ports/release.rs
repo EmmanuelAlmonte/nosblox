@@ -1585,7 +1585,8 @@ fn plan_inner(
                     "Run argument names an undeclared player file",
                 )
             })?;
-        let resolved = resolve(id, &declared.accepted).and_then(|path| checked_user_file(&path));
+        let resolved =
+            resolve(id, &declared.accepted).and_then(|path| checked_user_file(id, &path));
         user_files.push(UserFileItem {
             id: id.to_owned(),
             label: declared.label.clone(),
@@ -1708,12 +1709,13 @@ fn plan_inner(
     })
 }
 
-/// A player file must be an absolute, regular file that is not a link.
-fn checked_user_file(path: &Path) -> Result<PathBuf> {
+/// A player file must be an absolute, regular file that is not a link. The
+/// refusal names the requirement, never the path.
+fn checked_user_file(id: &str, path: &Path) -> Result<PathBuf> {
     let missing = || {
         Error::new(
             "USER_FILE_MISSING",
-            format!("{} is not a regular file", path.display()),
+            format!("Your file for {id} is not a regular file; check it again"),
         )
     };
     if !path.is_absolute() {
@@ -1836,8 +1838,15 @@ pub struct SessionPlan {
     pub run_sha256: String,
     pub working_dir: PathBuf,
     pub exe: PathBuf,
-    /// The argument vector, `{user-file:<id>}` already replaced. Never a shell line.
+    /// The argument vector as the manifest has it. A `{user-file:<id>}` argument
+    /// stays a placeholder here: the host replaces it with the verified path only
+    /// in the program's own arguments, so no path of a player's file is written
+    /// to the session folder. Never a shell line.
     pub args: Vec<String>,
+    /// The declared player files those placeholders name, with their accepted
+    /// lists, for the host's check right before it starts the program.
+    #[serde(default)]
+    pub user_files: Vec<catalog::UserFile>,
     pub locked: Vec<LockedFile>,
     pub approvals: Vec<NativeArtifact>,
     /// Every archive and recorded file hash, checked against the blocklist again.
@@ -1967,7 +1976,9 @@ pub fn plan_play_with(
             "The run target resolves outside its unpacked folder",
         ));
     }
-    let mut args = vec![];
+    // A player file is checked here so Play fails early, but its path is not
+    // kept: the plan carries the placeholder and the host resolves it.
+    let mut user_files: Vec<catalog::UserFile> = vec![];
     for arg in &inventory.target.run.args {
         match catalog::user_file_placeholder(arg) {
             Some(id) => {
@@ -1981,11 +1992,10 @@ pub fn plan_play_with(
                             "Run argument names an undeclared player file",
                         )
                     })?;
-                let path = checked_user_file(&resolve(id, &declared.accepted)?)?;
-                let text = path.to_str().ok_or_else(|| {
-                    Error::new("USER_FILE_MISSING", "The file's path is not Unicode")
-                })?;
-                args.push(text.to_owned());
+                checked_user_file(id, &resolve(id, &declared.accepted)?)?;
+                if !user_files.iter().any(|file| file.id == id) {
+                    user_files.push(declared.clone());
+                }
             }
             None if arg.contains(['{', '}']) => {
                 return Err(Error::new(
@@ -1993,9 +2003,10 @@ pub fn plan_play_with(
                     "Unknown run argument placeholder",
                 ));
             }
-            None => args.push(arg.clone()),
+            None => {}
         }
     }
+    let args = inventory.target.run.args.clone();
     let session_id = util::unique_id();
     Ok(SessionPlan {
         schema: SESSION_SCHEMA.into(),
@@ -2007,6 +2018,7 @@ pub fn plan_play_with(
         working_dir,
         exe,
         args,
+        user_files,
         locked,
         approvals,
         hashes,
@@ -2134,7 +2146,15 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
             .iter()
             .zip(&plan.approvals)
             .any(|(file, approval)| file.sha256 != approval.sha256 || file.size != approval.size)
-        || plan.args.iter().any(|arg| arg.contains('\0'));
+        || plan.args.iter().any(|arg| arg.contains('\0'))
+        // The only brace argument is a placeholder of a player file the plan declares.
+        || plan
+            .args
+            .iter()
+            .any(|arg| match catalog::user_file_placeholder(arg) {
+                Some(id) => !plan.user_files.iter().any(|file| file.id == id),
+                None => arg.contains(['{', '}']),
+            });
     if invalid {
         return Err(Error::new(
             "SESSION_RECORD",
@@ -2165,8 +2185,10 @@ fn static_code(code: &str) -> &'static str {
         "STOPPED",
         "IO",
     ];
+    // The host resolves player files, so their refusals keep their codes too.
     CODES
         .iter()
+        .chain(userfiles::ERROR_CODES.iter())
         .find(|known| **known == code)
         .copied()
         .unwrap_or("SESSION_FAILED")
@@ -2564,6 +2586,33 @@ mod host {
         Ok(handle)
     }
 
+    /// The program's argument vector: each `{user-file:<id>}` placeholder becomes
+    /// the path of the player's file, verified now with the hashing check
+    /// (`userfiles::verified_path`) against the accepted list the plan carries.
+    /// The path exists only in this vector; it is never written to disk here.
+    fn launch_args(plan: &SessionPlan, data_dir: &Path) -> Result<Vec<OsString>> {
+        let mut args = vec![];
+        for arg in &plan.args {
+            let Some(id) = catalog::user_file_placeholder(arg) else {
+                args.push(OsString::from(arg));
+                continue;
+            };
+            let declared = plan
+                .user_files
+                .iter()
+                .find(|file| file.id == id)
+                .ok_or_else(|| {
+                    Error::new(
+                        "PATH_ESCAPE",
+                        "Run argument names an undeclared player file",
+                    )
+                })?;
+            let path = userfiles::verified_path(data_dir, &plan.package, id, &declared.accepted)?;
+            args.push(checked_user_file(id, &path)?.into_os_string());
+        }
+        Ok(args)
+    }
+
     struct Host<'a> {
         plan: &'a SessionPlan,
         dir: PathBuf,
@@ -2640,7 +2689,7 @@ mod host {
             let stdout = create(&stdout_path)?;
             let stderr = create(&stderr_path)?;
             let stdin = session::sys::null_input()?;
-            let args: Vec<OsString> = self.plan.args.iter().map(OsString::from).collect();
+            let args = launch_args(self.plan, data_dir)?;
             let started = job.start(
                 &self.plan.exe,
                 &args,

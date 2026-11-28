@@ -9,8 +9,11 @@
 //!
 //! On a match one small record is written under the data root,
 //! `user-files/<package>/<user-file>.json`, readable by the current user alone
-//! (the same user-only files as `ports::secret`). It is the only place the path is
-//! kept. [`verified_path`] re-checks that record cheaply before each use.
+//! (the same user-only files as `ports::secret`). It is the only place nosblox
+//! writes the path: a pinned release receives it as an argument of its own
+//! process (`ports::release`), and no plan or session file holds it.
+//! [`verified_path`] re-checks that record before each use and re-hashes a file
+//! that changed; `unchanged_path` is its read-only form, which never hashes.
 //!
 //! Not built: finding the file in a known location (no location list exists and
 //! scanning a player's disk needs its own decision), and running a project's own

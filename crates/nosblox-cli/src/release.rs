@@ -88,8 +88,9 @@ pub enum ReleaseAction {
     },
 }
 
-/// The one place a pinned-release manifest is found: `<catalog>/manifests/<id>.json`
-/// until the curated catalog (HX9) gives entries their own folder.
+/// The one place a pinned-release manifest is found: `<catalog>/manifests/<id>.json`,
+/// which is also where the curated catalog keeps an entry's current pin
+/// (`registry/catalog/README.md`).
 pub fn load(catalog: &Path, package: &str) -> Result<Package> {
     if package.is_empty()
         || package.len() > 80
