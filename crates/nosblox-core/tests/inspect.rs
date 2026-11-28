@@ -7,8 +7,8 @@ mod inspect_support;
 
 use inspect_support::*;
 use nosblox_core::inspect::{
-    self, ANALYZER, Analysis, Capability, CapabilityFinding, Format, Limits, Machine, Members,
-    Note, PeKind, Reason, Report, SCHEMA_VERSION, analyze, analyze_with,
+    self, ANALYZER, Analysis, Capability, CapabilityFinding, Format, Limits, Machine, MachoKind,
+    Members, Note, PeKind, Reason, Report, SCHEMA_VERSION, analyze, analyze_with,
 };
 use nosblox_core::util::sha256;
 use std::io::{Cursor, Write};
@@ -74,6 +74,11 @@ fn assert_bounded(report: &Report) {
         assert_eq!(report.format, Format::Pe);
         assert!(pe.imported_dlls <= limits.max_imported_dlls as u64);
         assert!(pe.imported_functions <= limits.max_imported_functions as u64);
+    }
+    if let Some(macho) = &report.macho {
+        assert_eq!(report.format, Format::Macho);
+        assert_ne!(report.analysis, Analysis::None);
+        assert!(!macho.slices.is_empty() && macho.slices.len() <= 44);
     }
     let mut last = None;
     for capability in &report.capabilities {
@@ -1784,7 +1789,7 @@ fn va4_the_same_bytes_give_byte_identical_json() {
     assert_eq!(
         first,
         format!(
-            "{{\"schema_version\":1,\"analyzer\":1,\"sha256\":\"{}\",\"size\":{},\
+            "{{\"schema_version\":1,\"analyzer\":2,\"sha256\":\"{}\",\"size\":{},\
              \"format\":\"pe\",\"analysis\":\"full\",\"reason\":null,\
              \"pe\":{{\"machine\":\"x64\",\"kind\":\"exe\",\"imported_dlls\":1,\
              \"imported_functions\":1}},\
@@ -1812,7 +1817,7 @@ fn va4_the_same_bytes_give_byte_identical_json() {
     assert_eq!(
         first,
         format!(
-            "{{\"schema_version\":1,\"analyzer\":1,\"sha256\":\"{}\",\"size\":{},\
+            "{{\"schema_version\":1,\"analyzer\":2,\"sha256\":\"{}\",\"size\":{},\
              \"format\":\"zip\",\"analysis\":\"partial\",\"reason\":\"format-not-analysed\",\
              \"pe\":null,\
              \"capabilities\":[{{\"id\":\"network\",\"count\":2,\
@@ -1939,8 +1944,29 @@ fn va4_the_running_test_program_is_read_as_its_platform_format() {
         assert!(!has(&report, Note::PackerSection));
         assert!(!has(&report, Note::ManagedCodeNotAnalysed));
     } else if cfg!(target_os = "macos") {
+        // A thin program for the architecture the tests were built for, with
+        // a large symbol table ahead of its imports (row TV7).
         assert_eq!(report.format, Format::Macho);
-        assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+        assert_full(&report);
+        let info = report.macho.clone().unwrap();
+        assert!(!info.fat);
+        assert_eq!(info.slices.len(), 1);
+        let slice = &info.slices[0];
+        assert_eq!(slice.kind, MachoKind::Exe);
+        assert_eq!(
+            slice.machine,
+            if cfg!(target_arch = "aarch64") {
+                Machine::Arm64
+            } else if cfg!(target_arch = "x86_64") {
+                Machine::X64
+            } else {
+                Machine::Other
+            }
+        );
+        assert!(slice.linked_libraries >= 1, "{slice:?}");
+        assert!(slice.imported_symbols >= 20, "{slice:?}");
+        assert!(!has(&report, Note::NoImports));
+        assert!(!has(&report, Note::HighEntropySection));
     } else {
         assert_eq!(report.format, Format::Elf);
         assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
@@ -1949,23 +1975,32 @@ fn va4_the_running_test_program_is_read_as_its_platform_format() {
 
 // ---------------------------------------------------------------- VA11
 
+/// The thin fixtures are a bare header whose file type is 0. Since row TV7 a
+/// Mach-O program, library or bundle is analysed (`tests/inspect_macho.rs`);
+/// any other Mach-O file type stays recognised and not analysed, like ELF.
 #[test]
 fn va11_macho_and_elf_are_recognised_and_not_analysed() {
-    let cases: [(Vec<u8>, Format); 6] = [
-        (macho(false, false), Format::Macho),
-        (macho(false, true), Format::Macho),
-        (macho(true, false), Format::Macho),
-        (macho(true, true), Format::Macho),
-        (fat_macho(2), Format::Macho),
-        (elf(), Format::Elf),
+    let cases: [(Vec<u8>, Format, Reason); 6] = [
+        (
+            macho(false, false),
+            Format::Macho,
+            Reason::FormatNotAnalysed,
+        ),
+        (macho(false, true), Format::Macho, Reason::FormatNotAnalysed),
+        (macho(true, false), Format::Macho, Reason::FormatNotAnalysed),
+        (macho(true, true), Format::Macho, Reason::FormatNotAnalysed),
+        // A fat header whose two architectures name no bytes.
+        (fat_macho(2), Format::Macho, Reason::Malformed),
+        (elf(), Format::Elf, Reason::FormatNotAnalysed),
     ];
-    for (bytes, format) in cases {
+    for (bytes, format, reason) in cases {
         let report = analyze("x", &bytes);
         assert_eq!(report.format, format);
-        assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+        assert_state(&report, Analysis::None, Some(reason));
         assert_eq!(found(&report), vec![]);
         assert_eq!(notes(&report), Vec::<&str>::new());
         assert_eq!((report.pe.clone(), report.members.clone()), (None, None));
+        assert_eq!(report.macho, None);
         assert_bounded(&report);
     }
     // The magic alone, with nothing after it.
@@ -1981,7 +2016,8 @@ fn va11_macho_and_elf_are_recognised_and_not_analysed() {
 fn va11_cafebabe_is_macho_below_45_and_class_from_45() {
     let report = analyze("x", &fat_macho(44));
     assert_eq!(report.format, Format::Macho);
-    assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+    // The fixture's architecture table ends early and names no slice.
+    assert_state(&report, Analysis::None, Some(Reason::Malformed));
     // The same eight bytes with 45: a class file of major version 45.
     let report = analyze("x", &fat_macho(45));
     assert_eq!(report.format, Format::Class);

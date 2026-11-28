@@ -9,10 +9,11 @@
 //! and the limits of the analysis; an approval stays consent.
 //!
 //! Files: this one holds the report types, format detection and the merge of
-//! findings; `inspect_pe.rs` and `inspect_jvm.rs` hold one parser and one
-//! mapping table each; `inspect_archive.rs` walks ZIP, JAR and 7z members.
+//! findings; `inspect_pe.rs`, `inspect_macho.rs` and `inspect_jvm.rs` hold one
+//! parser and its mapping tables each; `inspect_archive.rs` walks ZIP, JAR and
+//! 7z members.
 use crate::util::sha256;
-use crate::{inspect_jvm, inspect_pe};
+use crate::{inspect_jvm, inspect_macho, inspect_pe};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,14 +21,18 @@ pub use crate::inspect_jvm::{
     JVM_CLASSES, JVM_METHODS, JVM_PREFIXES, JVM_REFLECTION_LOOKUP_PREFIX, JVM_REFLECTION_METHODS,
     JVM_REFLECTION_PREFIX,
 };
+pub use crate::inspect_macho::{
+    MACHO_LIBRARIES, MACHO_REFLECTION, MACHO_RUNTIME_LOADERS, MACHO_SYMBOLS,
+};
 pub use crate::inspect_pe::{
     HIGH_ENTROPY_BITS, PACKER_SECTIONS, PE_DLLS, PE_FUNCTIONS, PE_RUNTIME_LOADERS,
 };
 
 /// Shape of the serialised [`Report`].
 pub const SCHEMA_VERSION: u32 = 1;
-/// Bumped whenever a table or parser change can alter a report.
-pub const ANALYZER: u32 = 1;
+/// Bumped whenever a table or parser change can alter a report. It is 2 since
+/// the Mach-O import analysis (row TV7) and was 1 before it.
+pub const ANALYZER: u32 = 2;
 
 /// Every numeric bound of the analyser, so tests can lower them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,19 +52,25 @@ pub struct Limits {
     pub max_decoded_bytes: u64,
     /// PE sections used; more gives `partial`/`bounds`.
     pub max_sections: usize,
-    /// PE import and delay-load descriptors read, together.
+    /// PE import and delay-load descriptors read, together. For Mach-O, the
+    /// library load commands read from every slice, together.
     pub max_imported_dlls: usize,
-    /// PE thunk entries read from both directories, together.
+    /// PE thunk entries read from both directories, together. For Mach-O, the
+    /// undefined symbol-table entries read from every slice, together, and
+    /// separately the same number of imports read from the binding data.
     pub max_imported_functions: usize,
-    /// A DLL, function, class or method name is cut to this many bytes.
+    /// A DLL, library, function, symbol, class or method name is cut to this
+    /// many bytes.
     pub max_name_bytes: usize,
-    /// How far a PE name's terminator is searched for.
+    /// How far the terminator of a PE name, or of a Mach-O name held in a
+    /// string table, is searched for.
     pub max_name_scan_bytes: usize,
     /// Evidence entries kept per capability.
     pub max_evidence: usize,
     /// Bytes of one evidence entry, cut at an escape boundary.
     pub max_evidence_bytes: usize,
-    /// Raw bytes an executable PE section needs before its entropy is measured.
+    /// Raw bytes an executable PE section or Mach-O segment needs before its
+    /// entropy is measured.
     pub entropy_min_bytes: u64,
 }
 
@@ -327,6 +338,41 @@ pub struct PeInfo {
     pub imported_functions: u64,
 }
 
+/// The Mach-O file types that are analysed (`filetype` 2, 6 and 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MachoKind {
+    Exe,
+    Dylib,
+    Bundle,
+}
+
+/// One slice of a Mach-O file whose header could be read and whose file type
+/// is analysed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachoSlice {
+    pub machine: Machine,
+    pub kind: MachoKind,
+    /// Library load commands read, of every kind (a library named twice
+    /// counts twice).
+    pub linked_libraries: u64,
+    /// Distinct imported symbol names read from the symbol table and the
+    /// binding data, together.
+    pub imported_symbols: u64,
+}
+
+/// Describes only the file itself; absent unless its `format` is `macho` and
+/// at least one slice was read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachoInfo {
+    /// True for a fat (universal) file, whatever its slice count.
+    pub fat: bool,
+    /// The slices that were read, in file order; a thin file has one.
+    pub slices: Vec<MachoSlice>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityFinding {
@@ -369,6 +415,10 @@ pub struct Report {
     pub analysis: Analysis,
     pub reason: Option<Reason>,
     pub pe: Option<PeInfo>,
+    /// Left out of the JSON when it is `None`, so the report of a file that
+    /// is not Mach-O keeps exactly the members it had before row TV7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macho: Option<MachoInfo>,
     pub capabilities: Vec<CapabilityFinding>,
     pub notes: Vec<Note>,
     pub members: Option<Members>,
@@ -426,6 +476,7 @@ pub fn analyze_with(_name: &str, bytes: &[u8], limits: &Limits) -> Report {
         analysis,
         reason,
         pe: top.pe,
+        macho: top.macho,
         capabilities,
         notes,
         members: top.archive_found.then_some(members),
@@ -490,6 +541,7 @@ pub(crate) struct Leaf {
     pub(crate) evidence: BTreeMap<Capability, BTreeSet<String>>,
     pub(crate) notes: BTreeSet<Note>,
     pub(crate) pe: Option<PeInfo>,
+    pub(crate) macho: Option<MachoInfo>,
 }
 
 impl Leaf {
@@ -499,6 +551,7 @@ impl Leaf {
             evidence: BTreeMap::new(),
             notes: BTreeSet::new(),
             pe: None,
+            macho: None,
         }
     }
 
@@ -520,6 +573,7 @@ pub(crate) struct Seen {
     /// The file's own analysis; `None` when the file is only an archive.
     pub(crate) own: Option<Status>,
     pub(crate) pe: Option<PeInfo>,
+    pub(crate) macho: Option<MachoInfo>,
     /// A ZIP end record, exact or with bytes after it, or the 7z signature
     /// was found.
     pub(crate) archive_found: bool,
@@ -606,6 +660,7 @@ impl<'a> Walk<'a> {
             format,
             own: None,
             pe: None,
+            macho: None,
             archive_found: false,
             archive_opened: false,
             archive_failed: false,
@@ -622,7 +677,13 @@ impl<'a> Walk<'a> {
                 seen.own = Some(leaf.status);
                 self.merge(prefix, leaf);
             }
-            Format::Macho | Format::Elf => {
+            Format::Macho => {
+                let mut leaf = inspect_macho::analyse(bytes, self.limits);
+                seen.own = Some(leaf.status);
+                seen.macho = leaf.macho.take();
+                self.merge(prefix, leaf);
+            }
+            Format::Elf => {
                 seen.own = Some(Status::None(Reason::FormatNotAnalysed));
             }
             Format::Unknown => {
@@ -785,6 +846,10 @@ pub(crate) fn be16(bytes: &[u8], at: u64) -> Option<u16> {
 
 pub(crate) fn be32(bytes: &[u8], at: u64) -> Option<u32> {
     Some(u32::from_be_bytes(slice(bytes, at, 4)?.try_into().ok()?))
+}
+
+pub(crate) fn be64(bytes: &[u8], at: u64) -> Option<u64> {
+    Some(u64::from_be_bytes(slice(bytes, at, 8)?.try_into().ok()?))
 }
 
 fn push_escaped(byte: u8, out: &mut String) {

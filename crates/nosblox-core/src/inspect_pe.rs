@@ -465,7 +465,7 @@ fn dll_row(dll: &[u8]) -> Option<Capability> {
         .map(|&(_, capability)| capability)
 }
 
-fn entropy_bits(data: &[u8]) -> f64 {
+pub(crate) fn entropy_bits(data: &[u8]) -> f64 {
     let mut counts = [0u64; 256];
     for &byte in data {
         counts[byte as usize] += 1;
