@@ -23,7 +23,8 @@ const signatures = (status: PortStatus) => {
 
 describe('HX16: source signature facts on the port page', () => {
     it('keeps at most two non-empty strings and drops everything else', () => {
-        expect(sourceSignatureLines(port([commit, tag, 'a third line']))).toEqual([commit, tag]);
+        expect(sourceSignatureLines(port([commit, tag]))).toEqual([commit, tag]);
+        expect(sourceSignatureLines(port([commit, tag, 'a third line']))).toEqual([]);
         expect(sourceSignatureLines(port([commit, 7, '', null]))).toEqual([commit]);
         expect(sourceSignatureLines(port('not a list'))).toEqual([]);
         expect(sourceSignatureLines(port())).toEqual([]);

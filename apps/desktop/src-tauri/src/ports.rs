@@ -640,9 +640,10 @@ const UNAVAILABLE_REASONS: [&str; 6] = [
     "unreadable",
 ];
 
-/// Source signature sentences (HX16): `SourceSignatureFact::lines` gives two.
+/// Source signature sentences (HX16): `SourceSignatureFact::lines` gives two, each
+/// printable ASCII and about 110 bytes. The page bounds text at 300 characters.
 const MAX_SOURCE_LINES: usize = 2;
-const MAX_SOURCE_LINE: usize = 400;
+const MAX_SOURCE_LINE: usize = 300;
 
 /// `port-status` as the desktop's `PortStatus` (`types.ts`): the lobby host's
 /// `host` and the ended session's `codeScan` stay in the CLI, and `session.join` is
@@ -773,7 +774,8 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
         }
     }
     // HX16: the CLI's own plain sentences about the pinned commit's signature, shown
-    // as text. At most two, each a bounded printable line; anything else is dropped.
+    // as text. At most two, each a printable ASCII line of at most 300 bytes; a bad
+    // line is dropped on its own, and a longer list or a non-list gives none.
     let lines = cli
         .get("sourceSignatureLines")
         .and_then(|list| list.as_array())
@@ -784,7 +786,7 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
             line.as_str().is_some_and(|line| {
                 !line.is_empty()
                     && line.len() <= MAX_SOURCE_LINE
-                    && !line.chars().any(char::is_control)
+                    && line.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
             })
         });
     for line in lines {

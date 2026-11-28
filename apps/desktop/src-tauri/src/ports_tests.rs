@@ -1020,21 +1020,25 @@ fn hx16_source_signature_lines_reach_the_window_within_bounds() {
         shown(&with(&format!(r#"["{commit}","{tag}"]"#))),
         format!(r#"["{commit}","{tag}"]"#)
     );
-    // Non-strings, empty lines, control characters and over-long lines are dropped one by one.
-    let long = "A".repeat(401);
+    // Non-strings, empty lines, control, bidi and other non-ASCII characters and
+    // over-long lines are dropped one by one.
+    let long = "A".repeat(301);
     assert_eq!(
         shown(&with(&format!(r#"["{commit}",7]"#))),
         format!(r#"["{commit}"]"#)
     );
     for bad in [
         r#"["", "x\u0007y"]"#.to_string(),
+        r#"["The pinned commit \u202e carries a signature."]"#.to_string(),
+        r#"["Signatur gepr\u00fcft"]"#.to_string(),
+        "[\"Signatur gepr\u{fc}ft\"]".to_string(),
         format!(r#"["{long}"]"#),
         r#"[null,{}]"#.into(),
     ] {
         assert_eq!(shown(&with(&bad)), "[]", "{bad}");
     }
-    // Exactly 400 bytes passes; a third line drops the whole list; a non-list gives none.
-    let edge = "A".repeat(400);
+    // Exactly 300 bytes passes; a third line drops the whole list; a non-list gives none.
+    let edge = "A".repeat(300);
     assert_eq!(
         shown(&with(&format!(r#"["{edge}"]"#))),
         format!(r#"["{edge}"]"#)

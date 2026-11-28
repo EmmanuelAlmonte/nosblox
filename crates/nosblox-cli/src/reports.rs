@@ -560,8 +560,9 @@ fn status_record(status: &session::PortStatus) -> Option<RuntimeRecord> {
 }
 
 /// `port-status <port> --json`: the existing members in their existing order,
-/// plus `runtime.reports`, `runtime.diffs`, `runtime.unavailable` and
-/// `evidence`. Reads only.
+/// plus `runtime.reports`, `runtime.diffs`, `runtime.unavailable`, `evidence`,
+/// and HX16's `sourceSignature` (the stored fact or null) and
+/// `sourceSignatureLines` (the sentences `inspect` prints). Reads only.
 pub(crate) fn print_port_status(
     data: &Path,
     package: &Package,

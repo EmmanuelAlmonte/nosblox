@@ -665,9 +665,12 @@ JSON of one fact (all members always present):
     `sourceSignature` (the stored fact or null) and `sourceSignatureLines`, the same
     plain sentences `inspect` prints (2026-11-28).
   - The desktop shows those sentences, and only those, as "Signature" details of the
-    "Built from pinned commit" fact. The backend copies at most two lines, each at
-    most 400 bytes with no control characters, and drops any other list; the page
-    bounds them again as untrusted text. The fact object never reaches the window.
+    "Built from pinned commit" fact. The backend copies at most two lines, each
+    printable ASCII and at most 300 bytes. A bad line is dropped on its own; a list
+    of three or more, or a value that is not a list, gives none. The page applies the
+    same list rule and bounds each line again as untrusted text (300 characters). A
+    sentence naming a non-ASCII tag is dropped, not shown. The fact object never
+    reaches the window.
   - No evidence level, consent rule or blocklist rule changes.
   - Not built: checking a signature against a pinned key.
 - A failure is one `warning:` line on stderr and records `not-read` when it can; it

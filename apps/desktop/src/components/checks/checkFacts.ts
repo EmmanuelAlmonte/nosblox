@@ -204,7 +204,8 @@ export function evidenceOutcomes(evidence: unknown): { level: 'blocked' | 'unver
 /** The port's source signature sentences (HX16), bounded; anything that is not a short string is dropped. */
 export function sourceSignatureLines(port: { runtime: { sourceSignature?: unknown } } | null | undefined): string[] {
     const lines = port?.runtime.sourceSignature;
-    if (!Array.isArray(lines)) return [];
+    // Like the backend: a list longer than two, or a non-list, gives none.
+    if (!Array.isArray(lines) || lines.length > 2) return [];
     return lines.slice(0, 2).filter((line): line is string => typeof line === 'string' && line.length > 0).map(line => untrustedText(line, MAX_TEXT));
 }
 const detail = (label: string, value: string | null | undefined, code = false): CheckDetail =>
