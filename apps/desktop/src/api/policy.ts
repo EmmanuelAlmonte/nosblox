@@ -45,6 +45,9 @@ export function primaryAction(pkg: LauncherPackage): PrimaryAction {
     // until the session is recovered, so offer nothing that would only fail.
     if (pkg.sessionError)
         return { kind: 'blocked', reason: `The last game session could not be verified. Close the game, then run "nosblox recover-sessions ${pkg.id} --confirm-closed" in a terminal.` };
+    // RV3: repair needs the game folder, so do not offer it while the game is gone.
+    if (pkg.interrupted && pkg.gameMissing)
+        return { kind: 'blocked', reason: 'An interrupted install or uninstall needs repair, but the game is missing from its folder. Reconnect its drive or reinstall it in the same folder through its store, then use Repair.' };
     if (pkg.interrupted)
         return { kind: 'blocked', reason: 'An interrupted install or uninstall needs repair. Use Repair before anything else.' };
     // RV2: the game itself is gone from its folder; "Uninstall" would be refused.

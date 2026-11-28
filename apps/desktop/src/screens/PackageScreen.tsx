@@ -26,7 +26,7 @@ import { ConsentScreen } from '../components/setup/ConsentScreen';
 import { SetupStepper, currentStep } from '../components/setup/SetupStepper';
 import { installSteps, type InstallStepId } from '../components/setup/steps';
 import { packageExtras } from '../components/setup/packageConfig';
-import { itemTexts, releaseTexts, stepTexts } from '../components/setup/setupTexts';
+import { itemTexts, releaseTexts, repairTexts, stepTexts } from '../components/setup/setupTexts';
 import '../components/setup/stepper.css';
 // The generic item page (hub redesign HX5): one page drawn from the package data, with one primary
 // action that follows the state (Set up, Play, Fix or Blocked), secondary actions, what you'll
@@ -79,7 +79,7 @@ export function itemPrimary(pkg: LauncherPackage, options: { blocked: boolean; c
         case 'setup': case 'get-game': return { kind: 'setup' };
         case 'playing': return { kind: 'playing' };
         case 'blocked':
-            if (pkg.interrupted && !pkg.sessionError && options.canRepair) return { kind: 'fix' };
+            if (pkg.interrupted && !pkg.gameMissing && !pkg.sessionError && options.canRepair) return { kind: 'fix' };
             // A game update (drift): the fix is the guided steps on the page (HX7). Launch stays refused.
             if (pkg.state === 'drift-blocked' && !pkg.gameMissing && !pkg.sessionError && !pkg.interrupted && pkg.trust !== 'Blocked') return { kind: 'fix' };
             return { kind: 'blocked', reason: action.reason };
@@ -296,7 +296,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         if (!flow || flowDone.current || !loaded) return;
         if ((portPage && !port.view) || (releasePage && !release.plan)) return;
         flowDone.current = true;
-        if (flow === 'repair') { if (loaded.interrupted && api.repair) { setRollback(false); setRepairOpen(true); } }
+        if (flow === 'repair') { if (loaded.interrupted && !loaded.gameMissing && api.repair) { setRollback(false); setRepairOpen(true); } }
         else if (flow === 'remove' && portPage) { if (canRemovePort) openPortRemove(); }
         else if (flow === 'remove' && releasePage) { if (canRemoveRelease) setReleaseRemoveOpen(true); }
         else if (flow === 'remove') { if (canRemove) { setRemoveState(false); setRemoveOpen(true); } }
@@ -412,7 +412,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         </ol>
       </section>}
       {pkg.sessionError && <div className="notice error"><b>{itemTexts.notices.sessionTitle}</b><p>{itemTexts.notices.session}</p><details className="disclosure"><summary>{itemTexts.notices.sessionHow}</summary><p>{itemTexts.notices.sessionCommand} <code>nosblox recover-sessions {pkg.id} --confirm-closed</code></p><p>{pkg.sessionError}</p></details></div>}
-      {pkg.interrupted && !pkg.sessionError && api.repair && <div className="notice error"><b>{itemTexts.notices.interruptedTitle}</b><p>{itemTexts.notices.interrupted}</p><button className="btn" disabled={busy} onClick={() => { setRollback(false); setRepairOpen(true); }}>{itemTexts.notices.repair}</button></div>}
+      {pkg.interrupted && pkg.gameMissing && !pkg.sessionError && <div className="notice error" role="alert"><b>{itemTexts.notices.interruptedTitle}</b><p>{repairTexts.interruptedMissingBody}</p></div>}
+      {pkg.interrupted && !pkg.gameMissing && !pkg.sessionError && api.repair && <div className="notice error"><b>{itemTexts.notices.interruptedTitle}</b><p>{itemTexts.notices.interrupted}</p><button className="btn" disabled={busy} onClick={() => { setRollback(false); setRepairOpen(true); }}>{itemTexts.notices.repair}</button></div>}
       {!pkg.gamePresent && !pkg.gameMissing && <div className="notice warn-text"><b>{itemTexts.notices.gameMissingTitle}</b><p>{missingGameMessage(pkg)}</p></div>}
       {verification && <p className="toast" role="status">{verification}</p>}
       <div className="item-grid">

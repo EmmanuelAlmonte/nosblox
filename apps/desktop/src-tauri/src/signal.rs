@@ -158,7 +158,10 @@ impl CliPackages {
             .as_array()
             .ok_or_else(|| "INTERNAL: Invalid package status.".to_string())?;
         let Some(entry) = entries.iter().find(|entry| {
-            entry["package"].as_str() == Some(id) && entry["state"].as_str() == Some("deployed")
+            // RV3: a deployment whose game is gone is not a game you can play together.
+            entry["package"].as_str() == Some(id)
+                && entry["state"].as_str() == Some("deployed")
+                && entry["game_missing"].as_bool() != Some(true)
         }) else {
             return Ok(None);
         };

@@ -880,24 +880,43 @@ fn run(cli: Cli) -> Result<()> {
             remove_game_additions,
             json: _,
         } => {
+            let single = package.is_some();
             let ids = if let Some(id) = package {
                 vec![id]
             } else {
+                // RV3: list from the display entries, so one gone game folder does not
+                // hide the others; its own repair still refuses below.
                 engine
-                    .status()?
-                    .into_iter()
+                    .status_entries()?
+                    .iter()
+                    .map(deploy::StatusEntry::ledger)
                     .filter(|l| !matches!(l.state, State::Deployed | State::Restored))
-                    .map(|l| l.plan.package_id)
+                    .map(|l| l.plan.package_id.clone())
                     .collect()
             };
+            let (total, mut failed, mut first_code) = (ids.len(), 0, None);
             for id in ids {
-                let ledger =
-                    engine.repair_with_game_additions(&id, rollback, remove_game_additions)?;
-                let mut result = json!({"package":id,"state":ledger.state});
-                add_game_additions_report(&mut result, &ledger)?;
-                print_json(result)?;
+                match engine.repair_with_game_additions(&id, rollback, remove_game_additions) {
+                    Ok(ledger) => {
+                        let mut result = json!({"package":id,"state":ledger.state});
+                        add_game_additions_report(&mut result, &ledger)?;
+                        print_json(result)?;
+                    }
+                    Err(error) if single => return Err(error),
+                    Err(error) => {
+                        eprintln!("{id}: {error}");
+                        failed += 1;
+                        first_code.get_or_insert(error.code);
+                    }
+                }
             }
-            Ok(())
+            match first_code {
+                None => Ok(()),
+                Some(code) => Err(Error::new(
+                    code,
+                    format!("{failed} of {total} packages failed; each is listed above"),
+                )),
+            }
         }
         Action::RecoverSessions {
             package,
@@ -1050,19 +1069,36 @@ fn run(cli: Cli) -> Result<()> {
             full,
             json: _,
         } => {
+            let single = package.is_some();
             let ids = if let Some(id) = package {
                 vec![id]
             } else {
+                // RV3: every package is checked; one that fails does not hide the others.
                 engine
-                    .status()?
-                    .into_iter()
-                    .map(|l| l.plan.package_id)
+                    .status_entries()?
+                    .iter()
+                    .map(|entry| entry.ledger().plan.package_id.clone())
                     .collect()
             };
+            let (total, mut failed, mut first_code) = (ids.len(), 0, None);
             for id in ids {
-                print_json(engine.verify_command(&id, full)?)?;
+                match engine.verify_command(&id, full) {
+                    Ok(verified) => print_json(verified)?,
+                    Err(error) if single => return Err(error),
+                    Err(error) => {
+                        eprintln!("{id}: {error}");
+                        failed += 1;
+                        first_code.get_or_insert(error.code);
+                    }
+                }
             }
-            Ok(())
+            match first_code {
+                None => Ok(()),
+                Some(code) => Err(Error::new(
+                    code,
+                    format!("{failed} of {total} packages failed; each is listed above"),
+                )),
+            }
         }
         Action::Inspect {
             package,

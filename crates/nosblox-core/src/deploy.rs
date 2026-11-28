@@ -2585,7 +2585,19 @@ impl Engine {
 /// folder (RV2). One listing of the folder, metadata only: nothing is read or hashed.
 /// Paths nosblox wrote are left out; the write-hash check reports those as drift.
 pub fn missing_game_files(ledger: &Ledger) -> Result<Vec<String>> {
-    let present: BTreeSet<String> = restore_snapshot(&ledger.plan.game_root)?
+    // RV3: a listing failure (an odd file added after install, an unreadable folder)
+    // says what it is instead of a bare walk error; nothing was changed. Names are
+    // compared exactly, as uninstall compares them, so a passing check still means the
+    // folder can be restored.
+    let listed = restore_snapshot(&ledger.plan.game_root).map_err(|error| {
+        Error::new(
+            "GAME_FILES_UNLISTED",
+            format!(
+                "The game folder could not be listed to check its files ({error}). nosblox changed nothing; uninstall lists the folder the same way."
+            ),
+        )
+    })?;
+    let present: BTreeSet<String> = listed
         .into_iter()
         .filter(|entry| !entry.directory && !entry.reparse_point)
         .map(|entry| entry.path)

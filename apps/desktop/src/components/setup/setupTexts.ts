@@ -340,6 +340,7 @@ export const repairTexts = {
     label: 'Unfinished setup',
     interrupted: (title: string) => `Setup of ${title} did not finish.`,
     interruptedBody: 'Repair finishes it, or puts every original file back. Nothing else runs until then.',
+    interruptedMissingBody: 'Repair needs the game, which is missing from its folder. Reconnect its drive or reinstall it in the same folder through its store, then repair.',
     repair: 'Repair',
     repairing: 'Repairing…',
     title: (title: string) => `Repair ${title}?`,

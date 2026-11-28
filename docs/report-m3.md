@@ -90,7 +90,7 @@ read 2026-11-28. TV8 markup tests only. TV12 fixture-tested, Windows only. TV6: 
 merged 2026-11-28 with Emma's approval; VA33 read the real SkyCraft archive (three approvals);
 no live install under the new rule (gate 2). HX15, TV10, TV11: local slice fixture-tested,
 no real record shipped. TV9: needs Emma. ZT1-ZT8, ZT11 fixture-tested;
-dialogs not seen in a running window. ZT12, ZT13 built (Windows). ZT14 partial: one 21-sat
+dialogs not seen in a running window. ZT12 built and tested on Windows and the Mac (lab build, 2026-11-28); ZT13 built (Windows). ZT14 partial: one 21-sat
 regtest tip without the window, Emma's PC, 2026-11-16. ZT10 not tested (gate 5).
 
 **Hub redesign:** HX1, HX2 done (vision wording awaits Emma's read). HX3-HX7, HX13 fixture

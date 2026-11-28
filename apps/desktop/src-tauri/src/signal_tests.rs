@@ -596,6 +596,25 @@ fn signal_cli_status_reads_ledger_version_and_hash_only() {
         assert_eq!(package.version, "0.1.2");
         assert_eq!(package.sha256, None);
     }
+    // RV3: a deployment whose game is gone is not installed for invites; false or
+    // absent keeps the old answer.
+    let entry = |missing: &str| {
+        format!(r#"[{{"package":"skycraft","version":"0.1.2","state":"deployed"{missing}}}]"#)
+    };
+    assert_eq!(
+        CliPackages::installed_status(
+            "skycraft",
+            InvokeResponseBody::Json(entry(r#","game_missing":true"#))
+        )
+        .unwrap(),
+        None
+    );
+    assert!(CliPackages::installed_status(
+        "skycraft",
+        InvokeResponseBody::Json(entry(r#","game_missing":false"#))
+    )
+    .unwrap()
+    .is_some());
 }
 
 fn compatibility_hub(dir: &TestDir, packages: Packages) -> Arc<SocialHub> {

@@ -7,13 +7,16 @@ does. It needs no other file to be read with it.
 
 - **Built, verification.** The analyser (TV1), the report store, lineage and diff
   (TV2), evidence and level (TV3), the new CLI members and the `inspect` and `fetch`
-  commands (TV4), the `blocklist` commands (TV5) and the desktop surface (TV8). The
-  rows of 2.8 (TV6, TV7, TV9 to TV11, TV13) are not built.
+  commands (TV4), the `blocklist` commands (TV5) and the desktop surface (TV8). Of the
+  rows of 2.8, TV6 and TV7 are built (2026-11-28), TV10 and TV11 have their local
+  slice (2.11), TV9 needs Emma and TV13 is not built (status 2026-11-28; the
+  backlog rows hold the evidence).
 - **Built, signature facts, 2026-11-19 (2.1.1).** TV12 (Authenticode, Windows only)
   and hub row HX16 (a signature header on the pinned commit of a port): the core
   module `signature.rs`, `inspect` text and JSON, the source fact that `prepare`
-  records, and ADR 0015. Fixture-tested on Windows only (VA19, VA20). The desktop does
-  not show them yet.
+  records, and ADR 0015. Fixture-tested on Windows only (VA19, VA20). Since
+  2026-11-28 the port page shows the source signature sentences (2.1.1, tested on the
+  Mac and PC 1); Authenticode facts are still shown by `inspect` only.
 - **Built, zap tips.** Rows ZT1 to ZT8 and ZT11: a tip paid from the player's own
   wallet, to a friend or to a package's recipients. The zap client is written in Rust
   in `nosblox-social`, with the `lightning-invoice` and `qrcode` crates (Emma,
@@ -1250,6 +1253,10 @@ rule). A removed entry needs the same confirmation.
   text: bounded and rendered through the existing `visibleText` and `<bdi>` helpers.
 
 ### 2.8 Later rows (not built now)
+
+Status 2026-11-28: this table is the plan of 2026-11-14. Since then TV6 and TV7 are
+built, TV10 and TV11 have their local slice (2.11) and TV12 is built as a fact; TV9
+and TV13 are as below. docs/backlog.md holds each row's current status.
 
 | Row | What | Why later |
 |---|---|---|

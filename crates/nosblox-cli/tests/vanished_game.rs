@@ -347,6 +347,81 @@ fn launch_with_only_the_game_executable_gone_says_game_missing_not_update() {
 }
 
 #[test]
+fn rv3_verify_and_repair_of_every_package_name_the_one_whose_folder_is_gone() {
+    let f = Fixture::new();
+    f.deploy();
+    fs::remove_dir_all(&f.game).unwrap();
+    fs::remove_file(f.root.join("steam/steamapps/appmanifest_489830.acf")).unwrap();
+    let ledger = ledger_bytes(&f);
+    // `verify` with no id lists the packages from `status` and names the failing one.
+    let out = f.run(&["verify"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(err.starts_with("skycraft: GAME_FOLDER_MISSING:"), "{err}");
+    assert!(
+        err.contains("GAME_FOLDER_MISSING: 1 of 1 packages failed; each is listed above"),
+        "{err}"
+    );
+    // A deployed ledger needs no repair, so `repair` with no id has nothing to do.
+    let out = f.run(&["repair", "--json"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        ledger_bytes(&f),
+        ledger,
+        "verify or repair changed the ledger"
+    );
+}
+
+#[test]
+fn rv3_a_case_only_rename_is_reported_because_uninstall_compares_names_exactly() {
+    let f = Fixture::new();
+    f.deploy();
+    let probe = f.game.join("Data/CASEPROBE");
+    fs::write(&probe, b"probe").unwrap();
+    let insensitive = f.game.join("Data/caseprobe").exists();
+    fs::remove_file(&probe).unwrap();
+    fs::rename(f.game.join("Data/Skyrim.esm"), f.game.join("Data/tmp.esm")).unwrap();
+    fs::rename(f.game.join("Data/tmp.esm"), f.game.join("Data/skyrim.esm")).unwrap();
+    // Uninstall compares names exactly too, so a passing check keeps meaning that
+    // the folder can be restored (the probe only shows which kind of folder this is).
+    let _ = insensitive;
+    let out = f.run(&["verify", "skycraft"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.starts_with("GAME_FILES_MISSING: 1 of 3 game files recorded before install are missing (first: Data/Skyrim.esm)"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rv3_a_listing_failure_says_what_it_is_and_changes_nothing() {
+    let f = Fixture::new();
+    f.deploy();
+    // A named pipe added after install is not a file nosblox lists.
+    let made = Command::new("mkfifo")
+        .arg(f.game.join("Data/added.pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let ledger = ledger_bytes(&f);
+    let out = f.run(&["verify", "skycraft"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.starts_with(
+            "GAME_FILES_UNLISTED: The game folder could not be listed to check its files ("
+        ) && err.contains("nosblox changed nothing"),
+        "{err}"
+    );
+    assert_eq!(ledger_bytes(&f), ledger);
+}
+
+#[test]
 fn a_gone_folder_after_removal_gets_no_remove_step() {
     let f = Fixture::new();
     f.deploy();

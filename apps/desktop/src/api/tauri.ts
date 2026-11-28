@@ -268,7 +268,8 @@ export class TauriApi implements LauncherApi, DataCache {
             ...(status?.evidence !== undefined ? { evidence: status.evidence } : {}),
             // status --json reports session_active=false when the session cannot be verified; never show that as idle.
             sessionError: status?.session_error || undefined,
-            ...(status?.state === 'deployed' && status.game_missing ? { gameMissing: true } : {}),
+            // RV3: also for an interrupted ledger, whose repair needs the game folder; a removed package has no game to miss.
+            ...(status && status.state !== 'restored' && status.game_missing ? { gameMissing: true } : {}),
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],

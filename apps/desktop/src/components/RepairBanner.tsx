@@ -45,8 +45,8 @@ export function RepairBannerContent({ packages, canRepair, busy, result, onRepai
         {packages.map(pkg => pkg.sessionError
             ? <div key={pkg.id} className="repair-row"><p><b>{repairTexts.sessionTitle(pkg.title)}</b> {repairTexts.sessionBody}</p>
                 <details className="disclosure"><summary>{repairTexts.sessionHow}</summary><p>{repairTexts.sessionCommand} <code>nosblox recover-sessions {pkg.id} --confirm-closed</code></p></details></div>
-            : <div key={pkg.id} className="repair-row"><p><b>{repairTexts.interrupted(pkg.title)}</b> {repairTexts.interruptedBody}</p>
-                {canRepair && <button className="btn" disabled={busy !== null} onClick={() => onRepair(pkg)}>{busy === pkg.id ? repairTexts.repairing : repairTexts.repair}</button>}</div>)}
+            : <div key={pkg.id} className="repair-row"><p><b>{repairTexts.interrupted(pkg.title)}</b> {pkg.gameMissing ? repairTexts.interruptedMissingBody : repairTexts.interruptedBody}</p>
+                {canRepair && !pkg.gameMissing && <button className="btn" disabled={busy !== null} onClick={() => onRepair(pkg)}>{busy === pkg.id ? repairTexts.repairing : repairTexts.repair}</button>}</div>)}
         {result && <p role="status" className="repair-result">{result}</p>}
     </section>;
 }

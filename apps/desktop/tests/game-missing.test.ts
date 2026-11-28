@@ -1,4 +1,7 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RepairBannerContent, unfinishedPackages } from '../src/components/RepairBanner';
 import { TauriApi } from '../src/api/tauri';
 import { entryState } from '../src/components/EntryTile';
 import { itemPrimary } from '../src/screens/PackageScreen';
@@ -43,6 +46,22 @@ describe('a deployment whose game vanished', () => {
         const updated: LauncherPackage = { ...gone, gameMissing: undefined, gamePresent: true, missingGameIds: [], ownedGameIds: ['skyrim'] };
         expect(entryState(updated).label).toBe('Game updated · review needed');
         expect(itemPrimary(updated, { blocked: false, canRepair: true, mock: false }).kind).toBe('fix');
+    });
+    it('RV3: an interrupted install whose game is gone offers no Repair that would be refused', async () => {
+        const gone = await api([{ ...deployed, state: 'deploying', game_missing: true }]).getPackage('skycraft');
+        expect(gone).toMatchObject({ interrupted: true, gameMissing: true });
+        const primary = itemPrimary(gone, { blocked: false, canRepair: true, mock: false });
+        expect(primary.kind).toBe('blocked');
+        expect(primary.kind === 'blocked' && primary.reason).toContain('Reconnect its drive or reinstall it in the same folder');
+        expect(entryState(gone).label).toBe('Game missing · reinstall it');
+        // The start-up banner explains it and offers no Repair button either.
+        const banner = renderToStaticMarkup(React.createElement(RepairBannerContent, { packages: unfinishedPackages([gone]), canRepair: true, busy: null, result: '', onRepair: () => {} }));
+        expect(banner).toContain('Repair needs the game, which is missing from its folder.');
+        expect(banner).not.toContain('<button');
+        // With the game there, Repair is offered as before.
+        const present = await api([{ ...deployed, state: 'deploying', game_missing: false }]).getPackage('skycraft');
+        expect(present.gameMissing).toBeUndefined();
+        expect(itemPrimary(present, { blocked: false, canRepair: true, mock: false }).kind).toBe('fix');
     });
     it('says what happened and the one remedy in plain words', () => {
         expect(itemTexts.notices.vanishedTitle('Skyrim Special Edition')).toBe('Skyrim Special Edition is missing from its folder');

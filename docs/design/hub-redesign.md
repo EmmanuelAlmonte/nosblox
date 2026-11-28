@@ -1,6 +1,6 @@
 # nosblox hub and UX redesign (draft)
 
-Status: **decided, 2026-11-16; phase 1 in progress.** Emma delegated the choice ("you
+Status: **decided, 2026-11-16; HX1-HX11, HX13-HX16 built (fixture-tested), HX12 needs Emma (gate 1), as of 2026-11-28; docs/backlog.md holds each row's status.** Emma delegated the choice ("you
 pick and work"); the coordinator took every recommended default of section 0 (D0-D12),
 listed under "Chosen" below. Approval gates are unchanged: each new pin is still a
 gate-1 download approval, and nothing here lets an agent cross a gate.
@@ -424,7 +424,8 @@ Discover page once the catalog has more than about 20 entries.
 
 `docs/backlog.md` was being edited by the coordinator's lab work when this draft was
 written, so these rows are listed here for the coordinator to add. Status for all:
-`proposed` (not approved).
+`proposed` (not approved). That was the status when this draft was written; the rows
+were added to docs/backlog.md, which holds their current status.
 
 | ID | Criterion | Depends on | Status |
 |---|---|---|---|
