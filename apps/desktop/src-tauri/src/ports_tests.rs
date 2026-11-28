@@ -284,10 +284,20 @@ fn only_bo2rust_and_only_the_four_contract_commands_are_admitted() {
     assert!(crate::bridge::package_args("launch", "skycraft".into()).is_ok());
 }
 
+/// Removes a test's temporary folder even when the test fails part way (RV8);
+/// the tests' own removals at the end still check that nothing was left behind.
+struct RemoveOnDrop(PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn folders_must_be_absolute_existing_local_directories() {
     let f = std::env::temp_dir().join(format!("nosblox-port-folder-{}", std::process::id()));
     fs::create_dir_all(&f).unwrap();
+    let _cleanup = RemoveOnDrop(f.clone());
     let file = f.join("t6-session.exe");
     fs::write(&file, b"synthetic").unwrap();
     let dir = f.display().to_string();
@@ -1277,6 +1287,7 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
         std::process::id(),
         new_id()
     ));
+    let _cleanup = RemoveOnDrop(root.clone());
     let (data, steam) = (root.join("data"), root.join("steam"));
     fs::create_dir_all(&data).unwrap();
     fs::create_dir(&steam).unwrap();
@@ -2629,6 +2640,7 @@ fn real_ports(label: &str, catalog: Option<&Path>) -> (Ports, PathBuf) {
 #[test]
 fn real_cli_port_remove_deletes_runtime_and_prepared_folder_and_keeps_saves() {
     let (ports, root) = real_ports("remove", None);
+    let _cleanup = RemoveOnDrop(root.clone());
     // Nothing set up: nothing removed, nothing created.
     let empty = json_of!(ports.remove(PORT_PACKAGE, true, false).unwrap());
     assert_eq!(empty["removed"].as_array().unwrap().len(), 0);
@@ -2683,6 +2695,7 @@ fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
         new_id()
     ));
     fs::create_dir_all(catalog.join("manifests")).unwrap();
+    let _cleanup_catalog = RemoveOnDrop(catalog.clone());
     // macOS: the temp folder is under /var, a symbolic link the CLI refuses.
     let catalog = if cfg!(windows) {
         catalog
@@ -2696,6 +2709,7 @@ fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
     )
     .unwrap();
     let (ports, root) = real_ports("release", Some(&catalog));
+    let _cleanup = RemoveOnDrop(root.clone());
     let id = "fixture-release";
     // Plan: read-only, nothing cached yet, so no digest and no files to approve.
     let plan = ports.release_plan(id).unwrap();
@@ -2725,6 +2739,7 @@ fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
     assert_eq!(removed["package"], id);
     // A source build is not a pinned release.
     let (repo_ports, repo_root) = real_ports("release-bo2rust", None);
+    let _cleanup_repo = RemoveOnDrop(repo_root.clone());
     let not_release = repo_ports.release_plan(PORT_PACKAGE).unwrap_err();
     assert!(
         not_release.starts_with("NOT_A_PINNED_RELEASE:"),

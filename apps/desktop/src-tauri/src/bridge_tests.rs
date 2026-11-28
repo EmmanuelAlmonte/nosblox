@@ -1358,6 +1358,13 @@ fn va44_catalog_show_standin_receives_exact_argv() {
             .as_nanos()
     ));
     fs::create_dir(&root).unwrap();
+    struct RemoveOnDrop(PathBuf);
+    impl Drop for RemoveOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RemoveOnDrop(root.clone());
     let binary = root.join("cli");
     fs::write(&binary,b"#!/bin/sh\n[ \"$3\" = catalog ] && [ \"$4\" = show ] && [ \"$5\" = fixture ] && [ \"$6\" = --json ] || exit 1\nprintf '{\"schema\":\"nosblox-catalog-view/v1\"}'\n").unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();

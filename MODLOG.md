@@ -1378,3 +1378,9 @@ whether the relay passes ephemeral (kind 21059) presence.
 - Mistake: a 1-byte range request for OpenTTD's macOS zip got the whole file (HTTP 200).
   About 15.5 MB was read and discarded, unhashed. That was outside gate 1. Agents here
   now make no requests to artifact URLs before Emma's yes.
+
+## 2026-11-28 - RV8: failing desktop tests no longer leave temp folders
+
+- Eight desktop test folders were removed only when the test passed. A guard now
+  removes each one when the test fails too. A deliberate failure left 0 folders with the
+  guard and 2 without it. Tauri 149 passed after the change.
