@@ -12,7 +12,7 @@ Placeholders the coordinator fills in before you start:
 |---|---|
 | `<MAC_IP>` | the Mac's LAN address: 10.0.0.118 on 2026-11-28 |
 | `<PC1_IP>` | PC 1's LAN address: 10.0.0.197 on 2026-11-28 (`ipconfig`, Ethernet 3) |
-| `<RELAY_URL>` | Emma's own relay: `wss://77.112.95.65` (since 2026-11-28; the LAN relay `ws://10.0.0.118:7777` was removed from both machines at Emma's request) |
+| `<RELAY_URL>` | Emma's own relay: `wss://77.112.95.65` (Netstr; it requires NIP-42 sign-in (AUTH); its Let's Encrypt certificate for the IP address is valid to 2026-12-05, so run the playtests before then; since 2026-11-28; the LAN relay `ws://10.0.0.118:7777` was removed from both machines at Emma's request) |
 | `<USB_FOLDER>` | `C:\Users\emman\Downloads\nosblox-pc2-components` on PC 1: the SKSE 2.3.1 and Address Library v13 archives under their exact pinned names, SHA-256 checked on 2026-11-28 |
 
 ---
@@ -680,7 +680,7 @@ C4 to C9 check PC 1's relay; it should already be there. If the box from C7 alre
 **C9.** PC 1: click "Save relays".
 - Expect: "Saved to N of M relays." The public relays stay.
 
-**C10.** Friends: if the Mac and PC 1 are not in each other's "Friends" list yet, add each other (B38 to B46). Give each npub to the coordinator; it puts it in a text file on the other machine for you to paste.
+**C10.** Friends: if the Mac and PC 1 are not in each other's "Friends" list yet, add each other (B38 to B46). Give each npub to the coordinator; it puts it in a text file on the other machine for you to paste. Already there (coordinator, 2026-11-28): PC 1's npub on the Mac in `~/Desktop/nosblox-friend-PC1.txt`, the Mac's npub on PC 1 in `Desktop\nosblox-friend-Mac.txt`.
 
 **C11.** Both machines: share status with each other (B47 and B48).
 
