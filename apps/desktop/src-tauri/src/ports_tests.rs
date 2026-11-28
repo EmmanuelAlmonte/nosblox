@@ -2586,7 +2586,12 @@ fn real_cli_port_remove_deletes_runtime_and_prepared_folder_and_keeps_saves() {
 /// A synthetic pinned-release manifest for this platform, no real project.
 fn release_manifest(platform: &str) -> String {
     format!(
-        r#"{{"schema_version":2,"id":"fixture-release","version":"1.0.0","kind":"port","entry_kind":"source-port","title":"Fixture Release","summary":"A synthetic entry built at test time.","licence_spdx":"MIT","platforms":["{platform}"],"creator":"Fixture author","repo":"https://example.test/fixture/project","license":"MIT","notices":["Synthetic test entry."],"provenance":[{{"source_repo":"https://example.test/fixture/project","commit":"{commit}","licence_identifier":"MIT","notices_path":"LICENSE","source_url":"https://example.test/fixture/project/releases","checked_on":"2026-11-19","note":"Synthetic test record."}}],"status":{{"works":[],"missing":[]}},"requires":{{"games":[],"components":[],"accounts":[]}},"artifacts":[],"runtimeDownloads":false,"release":{{"execution":"pinned-release","artifacts":[{{"id":"win","filename":"fixture-win.zip","size":17,"sha256":"{sha}","source_url":"https://example.test/fixture/releases/fixture-win.zip","checked_on":"2026-11-19","acquired_by":"Fixture reviewer","acquisition":"manual","format":"zip","platform":"{platform}"}}],"run":[{{"platform":"{platform}","artifact":"win","exe":"bin/game.exe","args":["--level","one"]}}]}}}}"#,
+        r#"{{"schema_version":2,"id":"fixture-release","version":"1.0.0","kind":"port","entry_kind":"source-port","title":"Fixture Release","summary":"A synthetic entry built at test time.","licence_spdx":"MIT","platforms":["{platform}"],"creator":"Fixture author","repo":"https://example.test/fixture/project","license":"MIT","notices":["Synthetic test entry."],"provenance":[{{"source_repo":"https://example.test/fixture/project","commit":"{commit}","licence_identifier":"MIT","notices_path":"LICENSE","source_url":"https://example.test/fixture/project/releases","checked_on":"2026-11-19","note":"Synthetic test record."}}],"status":{{"works":[],"missing":[]}},"requires":{{"games":[],"components":[],"accounts":[]}},"artifacts":[],"runtimeDownloads":false,"release":{{"execution":"pinned-release","artifacts":[{{"id":"win","filename":"fixture-win.zip","size":17,"sha256":"{sha}","source_url":"https://example.test/fixture/releases/fixture-win.zip","checked_on":"2026-11-19","acquired_by":"Fixture reviewer","acquisition":"manual","format":"zip","platform":"{platform}"}}],"run":[{{"platform":"{platform}","artifact":"win","exe":"{exe}","args":["--level","one"]}}]}}}}"#,
+        exe = if platform == "windows" {
+            "bin/game.exe"
+        } else {
+            "bin/game"
+        },
         commit = "a".repeat(40),
         sha = "1".repeat(64),
     )
