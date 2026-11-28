@@ -14,7 +14,9 @@ use nosblox_core::{
     trust::TrustStore,
     util,
 };
-use release_fixture::{DLL, EXE, Fixture, README, program, release_zip, wait_until, zip, zip_with};
+use release_fixture::{
+    DLL, EXE, Fixture, README, files_holding, program, release_zip, wait_until, zip, zip_with,
+};
 use serde_json::{Value, json};
 use std::{fs, io::Cursor, path::Path, time::Duration};
 
@@ -1170,35 +1172,6 @@ fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
             .user_files[0]
             .verified
     );
-}
-
-fn files_under(root: &Path, out: &mut Vec<std::path::PathBuf>) {
-    for entry in fs::read_dir(root).unwrap() {
-        let path = entry.unwrap().path();
-        if fs::symlink_metadata(&path).unwrap().is_dir() {
-            files_under(&path, out);
-        } else {
-            out.push(path);
-        }
-    }
-}
-
-/// Every file under `root` whose bytes hold `token`, as UTF-8 or UTF-16LE.
-fn files_holding(root: &Path, token: &str) -> Vec<std::path::PathBuf> {
-    let narrow = token.as_bytes().to_vec();
-    let wide: Vec<u8> = token.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut files = vec![];
-    files_under(root, &mut files);
-    files.retain(|path| {
-        let bytes = fs::read(path).unwrap();
-        [&narrow, &wide].iter().any(|needle| {
-            bytes
-                .windows(needle.len())
-                .any(|window| window == &needle[..])
-        })
-    });
-    files.sort();
-    files
 }
 
 #[test]

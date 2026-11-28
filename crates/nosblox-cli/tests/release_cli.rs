@@ -5,7 +5,7 @@
 #[path = "../../nosblox-core/tests/release_fixture.rs"]
 mod release_fixture;
 
-use release_fixture::{Fixture, release_zip, wait_until};
+use release_fixture::{Fixture, files_holding, release_zip, wait_until};
 use serde_json::{Value, json};
 use std::{fs, process::Output};
 
@@ -518,6 +518,202 @@ fn stop_and_remove_still_work_for_a_revoked_package() {
         &["release", "stop", "fixture-release", "--json"],
     ));
     assert_eq!(stopped["stopped"], true);
+    let removed = json(&run(
+        &fixture,
+        &["release", "remove", "fixture-release", "--yes", "--json"],
+    ));
+    assert!(removed["removed"]["files"].as_u64().unwrap() >= 4);
+    assert!(!fixture.data.join("ports/fixture-release/release").exists());
+}
+
+fn approve(fixture: &Fixture, id: &str, digest: &str) {
+    json(&run(
+        fixture,
+        &[
+            "release",
+            "approve",
+            id,
+            "--expect-plan",
+            digest,
+            "--yes",
+            "--json",
+        ],
+    ));
+}
+
+#[test]
+fn user_file_check_then_release_play_passes_the_checked_file_to_the_program() {
+    // The token is in the file's name, so it is in every form of its path.
+    const TOKEN: &str = "cli-player-path-token-4d81";
+    let own = b"own synthetic bytes";
+    let fixture = Fixture::new("cli-user-file-play");
+    let archive = release_zip(&[]);
+    let mut value = fixture.manifest_value(
+        "fixture-release",
+        &archive,
+        "zip",
+        &["--data", "{user-file:game-data}", "--exit"],
+    );
+    value["user_files"][0]["accepted"][0]["sha256"] = release_fixture_sha(own).into();
+    value["user_files"][0]["accepted"][0]["size"] = own.len().into();
+    fixture.write_manifest(&value);
+    fixture.list(&["fixture-release"]);
+    fixture.download("fixture-win.zip", &archive);
+    let setup = json(&run(
+        &fixture,
+        &["release", "setup", "fixture-release", "--yes", "--json"],
+    ));
+    approve(
+        &fixture,
+        "fixture-release",
+        setup["plan"]["digest"].as_str().unwrap(),
+    );
+    let player = fixture.root.join(format!("{TOKEN}.bin"));
+    fs::write(&player, own).unwrap();
+    let play = ["release", "play", "fixture-release", "--yes"];
+    let play_json = ["release", "play", "fixture-release", "--yes", "--json"];
+    let status = ["release", "status", "fixture-release", "--json"];
+
+    // Not checked yet: Play fails closed.
+    let refused = error(&run(&fixture, &play_json));
+    assert!(refused.starts_with("USER_FILE_MISSING:"), "{refused}");
+    assert_eq!(
+        json(&run(&fixture, &status))["userFiles"][0]["verified"],
+        false
+    );
+
+    // The real check records the file; plan and status then show it as verified.
+    let check = json(&run(
+        &fixture,
+        &[
+            "user-file",
+            "check",
+            "fixture-release",
+            "game-data",
+            player.to_str().unwrap(),
+            "--json",
+        ],
+    ));
+    assert_eq!(check["result"], "matched");
+    assert_eq!(check["recorded"], true);
+    let plan = run(&fixture, &["release", "plan", "fixture-release", "--json"]);
+    assert_eq!(json(&plan)["run"]["userFiles"][0]["verified"], true);
+    let shown = run(&fixture, &status);
+    assert_eq!(json(&shown)["userFiles"][0]["verified"], true);
+
+    // Play (plain output): the player sees the requirement, the program gets the path.
+    let started = run(&fixture, &play);
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let text = String::from_utf8_lossy(&started.stdout).into_owned();
+    assert!(
+        text.contains("--data {user-file:game-data} --exit"),
+        "{text}"
+    );
+    let run_file = fixture.unpacked_dir_of(&archive).join("fixture-run.txt");
+    wait_until("the program's run file", 20_000, || run_file.is_file());
+    let lines: Vec<String> = fs::read_to_string(&run_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(&lines[1..], ["--data", player.to_str().unwrap(), "--exit"]);
+    wait_until("the session to end", 20_000, || {
+        json(&run(&fixture, &status))["session"]["running"] == false
+    });
+
+    // The same bytes with another modification time: status reports it without
+    // hashing, Play refuses until the file is checked again.
+    let file = fs::OpenOptions::new().write(true).open(&player).unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    drop(file);
+    let changed = run(&fixture, &status);
+    let item = json(&changed)["userFiles"][0].clone();
+    assert_eq!(item["verified"], false);
+    assert!(
+        item["problem"]
+            .as_str()
+            .unwrap()
+            .starts_with("USER_FILE_CHANGED:"),
+        "{item}"
+    );
+    let refused = run(&fixture, &play_json);
+    assert!(
+        error(&refused).starts_with("USER_FILE_CHANGED:"),
+        "{}",
+        error(&refused)
+    );
+
+    // None of that output names the path, and on disk only the record holds it,
+    // beside the file the fixture program wrote from its own arguments.
+    for output in [&plan, &shown, &started, &changed, &refused] {
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains(TOKEN));
+        }
+    }
+    let mut expected = vec![
+        fixture
+            .data
+            .join("user-files/fixture-release/game-data.json"),
+        run_file,
+    ];
+    expected.sort();
+    assert_eq!(files_holding(&fixture.data, TOKEN), expected);
+    assert_eq!(
+        files_holding(&fixture.data.join("ports/fixture-release/sessions"), TOKEN),
+        Vec::<std::path::PathBuf>::new()
+    );
+    assert_eq!(fs::read(&player).unwrap(), own);
+}
+
+#[test]
+fn a_bundled_revocation_of_a_release_hash_blocks_setup_and_play_but_not_remove() {
+    let fixture = Fixture::new("cli-release-revoked-hash");
+    let archive = release_zip(&[]);
+    let sha256 = release_fixture_sha(&archive);
+    fixture.package("fixture-release", &archive, &[]);
+    fixture.list(&["fixture-release"]);
+    fixture.download("fixture-win.zip", &archive);
+    let setup = ["release", "setup", "fixture-release", "--yes", "--json"];
+    let play = ["release", "play", "fixture-release", "--yes", "--json"];
+    let revoked = |output: &Output| {
+        let refused = error(output);
+        assert!(
+            refused.starts_with(&format!(
+                "REVOKED_HASH: SHA-256 {sha256} is revoked by the nosblox catalog (fixture-tool"
+            )) && refused.contains("Synthetic bundled revocation."),
+            "{refused}"
+        );
+    };
+
+    // Another catalog entry revokes this exact archive: the entry stays listed, so
+    // the gate passes and the hash check refuses. Set-up creates nothing.
+    fixture.revoked_tool(&sha256);
+    revoked(&run(&fixture, &setup));
+    assert!(!fixture.data.join("ports").exists());
+    assert!(!fixture.data.join("cache").exists());
+
+    // Control: without that record the same command sets the release up.
+    fixture.list(&["fixture-release"]);
+    let done = json(&run(&fixture, &setup));
+    approve(
+        &fixture,
+        "fixture-release",
+        done["plan"]["digest"].as_str().unwrap(),
+    );
+
+    // The revocation arrives after set-up and approval: Play is refused before any
+    // session exists, and set-up is refused again.
+    fixture.revoked_tool(&sha256);
+    revoked(&run(&fixture, &play));
+    assert!(!fixture.data.join("ports/fixture-release/sessions").exists());
+    revoked(&run(&fixture, &setup));
+
+    // Removal never asks the blocklist.
     let removed = json(&run(
         &fixture,
         &["release", "remove", "fixture-release", "--yes", "--json"],

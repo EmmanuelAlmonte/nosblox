@@ -375,6 +375,35 @@ pub fn in_dir(dir: &Path, name: &str) -> PathBuf {
     dir.join(name)
 }
 
+fn files_under(root: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// Every file under `root` whose bytes hold `token`, as UTF-8 or UTF-16LE.
+pub fn files_holding(root: &Path, token: &str) -> Vec<PathBuf> {
+    let narrow = token.as_bytes().to_vec();
+    let wide: Vec<u8> = token.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut files = vec![];
+    files_under(root, &mut files);
+    files.retain(|path| {
+        let bytes = fs::read(path).unwrap();
+        [&narrow, &wide].iter().any(|needle| {
+            bytes
+                .windows(needle.len())
+                .any(|window| window == &needle[..])
+        })
+    });
+    files.sort();
+    files
+}
+
 fn write_json(path: &Path, value: &Value) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
