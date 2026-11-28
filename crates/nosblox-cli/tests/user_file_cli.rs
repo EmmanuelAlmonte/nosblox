@@ -1,6 +1,10 @@
 //! `nosblox user-file check | status | forget` (HX10). Every manifest, file and
 //! byte is synthetic and made at test time; the data directory is overridden.
+#[path = "../../nosblox-core/tests/release_fixture.rs"]
+mod release_fixture;
+
 use nosblox_core::util;
+use release_fixture::list_in_catalog;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -145,6 +149,8 @@ fn check_status_and_forget_through_the_catalog_and_a_manifest_file() {
         value.to_string(),
     )
     .unwrap();
+    // `check` needs a listed entry (the catalog gate).
+    list_in_catalog(&temp.0.join("catalog"), &[PACKAGE]);
     let manifest_file = temp.0.join("synthetic-manifest.json");
     fs::write(&manifest_file, value.to_string()).unwrap();
     let player = temp.0.join("player").join(format!("{MARKER}.bin"));
@@ -283,6 +289,17 @@ fn errors_are_refusals_without_the_path() {
     let out = nosblox(&temp, &[os("status"), os("../x")]);
     assert!(!out.ok && out.stderr.contains("UNKNOWN_PACKAGE"));
 
+    // `check` needs a listed entry (the catalog gate), so the package is in the
+    // catalog from here on; every check below still reads `--manifest`.
+    fs::write(
+        temp.0
+            .join("catalog/manifests")
+            .join(format!("{PACKAGE}.json")),
+        manifest(&good).to_string(),
+    )
+    .unwrap();
+    list_in_catalog(&temp.0.join("catalog"), &[PACKAGE]);
+
     // Unknown requirement and a relative path.
     let out = nosblox(
         &temp,
@@ -346,4 +363,112 @@ fn errors_are_refusals_without_the_path() {
     assert!(out.stdout.starts_with("no-match: "));
     assert!(out.stdout.contains(&util::sha256(&content(2))));
     assert!(!temp.data().join("user-files").exists());
+}
+
+fn not_in_catalog(out: &Output) -> bool {
+    !out.ok
+        && out.stderr.starts_with(&format!(
+            "NOT_LISTED: {PACKAGE} is not in the nosblox catalog"
+        ))
+}
+
+#[test]
+fn check_refuses_a_package_that_is_not_listed() {
+    let temp = Temp::new();
+    let good = content(1);
+    let catalog = temp.0.join("catalog");
+    // The manifest is in the catalog directory, but the curated catalog lists
+    // another entry only.
+    fs::write(
+        catalog.join("manifests").join(format!("{PACKAGE}.json")),
+        manifest(&good).to_string(),
+    )
+    .unwrap();
+    let mut other = manifest(&good);
+    other["id"] = "fixture-other".into();
+    fs::write(
+        catalog.join("manifests/fixture-other.json"),
+        other.to_string(),
+    )
+    .unwrap();
+    list_in_catalog(&catalog, &["fixture-other"]);
+    let manifest_file = temp.0.join("synthetic-manifest.json");
+    fs::write(&manifest_file, manifest(&good).to_string()).unwrap();
+    let player = temp.0.join("player").join(format!("{MARKER}.bin"));
+    fs::write(&player, &good).unwrap();
+
+    let out = nosblox(
+        &temp,
+        &[
+            os("check"),
+            os(PACKAGE),
+            os("rom"),
+            player.as_os_str(),
+            os("--json"),
+        ],
+    );
+    assert!(not_in_catalog(&out), "{} / {}", out.stdout, out.stderr);
+    assert!(!out.stderr.contains(MARKER));
+    // A manifest file does not stand in for a catalog entry.
+    let out = nosblox(
+        &temp,
+        &[
+            os("check"),
+            os(PACKAGE),
+            os("rom"),
+            player.as_os_str(),
+            os("--manifest"),
+            manifest_file.as_os_str(),
+            os("--json"),
+        ],
+    );
+    assert!(not_in_catalog(&out), "{} / {}", out.stdout, out.stderr);
+    assert!(!temp.data().join("user-files").exists());
+    // status and forget are never gated.
+    let status = nosblox(&temp, &[os("status"), os(PACKAGE), os("--json")]);
+    assert_eq!(status.json()["user_files"][0]["state"], "not-provided");
+    let out = nosblox(&temp, &[os("forget"), os(PACKAGE), os("rom"), os("--json")]);
+    assert_eq!(out.json()["forgotten"], false);
+}
+
+#[test]
+fn check_refuses_without_a_catalog_folder_and_forget_still_works() {
+    let temp = Temp::new();
+    let good = content(1);
+    let catalog = temp.0.join("catalog");
+    fs::write(
+        catalog.join("manifests").join(format!("{PACKAGE}.json")),
+        manifest(&good).to_string(),
+    )
+    .unwrap();
+    let player = temp.0.join("player").join(format!("{MARKER}.bin"));
+    fs::write(&player, &good).unwrap();
+    let check = [
+        os("check"),
+        os(PACKAGE),
+        os("rom"),
+        player.as_os_str(),
+        os("--json"),
+    ];
+
+    // No `registry/catalog` folder at all: refused, nothing recorded.
+    assert!(!catalog.join("registry").exists());
+    let out = nosblox(&temp, &check);
+    assert!(not_in_catalog(&out), "{} / {}", out.stdout, out.stderr);
+    assert!(!temp.data().join("user-files").exists());
+
+    // Listed: the same command records the file.
+    list_in_catalog(&catalog, &[PACKAGE]);
+    assert_eq!(nosblox(&temp, &check).json()["result"], "matched");
+
+    // The catalog folder goes away again: check refuses, while status still
+    // answers and forget still removes the record.
+    fs::remove_dir_all(catalog.join("registry")).unwrap();
+    let out = nosblox(&temp, &check);
+    assert!(not_in_catalog(&out), "{} / {}", out.stdout, out.stderr);
+    let status = nosblox(&temp, &[os("status"), os(PACKAGE), os("--json")]);
+    assert_eq!(status.json()["user_files"][0]["state"], "matched");
+    let out = nosblox(&temp, &[os("forget"), os(PACKAGE), os("rom"), os("--json")]);
+    assert_eq!(out.json()["forgotten"], true);
+    assert_eq!(fs::read(&player).unwrap(), good);
 }

@@ -1,6 +1,6 @@
 //! `nosblox catalog list|show` and `nosblox updates` (hub-redesign.md 3.2-3.4,
 //! flow 7; backlog HX9 and HX14), and the catalog gate every run binds first.
-use super::{Action, print_json};
+use super::{Action, print_json, release::ReleaseAction, user_files::UserFileAction};
 use clap::Subcommand;
 use nosblox_core::{Result, deploy::Engine, hub, trust};
 use serde_json::Value;
@@ -23,8 +23,11 @@ pub(crate) enum CatalogView {
 
 /// Binds the process to the catalog shipped beside it, so its bundled revocations
 /// join the local blocklist, then refuses install, fetch, prepare and launch of an
-/// entry that is not listed. Reads nothing for other commands: uninstall, restore,
-/// repair and status never depend on the catalog being readable.
+/// entry that is not listed, and likewise `release setup`, `release approve`,
+/// `release play` and `user-file check`. For those four a missing catalog folder
+/// refuses too (fail closed). Reads nothing for other commands: uninstall,
+/// restore, repair, status, `release plan|status|stop|remove` and `user-file
+/// status|forget` never depend on the catalog being readable.
 pub(crate) fn bind(catalog: &Path, action: &Action) -> Result<()> {
     trust::use_bundled_catalog(catalog);
     let gated = match action {
@@ -34,9 +37,23 @@ pub(crate) fn bind(catalog: &Path, action: &Action) -> Result<()> {
         | Action::Prepare { package, .. } => Some(package),
         _ => None,
     };
-    match gated {
-        Some(package) => hub::require_listed(catalog, package),
-        None => Ok(()),
+    // The commands added after the catalog existed.
+    let strict = match action {
+        Action::Release {
+            command:
+                ReleaseAction::Setup { package, .. }
+                | ReleaseAction::Approve { package, .. }
+                | ReleaseAction::Play { package, .. },
+        }
+        | Action::UserFile {
+            command: UserFileAction::Check { package, .. },
+        } => Some(package),
+        _ => None,
+    };
+    match (gated, strict) {
+        (Some(package), _) => hub::require_listed(catalog, package),
+        (None, Some(package)) => hub::require_listed_strict(catalog, package),
+        (None, None) => Ok(()),
     }
 }
 

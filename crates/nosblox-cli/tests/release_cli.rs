@@ -44,6 +44,7 @@ fn the_release_journey_through_the_cli() {
     let fixture = Fixture::new("cli-journey");
     let archive = release_zip(&[]);
     fixture.package("fixture-release", &archive, &["--level", "one"]);
+    fixture.list(&["fixture-release"]);
 
     let plan = json(&run(
         &fixture,
@@ -246,6 +247,7 @@ fn refusals_through_the_cli() {
     let mut direct = fixture.manifest_value("fixture-direct", &archive, "zip", &[]);
     direct["release"]["artifacts"][0]["acquisition"] = "direct".into();
     fixture.write_manifest(&direct);
+    fixture.list(&["fixture-direct"]);
     let refused = error(&run(
         &fixture,
         &["release", "setup", "fixture-direct", "--yes", "--json"],
@@ -280,6 +282,7 @@ fn refusals_through_the_cli() {
     policy["requires"]["games"] =
         json!([{"game_id": "helldivers-2", "versions": ["any"], "role": "host"}]);
     fixture.write_manifest(&policy);
+    fixture.list(&["fixture-direct", "fixture-policy"]);
     for args in [
         vec!["release", "plan", "fixture-policy", "--json"],
         vec!["release", "setup", "fixture-policy", "--yes", "--json"],
@@ -322,4 +325,186 @@ fn refusals_through_the_cli() {
         ],
     ));
     assert!(host.starts_with("PATH_ESCAPE:"), "{host}");
+}
+
+/// A catalog that lists `fixture-release`, and the manifest of `fixture-unlisted`
+/// beside it without a catalog entry.
+fn gate_fixture(name: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    fixture.package("fixture-release", b"synthetic archive", &[]);
+    fixture.package("fixture-unlisted", b"synthetic archive", &[]);
+    fixture.list(&["fixture-release"]);
+    fixture
+}
+
+fn assert_not_in_catalog(output: &Output, id: &str) {
+    let refused = error(output);
+    assert!(
+        refused.starts_with(&format!("NOT_LISTED: {id} is not in the nosblox catalog")),
+        "{refused}"
+    );
+}
+
+#[test]
+fn release_setup_refuses_a_package_that_is_not_listed() {
+    let fixture = gate_fixture("cli-gate-setup");
+    assert_not_in_catalog(
+        &run(
+            &fixture,
+            &["release", "setup", "fixture-unlisted", "--yes", "--json"],
+        ),
+        "fixture-unlisted",
+    );
+    assert!(!fixture.data.join("ports").exists());
+    assert!(!fixture.data.join("cache").exists());
+    // Reading is not gated: plan and status of the same package still answer.
+    for command in ["plan", "status"] {
+        let value = json(&run(
+            &fixture,
+            &["release", command, "fixture-unlisted", "--json"],
+        ));
+        assert_eq!(value["stage"], "obtain", "{command}");
+    }
+}
+
+#[test]
+fn release_approve_refuses_a_package_that_is_not_listed() {
+    let fixture = gate_fixture("cli-gate-approve");
+    assert_not_in_catalog(
+        &run(
+            &fixture,
+            &[
+                "release",
+                "approve",
+                "fixture-unlisted",
+                "--expect-plan",
+                &"0".repeat(64),
+                "--yes",
+                "--json",
+            ],
+        ),
+        "fixture-unlisted",
+    );
+    assert!(!fixture.data.join("approvals").exists());
+}
+
+#[test]
+fn release_play_refuses_a_package_that_is_not_listed() {
+    let fixture = gate_fixture("cli-gate-play");
+    assert_not_in_catalog(
+        &run(
+            &fixture,
+            &["release", "play", "fixture-unlisted", "--yes", "--json"],
+        ),
+        "fixture-unlisted",
+    );
+    assert!(!fixture.data.join("ports").exists());
+}
+
+#[test]
+fn gated_release_commands_refuse_without_a_catalog_folder() {
+    let fixture = Fixture::new("cli-gate-no-catalog");
+    fixture.package("fixture-release", b"synthetic archive", &[]);
+    assert!(!fixture.catalog.join("registry").exists());
+    let digest = "0".repeat(64);
+    for args in [
+        vec!["release", "setup", "fixture-release", "--yes", "--json"],
+        vec![
+            "release",
+            "approve",
+            "fixture-release",
+            "--expect-plan",
+            &digest,
+            "--yes",
+            "--json",
+        ],
+        vec!["release", "play", "fixture-release", "--yes", "--json"],
+    ] {
+        assert_not_in_catalog(&run(&fixture, &args), "fixture-release");
+    }
+    assert!(!fixture.data.join("ports").exists());
+    // plan, status, stop and remove never need the catalog.
+    for command in ["plan", "status"] {
+        let value = json(&run(
+            &fixture,
+            &["release", command, "fixture-release", "--json"],
+        ));
+        assert_eq!(value["stage"], "obtain", "{command}");
+    }
+    let stop = error(&run(
+        &fixture,
+        &["release", "stop", "fixture-release", "--json"],
+    ));
+    assert!(stop.starts_with("SESSION_NOT_RUNNING:"), "{stop}");
+    let removed = json(&run(
+        &fixture,
+        &["release", "remove", "fixture-release", "--yes", "--json"],
+    ));
+    assert_eq!(removed["removed"], Value::Null);
+}
+
+#[test]
+fn stop_and_remove_still_work_for_a_revoked_package() {
+    let fixture = Fixture::new("cli-gate-revoked");
+    let archive = release_zip(&[]);
+    fixture.package("fixture-release", &archive, &[]);
+    fixture.list(&["fixture-release"]);
+    fixture.download("fixture-win.zip", &archive);
+    let setup = json(&run(
+        &fixture,
+        &["release", "setup", "fixture-release", "--yes", "--json"],
+    ));
+    let digest = setup["plan"]["digest"].as_str().unwrap().to_owned();
+    json(&run(
+        &fixture,
+        &[
+            "release",
+            "approve",
+            "fixture-release",
+            "--expect-plan",
+            &digest,
+            "--yes",
+            "--json",
+        ],
+    ));
+    let started = json(&run(
+        &fixture,
+        &["release", "play", "fixture-release", "--yes", "--json"],
+    ));
+    assert!(started["pid"].as_u64().unwrap() > 0);
+
+    // The curator revokes the entry's own pin while its program runs: the release
+    // is `revoked`, its archive hash has a bundled revocation, nothing is listed.
+    fixture.revoke_entry("fixture-release");
+    for args in [
+        vec!["release", "setup", "fixture-release", "--yes", "--json"],
+        vec![
+            "release",
+            "approve",
+            "fixture-release",
+            "--expect-plan",
+            &digest,
+            "--yes",
+            "--json",
+        ],
+        vec!["release", "play", "fixture-release", "--yes", "--json"],
+    ] {
+        let refused = error(&run(&fixture, &args));
+        assert!(
+            refused.starts_with("NOT_LISTED: fixture-release is revoked in the catalog"),
+            "{args:?}: {refused}"
+        );
+    }
+    // Like uninstall, stop and remove are never gated.
+    let stopped = json(&run(
+        &fixture,
+        &["release", "stop", "fixture-release", "--json"],
+    ));
+    assert_eq!(stopped["stopped"], true);
+    let removed = json(&run(
+        &fixture,
+        &["release", "remove", "fixture-release", "--yes", "--json"],
+    ));
+    assert!(removed["removed"]["files"].as_u64().unwrap() >= 4);
+    assert!(!fixture.data.join("ports/fixture-release/release").exists());
 }

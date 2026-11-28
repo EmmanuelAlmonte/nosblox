@@ -1218,9 +1218,26 @@ pub fn require_listed(catalog_dir: &Path, id: &str) -> Result<()> {
     let Some(catalog) = Catalog::load(catalog_dir)? else {
         return Ok(());
     };
-    let entry = catalog
-        .entry(id)
-        .ok_or_else(|| Error::new("NOT_LISTED", format!("{id} is not in the nosblox catalog")))?;
+    listed_in(&catalog, id)
+}
+
+/// The same rule for the commands added after the catalog (`release setup`,
+/// `release approve`, `release play` and `user-file check`), with one difference:
+/// no catalog folder refuses too (fail closed), so a catalog directory without
+/// `registry/catalog/` never passes the gate.
+pub fn require_listed_strict(catalog_dir: &Path, id: &str) -> Result<()> {
+    match Catalog::load(catalog_dir)? {
+        Some(catalog) => listed_in(&catalog, id),
+        None => Err(not_in_catalog(id)),
+    }
+}
+
+fn not_in_catalog(id: &str) -> Error {
+    Error::new("NOT_LISTED", format!("{id} is not in the nosblox catalog"))
+}
+
+fn listed_in(catalog: &Catalog, id: &str) -> Result<()> {
+    let entry = catalog.entry(id).ok_or_else(|| not_in_catalog(id))?;
     if !entry.installable() {
         return Err(Error::new("NOT_LISTED", not_listed_reason(entry)));
     }
