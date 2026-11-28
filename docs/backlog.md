@@ -132,6 +132,18 @@ Emma chose "port nosblox to the Mac first, then do the first game through nosblo
 | MP7 | Mac one-machine check through the Mac app | MP4, MP6 | needs-emma | 2026-11-19 (b5fedab): Play needs the Black Ops 2 folder, which is missing on the Mac (`~/Games/SteamLibrary`); restoring it is Emma's, game files are never copied between machines by an agent. `port-status` still shows the 5211c776 runtime built and approved and the prepared folder complete. Earlier: Play through the nosblox CLI on the Mac: server and 2 windows connected in 3 s, both wrote sound to the device, Stop ended all (windows 143, server 1: connection reset by the SIGTERM-ended windows). The host window through the Mac app is MP8's first step |
 | MP8 | First Windows + Mac game through nosblox | MP7 | needs-emma | Not ready, 2026-11-14 (coordinator, over SSH): the Mac's nosblox checkout (`~/dev/nosblox`) and its Black Ops 2 library folder (`~/Games/SteamLibrary`) are missing, cause unknown; the Mac's nosblox data (5211c776 runtime, 2.1 GB assets, approvals, identity) is intact; its LAN address is now 10.0.0.118 (the plan says 10.0.0.32). Restore and recheck MP7 before MP8. No commit is lost (`mac/main` and `mac/fix-review` are in `main`). |
 
+### Mac as the primary machine (Emma, 2026-11-28)
+
+Emma moved development to the Mac (`nosblox-mac`, 24 GB, macOS 26.7.2, Rust 1.95.0;
+checkout `~/dev/nosblox`, git remote `mac` on the PC). The PC stays the Windows test
+machine and builds the desktop front end (no Node.js on the Mac). Merge 69f250a (lane
+macport): on the Mac the whole workspace passes, 1256 tests, 0 failed, 9 ignored, Tauri
+133 passed, clippy and fmt clean; Windows-only tests are gated by `#[cfg(windows)]` with
+a reason (SkyCraft passthrough, Job Objects, SKSE PE versions, junctions and ACLs,
+Authenticode, pinned-release Play). Windows re-run: 1365 passed, 13 ignored, Tauri 163.
+Codex on the Mac runs with `-s workspace-write`; its sandbox cannot write git metadata
+or open sockets, so the coordinator commits and runs socket tests.
+
 ### Mod verification and zap tips (Emma, 2026-11-14; `docs/design/verification-and-tips.md`)
 
 Emma's request, 2026-11-14: "focus on improving and implementing the Nosblox mods
