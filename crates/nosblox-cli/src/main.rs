@@ -1276,6 +1276,10 @@ fn prepare_port(
         Err(error) => return Err(error),
     };
     let missing = runtime::missing_approvals(data, &package, &record)?;
+    // HX16: whether the pinned commit carries a signature. After the blocklist
+    // and approval-store read above, so a revoked hash stores nothing. A
+    // warning at most.
+    reports::record_source_signature(data, &package, source, &recipe.rev, &mut io::stderr());
     // The reports are stored before the consent prompt, also when every hash is
     // already approved. A report problem is a warning only.
     let view = reports::port_view(

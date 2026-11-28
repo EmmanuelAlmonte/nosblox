@@ -11,6 +11,7 @@ mod inspect_pe;
 pub mod ports;
 pub mod reports;
 pub mod setup;
+pub mod signature;
 pub mod supervisor;
 pub mod trust;
 pub mod userfiles;
