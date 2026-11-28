@@ -699,6 +699,51 @@ pub fn read_record(
     }
 }
 
+/// What is set up under `<data>/ports/<package>/release/`, read raw for the
+/// updates view (`hub::updates`): the `(artifact id, archive SHA-256)` of every
+/// unpack record that names its own file and package and has its folder beside
+/// it. Read-only. `setup` of a newer pin leaves the older pin's folder, so two
+/// pairs may share an artifact id.
+pub fn unpacked_pins(data_dir: &Path, package: &str) -> Result<Vec<(String, String)>> {
+    let layout = ReleaseLayout::new(data_dir, package)?;
+    match fs::symlink_metadata(layout.release_dir()) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error.into()),
+    }
+    let dir = layout.existing("release")?;
+    let mut pins = vec![];
+    for entry in fs::read_dir(&dir)?.take(MAX_DOWNLOAD_ENTRIES) {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let Some(sha256) = name
+            .strip_suffix(".json")
+            .filter(|stem| util::valid_hash(stem))
+        else {
+            continue;
+        };
+        let bytes = read_bounded(&dir.join(&name), MAX_RECORD_BYTES, "RELEASE_RECORD")?;
+        let record: UnpackRecord = serde_json::from_slice(&bytes)
+            .map_err(|error| Error::new("RELEASE_RECORD", format!("release/{name}: {error}")))?;
+        if record.schema != RECORD_SCHEMA
+            || record.package != layout.package
+            || record.sha256 != sha256
+        {
+            return Err(Error::new(
+                "RELEASE_RECORD",
+                format!("release/{name} does not describe its own folder"),
+            ));
+        }
+        // A record without its folder is not a set-up.
+        if fs::symlink_metadata(layout.unpacked_dir(sha256))
+            .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
+        {
+            pins.push((record.artifact, record.sha256));
+        }
+    }
+    pins.sort();
+    Ok(pins)
+}
+
 fn read_bounded(path: &Path, max: u64, code: &'static str) -> Result<Vec<u8>> {
     util::reject_link(path).map_err(|error| Error::new(code, error.message))?;
     let file = File::open(path)?;

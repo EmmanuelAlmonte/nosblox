@@ -99,6 +99,23 @@ fn the_release_journey_through_the_cli() {
             .unwrap()
             .contains(&json!("run-target"))
     );
+    // `updates` sees the set-up release and names the release command it needs.
+    let updates = json(&run(&fixture, &["updates", "--json"]));
+    let item = &updates["items"][0];
+    assert_eq!(item["entry"], "fixture-release");
+    assert_eq!(item["installed"]["source"], "pinned-release");
+    assert_eq!(item["status"], "up-to-date", "{item}");
+    assert_eq!(item["steps"][0]["command"], "release");
+    assert_eq!(
+        item["steps"][0]["args"],
+        json!([
+            "approve",
+            "fixture-release",
+            "--expect-plan",
+            digest,
+            "--json"
+        ])
+    );
 
     let play = error(&run(
         &fixture,

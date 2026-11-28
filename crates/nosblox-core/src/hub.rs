@@ -9,7 +9,7 @@
 //! and nothing here writes: an update is the existing remove and install path.
 use crate::catalog::{EntryKind, Kind, Package, Platform};
 use crate::deploy::{Engine, State as LedgerState};
-use crate::ports::runtime;
+use crate::ports::{release, runtime};
 use crate::{Error, Result, util};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -1275,6 +1275,9 @@ pub const UPDATE_STATUSES: [&str; 5] = [
     "up-to-date",
 ];
 
+/// `installed.source` of a pinned release set up under `<data>/ports/<id>/release/`.
+pub const RELEASE_SOURCE: &str = "pinned-release";
+
 /// What is installed or set up on this PC, as the updates view compares it.
 #[derive(Clone, Debug)]
 struct Installed {
@@ -1375,9 +1378,70 @@ fn port_builds(data_dir: &Path) -> Result<Vec<Installed>> {
     Ok(found)
 }
 
+/// `<data>/ports/<id>/release/`: the pinned releases set up on this PC, read raw
+/// from their unpack records. One row per entry. `release setup` of a newer pin
+/// leaves the older pin's folder, so a row can hold the archives of several pins;
+/// [`matching_release`] says which pin it stands for.
+fn release_setups(data_dir: &Path) -> Result<Vec<Installed>> {
+    let ports = data_dir.join("ports");
+    if is_missing(&ports)? {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for (package, is_dir) in children(&ports, MAX_RUNTIME_SCAN)? {
+        if !is_dir || is_missing(&ports.join(&package).join("release"))? {
+            continue;
+        }
+        let (artifacts, error) = match release::unpacked_pins(data_dir, &package) {
+            Ok(pins) if pins.is_empty() => continue,
+            Ok(pins) => (pins, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let mut sha256: Vec<String> = artifacts.iter().map(|(_, hash)| hash.clone()).collect();
+        sha256.sort();
+        sha256.dedup();
+        found.push(Installed {
+            entry: package,
+            source: RELEASE_SOURCE,
+            version: None,
+            source_rev: None,
+            sha256,
+            artifacts,
+            ledger_state: None,
+            error,
+            other_builds: Vec::new(),
+        });
+    }
+    Ok(found)
+}
+
 fn matching_release<'a>(entry: &'a Entry, installed: &Installed) -> Option<&'a Release> {
     if installed.error.is_some() {
         return None;
+    }
+    if installed.source == RELEASE_SOURCE {
+        // A pin is set up when every file its run target needs on this platform is
+        // unpacked. The current pin wins: an older pin's folder may still be there.
+        let set_up = |release: &&Release| {
+            release.state.is_pin()
+                && entry
+                    .manifests
+                    .get(&release.version)
+                    .zip(release::this_platform())
+                    .and_then(|(package, platform)| release::target(package, platform).ok())
+                    .is_some_and(|target| {
+                        target.artifacts.iter().all(|artifact| {
+                            installed
+                                .artifacts
+                                .iter()
+                                .any(|(id, hash)| id == &artifact.id && hash == &artifact.sha256)
+                        })
+                    })
+        };
+        return entry
+            .current()
+            .filter(set_up)
+            .or_else(|| entry.record.releases.iter().find(set_up));
     }
     entry.record.releases.iter().find(|release| {
         release.state.is_pin()
@@ -1458,6 +1522,57 @@ fn update_steps(model: &Kind, id: &str) -> Vec<Value> {
     }
 }
 
+/// A pinned release is updated in place with its own commands: the listed pin is
+/// obtained and unpacked beside the older one, then its new files are approved.
+/// Never `release remove`: that deletes what the program wrote in its folder.
+fn release_update_steps(id: &str) -> Vec<Value> {
+    vec![
+        step(
+            1,
+            "release",
+            &["setup", id, "--json"],
+            "Obtain and unpack the listed pin after the player agrees; a file that must be downloaded needs --approve-download.",
+        ),
+        step(
+            2,
+            "release",
+            &["plan", id, "--json"],
+            "Show the files to approve. The plan's digest and its new hashes make the one consent screen.",
+        ),
+        step(
+            3,
+            "release",
+            &[
+                "approve",
+                id,
+                "--expect-plan",
+                "<digest from step 2>",
+                "--json",
+            ],
+            "Approve the new files after the player agrees; each new hash needs new approval.",
+        ),
+    ]
+}
+
+/// The listed pin is unpacked but some of its files are not approved yet.
+fn release_approve_steps(id: &str, digest: &str) -> Vec<Value> {
+    vec![step(
+        1,
+        "release",
+        &["approve", id, "--expect-plan", digest, "--json"],
+        "Approve the unpacked files after the player agrees; `release plan` lists them with this digest.",
+    )]
+}
+
+fn release_removal_steps(id: &str) -> Vec<Value> {
+    vec![step(
+        1,
+        "release",
+        &["remove", id, "--json"],
+        "Remove the revoked release's folder; the player's own files and saves written elsewhere stay.",
+    )]
+}
+
 fn removal_steps(model: &Kind, id: &str) -> Vec<Value> {
     match model {
         Kind::Passthrough => vec![step(
@@ -1475,21 +1590,31 @@ fn removal_steps(model: &Kind, id: &str) -> Vec<Value> {
     }
 }
 
-fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
+fn update_item(catalog: Option<&Catalog>, data_dir: &Path, installed: &Installed) -> Value {
     let entry = catalog.and_then(|catalog| catalog.entry(&installed.entry));
     let matched = entry.and_then(|entry| matching_release(entry, installed));
     let current = entry.and_then(Entry::current);
+    let pinned_release = installed.source == RELEASE_SOURCE;
     let model = entry
         .and_then(|entry| entry.listing_manifest().map(|p| p.kind.clone()))
-        .unwrap_or(if installed.source == "port-runtime" {
+        .unwrap_or(if installed.source == "port-runtime" || pinned_release {
             Kind::Port
         } else {
             Kind::Passthrough
         });
+    // A pinned release's records hold no version: the matched pin names it, else
+    // the start of its first archive hash.
     let label = installed
         .version
         .clone()
         .or_else(|| installed.source_rev.clone())
+        .or_else(|| matched.map(|release| release.version.clone()))
+        .or_else(|| {
+            installed
+                .sha256
+                .first()
+                .map(|hash| hash.chars().take(12).collect())
+        })
         .unwrap_or_default();
     let hash_revocation = catalog.and_then(|catalog| {
         installed
@@ -1515,17 +1640,38 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
         });
     let revocation = hash_revocation.map(|r| json!(r)).or(release_revocation);
     let pending = entry.map(Entry::pending_updates).unwrap_or_default();
+    // A pinned release that is the listed pin and unpacked may still wait for the
+    // player's approval of its files: `release status` says so, read-only.
+    let approval_pending = entry
+        .zip(current)
+        .filter(|(_, current)| {
+            pinned_release && matched.map(|r| &r.version) == Some(&current.version)
+        })
+        .and_then(|(entry, current)| entry.manifests.get(&current.version))
+        .and_then(|package| release::status(package, data_dir).ok())
+        .filter(|status| status.stage == release::Stage::Approve)
+        .and_then(|status| Some((status.approvals_missing, status.digest?)));
     let (status, message, steps) = if let Some(revocation) = &revocation {
-        (
-            "installed-pin-revoked",
-            format!(
-                "The installed pin {label} is revoked: {}. Install and launch are blocked; removing it still restores exactly.",
-                revocation["reason"]
-                    .as_str()
-                    .unwrap_or("no reason recorded")
-            ),
-            removal_steps(&model, &installed.entry),
-        )
+        let reason = revocation["reason"]
+            .as_str()
+            .unwrap_or("no reason recorded");
+        if pinned_release {
+            (
+                "installed-pin-revoked",
+                format!(
+                    "The set-up release {label} is revoked: {reason}. Set-up and Play are blocked; removing it still works."
+                ),
+                release_removal_steps(&installed.entry),
+            )
+        } else {
+            (
+                "installed-pin-revoked",
+                format!(
+                    "The installed pin {label} is revoked: {reason}. Install and launch are blocked; removing it still restores exactly."
+                ),
+                removal_steps(&model, &installed.entry),
+            )
+        }
     } else if matched.is_none() || current.is_none() {
         (
             "installed-pin-unknown",
@@ -1541,6 +1687,15 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
                 None => format!("What is installed ({label}) is not a pin the catalog knows."),
             },
             Vec::new(),
+        )
+    } else if matched.map(|r| &r.version) != current.map(|r| &r.version) && pinned_release {
+        let listed = current.map(|r| r.version.as_str()).unwrap_or_default();
+        (
+            "update-available",
+            format!(
+                "Version {listed} is listed; {label} is set up. Updating obtains and unpacks {listed} beside it after you agree; its new files need your approval. Nothing of {label} is deleted."
+            ),
+            release_update_steps(&installed.entry),
         )
     } else if matched.map(|r| &r.version) != current.map(|r| &r.version) {
         (
@@ -1564,6 +1719,14 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
                     .join(", ")
             ),
             Vec::new(),
+        )
+    } else if let Some((missing, digest)) = approval_pending {
+        (
+            "up-to-date",
+            format!(
+                "{label} is the listed pin and is unpacked; {missing} of its files still need your approval before Play."
+            ),
+            release_approve_steps(&installed.entry, &digest),
         )
     } else {
         (
@@ -1617,17 +1780,38 @@ fn update_item(catalog: Option<&Catalog>, installed: &Installed) -> Value {
         }
         _ => Vec::new(),
     };
+    // A pinned release: the matched pin's version, and the archives of other pins
+    // still unpacked beside it.
+    let installed_version = installed.version.clone().or_else(|| {
+        matched
+            .filter(|_| pinned_release)
+            .map(|release| release.version.clone())
+    });
+    let other_builds: Vec<String> = match matched.filter(|_| pinned_release) {
+        Some(release) => installed
+            .artifacts
+            .iter()
+            .filter(|(id, hash)| {
+                !release
+                    .artifacts
+                    .iter()
+                    .any(|pin| &pin.id == id && &pin.sha256 == hash)
+            })
+            .map(|(_, hash)| hash.clone())
+            .collect(),
+        None => installed.other_builds.clone(),
+    };
     json!({
         "entry": installed.entry,
         "title": entry.map(|entry| entry.view()["title"].clone()),
         "installed": {
             "source": installed.source,
-            "version": installed.version,
+            "version": installed_version,
             "source_rev": installed.source_rev,
             "sha256": installed.sha256,
             "ledger_state": installed.ledger_state,
             "pin_state": matched.map(|release| release.state.as_str()),
-            "other_builds": installed.other_builds,
+            "other_builds": other_builds,
         },
         "status": status,
         "message": message,
@@ -1688,7 +1872,8 @@ fn one_build_per_entry(catalog: Option<&Catalog>, builds: Vec<Installed>) -> Vec
 }
 
 /// `nosblox updates --json` (HX14): each entry installed or set up on this PC
-/// against the catalog's current listed pin. Reads only; never asks any upstream.
+/// (deployments, source-built ports and pinned releases) against the catalog's
+/// current listed pin. Reads only; never asks any upstream.
 pub fn updates(catalog_dir: &Path, engine: &Engine) -> Result<Value> {
     let catalog = Catalog::load(catalog_dir)?;
     let mut installed = deployments(engine)?;
@@ -1696,13 +1881,14 @@ pub fn updates(catalog_dir: &Path, engine: &Engine) -> Result<Value> {
         catalog.as_ref(),
         port_builds(&engine.data_dir)?,
     ));
+    installed.extend(release_setups(&engine.data_dir)?);
     Ok(json!({
         "schema": UPDATES_SCHEMA,
         "network": "none: nosblox never asks an upstream for releases; curators record them in the catalog",
         "catalog": catalog.is_some(),
         "items": installed
             .iter()
-            .map(|item| update_item(catalog.as_ref(), item))
+            .map(|item| update_item(catalog.as_ref(), &engine.data_dir, item))
             .collect::<Vec<_>>(),
     }))
 }
