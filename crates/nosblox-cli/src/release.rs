@@ -158,6 +158,12 @@ pub fn run(catalog: &Path, data: &Path, action: &ReleaseAction) -> Result<()> {
             if let Some(problem) = &status.problem {
                 println!("  {problem}");
             }
+            for file in &status.user_files {
+                match &file.problem {
+                    None => println!("  Your file {}: checked", file.id),
+                    Some(problem) => println!("  Your file {}: {problem}", file.id),
+                }
+            }
             match (&status.session.id, status.session.running) {
                 (Some(id), true) => println!("Session running: {id}"),
                 (Some(id), false) => println!("Session running: no (last: {id})"),

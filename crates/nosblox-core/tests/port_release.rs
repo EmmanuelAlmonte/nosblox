@@ -1063,3 +1063,101 @@ fn the_player_file_placeholder_exists_only_in_release_run_arguments() {
     mod_package["passthrough"]["launch"]["args"] = json!(["{user-file:game-data}"]);
     assert!(Package::from_value(mod_package).is_err());
 }
+
+/// A set-up, approved release whose `game-data` requirement accepts exactly
+/// `own`, and the player's file with those bytes, checked and recorded.
+fn with_checked_player_file(
+    name: &str,
+    file_name: &str,
+    own: &[u8],
+) -> (Fixture, Package, std::path::PathBuf) {
+    let fixture = Fixture::new(name);
+    let archive = release_zip(&[]);
+    let mut value = fixture.manifest_value(
+        "fixture-release",
+        &archive,
+        "zip",
+        &["--data", "{user-file:game-data}", "--exit"],
+    );
+    value["user_files"][0]["accepted"][0]["sha256"] = util::sha256(own).into();
+    value["user_files"][0]["accepted"][0]["size"] = own.len().into();
+    let package = fixture.write_manifest(&value);
+    fixture.cache(&package, &archive);
+    release::setup(&package, &fixture.data).unwrap();
+    let digest = release::plan(&package, &fixture.data)
+        .unwrap()
+        .digest
+        .unwrap();
+    release::approve(&package, &fixture.data, &digest, true).unwrap();
+    let player_file = fixture.root.join(file_name);
+    fs::write(&player_file, own).unwrap();
+    let check =
+        nosblox_core::userfiles::check(&fixture.data, &package, "game-data", &player_file).unwrap();
+    assert_eq!(check.result, nosblox_core::userfiles::Outcome::Matched);
+    assert!(check.recorded);
+    (fixture, package, player_file)
+}
+
+#[test]
+fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
+    use nosblox_core::userfiles;
+    let (fixture, package, player_file) =
+        with_checked_player_file("read-only-plan", "my game.bin", b"own synthetic bytes");
+    let record_path = userfiles::record_path(&fixture.data, &package.id, "game-data").unwrap();
+    let record = fs::read(&record_path).unwrap();
+    // Checked and unchanged: verified everywhere.
+    let plan = release::plan(&package, &fixture.data).unwrap();
+    assert!(plan.run.user_files[0].verified);
+    assert_eq!(plan.run.user_files[0].problem, None);
+    let status = release::status(&package, &fixture.data).unwrap();
+    assert!(status.user_files[0].verified);
+    release::plan_play(&package, &fixture.data, quick()).unwrap();
+
+    // The same bytes with another modification time. A re-hash would match and
+    // rewrite the record; the read-only calls must report it and leave it alone.
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&player_file)
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+    drop(file);
+    let needs_check = |problem: &Option<String>| {
+        problem.as_deref().is_some_and(|text| {
+            text.starts_with("USER_FILE_CHANGED:") && text.contains("check it again")
+        })
+    };
+    let plan = release::plan(&package, &fixture.data).unwrap();
+    assert!(!plan.run.user_files[0].verified);
+    assert!(needs_check(&plan.run.user_files[0].problem), "{plan:?}");
+    assert_eq!(fs::read(&record_path).unwrap(), record, "plan");
+    let status = release::status(&package, &fixture.data).unwrap();
+    assert_eq!(status.user_files.len(), 1);
+    assert_eq!(status.user_files[0].id, "game-data");
+    assert!(!status.user_files[0].verified);
+    assert!(needs_check(&status.user_files[0].problem), "{status:?}");
+    assert_eq!(fs::read(&record_path).unwrap(), record, "status");
+    assert_eq!(
+        code(release::plan_play(&package, &fixture.data, quick())),
+        "USER_FILE_CHANGED"
+    );
+    assert_eq!(fs::read(&record_path).unwrap(), record, "plan_play");
+
+    // Control: the hashing check, which the read-only calls must not use, accepts
+    // the same file and does rewrite the record.
+    userfiles::verified_path(
+        &fixture.data,
+        &package.id,
+        "game-data",
+        &package.user_files[0].accepted,
+    )
+    .unwrap();
+    assert_ne!(fs::read(&record_path).unwrap(), record);
+    assert!(
+        release::plan(&package, &fixture.data)
+            .unwrap()
+            .run
+            .user_files[0]
+            .verified
+    );
+}

@@ -1499,10 +1499,12 @@ fn plan_digest(
 }
 
 /// Read-only: admission, the run target, the blocklist for the pinned archives,
-/// then what is obtained, unpacked, run and approved. Never creates a folder.
+/// then what is obtained, unpacked, run and approved. Never creates a folder, and
+/// never hashes a player's file or rewrites its record: a file that changed since
+/// it was checked shows as not verified.
 pub fn plan(package: &Package, data_dir: &Path) -> Result<ReleasePlan> {
     plan_with(package, data_dir, &|id, accepted| {
-        userfiles::verified_path(data_dir, &package.id, id, accepted)
+        userfiles::unchanged_path(data_dir, &package.id, id, accepted)
     })
 }
 
@@ -1886,10 +1888,11 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
 }
 
-/// Checks everything before a launch and builds the exact session; writes nothing.
+/// Checks everything before a launch and builds the exact session; writes nothing
+/// and hashes no player file (a file that changed since its check is refused).
 pub fn plan_play(package: &Package, data_dir: &Path, options: PlayOptions) -> Result<SessionPlan> {
     plan_play_with(package, data_dir, options, &|id, accepted| {
-        userfiles::verified_path(data_dir, &package.id, id, accepted)
+        userfiles::unchanged_path(data_dir, &package.id, id, accepted)
     })
 }
 
@@ -2337,17 +2340,21 @@ pub struct ReleaseStatus {
     pub digest: Option<String>,
     /// A drift or record problem that blocks Play, with its remedy.
     pub problem: Option<String>,
+    /// The player files the run arguments name: checked and unchanged, or what is
+    /// wrong (not checked yet, or changed since its check). Never hashed here.
+    pub user_files: Vec<UserFileItem>,
     pub session: SessionStatus,
 }
 
 /// Read-only and cheap: never reads a cached archive, so `approvalsKnown` and
 /// `digest` stay false and null until setup (`plan` reads the archives). Never
-/// creates the data folder or any session file.
+/// creates the data folder or any session file, and never hashes a player's file
+/// or rewrites its record.
 pub fn status(package: &Package, data_dir: &Path) -> Result<ReleaseStatus> {
     let plan = plan_inner(
         package,
         data_dir,
-        &|id, accepted| userfiles::verified_path(data_dir, &package.id, id, accepted),
+        &|id, accepted| userfiles::unchanged_path(data_dir, &package.id, id, accepted),
         false,
     )?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
@@ -2398,6 +2405,7 @@ pub fn status(package: &Package, data_dir: &Path) -> Result<ReleaseStatus> {
         approvals_missing: plan.approvals.iter().filter(|a| !a.approved).count(),
         digest: plan.digest,
         problem,
+        user_files: plan.run.user_files,
         session,
     })
 }

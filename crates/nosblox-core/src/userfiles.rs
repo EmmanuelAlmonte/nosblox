@@ -703,6 +703,26 @@ pub fn verified_path(
     )
 }
 
+/// [`verified_path`] for read-only callers (`release plan`, `release status` and
+/// the planning step of Play): it never hashes and never writes the record. A
+/// file whose size, modification time or identity changed is [`CHANGED`] until it
+/// is checked again or used by a caller that may hash.
+pub(crate) fn unchanged_path(
+    data_root: &Path,
+    package_id: &str,
+    user_file_id: &str,
+    accepted: &[AcceptedFile],
+) -> Result<PathBuf> {
+    verify(
+        data_root,
+        package_id,
+        user_file_id,
+        accepted,
+        None,
+        &mut |_| {},
+    )
+}
+
 /// `rehash`: `None` never hashes (status); `Some(cap)` re-hashes a changed file.
 pub(crate) fn verify(
     data_root: &Path,
