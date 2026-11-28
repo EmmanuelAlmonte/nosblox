@@ -95,9 +95,16 @@ pub(crate) fn view(catalog: &Path, data: &Path, view: &CatalogView) -> Result<()
         | CatalogView::ImportRecords { file, json, .. } => {
             let bound = hub::Catalog::load(catalog)?
                 .ok_or_else(|| nosblox_core::Error::new("NO_CATALOG", "No catalog is bound"))?;
-            let stored = curator::read(&data.join(curator::STORE))?.unwrap_or_default();
+            let (stored, store_state) = match curator::read(&data.join(curator::STORE)) {
+                Ok(Some(stored)) => (stored, "read"),
+                Ok(None) => (curator::Records::default(), "none"),
+                Err(error) if matches!(view, CatalogView::ImportRecords { .. }) => {
+                    return Err(error);
+                }
+                Err(_) => (curator::Records::default(), "unreadable"),
+            };
             let (input, outcomes) = curator::inspect_input(file, &stored, &bound, curator::now())?;
-            let report = |events: &[curator::Outcome]| serde_json::json!({"schema":curator::SCHEMA,"file_state":if events.iter().any(|o|o.outcome=="invalid"){"invalid"}else{"read"},"events":events});
+            let report = |events: &[curator::Outcome]| serde_json::json!({"schema":curator::SCHEMA,"store":store_state,"file_state":if events.iter().any(|o|o.outcome=="invalid"){"invalid"}else{"read"},"events":events});
             if let CatalogView::ImportRecords { yes, .. } = view {
                 if let Some(o) = outcomes.iter().find(|o| o.outcome == "invalid") {
                     return Err(nosblox_core::Error::new(
@@ -125,6 +132,7 @@ pub(crate) fn view(catalog: &Path, data: &Path, view: &CatalogView) -> Result<()
             } else if *json {
                 print_json(report(&outcomes))
             } else {
+                println!("store: {store_state}");
                 print_outcomes(&outcomes);
                 Ok(())
             }
@@ -204,14 +212,7 @@ pub(crate) fn view(catalog: &Path, data: &Path, view: &CatalogView) -> Result<()
 }
 fn print_outcomes(outcomes: &[curator::Outcome]) {
     for o in outcomes {
-        println!(
-            "{} {} {} {} {}",
-            o.index,
-            o.id,
-            o.record,
-            o.outcome,
-            o.reason.as_deref().unwrap_or("")
-        );
+        println!("{}", outcome_line(o));
     }
     for code in ["accepted", "duplicate", "skipped", "invalid"] {
         println!(
@@ -239,4 +240,40 @@ pub(crate) fn updates(catalog: &Path, engine: &Engine, json: bool) -> Result<()>
         );
     }
     Ok(())
+}
+
+fn outcome_line(o: &curator::Outcome) -> String {
+    let escaped = |s: &str| s.chars().flat_map(char::escape_debug).collect::<String>();
+    format!(
+        "{} {} {} {} {}",
+        o.index,
+        escaped(&o.id),
+        escaped(&o.record),
+        escaped(&o.outcome),
+        escaped(o.reason.as_deref().unwrap_or(""))
+    )
+}
+#[cfg(test)]
+mod record_output_tests {
+    #[test]
+    fn fix7_outcome_lines_escape_every_untrusted_control() {
+        let o = nosblox_core::curator::Outcome {
+            index: 0,
+            id: "a\n".into(),
+            kind: 1,
+            record: "unknown".into(),
+            outcome: "invalid".into(),
+            reason: Some("bad\r\n\u{001b}[31m\t".into()),
+            warnings: vec![],
+            sha256: None,
+            curator: None,
+            on: String::new(),
+            already_imported: false,
+        };
+        let line = super::outcome_line(&o);
+        assert!(!line.chars().any(char::is_control));
+        assert!(line.contains("\\n"));
+        assert!(line.contains("\\r"));
+        assert!(line.contains("\\u{1b}"));
+    }
 }

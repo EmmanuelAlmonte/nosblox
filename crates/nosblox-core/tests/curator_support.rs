@@ -6,6 +6,8 @@ use nosblox_core::{
 };
 use secp256k1::{Keypair, Secp256k1};
 use serde_json::{Value, json};
+#[path = "test_paths.rs"]
+mod test_paths;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -30,7 +32,9 @@ pub fn signed(n: u8, kind: u16, tags: Vec<Vec<String>>, content: &str, time: u64
     e.id = e.computed_id();
     let bytes: Vec<_> =
         e.id.as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
             .collect();
     e.sig = Secp256k1::new()
@@ -68,10 +72,7 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
-        let base = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("nosblox-curator-{}", util::unique_id()));
+        let base = test_paths::temp_root().join(format!("nosblox-curator-{}", util::unique_id()));
         let catalog = base.join("catalog");
         let data = base.join("data");
         fs::create_dir_all(&data).unwrap();

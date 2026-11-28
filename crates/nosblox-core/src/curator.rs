@@ -85,12 +85,17 @@ fn lower_hex(s: &str, n: usize) -> bool {
 }
 fn decode(s: &str) -> Vec<u8> {
     s.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| {
             let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
             digit(p[0]) * 16 + digit(p[1])
         })
         .collect()
+}
+fn tag_name(tag: &[String]) -> &str {
+    tag.first().map(String::as_str).unwrap_or("")
 }
 fn text(s: &str) -> bool {
     !s.chars().any(|c| c.is_control() || matches!(c, '\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
@@ -169,7 +174,7 @@ impl Event {
     fn revoked(&self) -> bool {
         self.kind == 1985
             && self.tags.iter().any(|t| {
-                t.len() >= 3 && t[0] == "l" && t[1] == "revoked" && t[2] == "nosblox.trust"
+                t.len() >= 3 && tag_name(t) == "l" && t[1] == "revoked" && t[2] == "nosblox.trust"
             })
     }
     pub fn record(&self) -> &str {
@@ -411,9 +416,10 @@ fn profile(e: &Event, all: &[Event], catalog: &Catalog) -> std::result::Result<(
         _ => return Err("unsupported"),
     };
     if e.tags.iter().any(|t| {
-        !allowed.contains(&t[0].as_str())
+        t.is_empty()
+            || !allowed.contains(&tag_name(t))
             || t.len()
-                != if t[0] == "l" || (kind == "report" && matches!(t[0].as_str(), "x" | "e")) {
+                != if tag_name(t) == "l" || (kind == "report" && matches!(tag_name(t), "x" | "e")) {
                     3
                 } else {
                     2
@@ -432,7 +438,7 @@ fn profile(e: &Event, all: &[Event], catalog: &Catalog) -> std::result::Result<(
             || !e
                 .tags
                 .iter()
-                .any(|t| t[0] == "l" && t[2] == "nosblox.trust"))
+                .any(|t| tag_name(t) == "l" && t[2] == "nosblox.trust"))
     {
         return Err("profile");
     }
@@ -451,7 +457,7 @@ fn profile(e: &Event, all: &[Event], catalog: &Catalog) -> std::result::Result<(
         let values: Vec<_> = e
             .tags
             .iter()
-            .filter(|t| t[0] == "read")
+            .filter(|t| tag_name(t) == "read")
             .map(|t| t[1].as_str())
             .collect();
         if values.is_empty()
@@ -479,8 +485,16 @@ fn profile(e: &Event, all: &[Event], catalog: &Catalog) -> std::result::Result<(
         return Err("profile");
     }
     if kind == "report" {
-        let t = &e.tags.iter().find(|t| t[0] == "x").ok_or("profile")?[2];
-        let event_tag = e.tags.iter().find(|t| t[0] == "e").ok_or("profile")?;
+        let t = &e
+            .tags
+            .iter()
+            .find(|t| tag_name(t) == "x")
+            .ok_or("profile")?[2];
+        let event_tag = e
+            .tags
+            .iter()
+            .find(|t| tag_name(t) == "e")
+            .ok_or("profile")?;
         if !matches!(t.as_str(), "malware" | "other") || &event_tag[2] != t {
             return Err("profile");
         }
@@ -506,8 +520,8 @@ fn file_profile(e: &Event) -> bool {
     e.kind == 1063
         && e.tags.iter().all(|t| {
             t.len() == 2
-                && matches!(t[0].as_str(), "url" | "m" | "x" | "ox" | "size")
-                && e.count(&t[0]) == 1
+                && matches!(tag_name(t), "url" | "m" | "x" | "ox" | "size")
+                && e.count(tag_name(t)) == 1
         })
         && e.tag("url").is_some_and(https)
         && e.tag("m").is_some_and(|s| !s.is_empty() && s.contains('/'))
@@ -561,17 +575,17 @@ pub fn evaluate(
             return Err("role");
         }
         if e.revoked() {
-            if !e
-                .tags
-                .iter()
-                .any(|t| t[0] == "x" && t.get(1).is_some_and(|s| lower_hex(s, 64)))
-            {
+            if !e.tags.iter().any(|t| {
+                t.first().is_some_and(|name| name == "x")
+                    && t.get(1).is_some_and(|s| lower_hex(s, 64))
+            }) {
                 out.outcome = "invalid".into();
                 return Err("revocation-without-hash");
             }
             if e.tags.iter().any(|t| {
-                !matches!(t[0].as_str(), "L" | "l" | "r" | "x" | "expiration")
-                    || t.len() != if t[0] == "l" { 3 } else { 2 }
+                t.is_empty()
+                    || !matches!(tag_name(t), "L" | "l" | "r" | "x" | "expiration")
+                    || t.len() != if tag_name(t) == "l" { 3 } else { 2 }
             }) || e.count("L") != 1
                 || e.count("l") != 1
                 || e.count("r") > 1
@@ -720,7 +734,7 @@ pub fn validate_bundle(catalog: &Catalog) -> Result<()> {
             .flatten()
             .chain(std::iter::once(&e.content))
             .any(|s| hub::verdict_word(s).is_some());
-        if (e.kind == 1063 && forbidden)
+        if forbidden
             || !ids.insert(&e.id)
             || (o.outcome != "accepted" && !temporal && !retired_positive)
             || (e.kind == 1063
@@ -739,7 +753,7 @@ pub fn validate_bundle(catalog: &Catalog) -> Result<()> {
             for hash in e
                 .tags
                 .iter()
-                .filter(|t| t[0] == "x")
+                .filter(|t| tag_name(t) == "x")
                 .filter_map(|t| t.get(1))
             {
                 if catalog.entries.iter().any(|entry| {
@@ -773,7 +787,10 @@ pub fn check_gate(catalog_dir: Option<&Path>, data: &Path, hashes: &[String]) ->
         }
         if e.revoked() && o.outcome == "accepted" {
             for hash in hashes {
-                if e.tags.iter().any(|t| t[0] == "x" && t.get(1) == Some(hash)) {
+                if e.tags
+                    .iter()
+                    .any(|t| tag_name(t) == "x" && t.get(1) == Some(hash))
+                {
                     let reason = if o.warnings.iter().any(|w| w == "reason-not-shown") {
                         "Reason not shown"
                     } else {
@@ -815,7 +832,7 @@ pub fn views(catalog: &Catalog, data: Option<&Path>, now: u64) -> (BTreeMap<Stri
     let mut latest = BTreeSet::new();
     for (i, e) in all.iter().enumerate() {
         let o = evaluate(e, i, &all, Some(catalog), now);
-        if o.outcome != "accepted" || e.kind == 1063 {
+        if e.kind == 1063 || o.outcome == "invalid" {
             continue;
         }
         let field = match e.record() {
@@ -829,7 +846,7 @@ pub fn views(catalog: &Catalog, data: Option<&Path>, now: u64) -> (BTreeMap<Stri
         let hashes: Vec<_> = e
             .tags
             .iter()
-            .filter(|t| t[0] == "x")
+            .filter(|t| tag_name(t) == "x")
             .filter_map(|t| t.get(1))
             .filter(|s| lower_hex(s, 64))
             .collect();
@@ -837,6 +854,9 @@ pub fn views(catalog: &Catalog, data: Option<&Path>, now: u64) -> (BTreeMap<Stri
             if !matches!(field, "revocations" | "reports")
                 && !latest.insert((field, hash.clone(), e.pubkey.clone()))
             {
+                continue;
+            }
+            if o.outcome != "accepted" {
                 continue;
             }
             let records=map.entry(hash.clone()).or_insert_with(||json!({"reviews":[],"revocations":[],"reports":[],"provenance":[],"rebuilds":[]}));
@@ -850,7 +870,7 @@ pub fn views(catalog: &Catalog, data: Option<&Path>, now: u64) -> (BTreeMap<Stri
                     value["read"] = json!(
                         e.tags
                             .iter()
-                            .filter(|t| t[0] == "read")
+                            .filter(|t| tag_name(t) == "read")
                             .map(|t| &t[1])
                             .collect::<Vec<_>>()
                     );
@@ -866,8 +886,12 @@ pub fn views(catalog: &Catalog, data: Option<&Path>, now: u64) -> (BTreeMap<Stri
                     value["warnings"] = json!(o.warnings);
                 }
                 "reports" => {
-                    value["type"] =
-                        json!(e.tags.iter().find(|t| t[0] == "x").and_then(|t| t.get(2)));
+                    value["type"] = json!(
+                        e.tags
+                            .iter()
+                            .find(|t| tag_name(t) == "x")
+                            .and_then(|t| t.get(2))
+                    );
                     value["text"] = json!(e.content);
                 }
                 _ => {
@@ -917,7 +941,7 @@ pub(crate) fn bundled_revoked_hashes(catalog: &Catalog) -> BTreeSet<&str> {
         .flat_map(|e| {
             e.tags
                 .iter()
-                .filter(|t| t[0] == "x")
+                .filter(|t| tag_name(t) == "x")
                 .filter_map(|t| t.get(1))
                 .map(String::as_str)
         })

@@ -231,7 +231,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     });
     const knownRecordHashes = new Set([pkg?.sha256, ...(plan?.downloads ?? []).map(d => d.sha256), ...(port.view?.status.runtime.outputs ?? []).map(o => o.sha256)].filter((h): h is string => typeof h === 'string'));
     const curatorRecords = readCatalogRecords(curatorLoad.status === 'ready' ? curatorLoad.data : null, knownRecordHashes);
-    const facts = pkg ? deriveCheckFacts({ pkg, plan, port: port.view?.status ?? null, records: curatorRecords.records, recordsUnreadable: curatorRecords.unreadable || curatorLoad.status === 'error' }) : [];
+    const facts = pkg ? deriveCheckFacts({ pkg, plan, port: port.view?.status ?? null, records: curatorRecords.records, recordsKnownHashes: curatorRecords.knownHashes, recordsUnreadable: curatorRecords.unreadable || curatorLoad.status === 'error' }) : [];
     const blocked = checksBlock(facts);
     const canRepair = !!api.repair;
     const primary: ItemPrimary | null = !pkg ? null : portPage

@@ -55,25 +55,27 @@ fn va34_envelopes_profiles_and_individual_negative_controls() {
     );
     file.verify().unwrap();
     let e = f.event("reviewed");
-    for change in 0..9 {
+    for change in 0..4 {
         let mut bad = e.clone();
         match change {
             0 => bad.tags[2][1].push('x'),
             1 => bad.content.push('x'),
             2 => bad.sig = "a".repeat(128),
-            3 => bad.id = bad.id.to_uppercase(),
-            4 => bad.tags = vec![vec![]],
-            5 => bad.tags = vec![vec!["a".repeat(1025)]],
-            6 => bad.tags = vec![vec!["x".into()]; 33],
-            7 => bad.content = "x".repeat(4097),
-            _ => bad.content = "\u{202e}".into(),
+            _ => bad.id = bad.id.to_uppercase(),
         };
-        assert!(bad.verify().is_err(), "control {change}");
+        assert!(bad.verify().is_err(), "integrity control {change}");
     }
-    for hash in ["a".repeat(63), "A".repeat(64), "z".repeat(64)] {
+    // The lower-case spelling really is pinned, and the valid spelling passes.
+    assert!(!f.load().pin_urls(&f.hash).is_empty());
+    assert_eq!(f.outcome(&e).outcome, "accepted");
+    for hash in [
+        f.hash[..63].to_owned(),
+        f.hash.to_uppercase(),
+        "z".repeat(64),
+    ] {
         let mut bad = e.clone();
         bad.tags[3][1] = hash;
-        assert_ne!(f.outcome(&resign(&bad)).outcome, "accepted");
+        assert_eq!(f.outcome(&resign(&bad)).reason.as_deref(), Some("profile"));
     }
     let unpinned = signed(3, e.kind, e.tags.clone(), &e.content, NOW);
     assert_eq!(f.outcome(&unpinned).reason.as_deref(), Some("unknown-key"));
@@ -459,7 +461,9 @@ fn va35_bip340_cached_vectors_zero_through_three_and_failure() {
     use secp256k1::{Keypair, Secp256k1, XOnlyPublicKey, schnorr::Signature};
     let decode = |s: &str| {
         s.as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
             .collect::<Vec<_>>()
     };
@@ -777,4 +781,142 @@ fn va34_source_scan_all_core_files_and_both_manifests() {
     ] {
         assert!(!fs::read_to_string(path).unwrap().contains("nostr"));
     }
+}
+
+#[test]
+fn fix1_va34_each_resigned_envelope_bound_is_independent_and_total() {
+    use secp256k1::{Secp256k1, XOnlyPublicKey, schnorr::Signature};
+    let f = Fixture::new();
+    let base = f.event("reviewed");
+    let mut cases = Vec::new();
+    cases.push(("no-tags", Vec::new(), String::new()));
+    cases.push(("33-tags", vec![vec!["x".into()]; 33], String::new()));
+    let mut empty = base.tags.clone();
+    empty.push(vec![]);
+    cases.push(("empty-tag", empty, String::new()));
+    cases.push(("9-tag-members", vec![vec!["x".into(); 9]], String::new()));
+    cases.push((
+        "1025-byte-tag-string",
+        vec![vec!["x".repeat(1025)]],
+        String::new(),
+    ));
+    cases.push(("tag-control", vec![vec!["\u{0001}".into()]], String::new()));
+    cases.push(("tag-bidi", vec![vec!["\u{202e}".into()]], String::new()));
+    cases.push(("4097-byte-content", base.tags.clone(), "x".repeat(4097)));
+    cases.push(("content-control", base.tags.clone(), "\u{0001}".into()));
+    cases.push(("content-bidi", base.tags.clone(), "\u{202e}".into()));
+    cases.push((
+        "16384-byte-event",
+        vec![vec!["x".repeat(64); 8]; 32],
+        String::new(),
+    ));
+    let decode = |s: &str| {
+        s.as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for (name, tags, content) in cases {
+        let e = signed(1, 1985, tags, &content, NOW);
+        assert_eq!(e.id, e.computed_id(), "{name}");
+        Secp256k1::verification_only()
+            .verify_schnorr(
+                &Signature::from_slice(&decode(&e.sig)).unwrap(),
+                &decode(&e.id),
+                &XOnlyPublicKey::from_slice(&decode(&e.pubkey)).unwrap(),
+            )
+            .unwrap();
+        // Run the policy path too: even an accidentally removed bound must not
+        // turn an empty tag into an indexing panic.
+        assert!(
+            std::panic::catch_unwind(|| f.outcome(&e)).is_ok(),
+            "policy panicked for {name}"
+        );
+        let err = e.verify().expect_err(name);
+        assert!(err.message.contains("bounds or text"), "{name}: {err}");
+    }
+    signed(
+        1,
+        1985,
+        vec![vec!["x".repeat(1024); 8]; 1],
+        &"x".repeat(4096),
+        NOW,
+    )
+    .verify()
+    .unwrap();
+}
+
+#[test]
+fn fix4_latest_review_is_selected_before_acceptance() {
+    let f = Fixture::new();
+    let old = f.event("reviewed");
+    for cause in ["expired", "future", "profile"] {
+        let mut newer = old.clone();
+        newer.created_at += 1;
+        match cause {
+            "expired" => newer.tags.push(vec!["expiration".into(), NOW.to_string()]),
+            "future" => newer.created_at = (NOW + 601) as u32,
+            _ => newer.tags.push(vec!["extra".into(), "field".into()]),
+        }
+        let newer = resign(&newer);
+        assert_eq!(f.outcome(&newer).reason.as_deref(), Some(cause));
+        let c = f.load();
+        fs::write(
+            f.data.join(curator::STORE),
+            serde_json::to_vec(&records(vec![old.clone(), newer])).unwrap(),
+        )
+        .unwrap();
+        let (views, _) = curator::views(&c, Some(&f.data), NOW);
+        assert!(
+            views
+                .get(&f.hash)
+                .is_none_or(|r| r["reviews"].as_array().unwrap().is_empty()),
+            "older review resurfaced after {cause}"
+        );
+    }
+}
+#[test]
+fn fix5_bundled_revocation_reasons_reject_verdict_words() {
+    let f = Fixture::new();
+    // No catalog pin is involved: only the forbidden reason can reject this.
+    let hash = util::sha256(b"unlisted synthetic output");
+    let event = signed(
+        1,
+        1985,
+        tags("revoked", &hash, &f.url),
+        "This file is safe.",
+        NOW,
+    );
+    assert_eq!(f.outcome(&event).outcome, "accepted");
+    let mut c = f.load();
+    c.records = records(vec![event.clone()]);
+    assert_eq!(
+        curator::validate_bundle(&c).unwrap_err().code,
+        "INVALID_CATALOG"
+    );
+    f.write(
+        "registry/catalog/records.json",
+        &serde_json::to_value(records(vec![event])).unwrap(),
+    );
+    assert_eq!(
+        hub::Catalog::load(&f.catalog).unwrap_err().code,
+        "INVALID_CATALOG"
+    );
+}
+
+#[test]
+fn fix2_uppercase_hash_is_pinned_in_lowercase_and_rejected_as_profile() {
+    let f = Fixture::new();
+    let good = f.event("reviewed");
+    let c = f.load();
+    assert_eq!(c.pin_urls(&f.hash), vec![f.url.as_str()]);
+    assert_eq!(f.outcome(&good).outcome, "accepted");
+    let mut bad = good;
+    bad.tags[3][1] = f.hash.to_uppercase();
+    assert_ne!(bad.tags[3][1], f.hash);
+    let bad = resign(&bad);
+    bad.verify().unwrap();
+    assert_eq!(f.outcome(&bad).reason.as_deref(), Some("profile"));
 }

@@ -1961,7 +1961,8 @@ pub fn plan_play_with(
     admit(package, &Registry::bundled()?)?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
     let inventory = inventory(package, &layout)?;
-    // Revocation and damaged-store refusals also apply on a platform without Play.
+    // Keep this before the platform refusal: macOS must still report a revoked
+    // hash or damaged store, even though it cannot run pinned-release Play yet.
     TrustStore::new(data_dir)?.check_hashes(&recorded_hashes(&inventory))?;
     if inventory.target.platform != Platform::Windows || !cfg!(windows) {
         return Err(Error::new(

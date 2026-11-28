@@ -91,8 +91,8 @@ export const checkTexts = {
         read: { 'upstream-identity': 'Upstream identity', 'maintainer-signals': 'Maintainer signals', 'install-scripts': 'Install scripts', 'build-scripts': 'Build scripts', 'capability-report': 'Capability report', 'diff-since-last-review': 'Diff since last review', licence: 'Licence' },
     },
     report: { label: (curator: string, date: string) => `Reported by ${curator}, ${date}`, description: 'A dated observation about this exact file. It does not block install; a revocation does.' },
-    provenance: { label: 'Build provenance', description: (signer: string, workflow: string, repo: string, commit: string) => `${signer} signed a record that says ${workflow} in ${repo} built this file at ${commit}. It says how it was built, not whether it is harmless.` },
-    rebuilt: { label: 'Rebuilt and matched', description: (signer: string, date: string, commit: string) => `${signer} signed a record on ${date} that says they rebuilt ${commit} and got identical bytes. It says the bytes match that source, not what the code does.` },
+    provenance: { label: 'Build provenance', description: (signer = 'Not recorded', workflow = 'Not recorded', repo = 'Not recorded', commit = 'Not recorded') => `${signer} signed a record that says ${workflow} in ${repo} built this file at ${commit}. It says how it was built, not whether it is harmless.` },
+    rebuilt: { label: 'Rebuilt and matched', description: (signer = 'Not recorded', date = 'Not recorded', commit = 'Not recorded') => `${signer} signed a record on ${date} that says they rebuilt ${commit} and got identical bytes. It says the bytes match that source, not what the code does.` },
     revoked: {
         label: (reason: string) => `Revoked: ${reason}`,
         unprojectable: 'Revoked (details could not be shown)',
@@ -139,7 +139,7 @@ export const checkTexts = {
 /** Every string in a fixed-text table, arrays included, with function entries called on a placeholder (for the VA17 word test). */
 export function checkStrings(table: unknown): string[] {
     if (typeof table === 'string') return [table];
-    if (typeof table === 'function') return checkStrings((table as (...values: string[]) => unknown)('x', 'x'));
+    if (typeof table === 'function') return checkStrings((table as (...values: string[]) => unknown)('x', 'x', 'x', 'x'));
     if (Array.isArray(table)) return table.flatMap(checkStrings);
     if (typeof table === 'object' && table !== null) return Object.values(table).flatMap(checkStrings);
     return [];
@@ -179,6 +179,7 @@ export interface CheckInput {
     officialSource?: OfficialSourceRecord | null;
     records?: readonly (ReviewRecord | RevocationRecord | ReportRecord | ProvenanceRecord | RebuildRecord)[];
     recordsUnreadable?: boolean;
+    recordsKnownHashes?: readonly string[];
 }
 
 const MAX_TEXT = 300;
@@ -282,7 +283,7 @@ function blocklistFact(input: CheckInput, outcome: string | undefined, level: 'b
 
 /** The hashes a review or revocation may name: the package pin, the plan's downloads and the port's outputs. */
 function knownHashes(input: CheckInput): Set<string> {
-    const hashes = new Set<string>();
+    const hashes = new Set<string>((input.recordsKnownHashes ?? []).filter(isHash));
     if (isHash(input.pkg.sha256)) hashes.add(input.pkg.sha256);
     for (const download of input.plan?.downloads ?? []) if (isHash(download.sha256)) hashes.add(download.sha256);
     for (const output of input.port?.runtime.outputs ?? []) if (isHash(output.sha256)) hashes.add(output.sha256);

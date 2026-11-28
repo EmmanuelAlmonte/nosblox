@@ -13,12 +13,12 @@ const pkg = { ...catalogFixtures[0]!, sha256: hash };
 describe('VA44 curator records', () => {
     it('projects at most eight per kind and only known hashes; drops unknown members', () => {
         const review = { ...base, read: ['licence'], unknown: 'do not expose' };
-        const read = readCatalogRecords(catalog({ reviews: Array(20).fill(review) }), known);
+        const read = readCatalogRecords(catalog({ reviews: Array.from({ length: 20 }, (_, i) => ({ ...review, event_id: i.toString(16).padStart(64, '0') })) }), known);
         expect(read.records).toHaveLength(8);
         expect(read.records[0]).not.toHaveProperty('unknown');
         expect((read.records[0] as { curator: string })?.curator).not.toContain('\u202e');
         expect(readCatalogRecords(catalog({ reviews: [review] }, 'd'.repeat(64)), known).records).toEqual([]);
-        expect(() => readCatalogRecords({ value: 'x'.repeat(256 * 1024) }, known)).toThrow('BOUND');
+        expect(readCatalogRecords({ value: 'x'.repeat(256 * 1024) }, known)).toMatchObject({ unreadable: true, records: [] });
     });
     it('retains a blocking fact for each unprojectable revocation', () => {
         for (const raw of [[{ reason: 'Withdrawn', on: 'bad date' }], [null], { broken: true }]) {
@@ -52,4 +52,30 @@ describe('VA44 curator records', () => {
         const fixed = [checkTexts.records, checkTexts.report, checkTexts.provenance, checkTexts.rebuilt, checkTexts.revoked];
         for (const text of checkStrings(fixed)) expect(text).not.toMatch(/\b(safe|clean|clear|verified|trusted|malware|virus)\b/i);
     });
+});
+
+it('fix6 projects revoked port outputs, user files and older installed pins from package-scoped hashes', () => {
+    const hashes = ['b'.repeat(64), 'c'.repeat(64), 'd'.repeat(64)];
+    const rows = hashes.map(sha256 => ({ sha256, records: { revocations: [{ ...base, reason: 'Withdrawn.' }] } }));
+    const input = { current_pin: { artifacts: [] }, known_files: rows, pins: [{ artifacts: [rows[2]] }] };
+    const read = readCatalogRecords(input, new Set());
+    expect(read.records).toHaveLength(3);
+    expect(read.knownHashes).toEqual(hashes);
+    const facts = deriveCheckFacts({ pkg: { ...pkg, sha256: null }, records: read.records, recordsKnownHashes: read.knownHashes });
+    expect(facts.filter(f => f.kind === 'revoked')).toHaveLength(3);
+    expect(checksBlock(facts)).toBe(true);
+});
+it('fix6 malformed or over-bound data degrades to the unreadable notice during render', () => {
+    const circular: { self?: unknown } = {}; circular.self = circular;
+    for (const input of [circular, { value: 1n }, { value: 'x'.repeat(256 * 1024) }]) {
+        const read = readCatalogRecords(input, known);
+        const facts = deriveCheckFacts({ pkg, records: read.records, recordsUnreadable: read.unreadable });
+        const html = renderToStaticMarkup(React.createElement(CheckPanel, { facts, onHowChecks: () => {} }));
+        expect(html).toContain(checkTexts.records.unreadable);
+    }
+});
+it('fix6 keeps a malformed hash-only revocation blocking without a filename', () => {
+    const read = readCatalogRecords({ known_files: [{ sha256: hash, records: { revocations: [null] } }] }, new Set());
+    const facts = deriveCheckFacts({ pkg: { ...pkg, sha256: null }, records: read.records, recordsKnownHashes: read.knownHashes });
+    expect(facts[0]?.label).toBe(checkTexts.revoked.unprojectable); expect(checksBlock(facts)).toBe(true);
 });

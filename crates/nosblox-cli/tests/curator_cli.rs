@@ -448,3 +448,39 @@ fn va41_prepare_and_launch_commands_refuse_imported_output_revocation() {
         "REVOKED_HASH",
     );
 }
+
+#[test]
+fn fix7_check_records_survives_a_damaged_store_and_import_still_refuses() {
+    let f = Fixture::new();
+    fs::write(f.data.join(curator::STORE), b"damaged").unwrap();
+    let before = f.listing();
+    let view = json_out(f.check("check-records", false));
+    assert_eq!(view["store"], "unreadable");
+    assert_eq!(view["events"][0]["outcome"], "accepted");
+    let human = f.run(&["catalog", "check-records", f.input.to_str().unwrap()]);
+    assert!(human.status.success());
+    assert!(String::from_utf8_lossy(&human.stdout).contains("store: unreadable"));
+    error(f.check("import-records", true), "INVALID_CURATOR_RECORDS");
+    assert_eq!(before, f.listing());
+}
+#[test]
+fn fix7_a_hardlinked_store_is_unreadable_and_never_replaced() {
+    let f = Fixture::new();
+    let peer = f.root.join("store-peer.json");
+    let bytes =
+        serde_json::to_vec(&serde_json::json!({"schema":curator::SCHEMA,"events":[]})).unwrap();
+    fs::write(&peer, &bytes).unwrap();
+    fs::hard_link(&peer, f.data.join(curator::STORE)).unwrap();
+    assert_eq!(
+        curator::read(&f.data.join(curator::STORE))
+            .unwrap_err()
+            .code,
+        "INVALID_CURATOR_RECORDS"
+    );
+    assert_eq!(
+        json_out(f.check("check-records", false))["store"],
+        "unreadable"
+    );
+    error(f.check("import-records", true), "INVALID_CURATOR_RECORDS");
+    assert_eq!(fs::read(peer).unwrap(), bytes);
+}

@@ -8,6 +8,7 @@ use nosblox_core::{
     deploy::Engine,
     ports::{release, remove, runtime, session},
     trust::{self, TrustStore},
+    util,
 };
 use std::fs;
 #[test]
@@ -15,6 +16,33 @@ fn va41_port_prepare_launch_release_play_and_removal_on_both_platforms() {
     let f = Fixture::new();
     trust::use_bundled_catalog(&f.catalog);
     let c = f.load();
+    for (key, blocked) in [(3, false), (2, false), (4, true)] {
+        let event = signed(
+            key,
+            1985,
+            tags("revoked", &f.hash, &f.url),
+            "Withdrawn.",
+            NOW,
+        );
+        fs::write(
+            f.data.join(curator::STORE),
+            serde_json::to_vec(&records(vec![event])).unwrap(),
+        )
+        .unwrap();
+        let checked = curator::check_gate(Some(&f.catalog), &f.data, std::slice::from_ref(&f.hash));
+        let trust = TrustStore::new(&f.data)
+            .unwrap()
+            .check_hashes(std::slice::from_ref(&f.hash));
+        if blocked {
+            assert_eq!(checked.unwrap_err().code, "REVOKED_HASH");
+            assert_eq!(trust.unwrap_err().code, "REVOKED_HASH");
+        } else {
+            checked.unwrap();
+            trust.unwrap();
+        }
+    }
+    fs::remove_file(f.data.join(curator::STORE)).unwrap();
+
     let p = port_fixture::Setup::new("curator-port");
     p.build();
     p.approve();
@@ -29,6 +57,28 @@ fn va41_port_prepare_launch_release_play_and_removal_on_both_platforms() {
     );
     let engine = Engine::with_steam_roots(&p.data, Vec::new()).unwrap();
     curator::import(&engine, &c, &records(vec![event]), NOW).unwrap();
+    // The view has no artifact/filename for source-built port outputs.
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for rel in [
+        "manifests/bo2rust.json",
+        "registry/catalog/bo2rust/entry.json",
+    ] {
+        f.write(rel, &util::read_json(&repo.join(rel)).unwrap());
+    }
+    f.write(
+        "registry/catalog/index.json",
+        &serde_json::json!({"schema":"nosblox-catalog/v1","entries":["skycraft","bo2rust"]}),
+    );
+    let view = nosblox_core::hub::show_view_with_records(&f.catalog, "bo2rust", Some(&p.data), NOW)
+        .unwrap();
+    let row = view["known_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["sha256"] == hash)
+        .unwrap();
+    assert!(!row["records"]["revocations"].as_array().unwrap().is_empty());
+
     assert_eq!(
         runtime::missing_approvals(&p.data, &p.package, &record)
             .unwrap_err()

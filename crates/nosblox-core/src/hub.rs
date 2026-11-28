@@ -1304,7 +1304,7 @@ pub fn list_view_with_records(catalog_dir: &Path, data: Option<&Path>, now: u64)
     let (records, state) = crate::curator::views(&catalog, data, now);
     Ok(json!({
         "schema": VIEW_SCHEMA,
-        "entries": catalog.entries.iter().map(|entry| record_view(entry,&records,&state)).collect::<Vec<_>>(),
+        "entries": catalog.entries.iter().map(|entry| record_view(entry,&records,&state,data)).collect::<Vec<_>>(),
         "records_state": state,
     }))
 }
@@ -1325,7 +1325,7 @@ pub fn show_view_with_records(
         .entry(id)
         .ok_or_else(|| Error::new("UNKNOWN_ENTRY", format!("{id} is not in the catalog")))?;
     let (records, state) = crate::curator::views(&catalog, data, now);
-    let mut view = record_view(entry, &records, &state);
+    let mut view = record_view(entry, &records, &state, data);
     view["schema"] = VIEW_SCHEMA.into();
     Ok(view)
 }
@@ -1976,11 +1976,16 @@ pub fn catalog_folder(catalog_dir: &Path) -> PathBuf {
 }
 
 /// Add signed record members without changing HX9's unsigned members.
-fn record_view(entry: &Entry, records: &BTreeMap<String, Value>, state: &Value) -> Value {
+fn record_view(
+    entry: &Entry,
+    records: &BTreeMap<String, Value>,
+    state: &Value,
+    data: Option<&Path>,
+) -> Value {
     fn add(value: &mut Value, records: &BTreeMap<String, Value>) {
         match value {
             Value::Object(object) => {
-                if object.contains_key("filename") {
+                if object.contains_key("sha256") {
                     let found=object.get("sha256").and_then(Value::as_str).and_then(|h|records.get(h)).cloned()
                         .unwrap_or_else(||json!({"reviews":[],"revocations":[],"reports":[],"provenance":[],"rebuilds":[]}));
                     object.insert("records".into(), found);
@@ -2000,6 +2005,74 @@ fn record_view(entry: &Entry, records: &BTreeMap<String, Value>, state: &Value) 
     let mut view = entry.view();
     add(&mut view, records);
     view["records_state"] = state.clone();
+    let mut hashes: BTreeSet<String> = entry
+        .record
+        .releases
+        .iter()
+        .flat_map(|r| &r.artifacts)
+        .map(|a| a.sha256.clone())
+        .collect();
+    hashes.extend(
+        entry
+            .manifests
+            .values()
+            .flat_map(|p| &p.user_files)
+            .flat_map(|f| &f.accepted)
+            .map(|a| a.sha256.clone()),
+    );
+    let local_hashes = || -> Result<Vec<String>> {
+        let Some(data) = data else {
+            return Ok(Vec::new());
+        };
+        let mut local = Vec::new();
+        for build in port_builds(data)?.into_iter().chain(release_setups(data)?) {
+            if build.entry == entry.record.id && build.error.is_none() {
+                local.extend(build.sha256);
+            }
+        }
+        let ledger = crate::trust::read_optional::<crate::deploy::Ledger>(
+            &data
+                .join("ledgers")
+                .join(format!("{}.json", entry.record.id)),
+            "INVALID_LEDGER",
+        )?;
+        if let Some(ledger) = ledger
+            .filter(|l| l.plan.package_id == entry.record.id && l.state != LedgerState::Restored)
+        {
+            local.extend(
+                ledger
+                    .plan
+                    .source_artifacts
+                    .iter()
+                    .map(|a| a.sha256.clone()),
+            );
+            local.extend(ledger.plan.writes.iter().map(|w| w.post_sha256.clone()));
+            local.extend(
+                ledger
+                    .plan
+                    .verified_present
+                    .iter()
+                    .map(|f| f.sha256.clone()),
+            );
+            local.push(ledger.plan.game_sha256);
+        }
+        Ok(local)
+    };
+    match local_hashes() {
+        Ok(local) => hashes.extend(local),
+        Err(_) => view["known_files_unreadable"] = true.into(),
+    }
+    // Only checked facts are projected. Paths and private user-file records never
+    // leave core; the item page receives hashes scoped to this package.
+    view["known_files"] = json!(
+        hashes
+            .into_iter()
+            .filter(|h| util::valid_hash(h))
+            .filter_map(|sha256| records
+                .get(&sha256)
+                .map(|r| json!({"sha256":sha256,"records":r})))
+            .collect::<Vec<_>>()
+    );
     view
 }
 /// Both facts require a record for every artifact of the current pin.

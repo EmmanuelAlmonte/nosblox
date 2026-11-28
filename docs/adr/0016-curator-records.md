@@ -31,3 +31,17 @@ Review budget: one independent high-risk review, one standard review, one fix
 round and a coordinator recheck on Mac and Windows. Network and Windows checks
 that cannot run in this lane are handed to the coordinator, with no claim of
 live acceptance. This ADR authorizes no download or other approval gate.
+
+
+Fix round 1 (2026-11-28): every envelope bound has a separately re-signed negative
+control. Tag-name reads remain total even if the empty-tag check regresses. The
+latest positive record is selected before acceptance, so a newer skipped record
+hides an older one. Every bundled record rejects verdict words, including a
+revocation reason. The gate separately tests unknown, verifier-only and retired
+keys. The item view projects signed records for package-scoped hashes from all
+pins, accepted user-file hashes and bounded installed/runtime records; no private
+path enters that projection. A broken projection becomes an unreadable notice.
+`check-records` reports an unreadable store without failing the independent input
+check; import still refuses the damaged store. Evidence computes record outcomes
+once per evidence value. Hex decoding uses `as_chunks::<2>()`, available on the
+Mac's Rust 1.95, for compatibility with the coordinator's Rust 1.99 lint.
