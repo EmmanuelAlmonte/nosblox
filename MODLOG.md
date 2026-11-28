@@ -1369,3 +1369,12 @@ the game. Earlier the same day she named the relay and asked to drop the LAN dev
 
 Not tested: an invite or presence through the relay, sign-in by the real identities, and
 whether the relay passes ephemeral (kind 21059) presence.
+
+## 2026-11-28 - HX12 candidates prepared; one unapproved fetch
+
+- `docs/design/hx12-pin-candidates.md` lists each first pick's official files for
+  Windows x64 and macOS. OpenTTD and OpenRCT2 fit (`.zip`); OpenMW does not (`.exe`
+  installer, `.dmg`). Nothing pinned; `registry/catalog/` unchanged.
+- Mistake: a 1-byte range request for OpenTTD's macOS zip got the whole file (HTTP 200).
+  About 15.5 MB was read and discarded, unhashed. That was outside gate 1. Agents here
+  now make no requests to artifact URLs before Emma's yes.
