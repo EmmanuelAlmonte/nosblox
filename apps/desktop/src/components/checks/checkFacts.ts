@@ -26,6 +26,8 @@ export const checkTexts = {
         repository: 'Repository',
         notices: 'Notices',
         commit: 'Commit',
+        /** HX16: the CLI's own sentences about the pinned commit's and tag's signatures. */
+        signature: 'Signature',
     },
     hash: {
         matches: { label: 'Hash pinned', description: 'Every file nosblox compared matches the SHA-256 recorded for it.' },
@@ -199,6 +201,12 @@ export function evidenceOutcomes(evidence: unknown): { level: 'blocked' | 'unver
     return { level: evidence.level === 'blocked' ? 'blocked' : 'unverified', outcomes };
 }
 
+/** The port's source signature sentences (HX16), bounded; anything that is not a short string is dropped. */
+export function sourceSignatureLines(port: { runtime: { sourceSignature?: unknown } } | null | undefined): string[] {
+    const lines = port?.runtime.sourceSignature;
+    if (!Array.isArray(lines)) return [];
+    return lines.slice(0, 2).filter((line): line is string => typeof line === 'string' && line.length > 0).map(line => untrustedText(line, MAX_TEXT));
+}
 const detail = (label: string, value: string | null | undefined, code = false): CheckDetail =>
     value ? { label, value, code } : { label, value: checkTexts.notRecorded, code: false };
 
@@ -318,7 +326,11 @@ export function deriveCheckFacts(input: CheckInput): CheckFact[] {
         : { kind: 'licence', tone: 'missing', ...checkTexts.licence.none, details: [detail(checkTexts.detail.repository, repo)], blocks: false });
     if (outcome('built-from-pinned-source') === 'recorded') facts.push({
         kind: 'build', tone: 'recorded', label: checkTexts.build.label, description: checkTexts.build.description,
-        details: [detail(checkTexts.detail.commit, input.port?.runtime.rev ? untrustedText(input.port.runtime.rev, MAX_SHORT) : null, true)], blocks: false,
+        details: [
+            detail(checkTexts.detail.commit, input.port?.runtime.rev ? untrustedText(input.port.runtime.rev, MAX_SHORT) : null, true),
+            // HX16: shown as the CLI wrote them (at most two); a fact, never a check.
+            ...sourceSignatureLines(input.port).map(line => detail(checkTexts.detail.signature, line)),
+        ], blocks: false,
     });
     facts.push(capabilitiesFact(input));
     const approval = approvalFact(input, outcome('local-approval'));

@@ -67,6 +67,21 @@ fn va45_prepare_records_tags_and_inspect_displays_json_and_human_facts() {
         json_ok(&run(&f, &["inspect", "bo2rust", "--json"]))["source_signature"],
         fact
     );
+    // HX16 in the desktop: port-status carries the same fact and inspect's sentences.
+    let status = json_ok(&run(&f, &["port-status", "bo2rust", "--json"]));
+    assert_eq!(status["sourceSignature"], fact);
+    let lines: Vec<&str> = status["sourceSignatureLines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert!(
+        lines[1]
+            .starts_with("The named tag carries a signature (OpenPGP). nosblox did not check it"),
+        "{lines:?}"
+    );
     let out = run(&f, &["inspect", "bo2rust"]);
     assert!(out.status.success());
     assert!(

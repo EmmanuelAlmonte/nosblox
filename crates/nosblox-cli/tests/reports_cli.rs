@@ -1209,8 +1209,21 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
     assert_eq!(
         keys(&status),
         [
-            "content", "evidence", "package", "prepared", "runtime", "session"
+            "content",
+            "evidence",
+            "package",
+            "prepared",
+            "runtime",
+            "session",
+            "sourceSignature",
+            "sourceSignatureLines"
         ]
+    );
+    // HX16: no fact until `prepare` records one; the sentence says so.
+    assert!(status["sourceSignature"].is_null());
+    assert_eq!(
+        status["sourceSignatureLines"],
+        json!(["No source signature fact recorded yet: prepare records it from the checkout."])
     );
     assert_eq!(
         keys(&status["runtime"]),

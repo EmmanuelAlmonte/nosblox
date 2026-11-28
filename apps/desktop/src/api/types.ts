@@ -344,7 +344,9 @@ export interface PortStatus {
      * `reports` and `diffs` are keyed by output SHA-256 (verification-and-tips.md 2.5, 2.7);
      * `unavailable` lists outputs with no report and why. The host admits only keys of `outputs`.
      */
-    runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[]; reports: ReportMap; diffs: ReportMap; unavailable?: unknown };
+    runtime: { rev: string; built: boolean; approved: boolean; outputs: PortOutput[]; reports: ReportMap; diffs: ReportMap; unavailable?: unknown;
+        /** HX16: the CLI's plain sentences about the pinned commit's and tag's signatures (facts, not checked against a key). */
+        sourceSignature?: unknown };
     /** The imported prepared folder, read from its receipt only (slice 2, JF1). */
     prepared: PortPrepared;
     session: PortSession;

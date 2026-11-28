@@ -910,7 +910,8 @@ fn port_status_maps_into_the_desktop_types_only() {
         .replace(
             r#""approved":false,"outputs":"#,
             r#""approved":false,"reports":{},"diffs":{},"unavailable":[],"outputs":"#,
-        ),
+        )
+        .replace(r#"}]},"prepared""#, r#"}],"sourceSignature":[]},"prepared""#),
     );
     assert_eq!(
         facts,
@@ -998,6 +999,53 @@ fn member(view: &str, pointer: &str) -> String {
         panic!("JSON")
     };
     value.pointer(pointer).unwrap().to_string()
+}
+
+/// HX16, backend part: the CLI's source signature sentences reach the window only as
+/// at most two bounded printable lines; a malformed list gives none.
+#[test]
+fn hx16_source_signature_lines_reach_the_window_within_bounds() {
+    let base = status_with(&[hash(1)], None, None, None, None);
+    let with = |lines: &str| {
+        format!(
+            r#"{},"sourceSignatureLines":{lines}}}"#,
+            &base[..base.len() - 1]
+        )
+    };
+    let commit = "The pinned commit carries a signature (OpenPGP). nosblox did not check it.";
+    let tag = "The manifest names no tag, so no tag signature was looked for.";
+    let shown = |cli: &str| member(&view_of(cli), "/runtime/sourceSignature");
+    assert_eq!(shown(&base), "[]");
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}","{tag}"]"#))),
+        format!(r#"["{commit}","{tag}"]"#)
+    );
+    // Non-strings, empty lines, control characters and over-long lines are dropped one by one.
+    let long = "A".repeat(401);
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}",7]"#))),
+        format!(r#"["{commit}"]"#)
+    );
+    for bad in [
+        r#"["", "x\u0007y"]"#.to_string(),
+        format!(r#"["{long}"]"#),
+        r#"[null,{}]"#.into(),
+    ] {
+        assert_eq!(shown(&with(&bad)), "[]", "{bad}");
+    }
+    // Exactly 400 bytes passes; a third line drops the whole list; a non-list gives none.
+    let edge = "A".repeat(400);
+    assert_eq!(
+        shown(&with(&format!(r#"["{edge}"]"#))),
+        format!(r#"["{edge}"]"#)
+    );
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}","{tag}","third"]"#))),
+        "[]"
+    );
+    assert_eq!(shown(&with(r#""a line""#)), "[]");
+    // The fact object itself never reaches the window.
+    assert!(!view_of(&with(&format!(r#"["{commit}"]"#))).contains("sourceSignatureLines"));
 }
 
 /// VA10, backend part: the BO2Rust report, diff, reasons and evidence reach the
