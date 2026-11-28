@@ -12,7 +12,7 @@ Placeholders the coordinator fills in before you start:
 |---|---|
 | `<MAC_IP>` | the Mac's LAN address: 10.0.0.118 on 2026-11-28 |
 | `<PC1_IP>` | PC 1's LAN address: 10.0.0.197 on 2026-11-28 (`ipconfig`, Ethernet 3) |
-| `<RELAY_URL>` | the LAN relay on the Mac: `ws://10.0.0.118:7777` |
+| `<RELAY_URL>` | Emma's own relay: `wss://77.112.95.65` (since 2026-11-28; the LAN relay `ws://10.0.0.118:7777` was removed from both machines at Emma's request) |
 | `<USB_FOLDER>` | `C:\Users\emman\Downloads\nosblox-pc2-components` on PC 1: the SKSE 2.3.1 and Address Library v13 archives under their exact pinned names, SHA-256 checked on 2026-11-28 |
 
 ---
@@ -30,7 +30,7 @@ Recommended default in [brackets].
 5. **PC 1 identity.** Adding PC 2 as a friend publishes your friends list on the public relays. [Keep yours if its badge says "Key on this PC". PC 2 makes a new one. If PC 1 has none, make one there too.]
 6. **Relays for Part B.** S8.2 asks for live relays. [The three public relays every new identity gets.]
 7. **Firewall prompts (gate 4).** [Allow, only for the network type that machine is on now. Change no firewall setting by hand during this kit.]
-   - Mac: the firewall is on. `t6-session` is already allowed. `dev-relay` is not on the list yet, so macOS may ask about it once the relay runs. The prompt may already be on screen when you sit down.
+   - Mac: the firewall is on. `t6-session` is already allowed. `dev-relay` is no longer needed (the relay is now Emma's own), so a prompt for it can be denied.
    - PC 1: Java (SkyCraft host) and `t6-session` (BO2Rust host). The app says "Allow it on private networks". PC 1's network "MONT2.4" (Ethernet 3) is Private on 2026-11-28, so that matches (macos.md:28 said Public; that is out of date).
 8. **Mac keychain prompt.** [Click "Always Allow". Every rebuild of the app asks again (ADR 0011).]
 9. **MP4: redo Build, Approve and Import in the Mac window?** The Mac did all three through the command line on 2026-10-26. The page has no button that redoes them (Known gaps 2). [No. Record what the page shows.]
@@ -44,7 +44,7 @@ Recommended default in [brackets].
 | 1 Download | PC 2: `git clone`, `cargo fetch`, `npm ci`, any tool installer. PC 2: `SkyCraft-0.1.2.zip` (25,111,237 bytes) from `https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip`, on "Download first" or "Agree and set up". Prism's first launch (Minecraft, Fabric, Java). Part C on PC 2: LLVM installer, BO2Rust's crates, BO2Rust source if cloned. |
 | 2 First write to real Skyrim | "Agree and set up" on each PC. Back up the Skyrim folder first. |
 | 3 Game launch | SkyCraft "Play". BO2Rust "Play", "Test on this PC (2 windows)" and "Join". Careful: "Play" on Home's "Jump back in" card also starts the game at once. |
-| 4 Installs, system settings | Tool installs on PC 2. Every firewall prompt, including `dev-relay` on the Mac. |
+| 4 Installs, system settings | Tool installs on PC 2. Every firewall prompt. |
 | 5 Real payments | Not in this kit. Do not click "Tip" or "ϟ Tip creators". |
 
 The Mac keychain prompt is yours only. It is not a numbered gate.
@@ -58,11 +58,11 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Done: the command-line tool is built from 6c1a391 (`~/dev/nosblox-target/debug/nosblox`, 14:36 today). The relay binary in the same folder was not rebuilt; the relay running since 12:35 was left alone.
 - Done: the whole Rust workspace passes on the Mac at 932019a (1336 passed, 0 failed, 11 ignored; clippy and fmt clean); Tauri at 0c4c753, three full runs, 149 passed, 1 ignored each.
 - Done: `port-status bo2rust` finds Black Ops II at `/Users/amme/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II`, nothing missing. Runtime 5211c776 is built and approved.
-- Done: the saved relay reads `ws://10.0.0.118:7777` (private only). A backup sits beside the file.
-- Done: your start script `~/dev/start-nosblox.sh` and the relay script `~/dev/start-relay.sh`. The relay is already built.
+- Done: the saved relay reads `wss://77.112.95.65`, private only, and nothing else (read from `relay-privacy.json` on 2026-11-28, 17:00 EST). PC 1 has the same single relay (coordinator).
+- Done: your start script `~/dev/start-nosblox.sh`. The relay script `~/dev/start-relay.sh` is no longer needed.
 - Done: the app was rebuilt from 6c1a391 at 14:36 with the current front end (unchanged since 932019a) (adds "Game missing · reinstall it", the "Signature" lines on the BO2Rust page and no Repair offer while a game is missing). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
 - Nothing to do for the stray BO2Rust server: it has stopped (Decide first 1).
-- To do: start the relay over SSH with `~/dev/start-relay.sh`. Check that it prints `READY ws://10.0.0.118:7777`. No one needs to sit at the Mac for this. macOS may then show a firewall prompt for `dev-relay` on the Mac's screen; you answer it in A3.
+- Nothing to start for the relay: it is Emma's own, not on the Mac. The old LAN relay process (`dev-relay`, pid 32612) still runs on the Mac but is in neither machine's list.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
 **PC 1**
@@ -114,7 +114,7 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Keep this Terminal window open. Closing it closes the app.
 - If Terminal says "no such file" or "permission denied", tell the coordinator.
 
-**A3.** If macOS asks (or already asked, before you sat down) whether "dev-relay" may accept incoming network connections, click "Allow" or "Deny" (standard macOS wording; Decide first 7).
+**A3.** If macOS asks (or already asked, before you sat down) whether "dev-relay" may accept incoming network connections, click "Allow" or "Deny" (standard macOS wording; Decide first 7). nosblox no longer uses that relay, so "Deny" loses nothing.
 - Gates: 4 (system setting).
 - Record this: whether the prompt appeared, and what you clicked.
 
@@ -156,8 +156,8 @@ git -C ~/dev/nosblox merge-base --is-ancestor 6c1a391 HEAD && echo ok
 ### Check the relay address (MP4)
 
 **A10.** On "Profile", click "Advanced: relays".
-- Expect: a "Relays" panel with "Private only: nosblox contacts only your private relays." One box holds `ws://10.0.0.118:7777` with "Private — don't publish" and "I understand" ticked.
-- If it shows `ws://10.0.0.32:7777` instead, stop and tell the coordinator. The saved file was already corrected, so this means the app reads another file.
+- Expect: a "Relays" panel with "Private only: nosblox contacts only your private relays." One box holds `wss://77.112.95.65` with "Private — don't publish" ticked. "I understand" belongs to unencrypted `ws://` relays, so it should not be needed here.
+- If it shows `ws://10.0.0.118:7777` or `ws://10.0.0.32:7777` instead, stop and tell the coordinator. The saved file was already corrected, so this means the app reads another file.
 - Record this: the relay addresses shown.
 
 ### Optional: today's new window parts
@@ -166,7 +166,7 @@ These need the rebuilt app (Before you start). If a label is missing, record "no
 
 **A11.** On "Profile", find the "Online status" panel. If its "Online status" switch is on, read the line under it.
 - Expect: "Friends' status reaches you through 1 of 1 relays."
-- If the relay is not running: "1 relay does not carry it". Click it. Expect `ws://10.0.0.118:7777` and "Not connected for friends' status right now.", plus a "Check again" button.
+- If the relay is not running: "1 relay does not carry it". Click it. Expect `wss://77.112.95.65` and "Not connected for friends' status right now.", plus a "Check again" button.
 - Do not turn the switch on just for this check.
 - Record this: the line you saw, or "switch off".
 
@@ -642,8 +642,8 @@ Select-String -Path "$env:LOCALAPPDATA\SkyCraft\Prism\instances\SkyCraft\.minecr
 - MP8 depends on MP7: run "Mac and PC 1" only if Part A passed.
 - JF8 depends on JF7. JF7's last open item, "one kill each", is meant to close in JF8 or a one-PC rerun (backlog.md JF7).
 - Every machine runs BO2Rust 5211c776, built and approved on that machine, with a prepared folder whose digest starts `1167dc4b`. The coordinator checks PC 1 and the Mac; on PC 2, the page tells you.
-- The relay on the Mac is running (the coordinator starts it) and added as private on every machine in the run. The Mac already has it.
-- Firewall: `dev-relay` on the Mac (A3) must be allowed, or PC 1 cannot reach the relay. `t6-session` is already allowed on the Mac. Windows may ask about `t6-session` on a PC host. Gate 4, yours.
+- The relay `<RELAY_URL>` is private on every machine in the run. The Mac and PC 1 already list it, and only it (2026-11-28).
+- Firewall: `t6-session` is already allowed on the Mac. Windows may ask about `t6-session` on a PC host. Gate 4, yours.
 - All machines on the same home network. A Tailscale address (100.64.x.x) is refused by design.
 - PC 2 only: BO2Rust's build runs cargo offline, so PC 2's cargo cache must already hold BO2Rust's crates (C34).
 
@@ -663,6 +663,8 @@ Select-String -Path "$env:LOCALAPPDATA\SkyCraft\Prism\instances\SkyCraft\.minecr
 - Expect: "Approving…", then "You approved these files."
 - Record this: the line.
 
+C4 to C9 check PC 1's relay; it should already be there. If the box from C7 already holds `<RELAY_URL>` with "Private — don't publish" ticked, skip to C10.
+
 **C4.** PC 1: click "Profile".
 
 **C5.** PC 1: click "Advanced: relays".
@@ -671,9 +673,9 @@ Select-String -Path "$env:LOCALAPPDATA\SkyCraft\Prism\instances\SkyCraft\.minecr
 - Expect: a new empty relay box.
 
 **C7.** PC 1: type `<RELAY_URL>` into the new box.
-- Expect: "This relay is unencrypted. Anyone on your network can read what passes through it. Use it only on a network you trust." and "I understand".
+- Expect: no "This relay is unencrypted" warning, because the address starts with `wss://`. (For a `ws://` address the warning and "I understand" appear.)
 
-**C8.** PC 1: tick "I understand".
+**C8.** PC 1: only if "I understand" is shown, tick it.
 
 **C9.** PC 1: click "Save relays".
 - Expect: "Saved to N of M relays." The public relays stay.
