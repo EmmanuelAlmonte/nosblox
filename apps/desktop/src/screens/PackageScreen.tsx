@@ -8,7 +8,10 @@ import { inviteIdentityNote } from '../components/Invites';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
-import { PortSection, portReady, sessionLabel, sessionText, usePortSetup } from '../components/PortSetup';
+import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup } from '../components/PortSetup';
+import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
+import { releaseApproved } from '../api/release';
+import type { ItemFlow } from '../router';
 import { portTexts } from '../components/setup/setupTexts';
 import { hasPortPage } from '../api/ports';
 import { PackageCapabilities } from '../components/CapabilityReports';
@@ -23,7 +26,7 @@ import { ConsentScreen } from '../components/setup/ConsentScreen';
 import { SetupStepper, currentStep } from '../components/setup/SetupStepper';
 import { installSteps, type InstallStepId } from '../components/setup/steps';
 import { packageExtras } from '../components/setup/packageConfig';
-import { itemTexts, stepTexts } from '../components/setup/setupTexts';
+import { itemTexts, releaseTexts, stepTexts } from '../components/setup/setupTexts';
 import '../components/setup/stepper.css';
 // The generic item page (hub redesign HX5): one page drawn from the package data, with one primary
 // action that follows the state (Set up, Play, Fix or Blocked), secondary actions, what you'll
@@ -57,7 +60,7 @@ export function backgroundResult(title: string, operation: Operation, outcome: {
 }
 
 /** What the primary button does now. One per state; a blocked package offers only Remove. */
-export type ItemPrimary = { kind: 'play' } | { kind: 'setup' } | { kind: 'fix' } | { kind: 'stop' } | { kind: 'playing' } | { kind: 'blocked'; reason: string };
+export type ItemPrimary = { kind: 'play' } | { kind: 'setup' } | { kind: 'fix' } | { kind: 'stop' } | { kind: 'playing' } | { kind: 'blocked'; reason: string } | { kind: 'ready'; reason: string };
 /**
  * The primary action of a package with an install plan. `play` only for an unchanged approved
  * hash (primaryAction says play), with the launch command known in the real window and no kept
@@ -84,11 +87,13 @@ export function itemPrimary(pkg: LauncherPackage, options: { blocked: boolean; c
 }
 export const primaryLabel = (primary: ItemPrimary): string => itemTexts.primary[primary.kind === 'setup' ? 'setUp' : primary.kind];
 
-export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = 'Discover', invite, tip, refresh, notify, howChecks = () => {} }: {
+export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, backLabel = 'Discover', invite, tip, refresh, notify, howChecks = () => {} }: {
     api: LauncherApi;
     id: string;
     revision: number;
     autoPlay: boolean;
+    /** HX14: the step a link opens (an update's first step, a removal, a repair or an approval). It only opens it. */
+    flow?: ItemFlow | null;
     back: () => void;
     /** The page Back returns to. */
     backLabel?: string;
@@ -118,6 +123,12 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const [verification, setVerification] = useState('');
     const [downloading, setDownloading] = useState(false);
     const [downloadError, setDownloadError] = useState('');
+    const [portRemoveOpen, setPortRemoveOpen] = useState(false);
+    const [removeSaves, setRemoveSaves] = useState(false);
+    const [releaseRemoveOpen, setReleaseRemoveOpen] = useState(false);
+    const [releaseSelected, setReleaseSelected] = useState<ReleaseStepId | null>(null);
+    const [updateOpen, setUpdateOpen] = useState(false);
+    const flowDone = useRef(false);
     const portPage = hasPortPage(id);
     // BO2Rust's steps, checks and Play come from port-status; every other package has an install plan.
     const port = usePortSetup(api, id, notify, portPage);
@@ -127,14 +138,24 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const blockedReasonId = useId();
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const loaded = load.status === 'ready' ? load.data : null;
+    // A pinned release (HX11): its steps, checks and removal come from `release plan`.
+    const releasePage = !portPage && loaded?.release === true;
+    const release = useReleaseSetup(api, id, releasePage, loaded?.title ?? id);
+    // Every entry but SkyCraft and BO2Rust is read through `release plan`, which refuses a revoked or
+    // blocklisted pin. Removal never needs the plan, so it stays offered with fixed wording.
+    const releaseFallback = load.status === 'error' && !portPage && id !== 'skycraft';
+    const [fallbackOpen, setFallbackOpen] = useState(false);
+    useEffect(() => {
+        if (flow === 'remove' && releaseFallback && !flowDone.current) { flowDone.current = true; setFallbackOpen(true); }
+    }, [flow, releaseFallback]);
     const state = progress?.state ?? loaded?.state;
     const playing = state === 'playing';
     // Manual files update in place (scan, drop or typed path) while the stepper is open; opening the page starts nothing.
     const setup = useComponentSetup({
-        api, components: loaded && !portPage ? loaded.components : [], resetKey: `${id}-${revision}`,
-        enabled: setupOpen && !!loaded && !portPage && loaded.gamePresent && !busy && !playing && !loaded.sessionError && !loaded.interrupted && loaded.state !== 'drift-blocked',
+        api, components: loaded && !portPage && !releasePage ? loaded.components : [], resetKey: `${id}-${revision}`,
+        enabled: setupOpen && !!loaded && !portPage && !releasePage && loaded.gamePresent && !busy && !playing && !loaded.sessionError && !loaded.interrupted && loaded.state !== 'drift-blocked',
     });
-    const pkg = loaded && !portPage ? { ...loaded, components: setup.components } : loaded;
+    const pkg = loaded && !portPage && !releasePage ? { ...loaded, components: setup.components } : loaded;
     /**
      * Runs one lifecycle stream. Takes a factory so a synchronous refusal from the real API is
      * shown as an error, not thrown. Operations keep running after the screen closes; their
@@ -223,7 +244,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
             setVerification(last.state === 'restored' ? itemTexts.remove.restored(title) : itemTexts.remove.unconfirmed(title));
         });
     };
-    const steps = pkg && !portPage ? installSteps({ ...pkg, state: state ?? pkg.state }) : [];
+    const steps = pkg && !portPage && !releasePage ? installSteps({ ...pkg, state: state ?? pkg.state }) : [];
     const step = currentStep(steps, selected);
     // The consent step reads the plan when the player reaches it; opening the page reads nothing.
     useEffect(() => {
@@ -236,10 +257,11 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     const canRepair = !!api.repair;
     const primary: ItemPrimary | null = !pkg ? null : portPage
         ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : port.view?.status.session.running ? { kind: 'stop' } : port.view && portReady(port.view) ? { kind: 'play' } : { kind: 'setup' })
-        : itemPrimary({ ...pkg, state: state ?? pkg.state }, { blocked, canRepair, mock: mockMode });
+        : releasePage ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : release.plan && releaseApproved(release.plan) ? { kind: 'ready', reason: releaseTexts.ready.noPlay } : { kind: 'setup' })
+            : itemPrimary({ ...pkg, state: state ?? pkg.state }, { blocked, canRepair, mock: mockMode });
     const onPrimary = () => {
         if (!primary || !pkg) return;
-        if (primary.kind === 'setup') openSetup();
+        if (primary.kind === 'setup') { setReleaseSelected(null); openSetup(); }
         else if (primary.kind === 'play') { if (portPage) port.actions.play(); else launch(); }
         else if (primary.kind === 'stop') port.actions.stop();
         else if (primary.kind === 'fix' && pkg.state === 'drift-blocked') { updateFix.current?.focus(); updateFix.current?.scrollIntoView?.({ block: 'center' }); }
@@ -247,7 +269,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     };
     useEffect(() => {
         // From the Home hero: Play launches at once (D10), Set up opens the stepper. BO2Rust never starts on open.
-        if (!autoPlay || played.current || portPage || !loaded) return;
+        if (!autoPlay || played.current || portPage || releasePage || !loaded) return;
         played.current = true;
         // Decide from a fresh read, not from data remembered from an earlier visit.
         void api.getPackage(id).then(fresh => {
@@ -259,7 +281,28 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     });
     const extras = pkg ? packageExtras(pkg) : {};
     const canTip = !!pkg && features.zapTips && pkg.tipRecipientCount >= 1 && pkg.tipRecipientCount <= MAX_RECIPIENTS;
-    const canRemove = !!pkg && !portPage && !pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
+    const canRemove = !!pkg && !portPage && !releasePage && !pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
+    // P4.4: a port with a built runtime or an imported prepared folder; the dialog stays off while it runs.
+    const canRemovePort = portPage && !!port.view && (port.view.status.runtime.built || port.view.status.prepared.imported);
+    const portRunning = portPage && !!port.view?.status.session.running;
+    const canRemoveRelease = releasePage && !!release.plan?.remove.remove;
+    const openPortRemove = () => { setRemoveSaves(false); setPortRemoveOpen(true); };
+    // The update's first step is done once nothing of the old version is left to remove.
+    const updateRemoved = portPage ? !canRemovePort : !canRemove;
+    useEffect(() => {
+        // HX14: a link's flow opens its first step once the facts it needs are read. It only opens a
+        // dialog or a step; every change still needs its own click there (never autoPlay).
+        if (!flow || flowDone.current || !loaded) return;
+        if ((portPage && !port.view) || (releasePage && !release.plan)) return;
+        flowDone.current = true;
+        if (flow === 'repair') { if (loaded.interrupted && api.repair) { setRollback(false); setRepairOpen(true); } }
+        else if (flow === 'remove' && portPage) { if (canRemovePort) openPortRemove(); }
+        else if (flow === 'remove' && releasePage) { if (canRemoveRelease) setReleaseRemoveOpen(true); }
+        else if (flow === 'remove') { if (canRemove) { setRemoveState(false); setRemoveOpen(true); } }
+        else if (flow === 'approve' && releasePage) { openSetup(); setReleaseSelected('review'); }
+        else if (flow === 'update' && releasePage) { openSetup(); setReleaseSelected(null); }
+        else if (flow === 'update') setUpdateOpen(true);
+    });
     const primaryBusy = busy || planning || port.phase !== null;
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
     const portProgress = portPage && port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
@@ -293,13 +336,20 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     };
 
     return <section className="item-page"><button className="btn back" onClick={setupOpen ? closeSetup : back}>{setupOpen && pkg ? stepTexts.back(pkg.title) : itemTexts.back(backLabel)}</button><Status state={load} retry={retry}/>
+    {releaseFallback && <div className="panel"><h2>{releaseTexts.remove.fallbackTitle}</h2><p>{releaseTexts.remove.fallbackLead}</p>
+      {release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
+      {release.notice && <p role="status">{release.notice}</p>}
+      <div className="actions"><button className="btn btn-danger" disabled={release.phase !== null} onClick={() => setFallbackOpen(true)}>{releaseTexts.remove.open}</button></div></div>}
+    {fallbackOpen && releaseFallback && <Dialog title={releaseTexts.remove.title(id)} onClose={() => setFallbackOpen(false)}>
+      <ReleaseRemoveFixedBody phase={release.phase} confirm={() => { setFallbackOpen(false); release.actions.remove(); }} cancel={() => setFallbackOpen(false)}/></Dialog>}
     {pkg && setupOpen && <>
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
         {portPage ? <PortSection port={port} title={pkg.title} facts={facts} onHowChecks={howChecks}/>
+            : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
             : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
     </>}
     {pkg && !setupOpen && <>
-      <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/></div>
+      <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port' && !pkg.release} lazy={false}/></div>
       <div className="game-head item-head">
         <div className="item-title">
           <p className="item-kind">{kindLine}</p>
@@ -310,21 +360,38 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
         <div className="game-action-box">
           <div className="actions">
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
-                disabled={primary.kind === 'blocked' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
-                aria-describedby={primary.kind === 'blocked' ? blockedReasonId : undefined}
-                onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
-            {features.invites && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
+                disabled={primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
+                aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
+                onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
+            {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}
+            {canRemovePort && <button className="btn btn-danger" disabled={port.phase !== null} onClick={openPortRemove}>{itemTexts.secondary.remove}</button>}
+            {canRemoveRelease && <button className="btn btn-danger" disabled={release.phase !== null} onClick={() => setReleaseRemoveOpen(true)}>{itemTexts.secondary.remove}</button>}
           </div>
-          {primary?.kind === 'blocked' && <p className="package-blocked-reason" id={blockedReasonId}>{primary.reason}</p>}
+          {(primary?.kind === 'blocked' || primary?.kind === 'ready') && <p className="package-blocked-reason" id={blockedReasonId}>{primary.reason}</p>}
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}
           {features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}
-          {!portPage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
+          {releasePage && <div className="status-line" role="status">{release.notice}</div>}
+          {!portPage && !releasePage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
           {portPage && <div className="status-line" role="status">{portProgress || port.notice}</div>}
         </div>
       </div>
       {error && <div className="notice error" role="alert"><p>{error}</p></div>}
+      {releasePage && release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
+      {releasePage && release.loadError && <div className="notice error" role="alert"><p>{release.loadError}</p></div>}
+      {updateOpen && <section className="notice update-fix" aria-labelledby="update-flow-title">
+        <h2 id="update-flow-title">{itemTexts.updateFlow.title(pkg.version)}</h2>
+        <p>{itemTexts.updateFlow.lead}</p>
+        <ol className="update-steps">
+          <li><b>{itemTexts.updateFlow.removeTitle}</b><p>{portPage ? itemTexts.updateFlow.removePort : itemTexts.updateFlow.remove}</p>
+            {updateRemoved ? <p role="status">{itemTexts.updateFlow.removed}</p>
+              : <button className="btn btn-danger" disabled={busy || port.phase !== null} onClick={() => { if (portPage) openPortRemove(); else { setRemoveState(false); setRemoveOpen(true); } }}>{itemTexts.updateFlow.removeButton}</button>}</li>
+          <li><b>{itemTexts.updateFlow.reviewTitle}</b><p>{portPage ? itemTexts.updateFlow.reviewPort : itemTexts.updateFlow.review}</p>
+            <button className="btn" disabled={!updateRemoved || busy || port.phase !== null} onClick={openSetup}>{itemTexts.updateFlow.reviewButton}</button>
+            {!updateRemoved && <p className="hint">{itemTexts.updateFlow.afterRemove}</p>}</li>
+        </ol>
+      </section>}
       {portPage && port.problem && <div className="notice error" role="alert"><p>{port.problem.text}</p></div>}
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
       {portPage && !port.problem && portJoinFailed && port.view && <div className="notice error" role="alert"><p>{sessionText(port.view.status.session)}</p></div>}
@@ -369,6 +436,10 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
       </div></details>
     </>}
     {repairOpen && api.repair && <Dialog title={itemTexts.repair.title(pkg?.title ?? id)} onClose={() => setRepairOpen(false)}><p>{itemTexts.repair.body}</p><label className="check"><input type="checkbox" checked={rollback} onChange={e => setRollback(e.target.checked)}/>{itemTexts.repair.rollback}</label><div className="actions"><button className="btn" onClick={() => { setRepairOpen(false); void run(() => api.repair!(id, rollback, true), 'repair'); }}>{itemTexts.repair.confirm}</button><button className="btn" onClick={() => setRepairOpen(false)}>{itemTexts.repair.cancel}</button></div></Dialog>}
+    {portRemoveOpen && pkg && portPage && <Dialog title={itemTexts.portRemove.title(pkg.title)} onClose={() => setPortRemoveOpen(false)}>
+      <PortRemoveBody running={portRunning} phase={port.phase} removeSaves={removeSaves} setRemoveSaves={setRemoveSaves} confirm={saves => { setPortRemoveOpen(false); port.actions.remove(saves); }} cancel={() => setPortRemoveOpen(false)}/></Dialog>}
+    {releaseRemoveOpen && pkg && releasePage && release.plan && <Dialog title={releaseTexts.remove.title(pkg.title)} onClose={() => setReleaseRemoveOpen(false)}>
+      <ReleaseRemoveBody plan={release.plan} phase={release.phase} confirm={() => { setReleaseRemoveOpen(false); release.actions.remove(); }} cancel={() => setReleaseRemoveOpen(false)}/></Dialog>}
     {removeOpen && pkg && <Dialog title={itemTexts.remove.title(pkg.title)} onClose={() => setRemoveOpen(false)}><p>{pkg.kind === 'port' ? itemTexts.remove.portBody : itemTexts.remove.body(pkg.title)}</p>{pkg.kind === 'passthrough' && extras.externalState && <><label className="check"><input type="checkbox" checked={removeState} onChange={e => setRemoveState(e.target.checked)}/>{itemTexts.remove.external(extras.externalState)}</label><p className="hint">{itemTexts.remove.externalHint}</p></>}<div className="actions"><button className="btn btn-danger" onClick={remove}>{itemTexts.remove.confirm}</button><button className="btn" onClick={() => setRemoveOpen(false)}>{itemTexts.remove.cancel}</button></div></Dialog>}
   </section>;
 }

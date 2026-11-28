@@ -191,6 +191,16 @@ export function updatesFixture(): unknown {
                 steps: [step(1, 'release', ['remove', 'openrct2', '--json'], 'Remove the revoked release\'s folder; the player\'s own files and saves written elsewhere stay.')],
             }),
             row('example-old-mod', null, 'installed-pin-unknown', 'example-old-mod is not in the nosblox catalog.'),
+            row('openmw', 'OpenMW', 'update-available', 'Version 0.49.0 is listed; 0.48.0 is set up. Updating obtains and unpacks 0.49.0 beside it after you agree; its new files need your approval. Nothing of 0.48.0 is deleted.', {
+                installed: { source: 'pinned-release', version: '0.48.0', source_rev: null, sha256: ['6a'.repeat(32)], ledger_state: null, pin_state: 'listed', other_builds: [] },
+                current_pin: { version: '0.49.0', source_rev: null },
+                changed_artifacts: [{ id: 'windows-x64', sha256: '8b'.repeat(32), previous_sha256: '6a'.repeat(32) }],
+                steps: [
+                    step(1, 'release', ['setup', 'openmw', '--json'], 'Obtain and unpack the listed pin after the player agrees; a file that must be downloaded needs --approve-download.'),
+                    step(2, 'release', ['plan', 'openmw', '--json'], 'Show the files to approve. The plan\'s digest and its new hashes make the one consent screen.'),
+                    step(3, 'release', ['approve', 'openmw', '--expect-plan', '<digest from step 2>', '--json'], 'Approve the new files after the player agrees; each new hash needs new approval.'),
+                ],
+            }),
         ],
     };
 }

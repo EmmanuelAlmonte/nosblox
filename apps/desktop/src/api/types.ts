@@ -122,6 +122,8 @@ export interface LauncherPackage {
     tipRecipientCount: number;
     /** What nosblox checked on this PC (verification-and-tips.md 2.4), as the CLI sent it; read through `readEvidence`. */
     evidence?: unknown;
+    /** A pinned release (ports-m4.md HX11 amendment): its steps come from `release plan` on its page. */
+    release?: true;
     port?: {
         ownedContent: string;
         build: string;
@@ -249,7 +251,7 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
+export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi, ReleaseApi {
     /** Tips paid from the player's own wallet (verification-and-tips.md 3.9, 3.10). */
     zap: TipApi;
     getProfile(): Promise<Profile>;
@@ -317,6 +319,8 @@ export interface UpdateItem {
     changedFiles: number;
     revocationReason: string | null;
     steps: UpdateStep[];
+    /** What is installed is a pinned release set-up (`installed.source` is `pinned-release`). */
+    release: boolean;
 }
 export interface UpdatesReport { catalog: boolean; items: UpdateItem[]; }
 export interface ScenarioControl {
@@ -371,7 +375,63 @@ export interface PortJoinResult { package: string; sessionId: string; inviteId: 
 /** `nosblox stop <id> --json`. */
 export interface PortStopResult { package: string; stopped: boolean; exits: { role: string; code: number | null }[]; }
 /** A long port action still running, or the last one's failure, kept while the page is closed. */
-export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'stopping';
+export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'stopping' | 'removing';
+/** One folder `remove` deleted: `runtime`, `assets`, `saves`, or an earlier leftover. */
+export interface PortRemovedFolder { name: string; path: string; files: number; bytes: number; }
+/** `nosblox remove <id> --yes [--remove-saves] --json`. */
+export interface PortRemoveResult { package: string; removed: PortRemovedFolder[]; kept: string[]; leftovers: string[]; }
+
+// ---- Pinned releases (ports-m4.md, "Amendment: pinned releases", HX11; HX14 window flows) ---
+// Mirrors `nosblox release plan|setup|approve|remove --json`, as the desktop host projects it.
+export type ReleaseStage = 'obtain' | 'setup' | 'approve' | 'ready' | 'running';
+/** One pinned file and how it is obtained: `manual` (the player downloads it) or `direct` (nosblox's HTTPS fetch). */
+export interface ReleaseObtain {
+    id: string; filename: string; size: number; sha256: string; sourceUrl: string; checkedOn: string;
+    acquiredBy: string; acquisition: string; format: string; cached: boolean; steps: string | null;
+}
+export interface ReleaseUnpack { artifact: string; sha256: string; into: string; unpacked: boolean; files: number | null; bytes: number | null; }
+/** A file the player brings; only whether it was checked, never its path. */
+export interface ReleaseUserFile { id: string; label: string; argument: string; verified: boolean; problem: string | null; }
+/** One unpacked file that needs the player's per-hash approval, with why and what its report found. */
+export interface ReleaseApproval {
+    name: string; size: number; sha256: string; source: string; format: string;
+    reasons: string[]; approved: boolean; capabilities: string[];
+}
+/** nosblox's own release folder, what `release remove` deletes; `unrecorded` were written there by the program. */
+export interface ReleaseRemoval { path: string; files: number; bytes: number; unrecorded: string[]; }
+export interface ReleasePlan {
+    package: string; version: string; title: string | null; entryKind: string | null; licenceSpdx: string | null; repo: string;
+    stage: ReleaseStage;
+    obtain: ReleaseObtain[];
+    unpack: ReleaseUnpack[];
+    run: { exe: string; args: string[]; userFiles: ReleaseUserFile[] };
+    /** False until every pinned file is cached: the files to approve are known only from the archives. */
+    approvalsKnown: boolean;
+    approvals: ReleaseApproval[];
+    writes: string[];
+    keeps: string[];
+    /** The manifest's own disclosure of what the program may download when it runs. Manifest text. */
+    runtimeDownloads: { declared: boolean; description: string; sources: string[] };
+    /** Files a fresh unpack deletes (written by the program inside a folder unpacked fresh). */
+    setupReplaces: string[];
+    /** Over the pins, the run target, the runtime-download disclosure and the approval set; null until `approvalsKnown`. */
+    digest: string | null;
+    remove: { remove: ReleaseRemoval | null; keep: string[] };
+}
+export interface ReleaseSetupResult { package: string; unpacked: { artifact: string; files: number; bytes: number; reused: boolean }[]; replaced: string[]; plan: ReleasePlan; }
+export interface ReleaseApproveResult { package: string; digest: string; approved: number; }
+export interface ReleaseRemoveResult { package: string; removed: ReleaseRemoval | null; keep: string[]; leftovers: number; }
+/** The setup consent: delete exactly `replaces` (the plan's `setupReplaces` on screen); download only with `approveDownload`. */
+export interface ReleaseSetupConfirmation { confirmed: boolean; approveDownload: boolean; replaces: string[]; }
+/** The approval consent: exactly the plan with this digest. */
+export interface ReleaseApproveConfirmation { confirmed: boolean; expectPlan: string; }
+export interface ReleaseApi {
+    /** Read-only: `release plan --json`. */
+    getReleasePlan(id: string): Promise<ReleasePlan>;
+    setupRelease(id: string, confirmation: ReleaseSetupConfirmation): Promise<ReleaseSetupResult>;
+    approveRelease(id: string, confirmation: ReleaseApproveConfirmation): Promise<ReleaseApproveResult>;
+    removeRelease(id: string, confirmation: ActionConfirmation): Promise<ReleaseRemoveResult>;
+}
 export interface PortTask { kind: PortTaskKind; running: boolean; error: string | null; done: Promise<void>; }
 export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
@@ -392,6 +452,11 @@ export interface PortApi {
     /** Joins the host of a joinable BO2Rust invite. The join code never reaches this window. */
     joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult>;
     stopPort(id: string): Promise<PortStopResult>;
+    /**
+     * Deletes the built runtime and the prepared folder (ports-m4.md P4.4). Saves stay unless
+     * `removeSaves`; session logs and native approvals always stay. Refused while a session runs.
+     */
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult>;
     /** The running or last finished long action for this port, if any. */
     portTask(id: string): PortTask | null;
     /** Calls `listener` whenever a port action starts; returns the unsubscribe function. */

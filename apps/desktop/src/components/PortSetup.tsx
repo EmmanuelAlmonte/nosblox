@@ -9,7 +9,7 @@ import { consentShown, readEvidence, reportTexts, reportViews } from '../api/rep
 import { CheckPanel } from './checks/CheckBadges';
 import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
-import { consentTexts, stepTexts } from './setup/setupTexts';
+import { consentTexts, itemTexts, stepTexts } from './setup/setupTexts';
 import './ports.css';
 // BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
 // the item page's stepper shows one step at a time, the consent step approves exactly the built
@@ -43,7 +43,7 @@ const droppedNames: Record<string, string> = {
 export const droppedName = (id: string): string => Object.hasOwn(droppedNames, id) ? droppedNames[id]! : id;
 
 /** The checklist itself shows a finished build, approval, import or start; only Stop needs a word. */
-const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', stopping: 'Stopped.' };
+const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', stopping: 'Stopped.', removing: 'Removed.' };
 /** CLI codes that are join checks (SD7, JF3), shown with the join texts rather than the CLI's own words. */
 const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS']);
 /** What the page says when an action ends. A new build that needs approval is the expected next step, not an error. */
@@ -127,6 +127,8 @@ export interface PortActions {
     /** Developer mode only: 1 server and 2 windows on this PC (the launch command). */
     test: () => void;
     stop: () => void;
+    /** P4.4: deletes the runtime and the prepared folder; saves only when the player chose it. */
+    remove: (removeSaves: boolean) => void;
 }
 
 /** The Play step and the item page's Play: the running session with Stop, or Play (and the dev test). */
@@ -230,6 +232,26 @@ export function PortConsent({ view, phase, facts, onHowChecks, approve }: {
         <p className="hint">{consentTexts.port.note}</p>
         <div className="actions"><button className="btn btn-play" disabled={!consent || phase !== null || outputs.length === 0} onClick={() => approve(outputs)}>{phase === 'approving' ? t.approving : t.agree}</button></div>
     </div>;
+}
+
+/**
+ * The port's Remove confirmation (ports-m4.md P4.4): what is deleted and what is kept. Saves are
+ * kept unless the player ticks the box, which is off whenever the dialog opens; the confirm button
+ * names the choice. Off while a session runs (the CLI refuses then too).
+ */
+export function PortRemoveBody({ running, phase, removeSaves, setRemoveSaves, confirm, cancel }: {
+    running: boolean; phase: PortPhase; removeSaves: boolean; setRemoveSaves: (value: boolean) => void;
+    confirm: (removeSaves: boolean) => void; cancel: () => void;
+}) {
+    const t = itemTexts.portRemove;
+    return <>
+        <h3>{t.deletesTitle}</h3><ul className="list">{t.deletes.map(line => <li key={line}>{line}</li>)}</ul>
+        <h3>{t.keepsTitle}</h3><ul className="list">{t.keeps.map(line => <li key={line}>{line}</li>)}</ul>
+        <label className="check"><input type="checkbox" checked={removeSaves} disabled={running || phase !== null} onChange={event => setRemoveSaves(event.target.checked)}/>{t.saves}</label>
+        <p className="hint">{t.savesHint}</p>
+        {running && <p className="warn-text">{t.running}</p>}
+        <div className="actions"><button className="btn btn-danger" disabled={running || phase !== null} onClick={() => confirm(removeSaves)}>{phase === 'removing' ? t.removing : removeSaves ? t.confirmSaves : t.confirm}</button><button className="btn" onClick={cancel}>{t.cancel}</button></div>
+    </>;
 }
 
 /** The port stepper: numbered steps on the left, the current step's body on the right. */
@@ -359,6 +381,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         play: () => start('hosting', () => api.hostPort(id, { confirmed: true })),
         test: () => { if (devMode) start('starting', () => api.launchPort(id, { confirmed: true })); },
         stop: () => start('stopping', () => api.stopPort(id)),
+        remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
     };
     return { view, loadError, phase, problem, notice, devMode, refresh, actions };
 }

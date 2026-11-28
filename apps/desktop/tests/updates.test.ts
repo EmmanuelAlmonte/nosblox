@@ -35,7 +35,9 @@ const item = (status: UpdateItem['status']) => report().items.find(row => row.st
 describe('readUpdates', () => {
     it('reads every status of the CLI JSON with versions, steps, pending releases and the revocation', () => {
         const rows = report().items;
-        expect(rows.map(row => row.status).sort()).toEqual([...updateStatuses].sort());
+        expect([...new Set(rows.map(row => row.status))].sort()).toEqual([...updateStatuses].sort());
+        // A pinned release set-up is named as one, so its row opens the release steps.
+        expect(rows.filter(row => row.release).map(row => row.entry)).toEqual(['openttd', 'openrct2', 'openmw']);
         const update = item('update-available');
         expect(update).toMatchObject({ entry: 'skycraft', title: 'SkyCraft', installedVersion: '0.1.1', listedVersion: '0.1.2', changedFiles: 1, interrupted: false, revocationReason: null });
         expect(update.steps.map(step => step.command)).toEqual(['uninstall', 'plan', 'install']);
@@ -91,7 +93,7 @@ describe('Updates wording (hub-redesign.md 4.3)', () => {
 describe('the API', () => {
     it('the mock returns all five statuses, an empty list and an error through the same reader', async () => {
         const api = new MockApi(0);
-        expect((await api.getUpdates()).items).toHaveLength(5);
+        expect((await api.getUpdates()).items).toHaveLength(6);
         api.setScenario('fresh', 'empty');
         expect(await api.getUpdates()).toEqual({ catalog: true, items: [] });
         api.setScenario('fresh', 'error');
@@ -100,7 +102,7 @@ describe('the API', () => {
     it('the desktop app calls only the read-only updates_list command, with no arguments', async () => {
         const invoke = vi.fn(async () => updatesFixture());
         vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
-        expect((await new TauriApi().getUpdates()).items).toHaveLength(5);
+        expect((await new TauriApi().getUpdates()).items).toHaveLength(6);
         expect(invoke).toHaveBeenCalledTimes(1);
         expect(invoke).toHaveBeenCalledWith('updates_list', undefined);
     });
@@ -124,25 +126,45 @@ describe('UpdatesContent', () => {
         expect(html).toContain(updateTexts.route);
         expect(html).not.toMatch(/--json|--expect-plan|--approve/);
     });
-    it('links only into the item page, only for entries this app can open, and never acts itself', () => {
+    it('links only into the item page, at the right step, only for entries this app can open, and never acts itself', () => {
         const open = vi.fn();
         const tree = view(report(), open);
         const labels = buttons(tree).map(text);
-        expect(labels).toEqual(['← My games', updateTexts.openEntry('SkyCraft'), updateTexts.openEntry('BO2Rust')]);
-        (buttons(tree).find(el => text(el) === updateTexts.openEntry('SkyCraft'))!.props.onClick as () => void)();
-        expect(open).toHaveBeenCalledExactlyOnceWith('skycraft');
-        // OpenRCT2 lists a step but has no flow in this app: it says so instead of a button.
-        expect(decode(renderToStaticMarkup(tree))).toContain(updateTexts.noFlow);
-        // SkyCraft's uninstall, plan and install all have flows on its page: no gap note.
-        expect(decode(renderToStaticMarkup(tree))).not.toContain(updateTexts.someNoFlow);
+        // One button per row it can open: the update's first step, a removal, or the page itself.
+        // Pinned releases open through their plan even though the catalog listing has no card for them.
+        expect(labels).toEqual(['← My games', updateTexts.flows.update, updateTexts.openEntry('BO2Rust'), updateTexts.openEntry('OpenTTD'), updateTexts.flows.remove, updateTexts.flows.update]);
+        const click = (label: string, at = 0) => (buttons(tree).filter(el => text(el) === label)[at]!.props.onClick as () => void)();
+        click(updateTexts.flows.update);
+        expect(open).toHaveBeenLastCalledWith('skycraft', 'update');
+        click(updateTexts.flows.remove);
+        expect(open).toHaveBeenLastCalledWith('openrct2', 'remove');
+        click(updateTexts.flows.update, 1);
+        expect(open).toHaveBeenLastCalledWith('openmw', 'update');
+        click(updateTexts.openEntry('BO2Rust'));
+        expect(open).toHaveBeenLastCalledWith('bo2rust', null);
+        expect(open).toHaveBeenCalledTimes(4);
+        const html = decode(renderToStaticMarkup(tree));
+        // Every step listed now has a flow on its page: neither gap note appears.
+        expect(html).not.toContain(updateTexts.someNoFlow);
+        expect(html).not.toContain(updateTexts.noFlow);
+        expect(html).toContain(updateTexts.flowNote);
     });
-    it('says so when the item page lacks a step (port remove), while still linking there', () => {
+    it('a port update opens its first step (remove) on the item page; an unknown step still says so', () => {
         const port = { ...item('update-available'), entry: 'bo2rust', title: 'BO2Rust', steps: [
             { order: 1, command: 'remove', args: ['bo2rust', '--json'], what: '' },
             { order: 2, command: 'prepare', args: ['bo2rust', '--json'], what: '' },
         ] };
-        const html = decode(renderToStaticMarkup(React.createElement(UpdateRow, { item: port, openable: true, open: () => {} })));
-        expect(html).toContain(updateTexts.someNoFlow); expect(html).toContain(updateTexts.openEntry('BO2Rust'));
+        const open = vi.fn();
+        const row = React.createElement(UpdateRow, { item: port, openable: true, open });
+        const html = decode(renderToStaticMarkup(row));
+        expect(html).not.toContain(updateTexts.someNoFlow); expect(html).toContain(updateTexts.flows.update);
+        (buttons(row).find(el => text(el) === updateTexts.flows.update)!.props.onClick as () => void)();
+        expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust', 'update');
+        const future = { ...port, steps: [...port.steps, { order: 3, command: 'future', args: [], what: 'A later step.' }] };
+        expect(decode(renderToStaticMarkup(React.createElement(UpdateRow, { item: future, openable: true, open })))).toContain(updateTexts.someNoFlow);
+        // A first step this build does not know opens no flow: the plain page link instead.
+        const unknown = { ...port, steps: [{ order: 1, command: 'future', args: [], what: 'A later step.' }] };
+        expect(buttons(React.createElement(UpdateRow, { item: unknown, openable: true, open })).map(text)).toEqual([updateTexts.openEntry('BO2Rust')]);
     });
     it('the screen reads only: its API calls are getUpdates and listCatalog', () => {
         expect([...new Set([...updatesSource.matchAll(/\bapi\.(\w+)/g)].map(match => match[1]))].sort()).toEqual(['getUpdates', 'listCatalog']);

@@ -8,6 +8,8 @@ import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, Por
 import { PORT_ID, PortTasks } from './ports';
 import { ReadCache, type DataCache } from './cache';
 import { readUpdates } from './updates';
+import { readPortRemove, readReleaseApprove, readReleasePlan, readReleaseRemove, readReleaseSetup, releasePackage } from './release';
+import type { PortRemoveResult, ReleaseApproveConfirmation, ReleaseApproveResult, ReleasePlan, ReleaseRemoveResult, ReleaseSetupConfirmation, ReleaseSetupResult } from './types';
 import { resetSignalClockFloor } from './signal';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
@@ -231,6 +233,9 @@ export class TauriApi implements LauncherApi, DataCache {
             if (!manifest) throw new Error('BO2Rust is not in the catalog.');
             return portPackage(manifest);
         }
+        // Any other entry can only be a pinned release: its card comes from its read-only plan.
+        // The host admits SkyCraft alone for the Milestone 1 commands.
+        if (id !== 'skycraft') return releasePackage(await this.getReleasePlan(id));
         return this.mapPackage(await this.read<Manifest>('package_get', { package: id }, `package_get:${id}`));
     }
     private async mapPackage(m: Manifest): Promise<LauncherPackage> {
@@ -453,6 +458,33 @@ export class TauriApi implements LauncherApi, DataCache {
         return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
     }
     stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', { package: id }))); }
+    /** P4.4: the host runs exactly `remove <id> --yes [--remove-saves] --json`. */
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult> {
+        if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the removal first.'));
+        const removeSaves = options.removeSaves === true;
+        return this.portTasks.run(id, 'removing', this.afterPort(id, async () => readPortRemove(await this.invoke<unknown>('port_remove', { package: id, confirmed: true, removeSaves }))));
+    }
+    /** Read-only, never cached: each consent screen shows the plan as it is now. */
+    async getReleasePlan(id: string): Promise<ReleasePlan> { return readReleasePlan(await this.invoke<unknown>('release_plan', { package: id })); }
+    /**
+     * `release setup <id> --yes [--approve-download] --json`. The host first compares the plan's
+     * `setupReplaces` with `replaces`, the files the player saw it delete.
+     */
+    async setupRelease(id: string, confirmation: ReleaseSetupConfirmation): Promise<ReleaseSetupResult> {
+        if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the set-up first.');
+        const replaces = Array.isArray(confirmation.replaces) ? confirmation.replaces.filter((item): item is string => typeof item === 'string') : [];
+        return readReleaseSetup(await this.invoke<unknown>('release_setup', { package: id, confirmed: true, approveDownload: confirmation.approveDownload === true, replaces }));
+    }
+    /** `release approve <id> --expect-plan <digest> --yes --json`: exactly the plan on screen. */
+    async approveRelease(id: string, confirmation: ReleaseApproveConfirmation): Promise<ReleaseApproveResult> {
+        if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the approval first.');
+        if (!/^[0-9a-f]{64}$/.test(confirmation.expectPlan ?? '')) throw new Error('PLAN_CHANGED: review a complete plan first.');
+        return readReleaseApprove(await this.invoke<unknown>('release_approve', { package: id, expectPlan: confirmation.expectPlan, confirmed: true }));
+    }
+    async removeRelease(id: string, confirmation: ActionConfirmation): Promise<ReleaseRemoveResult> {
+        if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the removal first.');
+        return readReleaseRemove(await this.invoke<unknown>('release_remove', { package: id, confirmed: true }));
+    }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
     onPortTask(listener: (id: string, task: PortTask) => void): () => void { return this.portTasks.onStart(listener); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }

@@ -61,7 +61,7 @@ export function App({ api, scenarios, initial }: {
     initial?: InitialReview;
 }) {
     const [route, setRoute] = useState<Route>(() => startRoute(initialPage(initial?.page), initial?.packageId ?? 'skycraft'));
-    const { page, packageId, autoPlay } = route;
+    const { page, packageId, autoPlay, flow } = route;
     const [revision, setRevision] = useState(0);
     const [settingsRevision, setSettingsRevision] = useState(0);
     const [socialRevision, setSocialRevision] = useState(0);
@@ -114,13 +114,13 @@ export function App({ api, scenarios, initial }: {
     <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
       {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
       {page === 'games' && <MyGames api={api} revision={revision} open={open} updates={() => move(old => openPage(old, 'updates'))}/>}
-      {page === 'updates' && <UpdatesScreen api={api} revision={revision} open={id => open(id)} back={back} backLabel={pageNames[backTarget(route)]}/>}
+      {page === 'updates' && <UpdatesScreen api={api} revision={revision} open={(id, next) => move(old => openPackage(old, id, false, next))} back={back} backLabel={pageNames[backTarget(route)]}/>}
       {page === 'discover' && <Discover api={api} revision={revision} open={open} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
       {page === 'together' && features.friends && <PlayTogether api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} settings={() => navigate('profile')} changed={() => setSocialRevision(n => n + 1)} tip={openZap}/>}
       {page === 'create' && features.create && <Create api={api} revision={revision}/>}
       {page === 'profile' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'how-checks' && <HowChecksScreen onBack={back}/>}
-      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
+      {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} flow={flow} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
     </ErrorBoundary></main></div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
