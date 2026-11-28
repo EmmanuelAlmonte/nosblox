@@ -61,7 +61,12 @@ export class MockReleases {
     private gate(id: string): void {
         if (this.revoked.has(id)) throw new Error(`NOT_LISTED: ${id} is revoked in the catalog. Remove still works.`);
     }
-    plan(id: string): ReleasePlan { return copy(this.find(id)); }
+    /** As the CLI: a plan checks the pinned hashes against the blocklist and revocations; removal never does. */
+    plan(id: string): ReleasePlan {
+        const plan = this.find(id);
+        if (this.revoked.has(id)) throw new Error(`REVOKED_HASH: SHA-256 ${plan.obtain[0]?.sha256 ?? ''} is revoked by the nosblox catalog (example reason).`);
+        return copy(plan);
+    }
     setup(id: string, confirmation: ReleaseSetupConfirmation): ReleaseSetupResult {
         if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the set-up first.');
         const plan = this.find(id);

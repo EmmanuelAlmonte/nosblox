@@ -9,7 +9,7 @@ import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
 import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup } from '../components/PortSetup';
-import { ReleaseRemoveBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
+import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
 import { releaseApproved } from '../api/release';
 import type { ItemFlow } from '../router';
 import { portTexts } from '../components/setup/setupTexts';
@@ -141,6 +141,13 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     // A pinned release (HX11): its steps, checks and removal come from `release plan`.
     const releasePage = !portPage && loaded?.release === true;
     const release = useReleaseSetup(api, id, releasePage, loaded?.title ?? id);
+    // Every entry but SkyCraft and BO2Rust is read through `release plan`, which refuses a revoked or
+    // blocklisted pin. Removal never needs the plan, so it stays offered with fixed wording.
+    const releaseFallback = load.status === 'error' && !portPage && id !== 'skycraft';
+    const [fallbackOpen, setFallbackOpen] = useState(false);
+    useEffect(() => {
+        if (flow === 'remove' && releaseFallback && !flowDone.current) { flowDone.current = true; setFallbackOpen(true); }
+    }, [flow, releaseFallback]);
     const state = progress?.state ?? loaded?.state;
     const playing = state === 'playing';
     // Manual files update in place (scan, drop or typed path) while the stepper is open; opening the page starts nothing.
@@ -329,6 +336,12 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     };
 
     return <section className="item-page"><button className="btn back" onClick={setupOpen ? closeSetup : back}>{setupOpen && pkg ? stepTexts.back(pkg.title) : itemTexts.back(backLabel)}</button><Status state={load} retry={retry}/>
+    {releaseFallback && <div className="panel"><h2>{releaseTexts.remove.fallbackTitle}</h2><p>{releaseTexts.remove.fallbackLead}</p>
+      {release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
+      {release.notice && <p role="status">{release.notice}</p>}
+      <div className="actions"><button className="btn btn-danger" disabled={release.phase !== null} onClick={() => setFallbackOpen(true)}>{releaseTexts.remove.open}</button></div></div>}
+    {fallbackOpen && releaseFallback && <Dialog title={releaseTexts.remove.title(id)} onClose={() => setFallbackOpen(false)}>
+      <ReleaseRemoveFixedBody phase={release.phase} confirm={() => { setFallbackOpen(false); release.actions.remove(); }} cancel={() => setFallbackOpen(false)}/></Dialog>}
     {pkg && setupOpen && <>
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
         {portPage ? <PortSection port={port} title={pkg.title} facts={facts} onHowChecks={howChecks}/>

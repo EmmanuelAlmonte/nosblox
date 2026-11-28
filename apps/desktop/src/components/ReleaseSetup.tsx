@@ -142,6 +142,19 @@ export function ReleaseRemoveBody({ plan, phase, confirm, cancel }: { plan: Rele
     </>;
 }
 
+/**
+ * The release removal confirmation without a plan: `release plan` refuses a revoked or blocklisted
+ * pin, but `release remove` never asks the blocklist (ports-m4.md, "Removal"). Fixed wording only.
+ */
+export function ReleaseRemoveFixedBody({ phase, confirm, cancel }: { phase: ReleasePhase; confirm: () => void; cancel: () => void }) {
+    const t = releaseTexts.remove;
+    return <>
+        <p>{t.fallbackDeletes}</p>
+        <h3>{t.keepsTitle}</h3><ul className="list">{t.fallbackKeeps.map(line => <li key={line}>{line}</li>)}</ul>
+        <div className="actions"><button className="btn btn-danger" disabled={phase !== null} onClick={confirm}>{phase === 'remove' ? t.removing : t.confirm}</button><button className="btn" onClick={cancel}>{t.cancel}</button></div>
+    </>;
+}
+
 /** What `PLAN_CHANGED` and the other refusals say; the plan is read again after every step. */
 export const releaseProblem = (error: unknown): string => {
     const problem = portError(error);

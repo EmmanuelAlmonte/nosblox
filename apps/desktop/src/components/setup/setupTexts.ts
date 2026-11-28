@@ -207,6 +207,12 @@ export const releaseTexts = {
         removing: 'Removing…',
         done: (title: string) => `${title}’s release folder is deleted.`,
         leftovers: 'A folder could not be deleted yet. Remove again to finish.',
+        /** When the plan cannot be read (a revoked or blocklisted pin): removal never needs it. */
+        fallbackTitle: 'This page cannot read the release plan',
+        fallbackLead: 'nosblox cannot list this release’s files here. Removing its folder still works.',
+        fallbackDeletes: 'This deletes nosblox’s own folder for this release, with every file the program wrote inside it.',
+        fallbackKeeps: ['The cached files', 'Your approvals and reports', 'Session logs', 'Your own files and everything the program wrote outside its folder'],
+        open: 'Remove…',
     },
 } as const;
 

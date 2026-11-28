@@ -8,7 +8,7 @@ import { readReleasePlan, releasePackage } from '../src/api/release';
 import { readUpdates, rowFlow } from '../src/api/updates';
 import { updatesFixture } from '../src/api/fixtures';
 import type { ReleasePlan, UpdateItem } from '../src/api/types';
-import { ReleaseConsent, ReleaseFilesStep, ReleaseRemoveBody, ReleaseStepper, reasonText, releaseProblem, releaseSteps, type ReleaseActions } from '../src/components/ReleaseSetup';
+import { ReleaseConsent, ReleaseFilesStep, ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseStepper, reasonText, releaseProblem, releaseSteps, type ReleaseActions } from '../src/components/ReleaseSetup';
 import { PortRemoveBody } from '../src/components/PortSetup';
 import { CheckPanel } from '../src/components/checks/CheckBadges';
 import { Cover } from '../src/components/Cover';
@@ -168,13 +168,28 @@ describe('the mock (example data)', () => {
         expect((await api.getReleasePlan('openmw')).stage).toBe('ready');
         expect((await api.getPackage('openmw')).release).toBe(true);
     });
-    it('a revoked release refuses set-up and approval but still removes, naming what the program wrote there', async () => {
+    it('a revoked release refuses its plan, set-up and approval but still removes, naming what the program wrote there', async () => {
         const api = new MockApi(0);
+        // As the CLI: the plan checks the pinned hash, so the page has no plan and no card.
+        await expect(api.getReleasePlan('openrct2')).rejects.toThrow(/^REVOKED_HASH/);
+        await expect(api.getPackage('openrct2')).rejects.toThrow(/^REVOKED_HASH/);
         await expect(api.setupRelease('openrct2', { confirmed: true, approveDownload: true, replaces: [] })).rejects.toThrow(/^NOT_LISTED/);
         await expect(api.removeRelease('openrct2', { confirmed: false })).rejects.toThrow(/^CONFIRMATION_REQUIRED/);
         const removed = await api.removeRelease('openrct2', { confirmed: true });
         expect(removed.removed?.unrecorded).toEqual(['windows-x64/settings.cfg']);
-        expect((await api.getReleasePlan('openrct2')).remove.remove).toBeNull();
+    });
+    it('without a readable plan, removal is still offered with fixed wording and needs its own click', () => {
+        const confirm = vi.fn();
+        const body = React.createElement(ReleaseRemoveFixedBody, { phase: null, confirm, cancel: () => {} });
+        const page = html(body);
+        expect(page).toContain(releaseTexts.remove.fallbackDeletes);
+        for (const line of releaseTexts.remove.fallbackKeeps) expect(page).toContain(line);
+        expect(confirm).not.toHaveBeenCalled();
+        click(button(body, releaseTexts.remove.confirm));
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(button(React.createElement(ReleaseRemoveFixedBody, { phase: 'remove', confirm, cancel: () => {} }), releaseTexts.remove.removing).props.disabled).toBe(true);
+        // The page offers it for every entry read through `release plan` when that read fails.
+        expect(packageScreenSource).toContain("const releaseFallback = load.status === 'error' && !portPage && id !== 'skycraft';");
     });
     it('port remove keeps saves unless chosen, refuses while running and without confirmation', async () => {
         const api = new MockApi(0);
