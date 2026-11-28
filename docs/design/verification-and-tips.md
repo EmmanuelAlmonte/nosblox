@@ -1288,7 +1288,7 @@ rule). A removed entry needs the same confirmation.
 
 ### 2.10 Content-based approval rule (TV6)
 
-Status: specified 2026-11-28 (coordinator, from the saved TV6 code f63f22a, its review and a design pass); not built. high_risk. Decisions for Emma before merge are listed at the end of 2.10.
+Status: built 2026-11-28 (lane ea76493, fix round e3f235d, merge 283b720). Fixture-tested on the Mac and Windows: 23 of 23 mutation checks caught, 420 crash cases. VA33 ran read-only on the real SkyCraft archive. Emma approved the merge on 2026-11-28 ("Yes, merge TV6"), after seeing that `SkyCraft-Minecraft.zip` now asks for its own approval. No live install has run under the new rule (gate 2). high_risk.
 
 #### 2.10.1 The rule
 
@@ -1419,6 +1419,8 @@ Each row names a mutation that must make it fail.
 10. **ANALYZER is 2 for TV7 only.** Why: TV6 changes no parser, so baselines are reset only once.
 11. **Command-walk budget of 2 × file size.** Why: two passes, the same rule as the scan budget.
 12. **Pinned-empty files need no approval.** Why: the WIP and `release.rs` both do this.
+
+**Emma's answer, 2026-11-28.** She approved the merge ("Yes, merge TV6") after being told that `SkyCraft-Minecraft.zip` newly asks for approval. VA33 measured the real plan's set: the outer `SkyCraft-0.1.2.zip` (`artifact-id`), `SkyCraft.dll` (`native-name`) and `SkyCraft-Minecraft.zip` (`container`, new). That answers item 1. Items 2 to 4 shipped with their defaults; she was not asked about each one separately, so each stays open for her to change.
 
 **Only Emma can decide.** None of these weakens a gate, but each changes what a player must approve:
 
