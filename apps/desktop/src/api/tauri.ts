@@ -39,7 +39,7 @@ const tipRecipientCount = (m: Manifest): number => Array.isArray(m.tipRecipients
 /** `nosblox status --json` item. */
 export interface CliStatus {
     package: string; state: string; game_root?: string; native_approved?: boolean;
-    game_drift?: boolean; session_active?: boolean; session_error?: string | null;
+    game_drift?: boolean; game_missing?: boolean; session_active?: boolean; session_error?: string | null;
     approval_error?: string | null;
     /** What nosblox checked for this ledger (verification-and-tips.md 2.4): `{ level, checks[] }`. */
     evidence?: unknown;
@@ -268,6 +268,7 @@ export class TauriApi implements LauncherApi, DataCache {
             ...(status?.evidence !== undefined ? { evidence: status.evidence } : {}),
             // status --json reports session_active=false when the session cannot be verified; never show that as idle.
             sessionError: status?.session_error || undefined,
+            ...(status?.state === 'deployed' && status.game_missing ? { gameMissing: true } : {}),
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],

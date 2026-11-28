@@ -109,6 +109,8 @@ export interface LauncherPackage {
     interrupted?: boolean;
     /** Real API only: the CLI could not verify the last game session (for example SESSION_UNVERIFIED). Recovery is a CLI action. */
     sessionError?: string;
+    /** Real API only (RV2): nosblox records the package as installed, but the game's executable is gone from that folder (uninstalled or moved). */
+    gameMissing?: boolean;
     /** Real API only: measured executable file version of the detected game. */
     gameVersion?: string;
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */

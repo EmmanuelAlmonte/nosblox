@@ -1,9 +1,8 @@
 //! A deployment whose game files vanished from under it (seen on PC 1, 2026-11-28:
 //! the store removed the game and left nosblox's additions and ledger), then the
 //! same folder reinstalled with the same or a newer game build. Synthetic fixture
-//! trees only. These pin what already holds; the gaps found with them (a quick
-//! `verify` that passes, a raw I/O drift message, the window's "Game updated") are
-//! recorded in docs/backlog.md row RV1.
+//! trees only. RV1 pinned what already held; RV2 (docs/backlog.md) adds a quick
+//! `verify` that fails, a plain `GAME_MISSING` status and a refusal that names the remedy.
 use nosblox_core::{
     deploy::{self, Change, Engine, PlanRequest},
     util,
@@ -149,22 +148,65 @@ fn a_vanished_game_refuses_repair_and_uninstall_and_writes_nothing() {
     let f = Fixture::new();
     f.deploy();
     f.vanish();
+    // The launch-path check refuses a missing executable with its own code.
+    let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
+    let refused = engine.verify("skycraft", false).unwrap_err().to_string();
+    assert!(
+        refused.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
+        "{refused}"
+    );
+    // With the store manifest gone too, launch refuses at the installation check,
+    // which names the missing executable and the remedy, not the update remedy.
+    let out = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    let launch = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        launch.starts_with("INSTALLATION_AUTHORITY:") && launch.contains("SkyrimSE.exe is missing"),
+        "{launch}"
+    );
+    assert!(!launch.contains("Re-plan"), "{launch}");
     let tree = f.tree();
     let ledger = ledger_bytes(&f);
     let status = json(&f.run(&["status", "--json"]));
     assert_eq!(status[0]["state"], "deployed");
     assert_eq!(status[0]["game_drift"], true);
-    assert!(status[0]["drift_error"].is_string());
+    assert_eq!(status[0]["game_missing"], true);
+    let drift = status[0]["drift_error"].as_str().unwrap();
+    assert!(
+        drift.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
+        "{drift}"
+    );
+    assert!(
+        drift.contains("Reinstall the game in the same folder"),
+        "{drift}"
+    );
+    // RV2: the quick verify no longer calls this a healthy deployment.
+    let out = f.run(&["verify", "skycraft"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.starts_with(
+            "GAME_FILES_MISSING: 3 of 3 game files recorded before install are missing"
+        ),
+        "{err}"
+    );
+    assert_eq!(f.tree(), tree, "verify changed the game folder");
+    assert_eq!(ledger_bytes(&f), ledger, "verify changed the ledger");
     for args in [
         &["repair", "skycraft", "--json"][..],
         &["uninstall", "skycraft", "--yes", "--json"][..],
     ] {
         let out = f.run(args);
         assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
         assert!(
-            String::from_utf8_lossy(&out.stderr).starts_with("INSTALLATION_AUTHORITY:"),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
+            err.starts_with("INSTALLATION_AUTHORITY:"),
+            "{args:?}: {err}"
+        );
+        assert!(
+            err.contains("SkyrimSE.exe is missing from the game folder")
+                && err.contains("Reinstall the game in the same folder"),
+            "{args:?}: {err}"
         );
         assert_eq!(f.tree(), tree, "{args:?} changed the game folder");
         assert_eq!(ledger_bytes(&f), ledger, "{args:?} changed the ledger");
@@ -185,6 +227,8 @@ fn a_same_build_reinstall_lets_uninstall_restore_exactly() {
         ),
         (Some("deployed"), Some(false))
     );
+    assert_eq!(status[0]["game_missing"], false);
+    assert_eq!(json(&f.run(&["verify", "skycraft"]))["state"], "deployed");
     let restored = json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]));
     assert_eq!(restored["state"], "restored");
     assert_eq!(f.tree(), BASELINE);
@@ -209,11 +253,118 @@ fn a_newer_build_reinstall_is_drift_and_uninstall_still_restores_and_keeps_it() 
         ),
         (Some("deployed"), Some(true))
     );
+    assert_eq!(status[0]["game_missing"], false);
+    assert!(status[0]["drift_error"].is_null());
     let restored = json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]));
     assert_eq!(restored["state"], "restored");
     assert_eq!(f.tree(), BASELINE);
     assert_eq!(fs::read(f.game.join("SkyrimSE.exe")).unwrap(), newer);
     assert_eq!(json(&f.run(&["verify", "skycraft"]))["state"], "restored");
+}
+
+#[test]
+fn one_missing_game_file_fails_the_quick_verify_and_a_gone_folder_names_the_remedy() {
+    let f = Fixture::new();
+    f.deploy();
+    fs::remove_file(f.game.join("Data/Skyrim.esm")).unwrap();
+    let out = f.run(&["verify", "skycraft"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.starts_with("GAME_FILES_MISSING: 1 of 3 game files recorded before install are missing (first: Data/Skyrim.esm)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("If you removed them yourself this is expected"),
+        "{err}"
+    );
+    // The executable is still there: not a missing game, and the launch-path check
+    // (no listing) still passes, so a stray deleted file does not block Play.
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(status[0]["game_missing"], false);
+    let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
+    assert!(engine.verify("skycraft", false).is_ok());
+    assert!(engine.verify_command("skycraft", false).is_err());
+    let keys = |v: &serde_json::Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    let ready_keys = keys(&status[0]);
+    fs::remove_dir_all(&f.game).unwrap();
+    fs::remove_file(f.root.join("steam/steamapps/appmanifest_489830.acf")).unwrap();
+    // `status` still lists the package, with the same members, instead of failing.
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(status.as_array().unwrap().len(), 1);
+    assert_eq!(keys(&status[0]), ready_keys);
+    assert_eq!(status[0]["state"], "deployed");
+    assert_eq!(status[0]["game_missing"], true);
+    assert_eq!(status[0]["evidence"], serde_json::Value::Null);
+    assert!(
+        status[0]["drift_error"]
+            .as_str()
+            .unwrap()
+            .starts_with("GAME_FOLDER_MISSING: The game folder recorded for skycraft is not there")
+    );
+    let human = json(&f.run(&["status"]));
+    assert!(
+        human[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("GAME_FOLDER_MISSING:")
+    );
+    let out = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.starts_with("GAME_FOLDER_MISSING: The game folder recorded for skycraft is not there")
+            && err.contains("a drive that is not connected, connect it")
+            && err.contains("reinstall it in the same folder"),
+        "{err}"
+    );
+    assert!(!f.game.exists());
+}
+
+#[test]
+fn launch_with_only_the_game_executable_gone_says_game_missing_not_update() {
+    let f = Fixture::new();
+    f.deploy();
+    // The store manifest stays, so the installation is still detected; before RV2
+    // the drift check called this a game update ("Re-plan for the current game version").
+    fs::remove_file(f.game.join("SkyrimSE.exe")).unwrap();
+    let tree = f.tree();
+    let ledger = ledger_bytes(&f);
+    let out = f.run(&["launch", "skycraft", "--yes", "--json"]);
+    let launch = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        launch.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
+        "{launch}"
+    );
+    assert!(!launch.contains("Re-plan"), "{launch}");
+    assert_eq!(f.tree(), tree, "launch changed the game folder");
+    assert_eq!(ledger_bytes(&f), ledger, "launch changed the ledger");
+}
+
+#[test]
+fn a_gone_folder_after_removal_gets_no_remove_step() {
+    let f = Fixture::new();
+    f.deploy();
+    assert_eq!(
+        json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]))["state"],
+        "restored"
+    );
+    fs::remove_dir_all(&f.game).unwrap();
+    assert_eq!(json(&f.run(&["status", "--json"]))[0]["state"], "restored");
+    let out = f.run(&["verify", "skycraft"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.starts_with("GAME_FOLDER_MISSING:")
+            && err.contains("The package was already removed")
+            && !err.contains("remove the package"),
+        "{err}"
+    );
 }
 
 #[path = "../../nosblox-core/tests/test_paths.rs"]

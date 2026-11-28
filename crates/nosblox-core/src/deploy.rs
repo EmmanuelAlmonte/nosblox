@@ -911,9 +911,16 @@ impl Engine {
         }) {
             return Ok(());
         }
+        let message = "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed";
+        if !executable_absent(ledger) {
+            return Err(Error::new("INSTALLATION_AUTHORITY", message));
+        }
         Err(Error::new(
             "INSTALLATION_AUTHORITY",
-            "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed",
+            format!(
+                "{message}. {} is missing from the game folder. {GAME_MISSING_REMEDY}",
+                ledger.plan.game_executable
+            ),
         ))
     }
     pub fn lock(&self) -> Result<OperationGuard> {
@@ -979,7 +986,26 @@ impl Engine {
                 "Ready installation owner lacks file identity",
             ));
         }
-        if ledger.plan.game_root.canonicalize()? != ledger.plan.game_root
+        let canonical_root = ledger.plan.game_root.canonicalize().map_err(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Error::from(error);
+            }
+            // RV2: say what is gone and what helps. A restored package is already
+            // removed, so it gets no "remove the package" step.
+            let remedy = match ledger.state {
+                State::Restored => GAME_FOLDER_RESTORED_REMEDY,
+                _ => GAME_FOLDER_REMEDY,
+            };
+            Error::new(
+                "GAME_FOLDER_MISSING",
+                format!(
+                    "The game folder recorded for {} is not there: {}. {remedy}",
+                    ledger.plan.package_id,
+                    ledger.plan.game_root.display()
+                ),
+            )
+        })?;
+        if canonical_root != ledger.plan.game_root
             || self.data_dir.starts_with(&ledger.plan.game_root)
             || ledger.plan.game_root.starts_with(&self.data_dir)
         {
@@ -1163,6 +1189,50 @@ impl Engine {
             return Err(Error::new("JOURNAL_CORRUPT", "Deployment id mismatch"));
         }
         Ok(ledger)
+    }
+    /// `status` for display (RV2): a ledger whose game folder is not there at all is
+    /// reported as [`StatusEntry::FolderMissing`] with its unvalidated ledger, instead
+    /// of failing the whole listing. Every other load error still fails. The ledger in
+    /// that entry is for display only: every mutation loads and validates it again.
+    pub fn status_entries(&self) -> Result<Vec<StatusEntry>> {
+        let mut result = Vec::new();
+        for id in self.ledger_ids()? {
+            match self.load(&id) {
+                Ok(ledger) => result.push(StatusEntry::Ready(ledger)),
+                Err(error) if error.code == "GAME_FOLDER_MISSING" => {
+                    let ledger: Ledger = util::read_json(&self.ledger_path(&id)?)?;
+                    if ledger.plan.package_id != id {
+                        return Err(Error::new("JOURNAL_CORRUPT", "Deployment id mismatch"));
+                    }
+                    result.push(StatusEntry::FolderMissing { ledger, error });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        result.sort_by(|a, b| a.ledger().plan.package_id.cmp(&b.ledger().plan.package_id));
+        Ok(result)
+    }
+    fn ledger_ids(&self) -> Result<Vec<String>> {
+        let root = self.data_dir.join("ledgers");
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        util::reject_link(&root)?;
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                ids.push(
+                    entry
+                        .path()
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| Error::new("JOURNAL_CORRUPT", "Invalid ledger filename"))?
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(ids)
     }
     pub fn status(&self) -> Result<Vec<Ledger>> {
         let root = self.data_dir.join("ledgers");
@@ -2378,11 +2448,28 @@ impl Engine {
         self.restore(&mut ledger, remove, &mut |_| Ok(()))?;
         Ok(ledger)
     }
+    /// The `verify` command (RV2): the checks of [`Engine::verify`] after one listing
+    /// of the game folder, so a deployed package whose game files went missing fails
+    /// even the quick check. Launch does not run the listing: a stray file the player
+    /// deleted must not block Play.
+    pub fn verify_command(&self, id: &str, full: bool) -> Result<Verification> {
+        let ledger = self.load(id)?;
+        if ledger.state == State::Deployed {
+            let missing = missing_game_files(&ledger)?;
+            if !missing.is_empty() {
+                return Err(game_files_missing(&ledger, &missing));
+            }
+        }
+        self.verify(id, full)
+    }
     pub fn verify(&self, id: &str, full: bool) -> Result<Verification> {
         let ledger = self.load(id)?;
         match ledger.state {
             State::Restored => self.verify_restored(&ledger, full),
             State::Deployed => {
+                // RV2: a game executable that is not there at all means the game was
+                // uninstalled or moved, not updated. The CLI's launch asks first too.
+                refuse_missing_game(&ledger)?;
                 for entry in &ledger.plan.writes {
                     if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
                         != Some(&entry.post_sha256)
@@ -2494,6 +2581,85 @@ impl Engine {
         Ok(())
     }
 }
+/// Files recorded in the pre-install baseline that are no longer files in the game
+/// folder (RV2). One listing of the folder, metadata only: nothing is read or hashed.
+/// Paths nosblox wrote are left out; the write-hash check reports those as drift.
+pub fn missing_game_files(ledger: &Ledger) -> Result<Vec<String>> {
+    let present: BTreeSet<String> = restore_snapshot(&ledger.plan.game_root)?
+        .into_iter()
+        .filter(|entry| !entry.directory && !entry.reparse_point)
+        .map(|entry| entry.path)
+        .collect();
+    let written: BTreeSet<&str> = ledger.plan.writes.iter().map(|w| w.path.as_str()).collect();
+    Ok(ledger
+        .plan
+        .baseline
+        .iter()
+        .filter(|e| !e.directory && !written.contains(e.path.as_str()))
+        .filter(|e| !present.contains(&e.path))
+        .map(|e| e.path.clone())
+        .collect())
+}
+
+/// RV2: `GAME_MISSING` with the remedy when the game executable is certainly not
+/// there, so a launch or a check does not call a removed game an update.
+pub fn refuse_missing_game(ledger: &Ledger) -> Result<()> {
+    if executable_absent(ledger) {
+        return Err(Error::new(
+            "GAME_MISSING",
+            format!(
+                "{} is missing from the game folder. {GAME_MISSING_REMEDY}",
+                ledger.plan.game_executable
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// True only when the game executable is certainly not there: any other error (no
+/// permission, a drive not ready) is not reported as a missing game.
+fn executable_absent(ledger: &Ledger) -> bool {
+    util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable).is_ok_and(|path| {
+        fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// One deployment as `status` lists it (RV2).
+pub enum StatusEntry {
+    Ready(Ledger),
+    /// The recorded game folder is not there; `error` is the `GAME_FOLDER_MISSING`
+    /// refusal every mutation gives.
+    FolderMissing {
+        ledger: Ledger,
+        error: Error,
+    },
+}
+impl StatusEntry {
+    pub fn ledger(&self) -> &Ledger {
+        match self {
+            Self::Ready(ledger) | Self::FolderMissing { ledger, .. } => ledger,
+        }
+    }
+}
+
+/// The remedy for a game that vanished from under a deployment (RV2).
+pub const GAME_MISSING_REMEDY: &str = "The game may have been uninstalled or moved; nosblox changed nothing. Reinstall the game in the same folder through its store, then remove the package in nosblox to restore the folder exactly.";
+const GAME_FOLDER_REMEDY: &str = "nosblox changed nothing. If the folder is on a drive that is not connected, connect it. If the game was uninstalled, reinstall it in the same folder through its store, then remove the package in nosblox to restore the folder exactly.";
+const GAME_FOLDER_RESTORED_REMEDY: &str = "The package was already removed; nosblox changed nothing. If the folder is on a drive that is not connected, connect it.";
+
+fn game_files_missing(ledger: &Ledger, missing: &[String]) -> Error {
+    let total = ledger.plan.baseline.iter().filter(|e| !e.directory).count();
+    let first: Vec<&str> = missing.iter().take(3).map(String::as_str).collect();
+    Error::new(
+        "GAME_FILES_MISSING",
+        format!(
+            "{} of {total} game files recorded before install are missing (first: {}). nosblox changed nothing and cannot restore them. If you removed them yourself this is expected; if the game was uninstalled, reinstall it in the same folder through its store, then remove the package in nosblox.",
+            missing.len(),
+            first.join(", ")
+        ),
+    )
+}
+
 fn same_members(a: &[TreeEntry], b: &[TreeEntry]) -> bool {
     if a.len() != b.len() {
         return false;

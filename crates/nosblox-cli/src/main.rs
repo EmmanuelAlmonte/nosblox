@@ -333,6 +333,32 @@ fn print_json(value: impl serde::Serialize) -> Result<()> {
 }
 
 // Status, repair and verify keep their existing JSON-by-default contract.
+/// RV2: the `status --json` item of a deployment whose game folder is not there. Same
+/// members as any item; nothing in the folder is read, so the game counts as missing,
+/// kept component files as changed, and there is no approval, session or evidence.
+fn folder_missing_status(
+    ledger: &deploy::Ledger,
+    error: &nosblox_core::Error,
+    component_ids: &[String],
+) -> Result<Value> {
+    let components: Vec<_> = component_ids
+        .iter()
+        .map(|id| {
+            let kept: Vec<_> = ledger
+                .plan
+                .verified_present
+                .iter()
+                .filter(|p| p.component == *id)
+                .map(|p| p.path.clone())
+                .collect();
+            json!({"id":id,"satisfied_in_place":!kept.is_empty(),"kept_files":kept.len(),"kept_changed":kept})
+        })
+        .collect();
+    let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":false,"approval_error":null,"game_drift":true,"game_missing":true,"drift_error":error.to_string(),"session_active":false,"session_error":null,"components":components,"evidence":null});
+    add_game_additions_report(&mut item, ledger)?;
+    Ok(item)
+}
+
 fn add_game_additions_report(value: &mut Value, ledger: &deploy::Ledger) -> Result<()> {
     if !ledger.unowned_additions.is_empty() {
         value["unowned_additions"] = serde_json::to_value(&ledger.unowned_additions)?;
@@ -693,6 +719,9 @@ fn run(cli: Cli) -> Result<()> {
                     "Package is not deployed; install or repair first",
                 ));
             }
+            // RV2: a removed game is not an update; say so before the session and
+            // drift checks (metadata only).
+            deploy::refuse_missing_game(&ledger)?;
             if supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root)? {
                 return Err(Error::new(
                     "GAME_ACTIVE",
@@ -921,9 +950,13 @@ fn run(cli: Cli) -> Result<()> {
         }
         Action::Status { json: false } => {
             let mut items = Vec::new();
-            for ledger in engine.status()? {
+            for entry in engine.status_entries()? {
+                let ledger = entry.ledger();
                 let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state});
-                add_game_additions_report(&mut item, &ledger)?;
+                if let deploy::StatusEntry::FolderMissing { error, .. } = &entry {
+                    item["error"] = json!(error.to_string());
+                }
+                add_game_additions_report(&mut item, ledger)?;
                 items.push(item);
             }
             print_json(items)
@@ -935,7 +968,14 @@ fn run(cli: Cli) -> Result<()> {
                 .map(|spec| spec.id)
                 .collect();
             let lineage = reports::status_lineage(&engine.data_dir);
-            for ledger in engine.status()? {
+            for entry in engine.status_entries()? {
+                let ledger = match entry {
+                    deploy::StatusEntry::Ready(ledger) => ledger,
+                    deploy::StatusEntry::FolderMissing { ledger, error } => {
+                        items.push(folder_missing_status(&ledger, &error, &component_ids)?);
+                        continue;
+                    }
+                };
                 let active = supervisor::is_game_active(&engine.data_dir, &ledger.plan.game_root);
                 let approval = engine.check_execution_approval(&ledger.plan);
                 // An unreadable or missing executable reports drift instead of failing status.
@@ -945,7 +985,25 @@ fn run(cli: Cli) -> Result<()> {
                 let drift = observed
                     .as_ref()
                     .map_or(true, |hash| *hash != ledger.plan.game_sha256);
-                let drift_error = observed.err().map(|e| e.to_string());
+                // RV2: a game executable that is not there at all is a missing game,
+                // not an update; say so in plain words instead of the raw I/O error.
+                let game_missing = observed.is_err()
+                    && util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)
+                        .is_ok_and(|path| {
+                            fs::symlink_metadata(path)
+                                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        });
+                let drift_error = observed.err().map(|e| {
+                    if game_missing {
+                        format!(
+                            "GAME_MISSING: {} is missing from the game folder. {}",
+                            ledger.plan.game_executable,
+                            deploy::GAME_MISSING_REMEDY
+                        )
+                    } else {
+                        e.to_string()
+                    }
+                });
                 let mut kept_changed = false;
                 // Per component: kept in place (verified present, not owned) and
                 // whether those kept files still have their verified bytes.
@@ -978,7 +1036,7 @@ fn run(cli: Cli) -> Result<()> {
                     kept_changed,
                     lineage.as_ref(),
                 );
-                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
+                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"game_missing":game_missing,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
                 add_game_additions_report(&mut item, &ledger)?;
                 items.push(item);
             }
@@ -1002,7 +1060,7 @@ fn run(cli: Cli) -> Result<()> {
                     .collect()
             };
             for id in ids {
-                print_json(engine.verify(&id, full)?)?;
+                print_json(engine.verify_command(&id, full)?)?;
             }
             Ok(())
         }

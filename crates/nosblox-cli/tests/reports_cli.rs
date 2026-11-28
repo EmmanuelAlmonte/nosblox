@@ -616,7 +616,7 @@ fn va8_status_json_reports_blocked_only_for_a_listed_hash() {
         "status --json wrote to the data folder"
     );
     let item = &status[0];
-    // Existing members are unchanged; `evidence` is the one addition.
+    // Existing members are unchanged; `evidence` and RV2's `game_missing` are the additions.
     assert_eq!(
         keys(item),
         [
@@ -626,6 +626,7 @@ fn va8_status_json_reports_blocked_only_for_a_listed_hash() {
             "evidence",
             "external_state",
             "game_drift",
+            "game_missing",
             "game_root",
             "last_step",
             "native_approved",
