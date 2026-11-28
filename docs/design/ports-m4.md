@@ -717,7 +717,13 @@ lobby, everything that failed.
 
 ## Amendment: pinned releases (HX11, 2026-11-19)
 
-Status: **built on lane HX11, fixture-tested on Windows only; not reviewed yet.** Source:
+Status: **built on lane HX11, merged 2026-11-28 after a coordinator review of the
+combined branch and fix round R1-R7; fixture-tested on Windows only.** The fix round
+put `release setup|approve|play` under the catalog's listed-only gate (fail closed
+without the catalog folder), made `release plan`, `release status` and Play planning
+read-only for player files, kept the player's path out of the session plan (the host
+resolves `{user-file:<id>}` right before start; the plan carries `user_files`), and
+passes `--catalog-dir` to the session hosts. Source:
 hub-redesign.md D4, D5 and flows 2, 3, 6 and 11 (coordinator's choice on Emma's "you pick
 and work", 2026-11-16) and ADR 0014's `release` block. BO2Rust stays `local-dev` and is
 unchanged. Code: `crates/nosblox-core/src/ports/release.rs`, CLI `nosblox release …`
@@ -827,7 +833,8 @@ names them before its confirmation, and the setup report lists them as `replaced
 - Arguments are an argument vector, never a shell line. The only placeholder is the whole
   argument `{user-file:<id>}` for an id the manifest's `user_files` declares (validator;
   every other brace form stays refused). At launch it becomes the absolute path that
-  `userfiles::verified_path` (lane HX10) returns; launch fails closed with
+  `userfiles::verified_path` (HX10) returns, resolved by the session host right before
+  start; launch fails closed with
   `USER_FILE_MISSING` when there is none, or when the path is not an absolute regular
   file. The player's file is never copied or changed.
 - The session host (`release __host`) is spawned without inherited handles and with the
@@ -862,9 +869,8 @@ while one runs; setup or removal while a session runs.
 - macOS: plan, setup, approval and removal are platform-neutral code, but Play is refused
   (`UNSUPPORTED_PLATFORM`). The unix session code is not compiled on this Windows PC, the
   archive readers keep no exec bits, and the unix supervisor has no cross-process Job.
-- Multiplayer and invites for pinned releases; `run-pinned-extractor` (D6b); updates
-  (HX14); the catalog records (HX9; manifests are read from `<catalog>/manifests/<id>.json`
-  until then); the desktop surface.
+- Multiplayer and invites for pinned releases; `run-pinned-extractor` (D6b); the desktop
+  surface. (Updates, HX14, and the catalog gate, HX9, now cover pinned releases.)
 - A real upstream release has not been set up or run (each pin is a gate-1 approval, and a
   first real run is gate 3).
 

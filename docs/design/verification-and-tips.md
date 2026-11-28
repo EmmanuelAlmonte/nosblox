@@ -166,7 +166,7 @@ table order:
 |---|---|---|
 | `pe` | `MZ`, `e_lfanew`, `PE\0\0`, from the start of the file | imports analysed (PE32 and PE32+) |
 | `class` | `CAFEBABE` and a class-file major version of 45 or more | constant pool analysed |
-| `macho` | `FEEDFACE`/`FEEDFACF` either byte order, or fat `CAFEBABE` with fewer than 45 architectures | recognised, **not analysed** (`reason: "format-not-analysed"`), row TV7 |
+| `macho` | `FEEDFACE`/`FEEDFACF` either byte order; `CAFEBABE` that is not a class file (fewer than 45 architectures are read, 45 or more give `none`/`bounds`); `CAFEBABF` (fat64, recognised, not analysed) | load commands and imports analysed for executables, libraries and bundles (2.1.2, TV7); other Mach-O file types recognised, not analysed |
 | `elf` | `\x7fELF` | recognised, not analysed (`reason: "format-not-analysed"`) |
 | `sevenz` | 7z signature | members analysed, nested archives followed |
 | `zip` (includes JAR) | no start signature above, and a ZIP end record | members analysed, nested archives followed |
@@ -542,7 +542,12 @@ those bytes give one entry.
     truncated" in 2.3 and 2.4 means this field.
 - `capabilities` and `notes` are sorted by id. The same bytes always give the same
   report.
-- `analyzer` is bumped whenever a table or parser change can alter a report. It is 1.
+- `analyzer` is bumped whenever a table or parser change can alter a report. It is 2
+  since TV7 (Mach-O analysis and the `macho`, `elf` member counts). It was 1 from
+  2026-11-15. A stored report with `analyzer: 1` is not used in place of a computed
+  report (the file counts as having no report; `capability-report` is `not-available`
+  until a writer recomputes it) and as a diff baseline gives `analyzer-changed` with
+  empty lists.
 
 ### 2.1.1 Signature facts (TV12, HX16)
 
@@ -659,6 +664,88 @@ yet: prepare records it from the checkout."
   and `analyzer` are unchanged, so every stored report still loads. A reader uses a
   fact only when its schema, hash or rev and consistency rules hold and every name is
   in escaped form; anything else is treated as missing.
+
+### 2.1.2 Mach-O imports (TV7)
+
+Status: specified 2026-11-28 (coordinator, from the saved TV7 code d8c7b7b and its
+review); being finished on the Mac. Numbers marked (code) come from `inspect_macho.rs`.
+
+`inspect_macho.rs` reads a thin Mach-O (32 or 64 bit, either byte order) or every slice of
+a fat file: the library load commands and the imported symbol names from the symbol table
+(`LC_SYMTAB`), the chained fixups (`LC_DYLD_CHAINED_FIXUPS`) and the bind, weak-bind and
+lazy-bind streams (`LC_DYLD_INFO`, `LC_DYLD_INFO_ONLY`). Nothing else is read: no export
+trie, relocation, Objective-C metadata or code. All offset maths is checked u64; a wrap
+or an out-of-file range ends that walk and keeps what was read. A fat slice is parsed
+from its own bytes only.
+
+- File types: `MH_EXECUTE`, `MH_DYLIB`, `MH_BUNDLE` are analysed (`kind` `exe`, `dylib`,
+  `bundle`). Any other type, and a static-library slice (`!<arch>\n`), gives
+  `format-not-analysed`. A header shorter than 28 (32) bytes is `none`/`malformed`.
+  `machine`: `x64`, `x86`, `arm64`, else `other`.
+- Load commands: at most `ncmds`, each at least 8 bytes and inside `sizeofcmds` (cut to
+  the file); a command that does not fit ends the walk `partial`/`malformed`. Both
+  passes of every slice are charged their `cmdsize` to one budget per run of 2 × the
+  file size; past it the walk stops `partial`/`bounds`.
+- Libraries: `LC_LOAD_DYLIB`, `LC_LOAD_WEAK_DYLIB`, `LC_REEXPORT_DYLIB`,
+  `LC_LOAD_UPWARD_DYLIB`, `LC_LAZY_LOAD_DYLIB` (the last also sets `delay-imports`). Each
+  takes the next ordinal. Every library command counts toward the library cap, readable
+  name or not; an unreadable name (or a name offset below 24) is `partial`/`malformed`.
+- Symbol table: an import is a non-`N_STAB` `N_EXT` entry of type `N_UNDF` or `N_PBUD`;
+  its library is the high byte of `n_desc`, only in a `MH_TWOLEVEL` image and only when
+  0xfd or less (code).
+- Chained fixups: only the imports table and its strings; formats 1, 2, 3 (4, 8, 16
+  bytes, code). A non-zero version, compressed strings, an unknown format or a
+  big-endian file give `partial`/`format-not-analysed`.
+- Bind streams: a symbol is an import when a binding opcode follows its name; LEB128
+  values at most 10 bytes (code); an unknown opcode is `partial`/`malformed`.
+- Fat: big-endian `fat_arch`, at most 44 slices (code); count 0 is `malformed`.
+  `CAFEBABE` whose u16 at offset 6 is 45 or more is a class file; any other `CAFEBABE`
+  is `macho`, and 45 or more architectures give `none`/`bounds`. `CAFEBABF` (fat64) is
+  `macho`, `analysis: none`, `format-not-analysed`.
+- Entropy: `high-entropy-section` uses the PE threshold (7.2 bits/byte, 4,096-byte
+  minimum) over instruction sections of executable segments; each file byte is measured
+  at most once per run (code).
+- `LC_CODE_SIGNATURE` sets `signature-block-present` (not checked). `no-imports` is set
+  when a slice read without a reason has no import.
+
+| Bound | Value | Scope | Past it |
+|---|---|---|---|
+| library load commands | 512 | all slices, unreadable names included | `partial`/`bounds` |
+| symbol-table imports | 16,384 | all slices | `partial`/`bounds` |
+| chained-fixup plus bind imports | 16,384, counted apart | all slices | `partial`/`bounds` |
+| bytes of tables and streams walked | file size | run | `partial`/`bounds` |
+| load-command bytes walked | 2 × file size | run | `partial`/`bounds` |
+| bytes measured for entropy | file size | run | `partial`/`bounds` |
+| name terminator search | 4,096 | per name | `partial`/`malformed` |
+| name cut | 256 | per name | `full` kept |
+| fat slices | 44 | per file | `bounds` |
+
+Report member `macho`, present only when `format` is `macho` and a slice was read (left
+out otherwise, so other reports keep their members):
+`{ "fat": bool, "slices": [ { "machine", "kind", "linked_libraries", "imported_symbols" } ] }`.
+`Members` gains `macho` and `elf` counts, counted like `pe` and `class`.
+
+Evidence: `<install name>!<symbol>`, `<symbol>` when no library is named, or the install
+name for a library row. Symbol rows match without the leading underscore, exactly and
+case-sensitively; when no row matches, the part before the first `$` is tried once.
+Library rows match the install-name stem (last `/` component, cut at the first `.`,
+lower-cased).
+
+| Id | Mach-O evidence |
+|---|---|
+| `network` | libraries `cfnetwork`, `network`, `libnetwork`, `libcurl`, `libresolv`; symbols `socket`, `connect`, `connectx`, `bind`, `listen`, `accept`, `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg`, `getaddrinfo`, `getnameinfo`, `gethostbyname`, `gethostbyname2`, `gethostbyaddr`, `DNSServiceBrowse`, `DNSServiceGetAddrInfo`, `DNSServiceQueryRecord`, `DNSServiceRegister`, `DNSServiceResolve`, `CFSocketCreate`, `CFSocketCreateConnectedToSocketSignature`, `CFSocketCreateWithSocketSignature`, `CFStreamCreatePairWithSocketToHost`, `OBJC_CLASS_$_NSURLConnection`, `OBJC_CLASS_$_NSURLSession` |
+| `process-start` | `posix_spawn`, `posix_spawnp`, `execl`, `execle`, `execlp`, `execv`, `execve`, `execvp`, `execvP`, `fork`, `vfork`, `forkpty`, `system`, `popen`, `OBJC_CLASS_$_NSTask`, `LSOpenCFURLRef`, `LSOpenFromURLSpec` |
+| `process-injection` | `task_for_pid`, `mach_vm_read`, `mach_vm_read_overwrite`, `mach_vm_write`, `vm_read`, `vm_read_overwrite`, `vm_write`, `thread_create_running`, `thread_set_state` |
+| `keychain-read` (new id: "read saved passwords and keys from the macOS keychain") | `SecItemCopyMatching`, `SecKeychainFindGenericPassword`, `SecKeychainFindInternetPassword`, `SecKeychainItemCopyAttributesAndData`, `SecKeychainItemCopyContent`, `SecKeychainSearchCopyNext` |
+| note `loads-libraries-at-runtime` | `dlopen`, `dlsym`, `NSAddImage`, `NSCreateObjectFileImageFromFile`, `NSCreateObjectFileImageFromMemory`, `NSLinkModule`, `NSLookupAndBindSymbol`, `NSLookupSymbolInImage`, `CFBundleGetFunctionPointerForName`, `CFBundleLoadExecutable`, `CFBundleLoadExecutableAndReturnError` |
+| note `uses-reflection` | `objc_getClass`, `objc_getRequiredClass`, `objc_lookUpClass`, `NSClassFromString` |
+
+The other ids have no Mach-O rows; libSystem is not a row. The capability set becomes
+nine ids with `keychain-read`; the Windows `credential-store` text is unchanged. These
+lists are not pinned from a source.
+
+Mac acceptance (VA25) is collected by an agent over SSH on `nosblox-mac`; no step
+launches a game, opens a window, approves a hash or writes the default data folder.
 
 ### 2.2 Where the bytes come from, and storage (TV2)
 
@@ -2094,6 +2181,11 @@ Paths in the table: "core" is `crates/nosblox-core/tests`, "cli" is
 | VA18 | TV4, TV8 | `fetch`. Through the CLI on a fixture: a wrong digest gives `PLAN_CHANGED`; a revoked hash gives `REVOKED_HASH`; each run leaves the data folder and the game tree byte-identical. Through the function `fetch` calls after its digest check: an uncached `direct` artifact without approval returns `DOWNLOAD_APPROVAL_REQUIRED` and creates no file and no folder; with every `direct` artifact pre-cached it returns the `cached` list with no network; a `manual` artifact is not requested; the game tree, `<data>/ledgers`, `<data>/approvals` and `<data>/reports` are unchanged. A source check finds no call to the approval step, the confirmation or the install in the `fetch` code. The desktop `fetch` bridge command builds exactly the 2.7 arguments and refuses without the download consent | Tested: cli `src/reports_tests.rs` (2 `va18_*` tests), cli `tests/reports_cli.rs` (1), backend `bridge_tests.rs` (the argument test on every platform; the real-CLI wrong-digest test on Windows only), window `capability-reports.test.ts`. Not tested: a download that succeeds. It first happens as an approved real download (gate 1) |
 | VA19 | TV12 | Authenticode facts (2.1.1). The flags read back from the built `WINTRUST_DATA` are exactly no UI, no revocation, one file (no catalog), verify then close, cache-only URL retrieval plus revocation-check-none. An unsigned synthetic PE gives `no-embedded-signature`; a non-PE (text, ELF, ZIP) gives `not-pe`; a PE from an archive member gives `inside-archive` (control: the same bytes on disk do not); over the cap gives `too-large` before any read (control: at the cap it is asked); bytes without the recorded hash, a missing file and a path leaving its root give `error`; the other-platform fact. Every answer maps to the closed set; a refused signature keeps its code and drops the names. Hostile signer names (terminal escapes, backslash paths, bidi controls, NUL and line breaks, 10,000 bytes) are escaped, at most 256 bytes and printable. A real system file with an embedded signature, copied to a temporary folder under a name with no extension, gives `signed-valid` with a signer; the copy with one DOS-stub byte changed gives `signed-invalid` `0x80096010`. Only `Options::signatures` computes facts, the reports are identical with and without it, and the store keeps a fact beside its report and refuses planted facts (an unknown member, `verified`, a checked revocation, an unescaped or over-long name, another hash, another schema, a refused signature with a signer). `inspect --json` and human `inspect` carry the facts, and the stored files are exactly the reports and their facts | Tested on Windows, 2026-11-19, by the lane run: core `tests/signature.rs` (12 `va19_*` tests; the system-file test used `System32\ntoskrnl.exe`), 2 unit tests in `src/signature.rs`, cli `tests/reports_cli.rs` (the two `inspect` tests, extended), cli `src/reports_tests.rs` VA17 (now with the fact texts). Not tested: macOS; a signature chain that needs a certificate not cached on this PC; that the flags stop all network traffic (no capture was made); the desktop |
 | VA20 | HX16 | Source facts (2.1.1). A `gpgsig` or `gpgsig-sha256` header in OpenPGP, SSH, X.509 or another armour gives `present-not-checked` with its format, `key: none-pinned` and `tag: not-named`; no header, a header only in the message or in a continuation line gives `none`; no object, another object type, a bad rev or an object over 1 MiB gives `not-read`. No value says checked or verified, and a stored file that claims it, another key state, a missing format or an unknown member is refused. The commit object is read byte for byte from a local repository through `read_commit_object`; a commit not in the checkout is an error. Through the real `prepare` on the fixture repository: the fact is recorded on a declined and an approved run with no warning and an unchanged `prepare` output; a hand-written signed commit gives `present-not-checked`/`ssh`; `inspect` shows it in JSON and as the `SOURCE` block; a planted `verified` fact gives one warning and `source_signature: null` | Tested on Windows, 2026-11-19, by the lane run: core `tests/signature.rs` (4 `va20_*` tests), cli `tests/reports_prepare.rs` (1, Windows only). Not tested: a commit signed by a real gpg or ssh key; a partial clone; macOS; the desktop. Not built: tag signatures (the manifest names no tag) and any check against a key |
+| VA21 | TV7 | Mach-O parser (2.1.2). A known thin file gives the exact report and JSON in all four header forms; other file types and a static-library slice give `format-not-analysed`; libraries from all five commands; symbol-table-only, chained-fixup-only and bind-stream-only imports are each read; ordinals name a library only in a two-level image; a fat file reports every slice; a Mach-O member is analysed and counts in `members.macho`, an ELF member in `members.elf`. Control: a file linking only libSystem with near-miss names (`_connection`, `_connect_`, `_OBJC_METACLASS_$_NSTask`, `connect` without its underscore, `libcurl-gnutls`) reports no capability | Not tested |
+| VA22 | TV7 | Mach-O bounds. The 513th library command is `bounds` even when every name is unreadable; the 16,385th import is `bounds` per source; 44 overlapping slices stay within the table, command and entropy budgets (counter in a unit test); fat count 0 is `malformed`, 45 or more never panics; `CAFEBABF` is `macho`/`none`; random damage and single-byte sweeps never panic or pass a bound. Control: each file just under its bound is `full` | Not tested |
+| VA23 | TV7 | Tables and texts. Every accepted name gives its capability or note from every source; `keychain-read` has its fixed text in core, the CLI and the window table and passes VA17. Control: a PE importing `CredReadW` still gives `credential-store`, and a Mach-O importing `SecItemCopyMatching` never does | Not tested |
+| VA24 | TV7 | Analyser 2. A stored `analyzer: 1` report is not used by `status --json` (`not-available`) and gives `analyzer-changed` as a baseline; `inspect` replaces it. Control: a stored analyzer-2 report with a lineage entry is used | Not tested |
+| VA25 | TV7 | Mac acceptance over SSH: the required cargo checks; `va4_the_running_test_program_is_read_as_its_platform_format` passes in its macOS branch (`macho`, `full`); VA16(b) on a temporary copy of the pinned BO2Rust runtime record and outputs: every output `format: macho`, `analysis: full`, `network` among its capabilities, `unavailable` empty; control: one flipped byte gives `hash-mismatch` and no stored report; the temporary folder is removed and the default data folder listing is byte-identical | Not tested |
 | ZA1 | ZT1 | Address policy table: every refused range and name form is refused, each alone and mixed with a public address, with no connection made; the neighbours of each range are accepted. URL and host forms: other ports, userinfo, a fragment, an upper-case scheme, IP literals in every spelling, over-long labels and names. Control: public answers are dialled | Tested: social `zap_proto.rs` (8 `za1_*` tests and the percent-encoding test), `zap_net.rs` (1) |
 | ZA2 | ZT1 | HTTPS client: every 3xx, a non-200 status, headers over 8 KiB, a body over 64 KiB, more than 80 KiB from the socket, a chunked body, a content encoding, missing or doubled framing headers, and seven kinds of stall are each refused or bounded: a lookup that never answers and five kinds of slow or missing reply end at the 5-second deadline, and connect attempts that never complete end at the 4-second connect budget. The name is resolved once per request. When the first address family does not answer, an address of the other family is tried next, and the reply still arrives inside the deadline; the dial order alternates the families, at most four attempts. Each case has a passing control | Tested: social `zap_net.rs` (11 `za2_*` tests). Added with the review corrections: the address-family case (`za2_a_stalled_address_family_does_not_hide_the_other_one`), and the "no connection" case of `za2_slow_and_stalled_replies_end_at_the_one_deadline` now expects three dials and an end at about 4 seconds, where it was about 5. Its upper time bounds could fail on a heavily loaded PC |
 | ZA2b | ZT1 | The production dialer, called with a loopback address and the server name `pay.example.test`. (a) A plain-TCP server fails with a TLS error at once, not a timeout. (b) A TLS server with a certificate from a synthetic CA fails with an unknown-issuer certificate error. (c) Control: the same config function, given only the test CA as root, completes the handshake at TLS 1.3 for `pay.example.test` and refuses another name. (d) A source scan finds no `dangerous(` and one caller of the config function. The CA, leaf and leaf key are DER constants in the test file | Tested: social `zap_net.rs` (4 `za2b_*` tests). Not tested: a handshake against the bundled web roots; a TLS 1.2 refusal |

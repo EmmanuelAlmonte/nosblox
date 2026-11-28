@@ -231,7 +231,11 @@ data) compares what is installed with that current pin: `up-to-date`,
 `update-available` (both versions, the artifacts whose hashes differ, and the existing
 commands to run: remove, then plan and install through consent),
 `update-pending-review`, `installed-pin-revoked` or `installed-pin-unknown`. It reads
-only and asks no upstream.
+only and asks no upstream. Pinned-release set-ups (`<data>/ports/<id>/release/`) are
+covered too, with release steps: an update is `release setup`, `release plan`,
+`release approve`; a listed pin unpacked but not approved stays `up-to-date` with a
+`release approve` step; a revoked one names `release remove` (fix round R5,
+2026-11-28). No desktop Updates view exists yet.
 
 ### 3.4 Intake criteria (before evaluation starts)
 
@@ -322,8 +326,11 @@ checks work" page. It replaces the four scattered repeats today.
    *Built (HX10, CLI and core only, tested on Windows with synthetic files):* the
    player gives the path; `nosblox user-file check | status | forget` compare size
    first, then a streamed SHA-256, with the entry's `user_files` list; a match writes
-   one user-only record under the data root (the only place the path is kept), and
-   `userfiles::verified_path` re-checks it before use. *Not built:* finding the file in
+   one user-only record under the data root (the only place the path is kept: a session
+   plan carries the `{user-file:<id>}` placeholder and the host resolves it right before
+   start), and `userfiles::verified_path` re-checks it before use. `release plan`,
+   `release status` and Play planning use a check that never hashes or rewrites the
+   record. `user-file check` needs a listed entry (merged 2026-11-28, fix round R1-R3). *Not built:* finding the file in
    a known location (no location list exists, and scanning a player's disk needs its
    own decision), the project's own extractor (D6b) and the desktop surface.
 5. **Dependencies.** Tools (SKSE, Address Library) appear as steps in the same flow.

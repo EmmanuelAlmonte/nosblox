@@ -93,8 +93,9 @@ missing.
 - Milestone 1 only: original-game passthrough deployment, launch and exact
   restoration for SkyCraft on Windows. Native port execution follows
   docs/design/ports-m4.md (Emma approved 2026-10-17): only manifests with
-  `execution: local-dev` may run, and only through that spec's supervisor.
-  Every other port stays manifest validation only.
+  `execution: local-dev`, or `execution: pinned-release` of a listed catalog entry
+  (ports-m4.md amendment, HX11, inside Emma's 2026-11-19 goal), may run, and only
+  through that spec's supervisor. Every other port stays manifest validation only.
 - docs/design/architecture.md is the canonical design (moved from Bridgeworks),
   especially sections 3, 4.2-4.4, 5 and 7. Report contradictory evidence; never
   silently change the specification.

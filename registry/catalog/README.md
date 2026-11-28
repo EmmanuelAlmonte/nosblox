@@ -69,7 +69,10 @@ without a history; nothing earlier is back-filled.
   (`{reason, on, by}`); a release that pins a revoked hash must be `revoked`.
 
 Only an entry with a current listed pin can be installed, fetched, prepared or launched
-(`NOT_LISTED` otherwise). Other entries are visible with their state.
+(`NOT_LISTED` otherwise). The same gate covers `release setup`, `release approve`,
+`release play` and `user-file check`; for those four a missing `registry/catalog`
+folder also refuses (fail closed). Stop, remove, status, plan, uninstall and
+`user-file forget` stay usable for any entry. Other entries are visible with their state.
 
 ## reviews.json (`nosblox-catalog-reviews/v1`)
 
