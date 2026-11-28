@@ -11,6 +11,7 @@ import type { ReleasePlan, UpdateItem } from '../src/api/types';
 import { ReleaseConsent, ReleaseFilesStep, ReleaseRemoveBody, ReleaseStepper, reasonText, releaseProblem, releaseSteps, type ReleaseActions } from '../src/components/ReleaseSetup';
 import { PortRemoveBody } from '../src/components/PortSetup';
 import { CheckPanel } from '../src/components/checks/CheckBadges';
+import { Cover } from '../src/components/Cover';
 import { itemTexts, releaseTexts } from '../src/components/setup/setupTexts';
 import { checkStrings, type CheckFact } from '../src/components/checks/checkFacts';
 import { goBack, openPackage, openPage, startRoute } from '../src/router';
@@ -310,6 +311,9 @@ describe('one Review update per row, and routes that only open a step', () => {
     it('the release card from a plan is a page, never a passthrough install', () => {
         const pkg = releasePackage(plan({ stage: 'approve' }));
         expect(pkg).toMatchObject({ release: true, kind: 'port', state: 'fresh', components: [], sha256: null });
+        // Its hero has no game art: a port cover with no game renders the neutral placeholder.
+        expect(() => renderToStaticMarkup(React.createElement(Cover, { games: pkg.games, port: true }))).not.toThrow();
+        expect(packageScreenSource).toContain("port={pkg.kind === 'port' && !pkg.release}");
     });
 });
 

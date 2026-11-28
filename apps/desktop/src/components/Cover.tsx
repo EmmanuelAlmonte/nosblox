@@ -104,7 +104,7 @@ export function Cover({ games, port = false, lazy = true }: {
         {games.slice(0, 2).map((game, i) => <CoverArt key={game} game={game} side={i ? 'right' : 'left'} lazy={lazy}/>)}
         {mashup && <div className="cover-seam" aria-hidden="true"/>}
         <div className="cover-shade" aria-hidden="true"/>
-        {port ? <div aria-hidden="true" className={`port-wordmark port-art-${games[0]}`}><strong>{gameLookup[games[0]!].name.toUpperCase()}</strong><span>RUST PORT</span></div>
+        {port && games[0] ? <div aria-hidden="true" className={`port-wordmark port-art-${games[0]}`}><strong>{gameLookup[games[0]!].name.toUpperCase()}</strong><span>RUST PORT</span></div>
             : <div className="cover-names" aria-hidden="true">{games.slice(0, 2).map(game => <span key={game}>{gameLookup[game].name}</span>)}</div>}
         <div className="icons game-badges">{games.map((g, i) => <span className="icon-pair" key={g}>{i > 0 && <span className="plus" aria-hidden="true">+</span>}<GameBadge game={g}/></span>)}</div>
     </div>;

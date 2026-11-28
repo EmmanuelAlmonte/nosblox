@@ -336,7 +336,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
     </>}
     {pkg && !setupOpen && <>
-      <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/></div>
+      <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port' && !pkg.release} lazy={false}/></div>
       <div className="game-head item-head">
         <div className="item-title">
           <p className="item-kind">{kindLine}</p>
@@ -350,7 +350,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
                 disabled={primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
                 onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
-            {features.invites && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
+            {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}
             {canRemovePort && <button className="btn btn-danger" disabled={port.phase !== null} onClick={openPortRemove}>{itemTexts.secondary.remove}</button>}
