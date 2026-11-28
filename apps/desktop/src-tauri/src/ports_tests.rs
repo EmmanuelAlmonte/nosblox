@@ -910,7 +910,8 @@ fn port_status_maps_into_the_desktop_types_only() {
         .replace(
             r#""approved":false,"outputs":"#,
             r#""approved":false,"reports":{},"diffs":{},"unavailable":[],"outputs":"#,
-        ),
+        )
+        .replace(r#"}]},"prepared""#, r#"}],"sourceSignature":[]},"prepared""#),
     );
     assert_eq!(
         facts,
@@ -998,6 +999,57 @@ fn member(view: &str, pointer: &str) -> String {
         panic!("JSON")
     };
     value.pointer(pointer).unwrap().to_string()
+}
+
+/// HX16, backend part: the CLI's source signature sentences reach the window only as
+/// at most two bounded printable lines; a malformed list gives none.
+#[test]
+fn hx16_source_signature_lines_reach_the_window_within_bounds() {
+    let base = status_with(&[hash(1)], None, None, None, None);
+    let with = |lines: &str| {
+        format!(
+            r#"{},"sourceSignatureLines":{lines}}}"#,
+            &base[..base.len() - 1]
+        )
+    };
+    let commit = "The pinned commit carries a signature (OpenPGP). nosblox did not check it.";
+    let tag = "The manifest names no tag, so no tag signature was looked for.";
+    let shown = |cli: &str| member(&view_of(cli), "/runtime/sourceSignature");
+    assert_eq!(shown(&base), "[]");
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}","{tag}"]"#))),
+        format!(r#"["{commit}","{tag}"]"#)
+    );
+    // Non-strings, empty lines, control, bidi and other non-ASCII characters and
+    // over-long lines are dropped one by one.
+    let long = "A".repeat(301);
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}",7]"#))),
+        format!(r#"["{commit}"]"#)
+    );
+    for bad in [
+        r#"["", "x\u0007y"]"#.to_string(),
+        r#"["The pinned commit \u202e carries a signature."]"#.to_string(),
+        r#"["Signatur gepr\u00fcft"]"#.to_string(),
+        "[\"Signatur gepr\u{fc}ft\"]".to_string(),
+        format!(r#"["{long}"]"#),
+        r#"[null,{}]"#.into(),
+    ] {
+        assert_eq!(shown(&with(&bad)), "[]", "{bad}");
+    }
+    // Exactly 300 bytes passes; a third line drops the whole list; a non-list gives none.
+    let edge = "A".repeat(300);
+    assert_eq!(
+        shown(&with(&format!(r#"["{edge}"]"#))),
+        format!(r#"["{edge}"]"#)
+    );
+    assert_eq!(
+        shown(&with(&format!(r#"["{commit}","{tag}","third"]"#))),
+        "[]"
+    );
+    assert_eq!(shown(&with(r#""a line""#)), "[]");
+    // The fact object itself never reaches the window.
+    assert!(!view_of(&with(&format!(r#"["{commit}"]"#))).contains("sourceSignatureLines"));
 }
 
 /// VA10, backend part: the BO2Rust report, diff, reasons and evidence reach the
@@ -1249,6 +1301,12 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
     assert_eq!(member(&view, "/runtime/outputs"), "[]");
     assert_eq!(member(&view, "/runtime/reports"), "{}");
     assert_eq!(member(&view, "/runtime/diffs"), "{}");
+    // HX16: the real CLI's key and the backend's key agree; before `prepare` the one
+    // line says no fact is recorded.
+    assert_eq!(
+        member(&view, "/runtime/sourceSignature"),
+        r#"["No source signature fact recorded yet: prepare records it from the checkout."]"#
+    );
     // Every declared output is listed with its reason, exactly as the CLI sent it.
     let unavailable = value["runtime"]["unavailable"].as_array().unwrap();
     assert!(!unavailable.is_empty());

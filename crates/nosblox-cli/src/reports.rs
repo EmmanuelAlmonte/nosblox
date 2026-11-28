@@ -524,6 +524,10 @@ struct PortStatusOut<'a> {
     prepared: &'a nosblox_core::ports::prepared::PreparedStatus,
     session: &'a session::SessionPresence,
     evidence: Value,
+    /// HX16 in the desktop: the stored fact about the pinned commit (or null), and
+    /// the same plain sentences `inspect` prints. Facts only: nothing is checked.
+    source_signature: Option<SourceSignatureFact>,
+    source_signature_lines: Vec<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -556,8 +560,9 @@ fn status_record(status: &session::PortStatus) -> Option<RuntimeRecord> {
 }
 
 /// `port-status <port> --json`: the existing members in their existing order,
-/// plus `runtime.reports`, `runtime.diffs`, `runtime.unavailable` and
-/// `evidence`. Reads only.
+/// plus `runtime.reports`, `runtime.diffs`, `runtime.unavailable`, `evidence`,
+/// and HX16's `sourceSignature` (the stored fact or null) and
+/// `sourceSignatureLines` (the sentences `inspect` prints). Reads only.
 pub(crate) fn print_port_status(
     data: &Path,
     package: &Package,
@@ -595,6 +600,11 @@ pub(crate) fn print_port_status(
             PinnedSource::NotApplicable
         },
     });
+    let (_, source) = read_source_signature(data, package, err);
+    let source_signature_lines = match &source {
+        Some(fact) => fact.lines().to_vec(),
+        None => vec![signature::SOURCE_NOT_RECORDED.to_owned()],
+    };
     print_json(PortStatusOut {
         package: &status.package,
         content: &status.content,
@@ -607,6 +617,8 @@ pub(crate) fn print_port_status(
         prepared: &status.prepared,
         session: &status.session,
         evidence,
+        source_signature: source,
+        source_signature_lines,
     })
 }
 

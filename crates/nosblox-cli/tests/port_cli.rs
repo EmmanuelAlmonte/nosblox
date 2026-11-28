@@ -175,6 +175,13 @@ fn port_status_json_matches_the_contract_shape() {
             .remove("evidence")
             .is_some_and(|evidence| evidence.is_object())
     );
+    // HX16's source signature members are checked in source_tags_cli.rs.
+    for member in ["sourceSignature", "sourceSignatureLines"] {
+        assert!(
+            value.as_object_mut().unwrap().remove(member).is_some(),
+            "{member}"
+        );
+    }
     for member in ["reports", "diffs", "unavailable"] {
         assert!(
             value["runtime"]

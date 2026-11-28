@@ -661,11 +661,18 @@ JSON of one fact (all members always present):
   - `key` stays `none-pinned`. No value says checked or verified.
   - VA20's size, schema, unknown-field and consistency refusals apply to these
     members. `inspect` also refuses a stored fact that names another manifest tag.
-  - JSON and human `inspect` show the fact. The desktop does not display source
-    signatures, so it is unchanged.
+  - JSON and human `inspect` show the fact. `port-status --json` carries it as
+    `sourceSignature` (the stored fact or null) and `sourceSignatureLines`, the same
+    plain sentences `inspect` prints (2026-11-28).
+  - The desktop shows those sentences, and only those, as "Signature" details of the
+    "Built from pinned commit" fact. The backend copies at most two lines, each
+    printable ASCII and at most 300 bytes. A bad line is dropped on its own; a list
+    of three or more, or a value that is not a list, gives none. The page applies the
+    same list rule and bounds each line again as untrusted text (300 characters). A
+    sentence naming a non-ASCII tag is dropped, not shown. The fact object never
+    reaches the window.
   - No evidence level, consent rule or blocklist rule changes.
-  - Not built: checking a signature against a pinned key, and showing the source
-    signature in the desktop.
+  - Not built: checking a signature against a pinned key.
 - A failure is one `warning:` line on stderr and records `not-read` when it can; it
   never changes the result, output or exit code of `prepare`.
 

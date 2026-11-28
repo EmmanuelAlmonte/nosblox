@@ -640,6 +640,11 @@ const UNAVAILABLE_REASONS: [&str; 6] = [
     "unreadable",
 ];
 
+/// Source signature sentences (HX16): `SourceSignatureFact::lines` gives two, each
+/// printable ASCII and about 110 bytes. The page bounds text at 300 characters.
+const MAX_SOURCE_LINES: usize = 2;
+const MAX_SOURCE_LINE: usize = 300;
+
 /// `port-status` as the desktop's `PortStatus` (`types.ts`): the lobby host's
 /// `host` and the ended session's `codeScan` stay in the CLI, and `session.join` is
 /// one of the three `PortJoinState` shapes or null.
@@ -650,7 +655,7 @@ const UNAVAILABLE_REASONS: [&str; 6] = [
 pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> {
     let view = project(
         json,
-        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[],"reports":{},"diffs":{},"unavailable":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null},"evidence":null}"#,
+        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[],"reports":{},"diffs":{},"unavailable":[],"sourceSignature":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null},"evidence":null}"#,
         &[
             "/package",
             "/content/gameDir",
@@ -766,6 +771,27 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
     if let Some(evidence) = cli.get("evidence").filter(|found| found.is_object()) {
         if text_of(evidence.clone()).is_ok_and(|text| text.len() <= MAX_EVIDENCE_JSON) {
             view["evidence"] = evidence.clone();
+        }
+    }
+    // HX16: the CLI's own plain sentences about the pinned commit's signature, shown
+    // as text. At most two, each a printable ASCII line of at most 300 bytes; a bad
+    // line is dropped on its own, and a longer list or a non-list gives none.
+    let lines = cli
+        .get("sourceSignatureLines")
+        .and_then(|list| list.as_array())
+        .filter(|list| list.len() <= MAX_SOURCE_LINES)
+        .into_iter()
+        .flatten()
+        .filter(|line| {
+            line.as_str().is_some_and(|line| {
+                !line.is_empty()
+                    && line.len() <= MAX_SOURCE_LINE
+                    && line.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+            })
+        });
+    for line in lines {
+        if let Some(list) = view["runtime"]["sourceSignature"].as_array_mut() {
+            list.push(line.clone());
         }
     }
     let facts = SessionFacts {
