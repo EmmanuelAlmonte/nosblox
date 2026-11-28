@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod blocklist;
 mod bridge;
 mod fetch;
+mod hub;
 mod ports;
 mod release;
 mod reports;
@@ -50,8 +51,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     Games,
+    #[command(args_conflicts_with_subcommands = true)]
     Catalog {
+        #[command(subcommand)]
+        view: Option<hub::CatalogView>,
         package: Option<String>,
+    },
+    /// Installed entries against the catalog's current listed pins (reads only).
+    Updates {
+        #[arg(long)]
+        json: bool,
     },
     Validate {
         file: PathBuf,
@@ -365,9 +374,13 @@ fn run(cli: Cli) -> Result<()> {
         .catalog_dir
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .canonicalize()?;
+    hub::bind(&catalog, &cli.command)?;
     match &cli.command {
         Action::Games => return games(&cli.steam_root),
-        Action::Catalog { package } => {
+        Action::Catalog {
+            view: Some(view), ..
+        } => return hub::view(&catalog, view),
+        Action::Catalog { package, .. } => {
             // SkyCraft plus the one runnable port (ports-m4.md slice 1). The
             // desktop library is built from this listing.
             let read = |id: &str| -> Result<Value> {
@@ -993,6 +1006,7 @@ fn run(cli: Cli) -> Result<()> {
             BlocklistAction::Remove { sha256, yes } => blocklist::remove(&engine, &sha256, yes),
             BlocklistAction::List { json } => blocklist::list(&engine, json),
         },
+        Action::Updates { json } => hub::updates(&catalog, &engine, json),
         Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
         Action::PortInvite { package, json } => {
             ports::invite(&catalog, &engine.data_dir, &package, json)

@@ -202,11 +202,36 @@ One manifest schema, extended with a `kind` per entry (schema v2, ADR needed):
   extra curators by choice; never a default trust grant.
 - No upload, no publishing service, no third-party catalog APIs (D8).
 
+**Built (HX9, 2026-11-19; fixture-tested on Windows).** Layout and rules:
+`registry/catalog/README.md`; code: `crates/nosblox-core/src/hub.rs`. `index.json` lists
+the entry ids in display order; each `<id>/` holds `entry.json` (the curator record:
+lifecycle per release, pins with who and when and their evidence), optional
+`reviews.json` and `revocations.json` (D7a records), and `pins/` for manifests of
+non-current pins. The current pin's manifest stays `manifests/<id>.json`. Shipped: the
+two existing entries, SkyCraft (`mod-package`) and BO2Rust (`engine`), at `listed`,
+both manifests still schema v1 (the record carries their display kind, title, summary
+and platforms); no review and no revocation record. CLI: `nosblox catalog list|show
+[--json]`; install, fetch, prepare and launch refuse an entry that is not listed
+(`NOT_LISTED`); bundled revocations join the local blocklist check (`REVOKED_HASH`) and
+leave uninstall working. `nosblox catalog` and `nosblox catalog <id>` are unchanged.
+
 ### 3.3 Entry lifecycle
 
 `candidate` → `evaluated` → `pinned` → `listed` → (`update-pending` → `pinned`) →
 `revoked`. A new upstream release never replaces a listed pin by itself; it creates an
 `update-pending` record that goes through evaluation again.
+
+**Built (HX9).** The state is kept per release record, and only the six transitions
+above are accepted (candidate to evaluated, evaluated to pinned, pinned to listed,
+listed to update-pending, update-pending to pinned, listed to revoked). A newer
+upstream release is its own `update-pending` record beside the listed pin, which stays
+installable; nosblox does not offer it until it is pinned and listed. Several listed
+pins may exist; `current` names the one nosblox offers. `nosblox updates --json` (HX14
+data) compares what is installed with that current pin: `up-to-date`,
+`update-available` (both versions, the artifacts whose hashes differ, and the existing
+commands to run: remove, then plan and install through consent),
+`update-pending-review`, `installed-pin-revoked` or `installed-pin-unknown`. It reads
+only and asks no upstream.
 
 ### 3.4 Intake criteria (before evaluation starts)
 
