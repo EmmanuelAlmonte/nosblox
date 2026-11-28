@@ -1,5 +1,5 @@
 #!/bin/bash
-# The nosblox regtest Lightning lab on macOS (and other Unix systems): the
+# The nosblox regtest Lightning lab on macOS: the
 # shell form of the PowerShell scripts in this folder, with the same steps and
 # the same rules (docs/design/verification-and-tips.md 3.15, ADR 0013).
 #
@@ -101,6 +101,23 @@ to_int() {
     '' | *[!0-9]*) echo 0 ;;
     *) echo "$1" ;;
     esac
+}
+
+# A command-line number from $2 for option $1, from $3 to $4; anything else fails
+# (the message goes to stderr, since callers read stdout).
+int_arg() {
+    case "${2:-}" in
+    '' | *[!0-9]* | 0?*) fail "$1 needs a whole number from $3 to $4." >&2 ;;
+    esac
+    [ "${#2}" -le 7 ] && [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] || fail "$1 must be from $3 to $4." >&2
+    echo "$2"
+}
+
+# Ends process $1 and every process below it (cargo runs the test as its child).
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$child"; done
+    kill "$1" 2>/dev/null
 }
 
 port_open() {
@@ -258,6 +275,15 @@ start_provider() {
 
 # ---- setup --------------------------------------------------------------------
 
+# The setup step's scratch folder: its keys are wiped, then it is removed.
+SETUP_WORK=''
+cleanup_setup_work() {
+    local f
+    [ -n "$SETUP_WORK" ] && [ -d "$SETUP_WORK" ] || return 0
+    find "$SETUP_WORK" -type f -name '*.key.*' 2>/dev/null | while read -r f; do remove_secret "$f"; done
+    rm -rf "$SETUP_WORK"
+}
+
 # Overwrites a file with zeros, then deletes it.
 remove_secret() {
     local size
@@ -359,8 +385,8 @@ cmd_setup() {
     echo "Lab folder  : $lab"
     work="$lab/run/setup-$$"
     mkdir -p "$work"
-    # shellcheck disable=SC2064
-    trap "find '$work' -type f -name '*.key.*' 2>/dev/null | while read -r f; do remove_secret \"\$f\"; done; rm -rf '$work'" EXIT
+    SETUP_WORK="$work"
+    trap cleanup_setup_work EXIT
     if [ $renew -eq 0 ] && certs_valid "$lab" "$work"; then
         echo 'Certificates: kept (valid)'
     else
@@ -411,7 +437,7 @@ cmd_up() {
     # 1. Lab folder, certificate and keys.
     for name in $LAB_CERT_FILES keys.json; do [ -f "$lab/$name" ] || ready=0; done
     if [ $ready -eq 0 ]; then
-        "$0" setup || fail 'setup failed.'
+        "$HERE/lab.sh" setup || fail 'setup failed.'
     fi
 
     # 2. Containers.
@@ -572,7 +598,7 @@ assert_regtest_invoice() {
 }
 
 cmd_pay() {
-    local show=0 text='' listed decoded msat hash paid status reason
+    local show=0 text='' listed decoded msat hash paid status reason rc
     while [ $# -gt 0 ]; do
         case "$1" in
         --show) show=1 ;;
@@ -628,7 +654,9 @@ if open_:
         return 0
     fi
     echo 'Paying from the payer node...'
-    paid="$(lncli "$LAB_PAYER" payinvoice --force --json --timeout 30s "$text" 2>&1)"
+    # With --json lncli prints the final payment on stdout, also when it failed.
+    rc=0
+    paid="$(lncli "$LAB_PAYER" payinvoice --force --json --timeout 30s "$text" 2>/dev/null)" || rc=$?
     paid="$(printf '%s' "$paid" | python3 -I -c '
 import json, sys
 text = sys.stdin.read()
@@ -639,12 +667,12 @@ except Exception:
     pass
 ')"
     status="$(printf '%s' "$paid" | json_get status)"
-    if [ "$status" = SUCCEEDED ]; then
+    if [ $rc -eq 0 ] && [ "$status" = SUCCEEDED ]; then
         echo "Result      : PAID, $(to_int "$(printf '%s' "$paid" | json_get value_msat)") msat, fee $(to_int "$(printf '%s' "$paid" | json_get fee_msat)") msat"
         return 0
     fi
     reason="$(printf '%s' "$paid" | json_get failure_reason)"
-    echo "Result      : NOT PAID (${status:-FAILED}) $reason"
+    echo "Result      : NOT PAID (${status:-FAILED}, lncli exit $rc) $reason"
     exit 1
 }
 
@@ -654,8 +682,8 @@ cmd_check() {
     local sats=0 wait=60 lab out err pid shown=0 paid=0 deadline count line invoice code
     while [ $# -gt 0 ]; do
         case "$1" in
-        --sats) sats="$(to_int "${2:-}")"; shift ;;
-        --wait) wait="$(to_int "${2:-}")"; shift ;;
+        --sats) sats="$(int_arg --sats "${2:-}" 0 1000000)" || exit 1; shift ;;
+        --wait) wait="$(int_arg --wait "${2:-}" 5 600)" || exit 1; shift ;;
         *) fail "unknown option: $1" ;;
         esac
         shift
@@ -678,7 +706,7 @@ cmd_check() {
         --quiet -- --ignored --exact tests::live_lab_check --nocapture) >"$out" 2>"$err" </dev/null &
     pid=$!
     # shellcheck disable=SC2064
-    trap "kill $pid 2>/dev/null" EXIT
+    trap "kill_tree $pid" EXIT
     deadline=$(($(date +%s) + wait + 120))
     while :; do
         count=$(wc -l <"$out" 2>/dev/null | tr -d ' ')
@@ -691,7 +719,7 @@ cmd_check() {
                 invoice="${line#invoice ok: }"
                 if [ $paid -eq 0 ]; then
                     paid=1
-                    "$0" pay "$invoice" || fail 'The payer node could not pay the invoice.'
+                    "$HERE/lab.sh" pay "$invoice" || fail 'The payer node could not pay the invoice.'
                 fi
                 ;;
             'pay request ok'* | 'receipt ok'*) echo "Check       : $line" ;;
@@ -752,12 +780,12 @@ cmd_down() {
     lab="$(lab_dir)" || exit 1
     if stop_provider "$lab"; then echo 'Provider    : stopped'; else echo 'Provider    : was not running'; fi
     assert_docker
-    compose stop 2>&1 | sed 's/^/  /'
+    compose stop 2>&1 | sed 's/^/  /' || fail 'docker compose stop failed. The containers may still run.'
     echo 'Containers  : stopped (volumes kept)'
 }
 
 cmd_reset() {
-    local yes=0 app_data=0 lab names targets='' name entry known records
+    local yes=0 app_data=0 lab names targets='' name entry known records item is_known
     while [ $# -gt 0 ]; do
         case "$1" in --yes) yes=1 ;; --app-data) app_data=1 ;; *) fail "unknown option: $1" ;; esac
         shift
@@ -768,9 +796,12 @@ cmd_reset() {
     for name in $names; do [ -e "$lab/$name" ] && targets="$targets $name"; done
     known=" run logs app-data steam-empty keys.json $LAB_CERT_FILES "
     if [ -d "$lab" ]; then
-        for entry in "$lab"/* "$lab"/.[!.]*; do
-            [ -e "$entry" ] || continue
-            case "$known" in *" $(basename "$entry") "*) ;; *) fail "Refused: $lab does not look like a lab folder (it holds '$(basename "$entry")')." ;; esac
+        for entry in "$lab"/* "$lab"/.[!.]* "$lab"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            name="$(basename "$entry")"
+            is_known=0
+            for item in $known; do [ "$name" = "$item" ] && is_known=1; done
+            [ $is_known -eq 1 ] || fail "Refused: $lab does not look like a lab folder (it holds '$name')."
         done
     fi
     for records in ledgers transactions; do
@@ -790,7 +821,8 @@ cmd_reset() {
     fi
     stop_provider "$lab" && echo 'Provider    : stopped'
     assert_docker
-    compose down -v --remove-orphans 2>&1 | sed 's/^/  /'
+    compose down -v --remove-orphans 2>&1 | sed 's/^/  /' ||
+        fail 'docker compose down failed. Nothing in the lab folder was removed; run lab.sh reset --yes again.'
     echo 'Containers  : removed, with their volumes'
     for name in $targets; do
         case "$name" in keys.json | provider.key.der) remove_secret "$lab/$name" ;; *) rm -rf "${lab:?}/$name" ;; esac
@@ -816,7 +848,7 @@ run-app) cmd_run_app ;;
 down) cmd_down ;;
 reset) cmd_reset "$@" ;;
 *)
-    sed -n '6,13p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '6,13p' "$HERE/lab.sh" | sed 's/^# \{0,1\}//'
     [ -z "$command" ] || exit 2
     ;;
 esac

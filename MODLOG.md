@@ -1311,3 +1311,17 @@ Emma: "Yes, port them" (the lab scripts).
   in both, fmt clean; desktop backend `cargo check --features zap-lab` clean.
 - Not tested: the Windows lab after the port change (Windows keeps 443, by `cfg`); the
   lab window on the Mac (refused).
+- Independent review (a subagent, read-only): no rule broken; a normal build still dials
+  443 only. Its `lab.sh` findings were fixed: `reset --yes` and `down` now stop when
+  compose fails (before, `reset` deleted the certificates while the volumes stayed);
+  `bash lab.sh ...` works (the script calls itself by its own path, not `$0`); `check`
+  ends the whole cargo tree on failure or Ctrl-C; `pay` needs lncli's exit 0 and reads
+  its stdout only, as `pay.ps1`; `reset` matches folder entries by exact name and sees
+  every dot name; `--sats` and `--wait` refuse anything but a number in range, as
+  `check.ps1`; setup's key-wipe cleanup no longer embeds the path in a trap string.
+  Added to `zl2`: the normal constructors dial the fixed 443 and only the gated lab
+  constructor takes `LAB_HTTPS_PORT`. After the fixes: `bash lab.sh check --sats 21`
+  PASSED again ("PAID, 21000 msat, fee 0 msat", "receipt ok"); the refusals probed by
+  hand; `zap_net` 23 passed (normal) and 27 passed (lab build); clippy and fmt clean.
+  Not tested: `reset --yes` against the real stack; `check` interrupted mid-run (the
+  tree kill was probed on its own).

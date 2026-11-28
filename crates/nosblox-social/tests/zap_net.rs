@@ -2270,6 +2270,16 @@ fn zl2_the_lab_client_exists_only_behind_its_feature() {
         holders(&sources, "addresses: crate::zap_lab::lab_addresses,"),
         ["zap_http.rs"]
     );
+    // The port: the normal constructors dial the fixed 443, and only the
+    // gated lab constructor takes the lab's port (8443 off Windows).
+    assert!(http.contains("const HTTPS_PORT: u16 = 443;"));
+    assert_eq!(http.matches("port: HTTPS_PORT,").count(), 2);
+    assert_eq!(
+        holders(&sources, "port: crate::zap_lab::LAB_HTTPS_PORT,"),
+        ["zap_http.rs"]
+    );
+    assert_eq!(holders(&sources, "self.port").len(), 1);
+    assert_eq!(holders(&sources, "LAB_HTTPS_PORT").len(), 2);
     // The variable a lab build reads is named in the lab module only, and no
     // other zap file reads the environment (ZA10 a covers the four files).
     assert_eq!(holders(&sources, "NOSBLOX_ZAP_LAB_DIR"), ["zap_lab.rs"]);
