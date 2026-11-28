@@ -1538,3 +1538,32 @@ fn presence_titles_and_port_sessions_come_from_the_cli() {
     );
     assert!(CliPackages::active_port(r#"{"package":"bo2rust"}"#).is_err());
 }
+
+#[tokio::test]
+async fn signal_clock_reset_requires_explicit_confirmation_and_refuses_a_busy_hub() {
+    let dir = TestDir::new();
+    let hub = SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(Keys::generate()),
+        Arc::new(Packages::default()),
+    );
+    for confirmed in [None, Some(false)] {
+        let error = hub.signal_reset_clock_floor(confirmed).await.unwrap_err();
+        assert_eq!(
+            error,
+            "SIGNAL_FLOW: Confirm the signaling clock reset first."
+        );
+        assert!(!dir
+            .0
+            .join("signal")
+            .join(nosblox_social::signal::SIGNAL_STATE_FILE)
+            .exists());
+    }
+    let operation = hub.identity_mutation.lock().await;
+    let error = hub.signal_reset_clock_floor(Some(true)).await.unwrap_err();
+    assert!(error.starts_with("SIGNAL_FLOW: Signaling is busy."));
+    drop(operation);
+    // No relays are contacted for the local reset.
+    hub.signal_reset_clock_floor(Some(true)).await.unwrap();
+    hub.signal_locked().await.unwrap().shutdown().await;
+}

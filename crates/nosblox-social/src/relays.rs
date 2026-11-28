@@ -203,8 +203,33 @@ pub fn mentions_private_relay(text: &str, private: &[RelayEntry]) -> bool {
     // (3232235786), hexadecimal (0xc0a8010a), octal (0300.0250.1.10), short
     // (192.168.266) and mixed parts. Compare the WHATWG host parse, the same
     // parser that normalizes relay URLs.
+    let mut offset = 0;
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
-        .any(|token| whatwg_ipv4(token).is_some_and(|ip| addresses.contains(&IpAddr::V4(ip))))
+        .any(|token| {
+            let start = offset;
+            offset += token.len()
+                + text[start + token.len()..]
+                    .chars()
+                    .next()
+                    .map_or(0, char::len_utf8);
+            let parts = token.trim_matches('.');
+            // Short all-decimal forms also look like versions and scores. Only
+            // treat these as hosts after // or @, or immediately before :port.
+            // Keep full addresses and hexadecimal/octal spellings conservative.
+            let short_decimal = parts.split('.').count() <= 3
+                && parts
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+            let before = &text[..start];
+            let after = &text[start + token.len()..];
+            let host_position = before.ends_with("//")
+                || before.ends_with('@')
+                || after
+                    .strip_prefix(':')
+                    .is_some_and(|port| port.as_bytes().first().is_some_and(u8::is_ascii_digit));
+            (!short_decimal || host_position)
+                && whatwg_ipv4(token).is_some_and(|ip| addresses.contains(&IpAddr::V4(ip)))
+        })
 }
 
 /// The address WHATWG host parsing reads from `token`, if it is an IPv4

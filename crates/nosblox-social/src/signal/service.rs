@@ -509,6 +509,7 @@ struct Settings {
 
 pub struct SignalService {
     config: SignalConfig,
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     identity: LoadedIdentity,
     store: SignalStore,
     state: Mutex<StoredSignal>,
@@ -573,6 +574,7 @@ impl SignalService {
         let courier_policy = ConnectionPolicy::new(config.timeout);
         let service = Self {
             config,
+            clock: Arc::new(unix_now),
             identity,
             store,
             state: Mutex::new(state),
@@ -1195,14 +1197,14 @@ impl SignalService {
         self.signing_keys()?;
         let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
-        let wall = unix_now();
+        let wall = (self.clock)();
         let floor = next.high_water_now;
         // Recipients refuse a sentAt more than the skew ahead of their clock,
         // so never stamp outgoing messages with the floor. A floor further
         // ahead than the skew means one of the two clocks was wrong, and the
         // floor would treat fresh entries stamped now as already expired.
         if floor.saturating_sub(wall) > MAX_FUTURE_SKEW_SECS {
-            return Err(clock_behind());
+            return Err(clock_behind(wall, floor));
         }
         // The floor remains the expiry clock: entries it has expired stay
         // expired for the builders, which then stamp with the wall clock.
@@ -1236,8 +1238,28 @@ impl SignalService {
         lock(&self.state).invites.clone()
     }
 
+    /// Recover after correcting a fast PC clock. Only an ahead floor changes;
+    /// a floor at or behind the wall clock is left untouched. This never prunes
+    /// replay ids or rewinds invite states already expired by the old floor.
+    /// Refuse rather than queue behind an in-flight signaling transaction.
+    pub fn reset_clock_floor(&self) -> Result<()> {
+        let _operation = self.operation.try_lock().map_err(|_| {
+            SocialError::new(
+                ErrorCode::SignalFlow,
+                "Signaling is busy. Try resetting its clock again when it finishes.",
+            )
+        })?;
+        let mut next = lock(&self.state).clone();
+        let wall = (self.clock)();
+        if next.high_water_now <= wall {
+            return Ok(());
+        }
+        next.high_water_now = wall;
+        self.commit(next)
+    }
+
     pub async fn sync_inbox(&self) -> Result<InboxReport> {
-        self.sync_inbox_at(unix_now()).await
+        self.sync_inbox_at((self.clock)()).await
     }
 
     /// Clock injection for deterministic policy tests. Production uses sync_inbox.
@@ -1245,8 +1267,11 @@ impl SignalService {
     pub async fn sync_inbox_at(&self, now: u64) -> Result<InboxReport> {
         let keys = self.signing_keys()?;
         let _operation = self.operation.lock().await;
-        self.reconcile().await?;
         let mut next = lock(&self.state).clone();
+        if next.high_water_now.saturating_sub(now) > MAX_FUTURE_SKEW_SECS {
+            return Err(clock_behind(now, next.high_water_now));
+        }
+        self.reconcile().await?;
         let now = now.max(next.high_water_now);
         let allowlist = lock(&self.settings).allowlist.clone();
         // No scanned-time cursor is stored, even after EOSE: the SDK can hide
@@ -2326,12 +2351,15 @@ fn failure(url: String, message: &str) -> RelayFailure {
     }
 }
 
-fn clock_behind() -> SocialError {
+fn clock_behind(wall: u64, floor: u64) -> SocialError {
     SocialError::new(
         ErrorCode::SignalClockBehind,
-        "Your PC clock is more than 5 minutes behind a time nosblox saw earlier, so invite \
-         times would be wrong. Check the clock; invites can be sent again once it passes \
-         that time. Nothing was sent.",
+        format!(
+            "Your PC clock ({wall} seconds since Unix epoch) is more than 5 minutes behind \
+             the saved signaling time ({floor} seconds since Unix epoch). Check the clock, \
+             then confirm a signaling clock reset, or wait for the clock to catch up. \
+             Nothing was sent or synced."
+        ),
     )
 }
 
@@ -3326,6 +3354,232 @@ mod tests {
             serde_json::to_vec(&*lock(&service.state)).unwrap(),
             fs::read(dir.state_path()).unwrap(),
         )
+    }
+
+    fn set_clock(service: &mut SignalService, wall: u64) {
+        service.clock = Arc::new(move || wall);
+    }
+
+    #[tokio::test]
+    async fn clock_floor_sync_reports_both_times_and_honors_skew() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate().public_key();
+        let service = offline_flow_service(&dir, &owner, peer).await;
+        let floor = lock(&service.state).high_water_now;
+        let before = flow_snapshot(&service, &dir);
+        // Exactly the allowed skew still reaches the (empty) relay set.
+        assert_eq!(
+            service
+                .sync_inbox_at(floor - MAX_FUTURE_SKEW_SECS)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::RelayUnreachable
+        );
+        for wall in [
+            floor - MAX_FUTURE_SKEW_SECS - 1,
+            floor - WRAP_EXPIRATION_SECS - 1,
+        ] {
+            let error = service.sync_inbox_at(wall).await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::SignalClockBehind);
+            assert!(error.message.contains(&wall.to_string()));
+            assert!(error.message.contains(&floor.to_string()));
+            assert_eq!(flow_snapshot(&service, &dir), before);
+        }
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn clock_floor_reset_is_durable_preserves_replay_and_leaves_a_behind_floor_unchanged() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let mut service = offline_flow_service(&dir, &owner, peer.public_key()).await;
+        let wall = lock(&service.state).high_water_now;
+        set_clock(&mut service, wall);
+        let message = SignalMessage::Invite {
+            v: 1,
+            id: "6".repeat(32),
+            sent_at: wall,
+            expires_at: wall + 86400,
+            invite_id: "6".repeat(32),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            note: None,
+        };
+        let wrap = seal(&peer, &owner.public_key(), &message).unwrap();
+        let mut inbox = Inbox::new(owner.clone(), HashSet::from([peer.public_key()]));
+        inbox.accept(&wrap, wall + 3600).unwrap();
+        let mut next = lock(&service.state).clone();
+        next.high_water_now = wall + 3600;
+        next.set_replay(inbox.replay_entries());
+        service.commit(next).unwrap();
+        let before = lock(&service.state).clone();
+        service.reset_clock_floor().unwrap();
+        let mut expected = serde_json::to_value(before).unwrap();
+        expected["highWaterNow"] = wall.into();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.state_path()).unwrap()).unwrap();
+        assert_eq!(saved, expected);
+        assert_eq!(
+            serde_json::to_value(&*lock(&service.state)).unwrap(),
+            expected
+        );
+        // Both the exact event id and a new envelope of the same message stay refused.
+        let (loaded, _) = service.store.load(&owner.public_key(), wall).unwrap();
+        let mut restored = Inbox::with_replay_entries(
+            owner.clone(),
+            HashSet::from([peer.public_key()]),
+            loaded.replay_entries().unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            restored.accept(&wrap, wall),
+            Err(super::super::Rejection::Duplicate)
+        ));
+        let rewrapped = seal(&peer, &owner.public_key(), &message).unwrap();
+        assert!(matches!(
+            restored.accept(&rewrapped, wall),
+            Err(super::super::Rejection::Duplicate)
+        ));
+        // No-op means no save, including when the atomic writer is blocked.
+        set_clock(&mut service, wall + 1);
+        let temp = dir
+            .0
+            .join(format!(".{SIGNAL_STATE_FILE}.{}.tmp", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        service.reset_clock_floor().unwrap();
+        assert_eq!(lock(&service.state).high_water_now, wall);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(dir.state_path()).unwrap())
+                .unwrap(),
+            expected
+        );
+        fs::remove_dir(temp).unwrap();
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn clock_floor_reset_refuses_an_inflight_write() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let mut service = offline_flow_service(&dir, &owner, Keys::generate().public_key()).await;
+        let floor = lock(&service.state).high_water_now;
+        set_clock(&mut service, floor - 3600);
+        let before = flow_snapshot(&service, &dir);
+        let operation = service.operation.lock().await;
+        assert_eq!(
+            service.reset_clock_floor().unwrap_err().code,
+            ErrorCode::SignalFlow
+        );
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        drop(operation);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn clock_floor_reset_failed_save_keeps_memory_and_disk_unchanged() {
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let mut service = offline_flow_service(&dir, &owner, Keys::generate().public_key()).await;
+        let floor = lock(&service.state).high_water_now;
+        set_clock(&mut service, floor - 3600);
+        let before = flow_snapshot(&service, &dir);
+        let temp = dir
+            .0
+            .join(format!(".{SIGNAL_STATE_FILE}.{}.tmp", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        assert_eq!(service.reset_clock_floor().unwrap_err().code, ErrorCode::Io);
+        assert_eq!(flow_snapshot(&service, &dir), before);
+        fs::remove_dir(temp).unwrap();
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn fast_clock_sync_then_reset_recovers_sends_without_accepting_seen_events() {
+        // Probe first: SDK automatic port discovery can spin when sockets are denied.
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("clock recovery fixture needs a loopback socket");
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let relay = nostr_sdk::local_relay::LocalRelay::builder()
+            .port(port)
+            .build();
+        relay.run().await.unwrap();
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let peer = Keys::generate();
+        let wall = unix_now();
+        let url = relay.url().await.to_string();
+        let mut service = SignalService::start(
+            SignalConfig {
+                data_dir: dir.0.clone(),
+                timeout: Duration::from_secs(3),
+                allow_loopback_ws: true,
+                discovery_relays: vec![],
+            },
+            LoadedIdentity::Local(owner.clone()),
+            vec![RelayEntry::public(&url, true, true)],
+            HashSet::from([peer.public_key()]),
+        )
+        .await
+        .unwrap();
+        let message = SignalMessage::Invite {
+            v: 1,
+            id: "6".repeat(32),
+            sent_at: wall,
+            expires_at: wall + 86400,
+            invite_id: "6".repeat(32),
+            package_id: "skycraft".into(),
+            package_version: "0.1.2".into(),
+            package_sha256: None,
+            note: None,
+        };
+        let wrap = seal(&peer, &owner.public_key(), &message).unwrap();
+        assert!(relay.add_event(wrap).await.unwrap().is_success());
+        set_clock(&mut service, wall + 3600);
+        assert_eq!(service.sync_inbox().await.unwrap().accepted, 1);
+        set_clock(&mut service, wall);
+        assert_eq!(
+            service
+                .invite(
+                    &peer.public_key(),
+                    "skycraft".into(),
+                    "0.1.2".into(),
+                    None,
+                    None,
+                    86400
+                )
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::SignalClockBehind
+        );
+        assert_eq!(
+            service.sync_inbox().await.unwrap_err().code,
+            ErrorCode::SignalClockBehind
+        );
+        service.reset_clock_floor().unwrap();
+        assert_eq!(lock(&service.state).high_water_now, wall);
+        let (_, report) = service
+            .invite(
+                &peer.public_key(),
+                "skycraft".into(),
+                "0.1.2".into(),
+                None,
+                None,
+                86400,
+            )
+            .await
+            .unwrap();
+        assert!(!report.accepted_by.is_empty());
+        let report = service.sync_inbox().await.unwrap();
+        assert_eq!(report.accepted, 0);
+        assert_eq!(report.rejected.get("SIGNAL_DUPLICATE"), Some(&1));
+        service.shutdown().await;
+        relay.shutdown();
     }
 
     #[tokio::test]

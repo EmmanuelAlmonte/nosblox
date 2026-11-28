@@ -587,6 +587,23 @@ impl SocialHub {
             .await)
     }
 
+    pub(crate) async fn signal_reset_clock_floor(
+        self: &Arc<Self>,
+        confirmed: Option<bool>,
+    ) -> Result<(), String> {
+        if confirmed != Some(true) {
+            return Err("SIGNAL_FLOW: Confirm the signaling clock reset first.".into());
+        }
+        let _operation = self.identity_mutation.try_lock().map_err(|_| {
+            "SIGNAL_FLOW: Signaling is busy. Try resetting its clock again when it finishes."
+                .to_string()
+        })?;
+        self.signal_locked()
+            .await?
+            .reset_clock_floor()
+            .map_err(|e| e.to_string())
+    }
+
     pub(crate) async fn invites_sync(self: &Arc<Self>) -> Result<InviteSyncReport, String> {
         let _operation = self.identity_mutation.lock().await;
         let kind = self.invite_identity_locked().await?;
@@ -1011,6 +1028,13 @@ pub(crate) async fn invites_get(
     hub: tauri::State<'_, Arc<SocialHub>>,
 ) -> Result<InviteLists, String> {
     hub.invites_get().await
+}
+#[tauri::command]
+pub(crate) async fn signal_reset_clock_floor(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    confirmed: Option<bool>,
+) -> Result<(), String> {
+    hub.signal_reset_clock_floor(confirmed).await
 }
 #[tauri::command]
 pub(crate) async fn invites_sync(
