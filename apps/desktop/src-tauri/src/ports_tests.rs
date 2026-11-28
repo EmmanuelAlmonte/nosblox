@@ -2532,6 +2532,13 @@ fn real_ports(label: &str, catalog: Option<&Path>) -> (Ports, PathBuf) {
         std::process::id(),
         new_id()
     ));
+    fs::create_dir_all(&root).unwrap();
+    // macOS: the temp folder is under /var, a symbolic link the CLI refuses.
+    let root = if cfg!(windows) {
+        root
+    } else {
+        root.canonicalize().unwrap()
+    };
     let (data, steam) = (root.join("data"), root.join("steam"));
     fs::create_dir_all(&data).unwrap();
     fs::create_dir(&steam).unwrap();
