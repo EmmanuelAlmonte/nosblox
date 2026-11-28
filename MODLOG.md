@@ -1325,3 +1325,13 @@ Emma: "Yes, port them" (the lab scripts).
   hand; `zap_net` 23 passed (normal) and 27 passed (lab build); clippy and fmt clean.
   Not tested: `reset --yes` against the real stack; `check` interrupted mid-run (the
   tree kill was probed on its own).
+
+## 2026-11-28 - RV6: an elevated Windows test run no longer hangs
+
+- `replacement_retry_preserves_intervening_writer_edits` (Windows only) waited forever
+  when the install stopped before its hook fired, as it does in an elevated SSH session.
+  The test now releases its writer thread and fails at once with the real error.
+- PC 1 over SSH: hung past 90 s before the fix; failed in 0.05 s with `ELEVATED_REFUSED`
+  after it. A full `nosblox-core` run then finished: 118 of 131 failure reports name an
+  elevation refusal; 13 do not and are not explained yet (they passed unelevated after
+  TV6). No unelevated run today.

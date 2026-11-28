@@ -4615,7 +4615,11 @@ mod tests {
             .unwrap();
         let (send, receive) = mpsc::channel();
         let edit = std::thread::spawn(move || {
-            receive.recv().unwrap();
+            // No signal means the install stopped before "replace.before"; the
+            // result assertion below then names its error (RV6).
+            if receive.recv().is_err() {
+                return;
+            }
             writer.seek(SeekFrom::Start(0)).unwrap();
             writer.write_all(b"foreign edited settings").unwrap();
             writer.set_len(23).unwrap();
@@ -4629,6 +4633,9 @@ mod tests {
             }
             Ok(())
         });
+        // Let a waiting writer thread go when the hook never fired; without this
+        // the join waited forever (an elevated SSH run hung here for 35 minutes).
+        drop(send);
         edit.join().unwrap();
         assert_eq!(result.unwrap_err().code, "TOUCHED_DRIFT");
         assert_eq!(fs::read(&file).unwrap(), b"foreign edited settings");
