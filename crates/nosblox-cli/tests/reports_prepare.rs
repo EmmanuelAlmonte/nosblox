@@ -238,7 +238,9 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
         NONE_FOUND.to_owned(),
         FIRST.to_owned(),
         fixture.approval_line(0, 1, &v1_b),
-        "  nosblox cannot read this kind of file yet (macho). No capability list.".to_owned(),
+        // TV7: a header-only Mach-O is read (full) and lists no imports.
+        NONE_FOUND.to_owned(),
+        "  notes: lists no imports, which does not show what it can do".to_owned(),
         FIRST.to_owned(),
         fixture.approval_line(0, 2, &mach),
     ];
@@ -278,7 +280,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
     let reports = value["reports"].as_object().unwrap();
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[&sha256(&v1_a)]["capabilities"][0]["id"], "network");
-    assert_eq!(reports[&sha256(&mach)]["analysis"], "none");
+    assert_eq!(reports[&sha256(&mach)]["analysis"], "full"); // TV7
     for bytes in [&v1_a, &v1_b, &mach] {
         // Control: a first approval is `no-baseline`, not a list of added capabilities.
         assert_eq!(
@@ -292,7 +294,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
     assert_eq!(check(evidence, "hash-pin"), "matches");
     assert_eq!(check(evidence, "local-approval"), "present");
     assert_eq!(check(evidence, "blocklist"), "not-listed");
-    assert_eq!(check(evidence, "capability-report"), "not-analysed");
+    assert_eq!(check(evidence, "capability-report"), "ran"); // TV7: every output read
     assert_eq!(check(evidence, "built-from-pinned-source"), "recorded");
     // One lineage entry per output, keyed by the declared output path.
     let lineage = fixture.lineage();
