@@ -1344,3 +1344,28 @@ Emma: "Yes, port them" (the lab scripts).
   reports). 130 name an elevation refusal. The last is a rights test that sees the SSH
   token's enabled Backup and Restore privileges through backup-semantics folder opens.
   Test-only change. Still no unelevated Windows run today.
+
+## 2026-11-28 - Step 2: both machines on Emma's own relay; PC 1 code synced
+
+Emma approved Step 2 with the coordinator's defaults ("yes"): D2 both machines use only
+her relay, D3 home network only, D4 stay on BO2Rust 5211c776, D5 lobby settings stay in
+the game. Earlier the same day she named the relay and asked to drop the LAN dev relay.
+- Relay: `wss://77.112.95.65`, Emma's Netstr v2.0.1 on AWS. NIP-11 lists NIPs 42 and
+  59; reading and publishing need NIP-42 sign-in (a REQ got `AUTH`, then `CLOSED
+  auth-required`). Its Let's Encrypt certificate is for the IP address and valid from
+  2026-11-28 to 2026-12-05, so it must renew by itself.
+- `relay-privacy.json` written by hand (the app was not running on either machine), with a
+  backup beside each: Mac private-only with this relay only (the `ws://10.0.0.118:7777`
+  entry removed); PC 1 new file, private-only with this relay only. Both files load
+  through `RelayPrivacyStore::load` (a scratch program outside the repo, deleted after).
+  The PC 1 file's owner was set back to the user (written from the elevated SSH session).
+- Friends: each machine's npub is in a text file on the other machine's Desktop. The two
+  real identities do not follow each other yet; that needs the apps (Emma).
+- PC 1: checkout fast-forwarded f10fb35 to b20e538 from a git bundle (no GitHub); CLI and
+  app rebuilt `--locked --offline` (CLI 91a41b79…, app 837b9a61…, front end
+  `index-KMnkVnRM.js` unchanged). The Mac app and CLI stay at their 6c1a391 build: the
+  code since then changes no behaviour these apps use, and a rebuild would cost another
+  Keychain prompt.
+
+Not tested: an invite or presence through the relay, sign-in by the real identities, and
+whether the relay passes ephemeral (kind 21059) presence.
