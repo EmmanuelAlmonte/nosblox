@@ -148,10 +148,11 @@ export interface InstallPlan {
     trustApprovalRequired: boolean;
     /** Real API only: CLI plan digest that install must match; null while the plan is incomplete. */
     digest?: string | null;
+    approvalsDigest?: string | null;
     gameRoot?: string;
     downloadApprovalRequired?: boolean;
     downloads?: { filename: string; size: number; source_url: string; sha256: string }[];
-    nativeApprovals?: { name: string; size: number; sha256: string; source: string }[];
+    nativeApprovals?: { name: string; size: number; sha256: string; source: string; approval?: string[] }[];
     /** Real API only: files already installed with the verified bytes; not written, not owned, never removed. */
     keptInPlace?: string[];
     /** Real API only: what install does with each manual component's existing files, in plain words. */
@@ -176,7 +177,7 @@ export interface DownloadConfirmation { confirmed: boolean; expectPlan: string; 
 /** `nosblox fetch <package> --expect-plan <digest> --approve-download --json`. */
 export interface DownloadResult { package: string; state: string; cached: { filename: string; size: number; sha256: string }[]; }
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
-export interface InstallConfirmation { confirmed: boolean; expectPlan: string; approveDownload: boolean; approveNative: boolean; }
+export interface InstallConfirmation { confirmed: boolean; expectPlan: string; expectApprovals?: string; approveDownload: boolean; approveNative: boolean; }
 export interface ActionConfirmation { confirmed: boolean; }
 export interface ProgressStep {
     state: DeploymentState;

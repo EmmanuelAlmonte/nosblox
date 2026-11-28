@@ -119,10 +119,9 @@ impl Fx {
         assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
         view
     }
-    fn missing(&self, plan: &Plan) -> usize {
-        TrustStore::new(&self.data)
-            .unwrap()
-            .missing_approvals(&deploy::native_artifacts(plan).unwrap())
+    fn missing(&self, plan: &Plan, changes: &[Change]) -> usize {
+        let c = core::collect_plan(&self.data, plan, Some(changes), &core::Options::default());
+        nosblox_core::approval::missing(&self.data, plan, &c.memo)
             .unwrap()
             .len()
     }
@@ -234,7 +233,7 @@ fn va15_the_state_sentence_comes_before_each_native_approval_line() {
     // Control: no bare `can:` line.
     assert!(out.lines().all(|line| line.trim() != "can:"), "{out}");
     assert_eq!(out.matches("NATIVE APPROVAL: ").count(), 5);
-    assert_eq!(fx.missing(&plan), 0);
+    assert_eq!(fx.missing(&plan, &changes), 0);
 
     // `launch` passes no reports: only the approval lines, as before, and it
     // stores no report and appends no lineage.
@@ -480,7 +479,7 @@ fn va6_lineage_is_appended_by_the_install_step_and_the_diff_names_exactly_what_c
             .read(&util::sha256(&archive1)),
         Stored::Current(_)
     ));
-    assert_eq!(fx.missing(&plan1), 2);
+    assert_eq!(fx.missing(&plan1, &changes1), 3);
 
     // The gate passes: one entry per native artifact and per written container,
     // also for the hash that needed no new approval.
@@ -605,8 +604,16 @@ fn va14_report_and_lineage_trouble_never_changes_the_approval_step() {
     // Control: the approval step without any report hook.
     let control = Fx::new("control");
     let plan = control.plan(&changes, Some(("SkyCraft-1.zip", &archive)));
-    approve_native_hashes_output(&control.engine, &plan, true, false, None, &mut Vec::new())
-        .unwrap();
+    let control_view = control.view(&plan, &changes);
+    approve_native_hashes_output(
+        &control.engine,
+        &plan,
+        true,
+        false,
+        Some(&control_view),
+        &mut Vec::new(),
+    )
+    .unwrap();
     let approved = |fx: &Fx| -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(fx.data.join("approvals"))
             .unwrap()
@@ -616,7 +623,7 @@ fn va14_report_and_lineage_trouble_never_changes_the_approval_step() {
         names
     };
     let expected = approved(&control);
-    assert_eq!(expected.len(), 3);
+    assert_eq!(expected.len(), 4);
 
     type Break = fn(&Fx);
     let cases: [(&str, Break, &str); 5] = [
@@ -670,7 +677,7 @@ fn va14_report_and_lineage_trouble_never_changes_the_approval_step() {
         result.unwrap_or_else(|error| panic!("{name}: {error}"));
         assert_eq!(out, "", "{name}");
         assert_eq!(approved(&fx), expected, "{name}");
-        assert_eq!(fx.missing(&plan), 0, "{name}");
+        assert_eq!(fx.missing(&plan, &changes), 0, "{name}");
         // The plan and its digest are untouched by storing reports.
         assert_eq!(plan_digest(&plan).unwrap(), digest, "{name}");
         if warning.is_empty() {
@@ -959,4 +966,402 @@ fn va23_cli_keychain_text_is_the_fixed_mac_text() {
         reports::state_lines(Some(&report), None),
         vec!["  can: read saved passwords and keys from the macOS keychain (1)"]
     );
+}
+
+#[test]
+fn va28_same_run_bytes_override_planted_reports_and_upgrade_keeps_floor() {
+    let fx = Fx::new("tv6-source");
+    let bytes = pe("kernel32.dll", &["Sleep"]);
+    let changes = [
+        change("Data/x.bin", &bytes),
+        change("mods.zip", &zip(&[("text", b"plain")])),
+    ];
+    let archive = zip(&[("x.bin", &bytes), ("mods.zip", &changes[1].bytes)]);
+    let plan = fx.plan(&changes, Some(("SkyCraft-fixture.zip", &archive)));
+    let view = fx.view(&plan, &changes);
+    let expected = nosblox_core::approval::missing(&fx.data, &plan, &view.collected.memo).unwrap();
+    assert!(
+        expected
+            .iter()
+            .any(|r| r.artifact.name == "Data/x.bin" && r.approval == ["native-code"])
+    );
+    let mut json =
+        json!({"digest": plan_digest(&plan).unwrap(), "required_approvals": {"native": []}});
+    reports::add_plan_members(
+        &mut json,
+        &fx.data,
+        &plan,
+        nosblox_core::reports::BlocklistCheck::NotListed,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let control = json.clone();
+    let mut planted = inspect::analyze("", b"plain data");
+    planted.sha256 = util::sha256(&bytes);
+    planted.size = bytes.len() as u64;
+    ReportStore::new(&fx.data).unwrap().write(&planted).unwrap();
+    let before = (listing(&fx.data), listing(&fx.game));
+    reports::add_plan_members(
+        &mut json,
+        &fx.data,
+        &plan,
+        nosblox_core::reports::BlocklistCheck::NotListed,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(json, control);
+    assert_eq!((listing(&fx.data), listing(&fx.game)), before);
+    // A pre-TV6 deployment has floor approvals only. Neither execution gate nor
+    // status evidence consults any byte of a content-only file for its gate.
+    for artifact in deploy::native_artifacts(&plan).unwrap() {
+        TrustStore::new(&fx.data)
+            .unwrap()
+            .approve(&artifact, true)
+            .unwrap();
+    }
+    // Isolate the PE gate: approve the container so it cannot mask a PE bypass.
+    let container = expected
+        .iter()
+        .find(|r| r.artifact.name == "mods.zip")
+        .unwrap();
+    TrustStore::new(&fx.data)
+        .unwrap()
+        .approve(&container.artifact, true)
+        .unwrap();
+    let before = listing(&fx.data);
+    fx.engine.check_execution_approval(&plan).unwrap();
+    assert_eq!(listing(&fx.data), before);
+    // Install must still ask for x.bin despite the planted plain-data report.
+    let error = fx.engine.install(plan.clone(), &changes).unwrap_err();
+    assert_eq!(error.code, "APPROVAL_REQUIRED");
+    assert!(!fx.data.join("transactions").exists());
+    let view = fx.view(&plan, &changes);
+    assert_eq!(
+        nosblox_core::approval::missing(&fx.data, &plan, &view.collected.memo)
+            .unwrap()
+            .len(),
+        1
+    );
+    let (result, _, _) = fx.approve(&plan, &changes, true, false);
+    result.unwrap();
+    let deployed = fx.engine.install(plan, &changes).unwrap();
+    for c in &changes {
+        fs::remove_file(
+            fx.data
+                .join("approvals")
+                .join(format!("{}.json", util::sha256(&c.bytes))),
+        )
+        .unwrap();
+    }
+    let before = listing(&fx.data);
+    let approval = fx.engine.check_execution_approval(&deployed.plan);
+    approval.as_ref().unwrap();
+    let _ = reports::ledger_evidence(&fx.engine, &deployed, &approval, false, None);
+    fx.engine.repair("skycraft", false).unwrap();
+    assert_eq!(listing(&fx.data), before);
+    fx.engine.uninstall("skycraft").unwrap();
+}
+
+#[test]
+fn va29_digest_binds_missing_consent_before_any_approval_or_install_write() {
+    let fx = Fx::new("tv6-binding");
+    let changes = [change("Data/x.bin", &pe("kernel32.dll", &["Sleep"]))];
+    let plan = fx.plan(&changes, None);
+    let view = fx.view(&plan, &changes);
+    let missing = nosblox_core::approval::missing(&fx.data, &plan, &view.collected.memo).unwrap();
+    let digest = nosblox_core::approval::digest(&missing).unwrap();
+    assert_eq!(
+        digest,
+        nosblox_core::approval::digest(
+            &nosblox_core::approval::missing(
+                &fx.data,
+                &plan,
+                &fx.view(&plan, &changes).collected.memo
+            )
+            .unwrap()
+        )
+        .unwrap()
+    );
+    let before = (listing(&fx.data), listing(&fx.game));
+    let result = install_approval_checked(
+        &fx.engine,
+        &plan,
+        &changes,
+        false,
+        true,
+        false,
+        Some(&"0".repeat(64)),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    );
+    assert_eq!(result.unwrap_err().code, "PLAN_CHANGED");
+    assert_eq!((listing(&fx.data), listing(&fx.game)), before);
+    let cli = Cli::try_parse_from([
+        "nosblox",
+        "--data-dir",
+        fx.data.to_str().unwrap(),
+        "--steam-root",
+        fx.root.join("steam").to_str().unwrap(),
+        "install",
+        "skycraft",
+        "--expect-plan",
+        &plan_digest(&plan).unwrap(),
+        "--approve-native",
+        "--yes",
+        "--json",
+    ])
+    .unwrap();
+    assert_eq!(run(cli).unwrap_err().code, "PLAN_CHANGED");
+    assert_eq!((listing(&fx.data), listing(&fx.game)), before);
+    // Matching consent reaches the real fixture install, then restores exactly.
+    let mut memo = install_approval_checked(
+        &fx.engine,
+        &plan,
+        &changes,
+        false,
+        true,
+        false,
+        Some(&digest),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let approved = listing(&fx.data);
+    assert!(!fx.data.join("transactions").exists());
+    let new_missing = nosblox_core::approval::missing(&fx.data, &plan, &memo).unwrap();
+    assert!(new_missing.is_empty());
+    assert_ne!(
+        digest,
+        nosblox_core::approval::digest(&new_missing).unwrap()
+    );
+    let error = install_approval_checked(
+        &fx.engine,
+        &plan,
+        &changes,
+        false,
+        true,
+        false,
+        Some(&digest),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "PLAN_CHANGED");
+    assert_eq!(listing(&fx.data), approved);
+    let fresh = nosblox_core::approval::digest(&new_missing).unwrap();
+    install_approval_checked(
+        &fx.engine,
+        &plan,
+        &changes,
+        false,
+        true,
+        false,
+        Some(&fresh),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    fx.engine
+        .install_with_memo(plan, &changes, &mut memo)
+        .unwrap();
+    fx.engine.uninstall("skycraft").unwrap();
+    assert_eq!(listing(&fx.game), before.1);
+}
+
+#[test]
+fn va29_store_change_after_binding_cannot_expand_the_approved_set() {
+    let fx = Fx::new("tv6-binding-race");
+    let changes = [
+        change("a.bin", &pe("a.dll", &["f"])),
+        change("b.bin", &pe("b.dll", &["g"])),
+    ];
+    let plan = fx.plan(&changes, None);
+    let view = fx.view(&plan, &changes);
+    let all = nosblox_core::approval::set(&plan, &view.collected.memo).unwrap();
+    let store = TrustStore::new(&fx.data).unwrap();
+    store.approve(&all[0].artifact, true).unwrap();
+    let bound = nosblox_core::approval::missing(&fx.data, &plan, &view.collected.memo).unwrap();
+    assert_eq!(bound.len(), 1);
+    fs::remove_file(
+        fx.data
+            .join("approvals")
+            .join(format!("{}.json", all[0].artifact.sha256)),
+    )
+    .unwrap();
+    let error = approve_missing_output(
+        &fx.engine,
+        &plan,
+        true,
+        false,
+        Some(&view),
+        bound.into_iter().map(|r| r.artifact).collect(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "APPROVAL_REQUIRED");
+    assert_eq!(
+        store
+            .missing_approvals(&[all[0].artifact.clone()])
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .missing_approvals(&[all[1].artifact.clone()])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!fx.data.join("transactions").exists());
+}
+
+#[test]
+fn va28_content_only_approval_errors_fail_closed_and_incomplete_digest_is_null() {
+    let fx = Fx::new("tv6-corrupt");
+    let changes = [change("x.bin", &pe("x.dll", &["f"]))];
+    let archive = zip(&[("x.bin", &changes[0].bytes)]);
+    let mut plan = fx.plan(&changes, Some(("SkyCraft-fixture.zip", &archive)));
+    let mut view = json!({"digest": "complete", "required_approvals": {"native": []}});
+    fs::create_dir(fx.data.join("approvals")).unwrap();
+    fs::write(
+        fx.data
+            .join("approvals")
+            .join(format!("{}.json", util::sha256(&changes[0].bytes))),
+        b"{corrupt",
+    )
+    .unwrap();
+    assert!(
+        reports::add_plan_members(
+            &mut view,
+            &fx.data,
+            &plan,
+            core::BlocklistCheck::NotListed,
+            &mut Vec::new()
+        )
+        .is_err()
+    );
+    fs::remove_dir_all(fx.data.join("approvals")).unwrap();
+    plan.source_artifacts[0].sha256 = "UNRESOLVED".into();
+    plan.source_artifacts[0].size = PinSize::Marker("UNRESOLVED".into());
+    view["digest"] = Value::Null;
+    reports::add_plan_members(
+        &mut view,
+        &fx.data,
+        &plan,
+        core::BlocklistCheck::NotListed,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(view.as_object().unwrap().contains_key("approvals_digest"));
+    assert!(view["approvals_digest"].is_null());
+    assert_eq!(
+        view["required_approvals"]["native"][0]["approval"],
+        json!(["content-not-read"])
+    );
+}
+
+#[test]
+fn va29_revocation_invalidates_bound_consent_before_writes() {
+    let fx = Fx::new("tv6-revocation-binding");
+    let changes = [change("x.bin", &pe("x.dll", &["f"]))];
+    let plan = fx.plan(&changes, None);
+    let c = fx.view(&plan, &changes);
+    let digest = nosblox_core::approval::digest(
+        &nosblox_core::approval::missing(&fx.data, &plan, &c.collected.memo).unwrap(),
+    )
+    .unwrap();
+    TrustStore::new(&fx.data)
+        .unwrap()
+        .blocklist_add(&util::sha256(&changes[0].bytes), "fixture")
+        .unwrap();
+    let before = (listing(&fx.data), listing(&fx.game));
+    let error = install_approval_checked(
+        &fx.engine,
+        &plan,
+        &changes,
+        false,
+        true,
+        false,
+        Some(&digest),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "PLAN_CHANGED");
+    assert_eq!((listing(&fx.data), listing(&fx.game)), before);
+    assert_eq!(
+        fx.approve(&plan, &changes, true, false).0.unwrap_err().code,
+        "REVOKED_HASH"
+    );
+}
+
+#[test]
+fn va29_stored_display_and_existing_approvals_do_not_complete_uncached_content() {
+    let fx = Fx::new("tv6-uncached-binding");
+    let changes = [change("x.bin", &pe("x.dll", &["f"]))];
+    let archive = zip(&[("x.bin", &changes[0].bytes)]);
+    let plan = fx.plan(&changes, Some(("SkyCraft-fixture.zip", &archive)));
+    fx.approve(&plan, &changes, true, false).0.unwrap();
+    fs::remove_file(fx.data.join("cache").join(util::sha256(&archive))).unwrap();
+    let before = listing(&fx.data);
+    let mut json =
+        json!({"digest": plan_digest(&plan).unwrap(), "required_approvals": {"native": []}});
+    reports::add_plan_members(
+        &mut json,
+        &fx.data,
+        &plan,
+        core::BlocklistCheck::NotListed,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        json["required_approvals"]["native"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!json["capability_reports"].as_object().unwrap().is_empty());
+    assert!(json["approvals_digest"].is_null());
+    assert_eq!(listing(&fx.data), before);
+}
+
+#[test]
+fn va29_digest_uses_canonical_sorted_deduplicated_missing_hashes_and_reasons() {
+    let fx = Fx::new("tv6-digest-format");
+    let bytes = pe("x.dll", &["f"]);
+    let changes = [
+        change("a.bin", &bytes),
+        change("b.bin", &bytes),
+        change("mods.zip", &zip(&[("a", b"text")])),
+    ];
+    let plan = fx.plan(&changes, None);
+    let c = fx.view(&plan, &changes);
+    let missing = nosblox_core::approval::missing(&fx.data, &plan, &c.collected.memo).unwrap();
+    assert_eq!(missing.len(), 2);
+    let mut sorted = missing.clone();
+    sorted.sort_by_key(|r| r.artifact.sha256.clone());
+    let native = sorted
+        .iter()
+        .map(|r| {
+            format!(
+                "{{\"sha256\":\"{}\",\"size\":{},\"approval\":{}}}",
+                r.artifact.sha256,
+                r.artifact.size,
+                serde_json::to_string(&r.approval).unwrap()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let exact = format!(
+        "{{\"schema_version\":1,\"analyzer\":{},\"native\":[{}]}}",
+        inspect::ANALYZER,
+        native
+    );
+    let digest = nosblox_core::approval::digest(&missing).unwrap();
+    assert_eq!(digest, util::sha256(exact.as_bytes()));
+    let mut reversed = missing.clone();
+    reversed.reverse();
+    assert_eq!(digest, nosblox_core::approval::digest(&reversed).unwrap());
+    reversed[0].approval = vec!["content-not-read".into()];
+    assert_ne!(digest, nosblox_core::approval::digest(&reversed).unwrap());
 }

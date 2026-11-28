@@ -7,10 +7,12 @@ import { primaryAction } from '../src/api/policy';
 import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { consentView } from '../src/components/setup/consent';
 import type { InstallPlan, ProgressStep } from '../src/api/types';
+
+const approvalsDigest = '9'.repeat(64);
 type Event = { event: 'start' | 'finished' | 'failed' };
 class Channel { onmessage: (event: Event) => void = () => {}; }
 const digest = 'a'.repeat(64);
-const confirmed = { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false };
+const confirmed = { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false };
 async function collect(stream: AsyncIterable<ProgressStep>) { const steps: ProgressStep[] = []; for await (const step of stream) steps.push(step); return steps; }
 /** Fake host: records every invoke; streamed commands emit start/finished like src-tauri/src/bridge.rs. */
 function setup(handler: (command: string, args?: Record<string, unknown>) => unknown = () => ({})) {
@@ -46,6 +48,7 @@ describe('real Tauri IPC: confirmation flags only after confirmation', () => {
         expect(() => api.install('skycraft')).toThrow('explicitly confirm');
         expect(() => api.install('skycraft', { ...confirmed, confirmed: false })).toThrow('explicitly confirm');
         expect(() => api.install('skycraft', { ...confirmed, expectPlan: '' })).toThrow('explicitly confirm');
+        expect(() => api.install('skycraft', { ...confirmed, expectApprovals: '' })).toThrow('explicitly confirm');
         expect(() => api.launch('skycraft')).toThrow('explicitly confirm');
         expect(() => api.launch('skycraft', { confirmed: false })).toThrow('explicitly confirm');
         expect(() => api.uninstall('skycraft')).toThrow('confirm uninstall');
@@ -57,8 +60,8 @@ describe('real Tauri IPC: confirmation flags only after confirmation', () => {
         const { api, invoke } = setup(() => ({ package: 'skycraft', state: 'deployed' }));
         await collect(api.install('skycraft', { ...confirmed, approveNative: true }));
         await collect(api.install('skycraft', confirmed));
-        expect(invoke.mock.calls[0]).toEqual(['install', { package: 'skycraft', expectPlan: digest, confirmed: true, approveDownload: false, approveNative: true, progress: expect.any(Channel) }]);
-        expect(invoke.mock.calls[1]?.[1]).toMatchObject({ expectPlan: digest, approveDownload: false, approveNative: false });
+        expect(invoke.mock.calls[0]).toEqual(['install', { package: 'skycraft', expectPlan: digest, expectApprovals: approvalsDigest, confirmed: true, approveDownload: false, approveNative: true, progress: expect.any(Channel) }]);
+        expect(invoke.mock.calls[1]?.[1]).toMatchObject({ expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false });
     });
     it('preserves external state by default and sends removal only on opt-in', async () => {
         const { api, invoke } = setup(() => ({ state: 'restored' }));
@@ -132,10 +135,10 @@ describe('real Tauri IPC: manual files and plan', () => {
     it('maps the full real plan without hiding overwrites or approvals', async () => {
         const download = { filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'official release page', sha256: digest };
         const native = { name: 'Data/SKSE/Plugins/SkyCraft.dll', size: 4, source: 'official release page', sha256: 'b'.repeat(64) };
-        const { api, invoke } = setup(() => ({ package: 'skycraft', digest, game_root: 'C:\\Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: ['Data/existing.ini'], created_directories: ['Data/SKSE'], external_state: ['localappdata\\SkyCraft: worlds'], missing_components: [], required_approvals: { download: [download], native: [native] } }));
+        const { api, invoke } = setup(() => ({ package: 'skycraft', digest, approvals_digest: approvalsDigest, game_root: 'C:\\Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: ['Data/existing.ini'], created_directories: ['Data/SKSE'], external_state: ['localappdata\\SkyCraft: worlds'], missing_components: [], required_approvals: { download: [download], native: [native] } }));
         const plan = await api.planInstall('skycraft');
         expect(invoke.mock.calls[0]).toEqual(['install_plan', { package: 'skycraft' }]);
-        expect(plan).toMatchObject({ digest, gameRoot: 'C:\\Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll', 'Data/SKSE/ (new folder)'], overwrites: ['Data/existing.ini'], externalState: ['localappdata\\SkyCraft: worlds'], missing: [], trustApprovalRequired: true, downloadApprovalRequired: true, downloads: [download], nativeApprovals: [native] });
+        expect(plan).toMatchObject({ digest, approvalsDigest, gameRoot: 'C:\\Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll', 'Data/SKSE/ (new folder)'], overwrites: ['Data/existing.ini'], externalState: ['localappdata\\SkyCraft: worlds'], missing: [], trustApprovalRequired: true, downloadApprovalRequired: true, downloads: [download], nativeApprovals: [native] });
     });
 });
 describe('real Tauri IPC: honest package mapping', () => {
@@ -188,7 +191,7 @@ describe('real Tauri IPC: honest package mapping', () => {
     });
 });
 describe('real install plan on the consent screen', () => {
-    const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: ['localappdata\\SkyCraft: worlds'], firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: false, digest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: false, downloads: [], nativeApprovals: [] };
+    const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: ['localappdata\\SkyCraft: worlds'], firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: false, digest, approvalsDigest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: false, downloads: [], nativeApprovals: [] };
     const render = (plan: InstallPlan) => renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {} }));
     const gate = (plan: InstallPlan, mock = false) => consentView(plan, { mock }).gate;
     it('shows the whole plan and sends every required approval with the one Agree click', () => {
@@ -197,14 +200,16 @@ describe('real install plan on the consent screen', () => {
         for (const text of ['C:\\Fixture', 'Data/SKSE/Plugins/SkyCraft.dll', 'Data/existing.ini', 'localappdata\\SkyCraft: worlds', 'SkyCraft-0.1.2.zip', '25,111,237 bytes', 'official release page', 'b'.repeat(64), 'downloads exactly the files listed', 'approves running these exact native file hashes'])
             expect(html, text).toContain(text);
         expect(html).not.toContain('type="checkbox"');
-        expect(gate(plan)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true } });
+        expect(gate(plan)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: true, approveNative: true } });
     });
     it('needs no approval line when nothing requires approval, but still needs a digest', () => {
         const html = render(base);
         expect(html).not.toContain('approves running');
         expect(html).toContain('Nothing is overwritten.');
-        expect(gate(base)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false } });
+        expect(gate(base)).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false } });
         expect(gate({ ...base, digest: null }).kind).toBe('digest');
+        expect(gate({ ...base, approvalsDigest: null }).kind).toBe('digest');
+        expect(gate({ ...base, approvalsDigest: undefined }).kind).toBe('digest');
     });
     it('lists missing requirements and lets the button lead back to them', () => {
         const plan = { ...base, digest: null, missing: ['skse64: pin unresolved; establish separately with Emma'] };

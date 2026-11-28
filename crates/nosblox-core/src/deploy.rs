@@ -669,6 +669,45 @@ pub fn plan_with_present(
         transaction_started_ns,
     })
 }
+/// One planned file, written or kept in place.
+pub struct PlanFile<'a> {
+    pub path: &'a str,
+    pub size: u64,
+    pub sha256: &'a str,
+    pub write: Option<usize>,
+}
+pub fn plan_files(plan: &Plan) -> impl Iterator<Item = PlanFile<'_>> {
+    plan.writes
+        .iter()
+        .enumerate()
+        .map(|(index, w)| PlanFile {
+            path: &w.path,
+            size: w.size,
+            sha256: &w.post_sha256,
+            write: Some(index),
+        })
+        .chain(plan.verified_present.iter().map(|p| PlanFile {
+            path: &p.path,
+            size: p.size,
+            sha256: &p.sha256,
+            write: None,
+        }))
+}
+pub fn pinned_empty(file: &PlanFile<'_>) -> bool {
+    file.size == 0 && file.sha256 == util::sha256(&[])
+}
+pub fn file_artifact(plan: &Plan, file: &PlanFile<'_>) -> crate::trust::NativeArtifact {
+    crate::trust::NativeArtifact {
+        name: file.path.into(),
+        size: file.size,
+        sha256: file.sha256.into(),
+        source: plan
+            .native_sources
+            .get(file.path)
+            .cloned()
+            .unwrap_or_else(|| crate::trust::LOCAL_FIXTURE_SOURCE.into()),
+    }
+}
 pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>> {
     let mut artifacts = Vec::new();
     for input in &plan.source_artifacts {
@@ -693,8 +732,7 @@ pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>
                 .map(|p| (&p.path, p.size, &p.sha256)),
         );
     for (path, size, sha256) in files {
-        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        if matches!(ext.as_str(), "exe" | "dll" | "asi") {
+        if !crate::approval::name_reasons(path).is_empty() {
             artifacts.push(crate::trust::NativeArtifact {
                 name: path.clone(),
                 size,
@@ -746,6 +784,55 @@ impl Engine {
         self.check_blocklist(plan)?;
         let store = crate::trust::TrustStore::new(&self.data_dir)?;
         store.check_artifacts(&native_artifacts(plan)?)
+    }
+    /// Content gate: held post-images for install; durable post-images for replay.
+    /// No stored report and no fallback to the deployed copy of a written file.
+    fn content_gate(
+        &self,
+        plan: &Plan,
+        held: Option<&[Change]>,
+        memo: &mut crate::approval::Memo,
+    ) -> Result<()> {
+        self.check_blocklist(plan)?;
+        for file in plan_files(plan) {
+            let bytes = if let Some(index) = file.write {
+                match held {
+                    Some(changes) => changes
+                        .get(index)
+                        .filter(|c| c.path == file.path)
+                        .map(|c| c.bytes.clone()),
+                    None => match crate::reports::read_pinned(
+                        &self.data_dir,
+                        &format!("transactions/{}/post-{index}", plan.transaction_id),
+                        file.sha256,
+                        crate::components::MAX_FILE_BYTES,
+                    ) {
+                        crate::reports::PinnedRead::Bytes(bytes) => Some(bytes),
+                        _ => None,
+                    },
+                }
+            } else {
+                match crate::reports::read_pinned(
+                    &plan.game_root,
+                    file.path,
+                    file.sha256,
+                    crate::components::MAX_FILE_BYTES,
+                ) {
+                    crate::reports::PinnedRead::Bytes(bytes) => Some(bytes),
+                    _ => None,
+                }
+            };
+            if let Some(bytes) = bytes {
+                if bytes.len() as u64 != file.size || util::sha256(&bytes) != file.sha256 {
+                    return Err(Error::new(
+                        "INVALID_PLAN",
+                        "Changed post-image differs from displayed plan",
+                    ));
+                }
+                memo.analyze(&bytes, &crate::inspect::Limits::default());
+            }
+        }
+        crate::approval::require(&self.data_dir, plan, memo)
     }
     pub fn check_blocklist(&self, plan: &Plan) -> Result<()> {
         let store = crate::trust::TrustStore::new(&self.data_dir)?;
@@ -1113,13 +1200,31 @@ impl Engine {
         hook(&format!("journal.{step}.after"))
     }
     pub fn install(&self, plan: Plan, changes: &[Change]) -> Result<Ledger> {
-        self.install_inner(plan, changes, &mut |_| Ok(()))
+        self.install_with_memo(plan, changes, &mut crate::approval::Memo::default())
     }
+    pub fn install_with_memo(
+        &self,
+        plan: Plan,
+        changes: &[Change],
+        memo: &mut crate::approval::Memo,
+    ) -> Result<Ledger> {
+        self.install_inner_memo(plan, changes, &mut |_| Ok(()), memo)
+    }
+    #[cfg(all(test, windows))]
     fn install_inner(
+        &self,
+        plan: Plan,
+        changes: &[Change],
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+    ) -> Result<Ledger> {
+        self.install_inner_memo(plan, changes, hook, &mut crate::approval::Memo::default())
+    }
+    fn install_inner_memo(
         &self,
         mut plan: Plan,
         changes: &[Change],
         hook: &mut dyn FnMut(&str) -> Result<()>,
+        memo: &mut crate::approval::Memo,
     ) -> Result<Ledger> {
         let _lock = self.lock()?;
         #[cfg(windows)]
@@ -1169,7 +1274,7 @@ impl Engine {
         };
         self.validate_ledger(&ledger)?;
         self.detect_installation_authority(&ledger)?;
-        self.check_execution_approval(&ledger.plan)?;
+        self.content_gate(&ledger.plan, Some(changes), memo)?;
         self.require_inactive(&ledger.plan.game_root)?;
         if changes.len() != ledger.plan.writes.len() {
             return Err(Error::new(
@@ -1243,7 +1348,7 @@ impl Engine {
             &serde_json::to_vec_pretty(&ledger)?,
         )?;
         hook("journal.planned.after")?;
-        self.apply(&mut ledger, hook)?;
+        self.apply_memo(&mut ledger, hook, memo)?;
         Ok(ledger)
     }
     fn prepare(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
@@ -1286,6 +1391,14 @@ impl Engine {
         Ok(())
     }
     fn apply(&self, ledger: &mut Ledger, hook: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        self.apply_memo(ledger, hook, &mut crate::approval::Memo::default())
+    }
+    fn apply_memo(
+        &self,
+        ledger: &mut Ledger,
+        hook: &mut dyn FnMut(&str) -> Result<()>,
+        memo: &mut crate::approval::Memo,
+    ) -> Result<()> {
         self.check_plan_intent(ledger)?;
         #[cfg(windows)]
         if crate::supervisor::is_elevated()? {
@@ -1294,12 +1407,17 @@ impl Engine {
                 "Resume deployment only from an unelevated nosblox process; never elevate.",
             ));
         }
-        self.check_execution_approval(&ledger.plan)?;
         if ledger.state == State::Deployed {
+            self.check_execution_approval(&ledger.plan)?;
             self.check_owner(ledger)?;
             self.prepare(ledger, hook)?;
             return Ok(());
         }
+        self.content_gate(&ledger.plan, None, memo).map_err(|error| {
+            if error.code == "APPROVAL_REQUIRED" {
+                Error::new(error.code, format!("{}. A deployment does not continue while an approval is missing; `nosblox repair {} --rollback` restores the original files and needs no approval", error.message, ledger.plan.package_id))
+            } else { error }
+        })?;
         if util::sha256_file(&util::safe_join(
             &ledger.plan.game_root,
             &ledger.plan.game_executable,
@@ -2444,8 +2562,14 @@ mod tests {
             )
             .unwrap();
             let store = crate::trust::TrustStore::new(&self.data).unwrap();
-            for artifact in native_artifacts(&planned).unwrap() {
-                store.approve(&artifact, true).unwrap();
+            let collected = crate::reports::collect_plan(
+                &self.data,
+                &planned,
+                Some(&Self::changes()),
+                &crate::reports::Options::default(),
+            );
+            for required in crate::approval::set(&planned, &collected.memo).unwrap() {
+                store.approve(&required.artifact, true).unwrap();
             }
             planned
         }
@@ -2497,8 +2621,14 @@ mod tests {
             )
             .unwrap();
             let store = crate::trust::TrustStore::new(&self.data).unwrap();
-            for artifact in native_artifacts(&planned).unwrap() {
-                store.approve(&artifact, true).unwrap();
+            let collected = crate::reports::collect_plan(
+                &self.data,
+                &planned,
+                Some(&Self::changes()),
+                &crate::reports::Options::default(),
+            );
+            for required in crate::approval::set(&planned, &collected.memo).unwrap() {
+                store.approve(&required.artifact, true).unwrap();
             }
             planned
         }
@@ -4621,3 +4751,7 @@ mod tests {
         assert!(engine.lock().is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "tv6_tests.rs"]
+mod tv6_tests;

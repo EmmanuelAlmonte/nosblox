@@ -17,6 +17,8 @@ import type { InstallPlan, PortStatus } from '../src/api/types';
 import screen from '../src/screens/PackageScreen.tsx?raw';
 import consentSource from '../src/components/setup/ConsentScreen.tsx?raw';
 
+const approvalsDigest = '9'.repeat(64);
+
 const sha = (pair: string) => pair.repeat(32);
 const A = sha('a1'); const B = sha('b2'); const C = sha('c3');
 const report = (sha256: string, over: Record<string, unknown> = {}) => ({ schema_version: 1, analyzer: 2, sha256, size: 4096, format: 'pe', analysis: 'full', reason: null,
@@ -221,7 +223,7 @@ describe('consent needs every file state on screen', () => {
 describe('consent screen: per-file reports above native consent', () => {
     const digest = sha('d4');
     const native = [{ name: 'Data/SKSE/Plugins/SkyCraft.dll', size: 4036608, sha256: A, source: 'SkyCraft-0.1.2.zip' }, { name: 'skse64_loader.exe', size: 300000, sha256: B, source: 'SKSE' }];
-    const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: [], firstLaunch: [], missing: [], trustApprovalRequired: true, digest, gameRoot: 'C:\\Fixture',
+    const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: [], firstLaunch: [], missing: [], trustApprovalRequired: true, digest, approvalsDigest, gameRoot: 'C:\\Fixture',
         downloadApprovalRequired: false, downloads: [], nativeApprovals: native };
     const render = (plan: InstallPlan, extra: Partial<Parameters<typeof ConsentScreen>[0]> = {}) => renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {}, ...extra }));
     // Group 1 holds the disabled attribute: the one consent click is off.
@@ -501,7 +503,7 @@ describe('real adapter: reports, diffs and evidence cross the IPC unchanged', ()
     const digest = sha('d4');
     const D = sha('e5');
     const native = [{ name: 'Data/SKSE/Plugins/SkyCraft.dll', size: 4036608, sha256: A, source: 'SkyCraft-0.1.2.zip' }, { name: 'skse64_loader.exe', size: 300000, sha256: B, source: 'SKSE' }];
-    const cliPlan = (over: Record<string, unknown> = {}) => ({ package: 'skycraft', digest, game_root: 'C:/Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], created_directories: [], external_state: [], missing_components: [],
+    const cliPlan = (over: Record<string, unknown> = {}) => ({ package: 'skycraft', digest, approvals_digest: approvalsDigest, game_root: 'C:/Fixture', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], created_directories: [], external_state: [], missing_components: [],
         required_approvals: { download: [], native }, ...over });
     const evidence = { level: 'unverified', checks: [{ id: 'hash-pin', outcome: 'matches' }, { id: 'capability-report', outcome: 'partial' }] };
 

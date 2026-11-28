@@ -1,8 +1,8 @@
 //! Capability reports, diffs and evidence in CLI output
 //! (docs/design/verification-and-tips.md 2.2 to 2.5, rows TV2 to TV4).
 //!
-//! Nothing here can fail a command or change an approval decision, a plan, a
-//! plan digest, a ledger or an exit code: every report, store or lineage
+//! Same-run content decisions supply the approval set and its separate digest.
+//! Reports never change a Plan, its digest or a ledger: every report, store or lineage
 //! problem becomes one warning line on the given error stream and the file is
 //! treated as missing. `plan`, `status` and `port-status` only read; `inspect`,
 //! `install` and `prepare` are the writers of `<data>/reports/`.
@@ -416,8 +416,21 @@ pub(crate) fn add_plan_members(
     plan: &Plan,
     blocklist: BlocklistCheck,
     err: &mut dyn Write,
-) {
+) -> Result<()> {
     let reports = plan_view(data, plan, None, false, Mode::Read, err);
+    // Only the same-run memo decides consent. Stored display reports cannot narrow it.
+    let mut known = plan.clone();
+    known
+        .source_artifacts
+        .retain(|a| nosblox_core::util::valid_hash(&a.sha256) && a.size.resolved().is_ok());
+    let missing = nosblox_core::approval::missing(data, &known, &reports.collected.memo)?;
+    view["approvals_digest"] = if view["digest"].is_null() || reports.collected.approval_incomplete
+    {
+        Value::Null
+    } else {
+        Value::String(nosblox_core::approval::digest(&missing)?)
+    };
+    view["required_approvals"]["native"] = serde_json::to_value(missing)?;
     let native_missing = view["required_approvals"]["native"]
         .as_array()
         .is_some_and(|missing| !missing.is_empty());
@@ -438,6 +451,7 @@ pub(crate) fn add_plan_members(
         capability_report: CapabilityCheck::of(&reports.collected),
         built_from_pinned_source: PinnedSource::NotApplicable,
     });
+    Ok(())
 }
 
 /// One `status --json` item's evidence, from the ledger's recorded plan, the

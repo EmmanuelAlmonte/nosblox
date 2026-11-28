@@ -67,7 +67,7 @@ impl Fixture {
             &changes,
         )
         .unwrap();
-        approve_fixture(&self.data, &plan);
+        approve_fixture(&self.data, &plan, &changes);
         Engine::with_steam_roots(&self.data, vec![self.root.join("steam")])
             .unwrap()
             .install(plan, &changes)
@@ -488,7 +488,7 @@ fn revocation_during_confirmation_and_pre_resume_prevents_owned_loader_execution
         &changes,
     )
     .unwrap();
-    approve_fixture(&f.data, &plan);
+    approve_fixture(&f.data, &plan, &changes);
     let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
     engine.install(plan.clone(), &changes).unwrap();
     let hash = plan.writes[0].post_sha256.clone();
@@ -649,7 +649,7 @@ fn main(){
         &changes,
     )
     .unwrap();
-    approve_fixture(&f.data, &plan);
+    approve_fixture(&f.data, &plan, &changes);
     Engine::with_steam_roots(&f.data, vec![f.root.join("steam")])
         .unwrap()
         .install(plan, &changes)
@@ -722,10 +722,16 @@ fn main(){
         .unwrap();
 }
 
-fn approve_fixture(data: &std::path::Path, plan: &nosblox_core::deploy::Plan) {
+fn approve_fixture(data: &std::path::Path, plan: &nosblox_core::deploy::Plan, changes: &[Change]) {
     let store = nosblox_core::trust::TrustStore::new(data).unwrap();
-    for artifact in nosblox_core::deploy::native_artifacts(plan).unwrap() {
-        store.approve(&artifact, true).unwrap();
+    let collected = nosblox_core::reports::collect_plan(
+        data,
+        plan,
+        Some(changes),
+        &nosblox_core::reports::Options::default(),
+    );
+    for required in nosblox_core::approval::set(plan, &collected.memo).unwrap() {
+        store.approve(&required.artifact, true).unwrap();
     }
 }
 

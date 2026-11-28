@@ -487,7 +487,7 @@ impl Walk<'_> {
 
 #[cfg(test)]
 #[path = "../tests/inspect_support.rs"]
-mod inspect_support;
+pub(crate) mod inspect_support;
 
 #[cfg(test)]
 mod tests {

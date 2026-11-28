@@ -94,8 +94,14 @@ impl Fixture {
         )
         .unwrap();
         let store = TrustStore::new(&self.data).unwrap();
-        for artifact in deploy::native_artifacts(&plan).unwrap() {
-            store.approve(&artifact, true).unwrap();
+        let collected = nosblox_core::reports::collect_plan(
+            &self.data,
+            &plan,
+            Some(changes),
+            &nosblox_core::reports::Options::default(),
+        );
+        for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+            store.approve(&required.artifact, true).unwrap();
         }
         self.engine().install(plan.clone(), changes).unwrap();
         plan
@@ -334,6 +340,7 @@ fn va7_plan_json_gains_its_members_next_to_required_approvals_and_writes_nothing
         keys(&plan),
         [
             "adds",
+            "approvals_digest",
             "capability_diffs",
             "capability_reports",
             "capability_unavailable",

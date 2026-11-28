@@ -34,7 +34,7 @@ export interface ConsentView {
 
 /** The exact confirmation the one click sends for this plan. */
 export function installConfirmation(plan: InstallPlan): InstallConfirmation {
-    return { confirmed: true, expectPlan: plan.digest ?? '', approveDownload: plan.downloadApprovalRequired === true, approveNative: plan.trustApprovalRequired };
+    return { confirmed: true, expectPlan: plan.digest ?? '', expectApprovals: plan.approvalsDigest ?? '', approveDownload: plan.downloadApprovalRequired === true, approveNative: plan.trustApprovalRequired };
 }
 
 /**
@@ -56,7 +56,7 @@ export function consentView(plan: InstallPlan, options: { pending?: boolean; moc
     if (options.mock) return { ...base, gate: { kind: 'ready', confirmation: installConfirmation(plan) } };
     if (options.pending) return { ...base, gate: { kind: 'pending' } };
     if (files.length > 0 && !consentShown(files, views)) return { ...base, gate: { kind: 'reports' } };
-    if (!plan.digest) return { ...base, gate: { kind: 'digest' } };
+    if (!plan.digest || !plan.approvalsDigest) return { ...base, gate: { kind: 'digest' } };
     return { ...base, gate: { kind: 'ready', confirmation: installConfirmation(plan) } };
 }
 

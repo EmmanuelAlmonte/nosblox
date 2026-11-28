@@ -25,6 +25,8 @@ import type { InstallPlan, LauncherPackage } from '../src/api/types';
 import packageScreenSource from '../src/screens/PackageScreen.tsx?raw';
 import consentSource from '../src/components/setup/ConsentScreen.tsx?raw';
 
+const approvalsDigest = '9'.repeat(64);
+
 const hooks = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, effects: [] as (() => void)[], enabled: false,
     effectCursor: 0, dependencies: [] as (readonly unknown[] | undefined)[], cleanups: [] as (void | (() => void))[] }));
 const mode = vi.hoisted(() => ({ mock: false }));
@@ -95,7 +97,7 @@ const native = [{ name: 'Data/SKSE/Plugins/SkyCraft.dll', size: 4036608, sha256:
 const download = { filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'https://github.com/chasmlol/SkyCraft/releases', sha256: C };
 /** A complete real plan: a download, two native files with reports, and a digest. */
 const realPlan = (over: Partial<InstallPlan> = {}): InstallPlan => ({ packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: ['Data/existing.ini'], externalState: ['%LOCALAPPDATA%\\SkyCraft'],
-    firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: true, digest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: true, downloads: [download],
+    firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: true, digest, approvalsDigest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: true, downloads: [download],
     nativeApprovals: native, capabilityReports: { [A]: report(A), [B]: report(B) }, ...over });
 
 async function screen(over: Partial<LauncherPackage> = {}, options: { autoPlay?: boolean; id?: string; api?: MockApi } = {}) {
@@ -259,7 +261,7 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         const agree = elements(tree).find(el => el.type === 'button' && text(el) === 'Agree and set up')!;
         expect(agree.props.disabled).toBe(false);
         (agree.props.onClick as () => void)(); await settle(); mounted!.render();
-        expect(install).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true });
+        expect(install).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: true, approveNative: true });
     });
     it('after a successful install it goes on to Play without reading the plan again, even before the package reloads', async () => {
         const api = new MockApi(0);
@@ -288,8 +290,8 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         expect(mounted!.find<{ current: string }>(SetupStepper)!.current).toBe('review');
     });
     it('installConfirmation carries exactly the approvals the plan requires', () => {
-        expect(installConfirmation(realPlan())).toEqual({ confirmed: true, expectPlan: digest, approveDownload: true, approveNative: true });
-        expect(installConfirmation(realPlan({ downloadApprovalRequired: false, trustApprovalRequired: false }))).toEqual({ confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false });
+        expect(installConfirmation(realPlan())).toEqual({ confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: true, approveNative: true });
+        expect(installConfirmation(realPlan({ downloadApprovalRequired: false, trustApprovalRequired: false }))).toEqual({ confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false });
     });
     const render = (plan: InstallPlan, extra: Partial<Parameters<typeof ConsentScreen>[0]> = {}) => renderToStaticMarkup(React.createElement(ConsentScreen, { plan, mock: false, facts: [], onHowChecks: () => {}, onAgree: () => {}, onGoBack: () => {}, onNotNow: () => {}, ...extra }));
     const agreeButton = (html: string) => /<button class="btn btn-play"( disabled="")?>Agree and set up<\/button>/.exec(html);
@@ -318,10 +320,11 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
     });
     it('needs a complete digest in the real window, and keeps the original mock rule', () => {
         expect(consentView(realPlan({ digest: null }), { mock: false }).gate.kind).toBe('digest');
+        expect(consentView(realPlan({ approvalsDigest: null }), { mock: false }).gate.kind).toBe('digest');
         expect(agreeButton(render(realPlan({ digest: null })))![1]).toBe(' disabled=""');
         expect(consentView(realPlan({ digest: undefined, nativeApprovals: [] }), { mock: true }).gate.kind).toBe('ready');
         const none = realPlan({ trustApprovalRequired: false, downloadApprovalRequired: false, downloads: [], nativeApprovals: [] });
-        expect(consentView(none, { mock: false }).gate).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false } });
+        expect(consentView(none, { mock: false }).gate).toEqual({ kind: 'ready', confirmation: { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false } });
     });
     it('missing requirements lead back to Get the files instead of Agree', () => {
         const goBack = vi.fn();

@@ -536,6 +536,8 @@ fn va19_the_store_uses_only_well_formed_facts_of_their_own_file() {
     // (here one of a file that was never read) takes its fact with it.
     let other = "d".repeat(64);
     let collected = reports::Collected {
+        memo: Default::default(),
+        approval_incomplete: false,
         slots: Vec::new(),
         reports: [(other.clone(), too_large_report(&other, 1))].into(),
         computed: [other.clone()].into(),
