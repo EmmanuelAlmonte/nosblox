@@ -196,8 +196,13 @@ fn va15_the_state_sentence_comes_before_each_native_approval_line() {
     assert_eq!(err, "");
     let line = |path: &str| {
         let entry = plan.writes.iter().find(|w| w.path == path).unwrap();
+        let reasons = if matches!(path, "Data/c.dll" | "Data/d.dll") {
+            "native-code, native-name, partial-analysis"
+        } else {
+            "native-code, native-name"
+        };
         format!(
-            "NATIVE APPROVAL: {path} | {} bytes | sha256 {} | source local-fixture\n",
+            "NATIVE APPROVAL: {path} | {} bytes | sha256 {} | source local-fixture | approval {reasons}\n",
             entry.size, entry.post_sha256
         )
     };
@@ -249,7 +254,13 @@ fn va15_the_state_sentence_comes_before_each_native_approval_line() {
         "Data/d.dll",
         "Data/e.exe",
     ]
-    .map(line)
+    .map(|path| {
+        let entry = plan.writes.iter().find(|w| w.path == path).unwrap();
+        format!(
+            "NATIVE APPROVAL: {path} | {} bytes | sha256 {} | source local-fixture\n",
+            entry.size, entry.post_sha256
+        )
+    })
     .concat();
     assert_eq!(out, lines);
     assert!(!fx.data.join("reports").exists());
@@ -1296,7 +1307,7 @@ fn va29_revocation_invalidates_bound_consent_before_writes() {
 }
 
 #[test]
-fn va29_stored_display_and_existing_approvals_do_not_complete_uncached_content() {
+fn review_empty_missing_set_has_digest_despite_uncached_stored_display() {
     let fx = Fx::new("tv6-uncached-binding");
     let changes = [change("x.bin", &pe("x.dll", &["f"]))];
     let archive = zip(&[("x.bin", &changes[0].bytes)]);
@@ -1321,7 +1332,10 @@ fn va29_stored_display_and_existing_approvals_do_not_complete_uncached_content()
             .is_empty()
     );
     assert!(!json["capability_reports"].as_object().unwrap().is_empty());
-    assert!(json["approvals_digest"].is_null());
+    assert_eq!(
+        json["approvals_digest"],
+        nosblox_core::approval::digest(&[]).unwrap()
+    );
     assert_eq!(listing(&fx.data), before);
 }
 
@@ -1364,4 +1378,299 @@ fn va29_digest_uses_canonical_sorted_deduplicated_missing_hashes_and_reasons() {
     assert_eq!(digest, nosblox_core::approval::digest(&reversed).unwrap());
     reversed[0].approval = vec!["content-not-read".into()];
     assert_ne!(digest, nosblox_core::approval::digest(&reversed).unwrap());
+}
+
+// These seams exist only in the unit-test executable, are scoped to one thread,
+// and admit only the registered synthetic game's exact bytes. Normal CLI builds
+// have neither the seam nor an environment flag that could turn it on.
+std::thread_local! {
+    static RUN_FIXTURE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static RUN_JSON: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+pub(super) fn run_fixture_admits(path: &Path) -> bool {
+    RUN_FIXTURE.with(|root| {
+        root.borrow().as_ref().is_some_and(|root| {
+            root == path
+                && util::sha256_file(&path.join("SkyrimSE.exe"))
+                    .is_ok_and(|hash| hash == util::sha256(b"synthetic executable; never launched"))
+        })
+    })
+}
+pub(super) fn capture_run_json(value: &impl serde::Serialize) -> Result<bool> {
+    RUN_JSON.with(|slot| {
+        let mut capture = slot.borrow_mut();
+        if let Some(values) = capture.as_mut() {
+            values.push(serde_json::to_value(value)?);
+            return Ok(true);
+        }
+        Ok(false)
+    })
+}
+struct RunScope;
+impl RunScope {
+    fn fixture(fx: &Fx) -> Self {
+        RUN_FIXTURE.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some(fx.game.canonicalize().unwrap());
+        });
+        Self
+    }
+    fn call(fx: &Fx, catalog: &Path, args: &[&str]) -> Value {
+        struct Capture;
+        impl Drop for Capture {
+            fn drop(&mut self) {
+                RUN_JSON.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        RUN_JSON.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some(Vec::new());
+        });
+        let _capture = Capture;
+        let steam = fx.root.join("steam");
+        let mut argv = vec![
+            "nosblox",
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "--data-dir",
+            fx.data.to_str().unwrap(),
+            "--steam-root",
+            steam.to_str().unwrap(),
+        ];
+        argv.extend(args);
+        run(Cli::try_parse_from(argv).unwrap()).unwrap();
+        RUN_JSON.with(|slot| {
+            let mut values = slot.borrow_mut();
+            let values = values.as_mut().unwrap();
+            assert_eq!(values.len(), 1);
+            values.pop().unwrap()
+        })
+    }
+}
+impl Drop for RunScope {
+    fn drop(&mut self) {
+        RUN_FIXTURE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+fn run_catalog(fx: &Fx) -> (PathBuf, Vec<Change>) {
+    let changes = vec![
+        change("Data/x.bin", &pe("x.dll", &["f"])),
+        change(
+            "Data/mods.jar",
+            &zip(&[("x.class", &class_referencing(&["java/net/Socket"]))]),
+        ),
+        change("Data/hook.js", b"plain script without marker"),
+        change("Data/notes.txt", b"plain data"),
+    ];
+    let archive = zip(&changes
+        .iter()
+        .map(|c| (c.path.strip_prefix("Data/").unwrap(), c.bytes.as_slice()))
+        .collect::<Vec<_>>());
+    let plan = fx.plan(&changes, Some(("SkyCraft-fixture.zip", &archive)));
+    let mut package: Value =
+        serde_json::from_str(include_str!("../../../manifests/skycraft.json")).unwrap();
+    package["artifacts"] = serde_json::to_value(&plan.source_artifacts).unwrap();
+    package["passthrough"]["operations"] = json!([
+        {"op":"require-file", "root":"game", "path":"SkyrimSE.exe", "sha256": util::sha256(b"synthetic executable; never launched")},
+        {"op":"extract-to", "artifact":"skycraft", "root":"game", "destination":"Data", "members":changes.iter().map(|c| json!({"source":c.path.strip_prefix("Data/").unwrap(),"destination":c.path.strip_prefix("Data/").unwrap(),"size":c.bytes.len(),"sha256":util::sha256(&c.bytes)})).collect::<Vec<_>>()}
+    ]);
+    Package::from_value(package.clone()).unwrap();
+    let catalog = fx.root.join("run-catalog");
+    fs::create_dir_all(catalog.join("manifests")).unwrap();
+    fs::write(
+        catalog.join("manifests/skycraft.json"),
+        serde_json::to_vec(&package).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        catalog.join("manifests/components.json"),
+        b"{\"schema_version\":1,\"components\":[]}",
+    )
+    .unwrap();
+    (catalog, changes)
+}
+
+#[test]
+fn review_real_run_plan_digest_is_accepted_by_install_and_restores() {
+    let fx = Fx::new("review-real-run");
+    let (catalog, changes) = run_catalog(&fx);
+    assert!(select_game(Some(&fx.game), fx.engine.steam_roots()).is_err());
+    let _scope = RunScope::fixture(&fx);
+    let baseline = listing(&fx.game);
+    let before_data = listing(&fx.data);
+    let plan = RunScope::call(
+        &fx,
+        &catalog,
+        &["plan", "skycraft", "--full-baseline", "--json"],
+    );
+    assert_eq!(listing(&fx.data), before_data);
+    assert!(
+        plan["missing_components"].as_array().unwrap().is_empty(),
+        "{plan}"
+    );
+    assert_eq!(
+        plan["required_approvals"]["native"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let d = plan["digest"].as_str().unwrap();
+    let a = plan["approvals_digest"].as_str().unwrap();
+    let second = RunScope::call(
+        &fx,
+        &catalog,
+        &["plan", "skycraft", "--full-baseline", "--json"],
+    );
+    assert_eq!(second["approvals_digest"], a);
+    let installed = RunScope::call(
+        &fx,
+        &catalog,
+        &[
+            "install",
+            "skycraft",
+            "--full-baseline",
+            "--expect-plan",
+            d,
+            "--expect-approvals",
+            a,
+            "--approve-native",
+            "--yes",
+            "--json",
+        ],
+    );
+    assert_eq!(installed["state"], "deployed");
+    for c in changes {
+        assert_eq!(fs::read(fx.game.join(c.path)).unwrap(), c.bytes);
+    }
+    let restored = RunScope::call(&fx, &catalog, &["uninstall", "skycraft", "--yes", "--json"]);
+    assert_eq!(restored["state"], "restored");
+    fx.engine.verify("skycraft", true).unwrap();
+    assert_eq!(listing(&fx.game), baseline);
+}
+
+#[test]
+fn review_pre_tv6_extended_names_keep_launch_status_and_deployed_repair_floor() {
+    let fx = Fx::new("review-upgrade");
+    let (catalog, _) = run_catalog(&fx);
+    let changes = [
+        change(
+            "old.jar",
+            &zip(&[("x.class", &class_referencing(&["java/net/Socket"]))]),
+        ),
+        change("old.js", b"unmarked script"),
+        change("loader.dll", b"legacy floor"),
+    ];
+    let plan = fx.plan(&changes, None);
+    let view = fx.view(&plan, &changes);
+    // Fresh installs still require both extended names, independently of the legacy floor.
+    let fresh = nosblox_core::approval::missing(&fx.data, &plan, &view.collected.memo).unwrap();
+    assert!(
+        fresh
+            .iter()
+            .any(|r| r.artifact.name == "old.jar" && r.approval == ["container", "script-name"])
+    );
+    assert!(
+        fresh
+            .iter()
+            .any(|r| r.artifact.name == "old.js" && r.approval == ["script-name"])
+    );
+    assert_eq!(
+        fx.engine.install(plan.clone(), &changes).unwrap_err().code,
+        "APPROVAL_REQUIRED"
+    );
+    fx.approve(&plan, &changes, true, false).0.unwrap();
+    let deployed = fx.engine.install(plan, &changes).unwrap();
+    // Recreate the exact approval-store state of a pre-TV6 deployment.
+    for c in &changes[..2] {
+        fs::remove_file(
+            fx.data
+                .join("approvals")
+                .join(format!("{}.json", util::sha256(&c.bytes))),
+        )
+        .unwrap();
+    }
+    let before = listing(&fx.data);
+    fx.engine.check_execution_approval(&deployed.plan).unwrap(); // the launch gate; no process is started
+    fx.engine.repair("skycraft", false).unwrap();
+    let _scope = RunScope::fixture(&fx);
+    let status = RunScope::call(&fx, &catalog, &["status", "--json"]);
+    assert_eq!(status[0]["native_approved"], true, "{status}");
+    assert!(status[0]["approval_error"].is_null());
+    assert_eq!(listing(&fx.data), before);
+    fx.engine.uninstall("skycraft").unwrap();
+}
+
+#[test]
+fn review_uncached_missing_approvals_keep_null_digest_and_download_offer() {
+    let fx = Fx::new("review-download");
+    let changes = [change("x.bin", &pe("x.dll", &["f"]))];
+    let archive = zip(&[("x.bin", &changes[0].bytes)]);
+    let plan = fx.plan(&changes, Some(("SkyCraft-fixture.zip", &archive)));
+    fs::remove_file(fx.data.join("cache").join(util::sha256(&archive))).unwrap();
+    let mut json =
+        json!({"digest": plan_digest(&plan).unwrap(), "required_approvals": {"native": []}});
+    reports::add_plan_members(
+        &mut json,
+        &fx.data,
+        &plan,
+        core::BlocklistCheck::NotListed,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(
+        !json["required_approvals"]["native"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(json["approvals_digest"].is_null());
+}
+
+#[test]
+fn review_bound_revocation_uses_same_condition_with_or_without_approve_flag() {
+    let fx = Fx::new("review-revocation-condition");
+    let (catalog, _) = run_catalog(&fx);
+    let _scope = RunScope::fixture(&fx);
+    let plan = RunScope::call(&fx, &catalog, &["plan", "skycraft", "--json"]);
+    let hash = plan["required_approvals"]["native"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["approval"] == json!(["artifact-id"]))
+        .unwrap()["sha256"]
+        .as_str()
+        .unwrap();
+    TrustStore::new(&fx.data)
+        .unwrap()
+        .blocklist_add(hash, "fixture")
+        .unwrap();
+    for approve in [false, true] {
+        let steam = fx.root.join("steam");
+        let mut args = vec![
+            "nosblox",
+            "--data-dir",
+            fx.data.to_str().unwrap(),
+            "--steam-root",
+            steam.to_str().unwrap(),
+            "--catalog-dir",
+            catalog.to_str().unwrap(),
+            "install",
+            "skycraft",
+            "--expect-plan",
+            plan["digest"].as_str().unwrap(),
+            "--expect-approvals",
+            plan["approvals_digest"].as_str().unwrap(),
+            "--yes",
+            "--json",
+        ];
+        if approve {
+            args.push("--approve-native");
+        }
+        assert_eq!(
+            run(Cli::try_parse_from(args).unwrap()).unwrap_err().code,
+            "PLAN_CHANGED"
+        );
+    }
 }

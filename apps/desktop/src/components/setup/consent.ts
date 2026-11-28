@@ -49,7 +49,7 @@ export function consentView(plan: InstallPlan, options: { pending?: boolean; moc
     const native = nativeList.map(file => ({ ...file, view: views.find(view => view.sha256 === file.sha256 && view.name === file.name) }));
     const others = options.pending ? [] : planViews(plan).filter(view => !files.some(file => file.sha256 === view.sha256));
     const blocked = readEvidence(plan.evidence)?.level === 'blocked';
-    const needsDownload = (plan.downloads ?? []).length > 0 && [...views, ...others].some(view => view.needsDownload);
+    const needsDownload = (plan.downloads ?? []).length > 0 && (!plan.approvalsDigest || [...views, ...others].some(view => view.needsDownload));
     const base = { native, others, needsDownload, blocked };
     if (plan.missing.length > 0) return { ...base, gate: { kind: 'missing', items: plan.missing } };
     if (blocked) return { ...base, gate: { kind: 'blocked' } };

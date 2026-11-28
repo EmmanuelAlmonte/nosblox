@@ -708,6 +708,8 @@ pub fn file_artifact(plan: &Plan, file: &PlanFile<'_>) -> crate::trust::NativeAr
             .unwrap_or_else(|| crate::trust::LOCAL_FIXTURE_SOURCE.into()),
     }
 }
+/// Pre-TV6 floor for launch, status and Deployed repair.
+/// Fresh install and interrupted forward repair use `approval::set` instead.
 pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>> {
     let mut artifacts = Vec::new();
     for input in &plan.source_artifacts {
@@ -732,7 +734,7 @@ pub fn native_artifacts(plan: &Plan) -> Result<Vec<crate::trust::NativeArtifact>
                 .map(|p| (&p.path, p.size, &p.sha256)),
         );
     for (path, size, sha256) in files {
-        if !crate::approval::name_reasons(path).is_empty() {
+        if crate::approval::legacy_native_name(path) {
             artifacts.push(crate::trust::NativeArtifact {
                 name: path.clone(),
                 size,
@@ -1274,7 +1276,7 @@ impl Engine {
         };
         self.validate_ledger(&ledger)?;
         self.detect_installation_authority(&ledger)?;
-        self.content_gate(&ledger.plan, Some(changes), memo)?;
+        self.check_blocklist(&ledger.plan)?;
         self.require_inactive(&ledger.plan.game_root)?;
         if changes.len() != ledger.plan.writes.len() {
             return Err(Error::new(
@@ -1313,6 +1315,7 @@ impl Engine {
                 ));
             }
         }
+        self.content_gate(&ledger.plan, Some(changes), memo)?;
         // Refuse before any ledger or transaction exists, so a refusal leaves nothing
         // to roll back and no rollback can write to the game folder.
         self.require_writable_plan(&ledger.plan)?;

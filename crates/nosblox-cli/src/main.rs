@@ -324,6 +324,10 @@ fn main() {
     }
 }
 fn print_json(value: impl serde::Serialize) -> Result<()> {
+    #[cfg(test)]
+    if reports_tests::capture_run_json(&value)? {
+        return Ok(());
+    }
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
@@ -599,7 +603,7 @@ fn run(cli: Cli) -> Result<()> {
                     game_dir.as_deref(),
                     full_baseline,
                 )
-                .map_err(|e| consent_error(e, approve_native))?;
+                .map_err(|e| consent_error(e, expect_approvals.is_some()))?;
                 check_digest(expected, view["digest"].as_str())?;
             }
             let (plan, changes) = prepare(
@@ -1260,10 +1264,26 @@ fn approve_missing_output(
             {
                 writeln!(out, "{line}")?;
             }
+            let suffix = if let Some(view) = reports {
+                let set = nosblox_core::approval::set(plan, &view.collected.memo)?;
+                let reasons = nosblox_core::approval::REASONS
+                    .iter()
+                    .filter(|reason| {
+                        set.iter().any(|r| {
+                            r.artifact.sha256 == artifact.sha256
+                                && r.approval.iter().any(|r| r == **reason)
+                        })
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
+                format!(" | approval {}", reasons.join(", "))
+            } else {
+                String::new()
+            };
             writeln!(
                 out,
-                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
-                artifact.name, artifact.size, artifact.sha256, artifact.source
+                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}{}",
+                artifact.name, artifact.size, artifact.sha256, artifact.source, suffix
             )?;
         }
     }
@@ -1798,6 +1818,11 @@ fn select_game(path: Option<&Path>, roots: &[PathBuf]) -> Result<PathBuf> {
     registry.admit("skyrim-se")?;
     let game = registry.game("skyrim-se")?;
     let exe = game.executable.as_ref().unwrap();
+    // Unit tests admit only a scoped synthetic fixture. No runtime/environment switch ships.
+    #[cfg(test)]
+    if reports_tests::run_fixture_admits(&path) {
+        return Ok(path);
+    }
     let fingerprint = detect::fingerprint(&util::safe_join(&path, exe)?)?;
     if !game.versions.iter().any(|v| {
         Some(v.file_version.as_str()) == fingerprint.file_version.as_deref()

@@ -11,10 +11,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .unwrap()
-            .join(format!("nosblox-tv6-{}", util::unique_id()));
+        // Windows canonicalization adds a forbidden device prefix to Steam roots.
+        let base = if cfg!(unix) {
+            std::env::temp_dir().canonicalize().unwrap()
+        } else {
+            std::env::temp_dir()
+        };
+        let root = base.join(format!("nosblox-tv6-{}", util::unique_id()));
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
         fs::create_dir_all(game.join("Data")).unwrap();
         fs::write(root.join("steam/steamapps/appmanifest_489830.acf"), b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Fixture\" \"installdir\" \"FixtureSkyrim\" }").unwrap();
@@ -280,7 +283,7 @@ fn va27_every_container_at_layers_one_and_four_and_name_controls() {
                 assert_eq!(
                     set[0].approval,
                     if kind == "jar" {
-                        vec!["script-name"]
+                        vec!["container", "script-name"]
                     } else {
                         vec!["container"]
                     }
@@ -653,4 +656,78 @@ fn va31_each_content_approval_is_required_from_durable_images_including_kept() {
         engine.repair("skycraft", true).unwrap();
         engine.verify("skycraft", true).unwrap();
     }
+}
+
+#[test]
+fn review_kept_drift_precedes_any_approval_decision() {
+    let f = Fixture::new();
+    let changes = changes();
+    let plan = f.plan(&changes, true);
+    fs::write(f.game.join("kept.bin"), b"changed kept bytes").unwrap();
+    let before = listing(&f.game);
+    assert_eq!(
+        f.engine().install(plan, &changes).unwrap_err().code,
+        "PLAN_DRIFT"
+    );
+    assert_eq!(listing(&f.game), before);
+    assert!(!f.data.join("approvals").exists());
+    assert!(!f.data.join("transactions").exists());
+    assert!(f.engine().load("skycraft").is_err());
+}
+
+#[test]
+fn review_named_content_reasons_and_extended_pinned_empty_exemption() {
+    let f = Fixture::new();
+    let changes = [
+        change("mods.jar", &zip(&[("x.class", &class_referencing(&[]))])),
+        change("script.js", b"#!script"),
+        change("native.dll", &pe_importing(true, "x.dll", &["f"])),
+    ];
+    let plan = f.plan(&changes, false);
+    let c = reports::collect_plan(&f.data, &plan, Some(&changes), &reports::Options::default());
+    let set = approval::set(&plan, &c.memo).unwrap();
+    assert_eq!(set[0].approval, ["container", "script-name"]);
+    assert_eq!(set[1].approval, ["native-code", "script-name"]);
+    assert_eq!(set[2].approval, ["native-code", "native-name"]);
+    for suffix in crate::ports::release::NATIVE_SUFFIXES
+        .iter()
+        .chain(crate::catalog::SCRIPT_SUFFIXES.iter())
+    {
+        let name = format!("empty{suffix}");
+        let changes = [change(&name, b"")];
+        let plan = f.plan(&changes, false);
+        let c = reports::collect_plan(&f.data, &plan, Some(&changes), &reports::Options::default());
+        let set = approval::set(&plan, &c.memo).unwrap();
+        if approval::legacy_native_name(&name) {
+            assert_eq!(set[0].approval, ["native-name"]);
+        } else {
+            assert!(set.is_empty(), "{name}");
+        }
+    }
+    #[cfg(windows)]
+    assert!(
+        !f.engine().steam_roots()[0]
+            .to_string_lossy()
+            .starts_with(r"\\?\")
+    );
+}
+
+#[test]
+fn review_fresh_extended_names_require_consent() {
+    let f = Fixture::new();
+    // Both are plain by content; only the install/forward-repair name extension catches them.
+    let changes = [
+        change("script.js", b"unmarked script"),
+        change("named.jar", b"plain text"),
+    ];
+    let plan = f.plan(&changes, false);
+    let c = reports::collect_plan(&f.data, &plan, Some(&changes), &reports::Options::default());
+    let missing = approval::missing(&f.data, &plan, &c.memo).unwrap();
+    assert_eq!(missing.len(), 2);
+    assert!(missing.iter().all(|r| r.approval == ["script-name"]));
+    assert_eq!(
+        f.engine().install(plan, &changes).unwrap_err().code,
+        "APPROVAL_REQUIRED"
+    );
+    assert!(!f.data.join("transactions").exists());
 }

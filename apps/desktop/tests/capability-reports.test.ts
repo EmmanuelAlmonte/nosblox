@@ -288,6 +288,22 @@ describe('consent screen: per-file reports above native consent', () => {
         // Without the bridge command the notice still says what is missing.
         expect(render(plan)).toContain(reportTexts.downloadFirst); expect(render(plan)).not.toContain('Download first</button>');
     });
+    it('offers a download for incomplete approval consent even with zero missing approvals and stored reports', () => {
+        const pending = { filename: 'SkyCraft-fixture.zip', size: 123, source_url: 'official release page', sha256: C };
+        const plan: InstallPlan = { ...base, nativeApprovals: [], trustApprovalRequired: false, approvalsDigest: null,
+            downloadApprovalRequired: true, downloads: [pending], capabilityReports: { [A]: importFreePe, [B]: report(B) } };
+        const view = consentView(plan, { mock: false });
+        expect(view.gate.kind).toBe('digest');
+        expect(view.needsDownload).toBe(true);
+        const html = render(plan, { download: { start: () => {}, busy: false, error: '' } });
+        expect(html).toContain('<button class="btn">Download first</button>');
+        expect(agree(html)![1]).toBe(' disabled=""');
+        // A complete empty-set digest enables consent despite uncached display reports.
+        const complete = { ...plan, approvalsDigest };
+        expect(consentView(complete, { mock: false }).gate.kind).toBe('ready');
+        expect(render(complete)).not.toContain(reportTexts.downloadFirst);
+        expect(consentView({ ...plan, downloads: [] }, { mock: false }).needsDownload).toBe(false);
+    });
     it('offers the download step when the CLI sends neither a report nor a reason and a download is pending', () => {
         const pending = { filename: 'SkyCraft-0.1.2.zip', size: 25111237, source_url: 'official release page', sha256: C };
         const html = render({ ...base, downloadApprovalRequired: true, downloads: [pending] }, { download: { start: () => {}, busy: false, error: '' } });

@@ -11,36 +11,46 @@ use std::{collections::BTreeMap, path::Path};
 
 /// Stricter default pending Emma's review (verification-and-tips.md 2.10.10).
 pub const EXTENDED_NAME_FLOOR: bool = true;
+// Keep release::REASONS as the prefix; TV6-only ids follow it.
 pub const REASONS: [&str; 8] = [
-    "artifact-id",
+    "run-target",
     "native-code",
     "container",
     "native-name",
     "script-name",
     "partial-analysis",
+    "artifact-id",
     "content-not-read",
-    "run-target",
 ];
 
-pub fn name_reasons(path: &str) -> Vec<String> {
+pub fn legacy_native_name(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    if (if EXTENDED_NAME_FLOOR {
-        crate::ports::release::NATIVE_SUFFIXES.as_slice()
+    [".exe", ".dll", ".asi"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+fn suffix_reasons(path: &str, native: &[&str], scripts: &[&str]) -> Vec<String> {
+    let lower = path.to_ascii_lowercase();
+    let mut reasons = Vec::new();
+    if native.iter().any(|suffix| lower.ends_with(suffix)) {
+        reasons.push("native-name".into());
+    }
+    if scripts.iter().any(|suffix| lower.ends_with(suffix)) {
+        reasons.push("script-name".into());
+    }
+    reasons
+}
+
+pub fn name_reasons(path: &str) -> Vec<String> {
+    if EXTENDED_NAME_FLOOR {
+        suffix_reasons(
+            path,
+            &crate::ports::release::NATIVE_SUFFIXES,
+            &crate::catalog::SCRIPT_SUFFIXES,
+        )
     } else {
-        &[".exe", ".dll", ".asi"]
-    })
-    .iter()
-    .any(|s| lower.ends_with(s))
-    {
-        vec!["native-name".into()]
-    } else if EXTENDED_NAME_FLOOR
-        && crate::catalog::SCRIPT_SUFFIXES
-            .iter()
-            .any(|s| lower.ends_with(s))
-    {
-        vec!["script-name".into()]
-    } else {
-        vec![]
+        suffix_reasons(path, &[".exe", ".dll", ".asi"], &[])
     }
 }
 
@@ -140,10 +150,17 @@ pub fn set(plan: &Plan, memo: &Memo) -> Result<Vec<Required>> {
         }
     }
     for file in deploy::plan_files(plan) {
-        let mut reasons = name_reasons(file.path);
-        if reasons.is_empty() && !deploy::pinned_empty(&file) {
-            reasons = memo.reasons(file.sha256, file.size);
+        // Preserve the pre-TV6 floor; only the extension/content additions exempt empty pins.
+        if deploy::pinned_empty(&file) && !legacy_native_name(file.path) {
+            continue;
         }
+        let name = name_reasons(file.path);
+        let content = memo.reasons(file.sha256, file.size);
+        let reasons = REASONS
+            .iter()
+            .filter(|reason| name.iter().chain(&content).any(|r| r == **reason))
+            .map(|r| (*r).to_owned())
+            .collect::<Vec<_>>();
         if !reasons.is_empty() {
             out.push(Required {
                 artifact: deploy::file_artifact(plan, &file),
@@ -214,4 +231,21 @@ pub fn require(data: &Path, plan: &Plan, memo: &Memo) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn review_reason_order_and_overlapping_suffixes() {
+        assert_eq!(
+            &REASONS[..crate::ports::release::REASONS.len()],
+            &crate::ports::release::REASONS
+        );
+        assert_eq!(
+            suffix_reasons("FILE.BOTH", &[".both"], &[".both"]),
+            ["native-name", "script-name"]
+        );
+        assert!(suffix_reasons("data.txt", &[".both"], &[".both"]).is_empty());
+    }
 }

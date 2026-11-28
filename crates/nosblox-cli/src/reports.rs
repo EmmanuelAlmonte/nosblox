@@ -424,7 +424,8 @@ pub(crate) fn add_plan_members(
         .source_artifacts
         .retain(|a| nosblox_core::util::valid_hash(&a.sha256) && a.size.resolved().is_ok());
     let missing = nosblox_core::approval::missing(data, &known, &reports.collected.memo)?;
-    view["approvals_digest"] = if view["digest"].is_null() || reports.collected.approval_incomplete
+    view["approvals_digest"] = if view["digest"].is_null()
+        || (!missing.is_empty() && reports.collected.approval_incomplete)
     {
         Value::Null
     } else {

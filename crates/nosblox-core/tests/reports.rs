@@ -525,12 +525,12 @@ fn the_report_set_is_decided_from_the_plan_alone() {
             ("artifact:skycraft", SlotKind::Archive, true),
             ("Data/SKSE/Plugins/SkyCraft.dll", SlotKind::Written, true),
             ("skse64_loader.exe", SlotKind::Kept, true),
-            ("kept.jar", SlotKind::Kept, true),
             (
                 "Data/SKSE/Plugins/SkyCraft/Minecraft.ZIP",
                 SlotKind::Written,
                 false
             ),
+            ("kept.jar", SlotKind::Kept, false),
         ]
     );
     // An unresolved pin is no slot and no error.
