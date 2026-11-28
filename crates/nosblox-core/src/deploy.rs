@@ -1190,6 +1190,50 @@ impl Engine {
         }
         Ok(ledger)
     }
+    /// `status` for display (RV2): a ledger whose game folder is not there at all is
+    /// reported as [`StatusEntry::FolderMissing`] with its unvalidated ledger, instead
+    /// of failing the whole listing. Every other load error still fails. The ledger in
+    /// that entry is for display only: every mutation loads and validates it again.
+    pub fn status_entries(&self) -> Result<Vec<StatusEntry>> {
+        let mut result = Vec::new();
+        for id in self.ledger_ids()? {
+            match self.load(&id) {
+                Ok(ledger) => result.push(StatusEntry::Ready(ledger)),
+                Err(error) if error.code == "GAME_FOLDER_MISSING" => {
+                    let ledger: Ledger = util::read_json(&self.ledger_path(&id)?)?;
+                    if ledger.plan.package_id != id {
+                        return Err(Error::new("JOURNAL_CORRUPT", "Deployment id mismatch"));
+                    }
+                    result.push(StatusEntry::FolderMissing { ledger, error });
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        result.sort_by(|a, b| a.ledger().plan.package_id.cmp(&b.ledger().plan.package_id));
+        Ok(result)
+    }
+    fn ledger_ids(&self) -> Result<Vec<String>> {
+        let root = self.data_dir.join("ledgers");
+        if !root.exists() {
+            return Ok(Vec::new());
+        }
+        util::reject_link(&root)?;
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|e| e == "json") {
+                ids.push(
+                    entry
+                        .path()
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| Error::new("JOURNAL_CORRUPT", "Invalid ledger filename"))?
+                        .to_owned(),
+                );
+            }
+        }
+        Ok(ids)
+    }
     pub fn status(&self) -> Result<Vec<Ledger>> {
         let root = self.data_dir.join("ledgers");
         if !root.exists() {
@@ -2571,6 +2615,24 @@ fn executable_absent(ledger: &Ledger) -> bool {
     util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable).is_ok_and(|path| {
         fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     })
+}
+
+/// One deployment as `status` lists it (RV2).
+pub enum StatusEntry {
+    Ready(Ledger),
+    /// The recorded game folder is not there; `error` is the `GAME_FOLDER_MISSING`
+    /// refusal every mutation gives.
+    FolderMissing {
+        ledger: Ledger,
+        error: Error,
+    },
+}
+impl StatusEntry {
+    pub fn ledger(&self) -> &Ledger {
+        match self {
+            Self::Ready(ledger) | Self::FolderMissing { ledger, .. } => ledger,
+        }
+    }
 }
 
 /// The remedy for a game that vanished from under a deployment (RV2).

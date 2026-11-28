@@ -275,8 +275,34 @@ fn one_missing_game_file_fails_the_quick_verify_and_a_gone_folder_names_the_reme
     let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
     assert!(engine.verify("skycraft", false).is_ok());
     assert!(engine.verify_command("skycraft", false).is_err());
+    let keys = |v: &serde_json::Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    let ready_keys = keys(&status[0]);
     fs::remove_dir_all(&f.game).unwrap();
     fs::remove_file(f.root.join("steam/steamapps/appmanifest_489830.acf")).unwrap();
+    // `status` still lists the package, with the same members, instead of failing.
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(status.as_array().unwrap().len(), 1);
+    assert_eq!(keys(&status[0]), ready_keys);
+    assert_eq!(status[0]["state"], "deployed");
+    assert_eq!(status[0]["game_missing"], true);
+    assert_eq!(status[0]["evidence"], serde_json::Value::Null);
+    assert!(
+        status[0]["drift_error"]
+            .as_str()
+            .unwrap()
+            .starts_with("GAME_FOLDER_MISSING: The game folder recorded for skycraft is not there")
+    );
+    let human = json(&f.run(&["status"]));
+    assert!(
+        human[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("GAME_FOLDER_MISSING:")
+    );
     let out = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
@@ -298,6 +324,7 @@ fn a_gone_folder_after_removal_gets_no_remove_step() {
         "restored"
     );
     fs::remove_dir_all(&f.game).unwrap();
+    assert_eq!(json(&f.run(&["status", "--json"]))[0]["state"], "restored");
     let out = f.run(&["verify", "skycraft"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
