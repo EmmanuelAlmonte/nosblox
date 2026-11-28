@@ -3,7 +3,7 @@
 Version of 2026-11-28. For Emma. These are the checks only you can do.
 
 - Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus, Prism, SkyCraft chat.
-- The Mac app is built from `main` at commit **e907c0e** (rebuilt 2026-11-28, 10:43 EST; the kit first cited 68cee59, which was stale). Commits after e907c0e change only docs. If the coordinator gives you a newer build number, use that one.
+- The Mac app is built from `main` at commit **e907c0e** (rebuilt 2026-11-28, 10:43 EST; the kit first cited 68cee59, which was stale). Commits after e907c0e change only docs and tests, not the app or the CLI. If the coordinator gives you a newer build number, use that one.
 - Guide 05 (ai-game-modding-guides) governs live playtest reports. That folder is not on the PC, so this kit uses the report shape of the old kit (2026-10-17).
 
 Placeholders the coordinator fills in before you start:
@@ -53,7 +53,7 @@ The Mac keychain prompt is yours only. It is not a numbered gate.
 You don't need to do any of this. It is listed so you know what is ready.
 
 **Mac** (24 GB RAM, macOS 26.7.2, Rust 1.95.0; now the main development machine)
-- Done: `~/dev/nosblox` is at e907c0e or a later docs-only commit. `origin` has e907c0e (the PC pushed it at 10:09 EST).
+- Done: `~/dev/nosblox` is at e907c0e or a later commit that changes only docs and tests. `origin` has e907c0e (the PC pushed it at 10:09 EST).
 - Done: the command-line tool is built from e907c0e (`~/dev/nosblox-target/debug/nosblox`, 10:43 today; the 05:41 build had gone missing from that folder).
 - Done: the whole Rust workspace passes on the Mac at e907c0e (1327 passed, 0 failed, 11 ignored; Tauri 148 passed, 1 ignored; clippy and fmt clean).
 - Done: `port-status bo2rust` finds Black Ops II at `/Users/amme/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II`, nothing missing. Runtime 5211c776 is built and approved.

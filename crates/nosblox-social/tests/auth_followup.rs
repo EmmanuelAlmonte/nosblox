@@ -153,6 +153,16 @@ impl Mini {
         format!("ws://localhost:{}", self.port)
     }
 
+    /// The `localhost` spelling of `path`, and whether this build may contact it.
+    /// A regtest lab build (cargo feature `zap-lab`, spec 3.15) refuses every
+    /// relay that is not the literal `127.0.0.1`, so there it is never dialled.
+    fn localhost_at(&self, path: &str) -> (String, bool) {
+        (
+            format!("{}{path}", self.localhost()),
+            !cfg!(feature = "zap-lab"),
+        )
+    }
+
     fn seen(&self) -> Vec<Seen> {
         self.shared.lock().unwrap().connections.clone()
     }
@@ -579,18 +589,24 @@ async fn signaling_inbox_signs_in_only_on_the_exact_own_relay_url() {
     let peer = Keys::generate();
     let relay = Mini::strict().await;
     let own = relay.at("/own");
-    let others = [
+    let (host_spelling, dialled) = relay.localhost_at("/own");
+    let mut others = vec![
         relay.at("/own/"),
         relay.at("/Own"),
         relay.at("/own2"),
         relay.at("/ow"),
         relay.url(),
-        format!("{}/own", relay.localhost()),
     ];
+    if dialled {
+        others.push(host_spelling.clone());
+    }
     let discovery = relay.at("/discovery");
     relay.store(invite(&peer, &owner, "11111111111111111111111111111111"));
     let mut relays = vec![public(&own)];
     relays.extend(others.iter().map(|url| public(url)));
+    if !dialled {
+        relays.push(public(&host_spelling));
+    }
     let dir = TempDir::new();
     let signal = SignalService::start_with_own(
         signal_config(&dir, vec![discovery.clone()]),
@@ -611,6 +627,11 @@ async fn signaling_inbox_signs_in_only_on_the_exact_own_relay_url() {
             relay.connections_at(other) >= 1,
             "{other} was not contacted"
         );
+    }
+    if !dialled {
+        // The lab build refuses the other host name before any socket opens.
+        assert_ne!(failure(&inbox.failed, &host_spelling), REQUIRED);
+        assert_eq!(relay.connections_at(&host_spelling), 0);
     }
     let reports = signal.relay_auth();
     assert!(report(&reports, &own).answerable);
@@ -817,14 +838,16 @@ async fn presence_signs_in_once_on_own_relays_and_reports_the_others() {
     })
     .await;
     let own = relay.at("/own");
-    let others = [
-        relay.at("/own/"),
-        relay.at("/Own"),
-        relay.at("/own2"),
-        format!("{}/own", relay.localhost()),
-    ];
+    let (host_spelling, dialled) = relay.localhost_at("/own");
+    let mut others = vec![relay.at("/own/"), relay.at("/Own"), relay.at("/own2")];
+    if dialled {
+        others.push(host_spelling.clone());
+    }
     let mut relays = vec![public(&own)];
     relays.extend(others.iter().map(|url| public(url)));
+    if !dialled {
+        relays.push(public(&host_spelling));
+    }
     let dir = TempDir::new();
     let signal = SignalService::start_with_own(
         signal_config(&dir, vec![]),
@@ -845,10 +868,14 @@ async fn presence_signs_in_once_on_own_relays_and_reports_the_others() {
     })
     .await;
     let status = signal.presence_relays();
-    assert_eq!(status.len(), 1 + others.len());
+    assert_eq!(status.len(), 1 + others.len() + usize::from(!dialled));
     for entry in &status {
         if entry.url == own {
             assert_eq!((entry.live, entry.error.as_deref()), (true, None));
+        } else if !dialled && entry.url == host_spelling {
+            // Refused by the lab build before any socket opens.
+            assert!(!entry.live);
+            assert_ne!(entry.error.as_deref(), Some(REQUIRED));
         } else {
             assert_eq!(
                 (entry.live, entry.error.as_deref()),
@@ -892,6 +919,9 @@ async fn presence_signs_in_once_on_own_relays_and_reports_the_others() {
     assert_eq!(relay.connections_at(&own), 1);
     for other in &others {
         assert_eq!(relay.answers_at(other), 0, "{other}");
+    }
+    if !dialled {
+        assert_eq!(relay.connections_at(&host_spelling), 0);
     }
     only_answered_at(&relay, &own, &owner);
 }
