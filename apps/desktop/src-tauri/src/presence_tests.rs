@@ -1426,11 +1426,12 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
     });
     // The stalled send times out (2 s) and retires its sender; a fresh sender
     // then reaches the second friend in the same refresh.
+    // 20 s, not 8: under full-suite load on both machines 8 s was too short.
     sees_within(
         &b,
         &npub,
         ContactPresenceState::Playing,
-        Duration::from_secs(8),
+        Duration::from_secs(20),
     )
     .await;
     assert!(refresh
@@ -1444,7 +1445,7 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
         &b,
         &npub,
         ContactPresenceState::Offline,
-        Duration::from_secs(8),
+        Duration::from_secs(20),
     )
     .await;
     let result = disable.await.unwrap().unwrap();
