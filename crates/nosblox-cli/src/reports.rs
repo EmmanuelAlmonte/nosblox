@@ -15,6 +15,7 @@ use nosblox_core::{
         HashPin, Lineage, LocalApproval, Options, PinnedSource, ReportStore, Slot,
         UnavailableReason,
     },
+    signature::{self, SourceSignatureFact},
     trust::TrustStore,
 };
 
@@ -39,6 +40,7 @@ pub(crate) const NO_BASELINE: &str = "No earlier approved version of this file t
 pub(crate) const NEW_NOTES_BEFORE: &str = "New notes since the version you approved before: ";
 pub(crate) const RUNTIME_DOWNLOADS: &str = "This package says it downloads more code when it runs.";
 pub(crate) const NOT_BUILT: &str = "not built";
+pub(crate) const SIGNATURE_LABEL: &str = "signature: ";
 
 /// The text after "No capability report: ".
 pub(crate) fn unavailable_text(reason: UnavailableReason) -> &'static str {
@@ -70,8 +72,10 @@ pub(crate) fn fixed_texts() -> Vec<&'static str> {
         NEW_NOTES_BEFORE,
         RUNTIME_DOWNLOADS,
         NOT_BUILT,
+        SIGNATURE_LABEL,
     ];
     texts.extend(UnavailableReason::ALL.map(unavailable_text));
+    texts.extend(signature::fixed_texts());
     texts
 }
 
@@ -357,6 +361,10 @@ impl View {
                     }
                 }
             }
+            // `inspect` only: the Authenticode fact, after the evidence.
+            if evidence && let Some(fact) = self.collected.signatures.get(&slot.sha256) {
+                writeln!(out, "  {SIGNATURE_LABEL}{}", fact.text())?;
+            }
         }
         // A port that is not built has no recorded hash and so no slot.
         for missing in self
@@ -606,36 +614,133 @@ pub(crate) fn inspect(
     json: bool,
 ) -> Result<()> {
     let mut err = io::stderr();
-    let view = if package == ports::PORT_PACKAGE {
+    // Only `inspect` asks for signature facts (TV12).
+    let options = Options {
+        signatures: true,
+        ..Options::default()
+    };
+    let data = &engine.data_dir;
+    let (view, source) = if package == ports::PORT_PACKAGE {
         let package = Package::load(&catalog.join(format!("manifests/{package}.json")))?;
-        let record = runtime::load_record(&engine.data_dir, &package)?;
-        port_view(
-            &engine.data_dir,
-            &package,
-            record.as_ref(),
+        let record = runtime::load_record(data, &package)?;
+        let collected = core::collect_port(data, &package, record.as_ref(), &options);
+        let view = finish(
+            data,
+            &package.id,
+            collected,
+            package.runtime_downloads,
             Mode::Write,
             &mut err,
-        )
+        );
+        let source = read_source_signature(data, &package, &mut err);
+        (view, Some(source))
     } else {
         // The same set and the same errors as `plan --json`.
         let (_, plan) = preview(catalog, engine, package, game_dir, false)?;
-        plan_view(
-            &engine.data_dir,
-            &plan,
-            None,
+        let collected = core::collect_plan(data, &plan, None, &options);
+        let view = finish(
+            data,
+            &plan.package_id,
+            collected,
             runtime_downloads(catalog),
             Mode::Write,
             &mut err,
-        )
+        );
+        (view, None)
     };
     if json {
-        return print_json(json!({
+        let mut out = json!({
             "package": view.package,
             "reports": view.reports_json(),
             "diffs": view.diffs_json(),
             "unavailable": view.unavailable_json(),
-        }));
+            "signatures": view.collected.signatures,
+        });
+        // A port also gets the fact about its pinned commit (HX16), or null.
+        if let Some((_, fact)) = &source {
+            out["source_signature"] = json!(fact);
+        }
+        return print_json(out);
     }
-    view.print(true, &mut io::stdout())?;
+    let mut out = io::stdout();
+    view.print(true, &mut out)?;
+    if let Some((rev, fact)) = &source {
+        writeln!(out, "SOURCE {} | rev {rev}", view.package)?;
+        match fact {
+            Some(fact) => {
+                for line in fact.lines() {
+                    writeln!(out, "  {line}")?;
+                }
+            }
+            None => writeln!(out, "  {}", signature::SOURCE_NOT_RECORDED)?,
+        }
+    }
     Ok(())
+}
+
+/// The recorded source fact of a port's pinned commit, read only. An unusable
+/// file is one warning and shows as not recorded.
+fn read_source_signature(
+    data: &Path,
+    package: &Package,
+    err: &mut dyn Write,
+) -> (String, Option<SourceSignatureFact>) {
+    let rev = package
+        .port
+        .as_ref()
+        .map(|port| port.runtime.rev.clone())
+        .unwrap_or_default();
+    let fact = runtime::runtime_dir(data, package)
+        .and_then(|dir| core::read_source_signature(&dir, &rev))
+        .unwrap_or_else(|error| {
+            warn(
+                &[format!(
+                    "the source signature fact could not be read and is treated as missing: {error}"
+                )],
+                err,
+            );
+            None
+        });
+    (rev, fact)
+}
+
+/// `prepare`: records whether the pinned commit carries a signature, from the
+/// objects already in the checkout, beside the build in its runtime folder.
+/// Best effort: a failure is one warning, records `not-read` when it can, and
+/// never changes the command's result.
+pub(crate) fn record_source_signature(
+    data: &Path,
+    package: &Package,
+    source: &Path,
+    rev: &str,
+    err: &mut dyn Write,
+) {
+    let object = (|| -> Result<Vec<u8>> {
+        let work = runtime::WorkDir::new(data, package)?;
+        let git = runtime::find_on_path(if cfg!(windows) { "git.exe" } else { "git" })?;
+        let checkout = runtime::check_source(&git, source, rev, work.path())?;
+        let object = runtime::read_commit_object(&git, &checkout, rev, work.path())?;
+        work.remove()?;
+        Ok(object)
+    })();
+    let fact = match object {
+        Ok(object) => signature::commit_fact(rev, Some(&object)),
+        Err(error) => {
+            warn(
+                &[format!(
+                    "the pinned commit could not be read for its signature fact: {error}"
+                )],
+                err,
+            );
+            signature::commit_fact(rev, None)
+        }
+    };
+    if let Err(error) = runtime::runtime_dir(data, package)
+        .and_then(|dir| core::write_source_signature(&dir, &fact))
+    {
+        warn(
+            &[format!("the source signature fact was not stored: {error}")],
+            err,
+        );
+    }
 }

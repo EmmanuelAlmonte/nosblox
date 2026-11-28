@@ -16,7 +16,9 @@ zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate
 sevenz-rust2 = { version = "=0.23.0", default-features = false, features = ["compress"] }
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+# ADR 0015: WinVerifyTrust and the signer certificate name (signature facts).
+# Features of the already-locked windows 0.58.0 only; no new package.
+windows = { workspace = true, features = ["Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
 
 # ADR 0011: kill, geteuid and proc_pidpath for the macOS session host and secrets.
 [target.'cfg(unix)'.dependencies]

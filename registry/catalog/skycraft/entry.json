@@ -1,0 +1,38 @@
+{
+  "schema": "nosblox-catalog-entry/v1",
+  "id": "skycraft",
+  "display_kind": "mod-package",
+  "title": "SkyCraft",
+  "summary": "Minecraft Java runs hidden inside Skyrim Special Edition. nosblox places the mod files into your own Steam Skyrim 1.7.104 and restores the folder exactly on uninstall.",
+  "platforms": [
+    "windows"
+  ],
+  "note": "listed 2026-11-19 by the coordinator on Emma's delegation, hub-redesign.md D2",
+  "current": "0.1.2",
+  "releases": [
+    {
+      "version": "0.1.2",
+      "state": "listed",
+      "manifest": "manifests/skycraft.json",
+      "artifacts": [
+        {
+          "id": "skycraft",
+          "sha256": "1133ecde384d70d5261cbc9ba149bc7b544e1653b78846a1623b56241bb392c3"
+        },
+        {
+          "id": "skse64",
+          "sha256": "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250",
+          "acquired_by": "Emma"
+        },
+        {
+          "id": "address-library",
+          "sha256": "be0c7c07fb63fd1c1403690d4797c7a8fdf8799118acceb605f285d7b0ee055f",
+          "acquired_by": "Emma"
+        }
+      ],
+      "pinned_by": "Emma",
+      "pinned_on": "2026-10-06",
+      "evidence": "Hashes from manifests/skycraft.json. SkyCraft-0.1.2.zip approved by Emma (AGENTS.md, docs/recon-m1.md); SKSE 2.3.1 and Address Library v13 pins from Emma's acquisitions of 2026-10-06 (commit f840fb6, docs/report-m1.md, manifests/components.json)."
+    }
+  ]
+}

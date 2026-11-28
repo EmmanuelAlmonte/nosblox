@@ -464,12 +464,14 @@ fn va7_inspect_prints_reports_only_and_writes_only_the_report_store() {
     let args = with_catalog(&release, &["inspect", "skycraft", "--json"]);
     // Not cached: nothing can be computed and nothing is written.
     let result = ok(&f.run(&args));
+    // TV12: `signatures` is new; a passthrough package has no source fact.
     assert_eq!(
         keys(&result),
-        ["diffs", "package", "reports", "unavailable"]
+        ["diffs", "package", "reports", "signatures", "unavailable"]
     );
     assert_eq!(result["package"], "skycraft");
     assert_eq!(result["reports"], json!({}));
+    assert_eq!(result["signatures"], json!({}));
     assert_eq!(result["unavailable"][0]["reason"], "archive-not-cached");
     assert_eq!(fs::read_dir(&f.data).unwrap().count(), 0);
 
@@ -504,12 +506,48 @@ fn va7_inspect_prints_reports_only_and_writes_only_the_report_store() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     stored.sort();
+    // Each report and, beside it, its signature fact (TV12).
     let mut expected: Vec<String> = [&release.archive, &release.dll, &release.inner]
         .iter()
-        .map(|bytes| format!("{}.json", sha256(bytes)))
+        .flat_map(|bytes| {
+            [
+                format!("{}.json", sha256(bytes)),
+                format!("{}.signature.json", sha256(bytes)),
+            ]
+        })
         .collect();
     expected.sort();
     assert_eq!(stored, expected);
+    // One fact per report. None of these files is a PE read from disk.
+    let signatures = result["signatures"].as_object().unwrap();
+    assert_eq!(
+        signatures.keys().collect::<Vec<_>>(),
+        result["reports"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        signatures[&sha256(&release.dll)]["reason"],
+        "inside-archive"
+    );
+    assert_eq!(signatures[&sha256(&release.archive)]["reason"], "not-pe");
+    for fact in signatures.values() {
+        assert_eq!(fact["result"], "not-checked");
+        assert_eq!(fact["revocation"], "not-checked");
+        assert_eq!(fact["catalog"], "not-checked");
+    }
+    let stored_fact: Value = serde_json::from_slice(
+        &fs::read(
+            f.data
+                .join("reports")
+                .join(format!("{}.signature.json", sha256(&release.dll))),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored_fact, signatures[&sha256(&release.dll)]);
     let on_disk: Value = serde_json::from_slice(
         &fs::read(
             f.data
@@ -529,7 +567,7 @@ fn va7_inspect_prints_reports_only_and_writes_only_the_report_store() {
         "{human}"
     );
     let plugin = format!(
-        "REPORT {PLUGIN} | sha256 {}\n  can: use the network (1)\n  No earlier approved version of this file to compare with.\n    network: ws2_32.dll!connect\n",
+        "REPORT {PLUGIN} | sha256 {}\n  can: use the network (1)\n  No earlier approved version of this file to compare with.\n    network: ws2_32.dll!connect\n  signature: Not checked: the file was read from inside an archive.\n",
         sha256(&release.dll)
     );
     assert!(human.contains(&plugin), "{human}");
@@ -1280,10 +1318,21 @@ fn va5_inspect_stores_reports_of_hash_checked_outputs_only() {
     let setup = Setup::new("reports-port-inspect");
     // Not built: listed, nothing stored.
     let result = ok(&run_port(&setup, &["inspect", "bo2rust", "--json"]));
+    // TV12 and HX16: `signatures`, and the source fact, null until `prepare`
+    // records it.
     assert_eq!(
         keys(&result),
-        ["diffs", "package", "reports", "unavailable"]
+        [
+            "diffs",
+            "package",
+            "reports",
+            "signatures",
+            "source_signature",
+            "unavailable"
+        ]
     );
+    assert!(result["source_signature"].is_null());
+    assert_eq!(result["signatures"], json!({}));
     assert_eq!(result["unavailable"].as_array().unwrap().len(), 3);
     assert_eq!(result["unavailable"][0]["reason"], "runtime-not-built");
     assert!(result["unavailable"][0]["sha256"].is_null());
@@ -1316,9 +1365,24 @@ fn va5_inspect_stores_reports_of_hash_checked_outputs_only() {
     let mut expected = vec![
         format!("{}.json", named[0].1),
         format!("{}.json", named[1].1),
+        format!("{}.signature.json", named[0].1),
+        format!("{}.signature.json", named[1].1),
     ];
     expected.sort();
     assert_eq!(stored, expected);
+    // A fact for each hash-checked output, none for the changed one. On
+    // Windows the synthetic PE outputs carry no embedded signature.
+    let signatures = result["signatures"].as_object().unwrap();
+    assert_eq!(signatures.len(), 2);
+    assert!(signatures.get(&named[2].1).is_none());
+    for (_, hash) in &named[..2] {
+        let expected = if cfg!(windows) {
+            "no-embedded-signature"
+        } else {
+            "not-checked"
+        };
+        assert_eq!(signatures[hash]["result"], expected, "{signatures:?}");
+    }
     assert!(!setup.data.join("approvals").exists());
 
     let human = String::from_utf8(run_port(&setup, &["inspect", "bo2rust"]).stdout).unwrap();
@@ -1331,6 +1395,22 @@ fn va5_inspect_stores_reports_of_hash_checked_outputs_only() {
     );
     assert!(
         human.contains("  No capability report: the file does not match its recorded hash.\n"),
+        "{human}"
+    );
+    if cfg!(windows) {
+        assert!(
+            human.contains(
+                "  signature: No embedded signature. Windows catalog signatures are not checked.\n"
+            ),
+            "{human}"
+        );
+    }
+    // No source fact recorded yet (HX16).
+    assert!(
+        human.ends_with(&format!(
+            "SOURCE bo2rust | rev {}\n  No source signature fact recorded yet: prepare records it from the checkout.\n",
+            setup.rev()
+        )),
         "{human}"
     );
 

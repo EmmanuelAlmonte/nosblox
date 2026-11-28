@@ -499,4 +499,94 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
     );
     assert!(!fixture.data().join("reports").exists());
     assert!(!fixture.data().join("approvals").exists());
+    // HX16: nor is the source fact.
+    assert!(!fixture.runtime(0).join("source-signature.json").exists());
+}
+
+/// HX16: `prepare` records whether the pinned commit carries a signature, from
+/// the checkout's own objects, beside the build; `inspect` shows it. A present
+/// signature is never called checked: no key is pinned.
+#[test]
+fn va20_prepare_records_the_commit_signature_fact_and_inspect_shows_it() {
+    let mut fixture = Fixture::new();
+    let files = [network_pe(), plain_pe(), spawning_pe()];
+    fixture.seed(0, [&files[0], &files[1], &files[2]]);
+    let fact_path = fixture.runtime(0).join("source-signature.json");
+    assert!(!fact_path.exists());
+    // Declined approval: the fact is still recorded, and nothing is printed for it.
+    let output = fixture.prepare(&[]);
+    assert!(!output.status.success());
+    assert!(!stderr(&output).contains("warning:"), "{}", stderr(&output));
+    let fact: Value = serde_json::from_slice(&fs::read(&fact_path).unwrap()).unwrap();
+    assert_eq!(
+        fact,
+        json!({"schema_version": 1, "rev": fixture.revs[0], "commit": "none", "format": null,
+               "tag": "not-named", "key": "none-pinned"})
+    );
+    let value = ok(&fixture.run(&["inspect", "bo2rust", "--json"]));
+    assert_eq!(value["source_signature"], fact);
+    // The prepare output itself is unchanged.
+    let approved = ok(&fixture.prepare(&["--approve-native"]));
+    assert!(approved.get("source_signature").is_none());
+
+    // A commit object with a signature header, written by hand (no gpg, no key).
+    let tree = git(&fixture.root.join("repo"), &["rev-parse", "HEAD^{tree}"]);
+    let object = format!(
+        "tree {tree}\nauthor A <a@example.invalid> 1700000000 +0000\n\
+         committer A <a@example.invalid> 1700000000 +0000\n\
+         gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lH\n -----END SSH SIGNATURE-----\n\nsigned\n"
+    );
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(fixture.root.join("repo"))
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(object.as_bytes())
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    fixture
+        .revs
+        .push(String::from_utf8(output.stdout).unwrap().trim().to_owned());
+    fixture.pin(2);
+    fixture.seed(2, [&files[0], &files[1], &files[2]]);
+    let output = fixture.prepare(&["--approve-native"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let fact: Value = serde_json::from_slice(
+        &fs::read(fixture.runtime(2).join("source-signature.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(fact["commit"], "present-not-checked");
+    assert_eq!(fact["format"], "ssh");
+    assert_eq!(fact["key"], "none-pinned");
+    let human = String::from_utf8(fixture.run(&["inspect", "bo2rust"]).stdout).unwrap();
+    assert!(
+        human.ends_with(&format!(
+            "SOURCE bo2rust | rev {}\n  The pinned commit carries a signature (SSH). nosblox did not check it: no key is pinned to check it against.\n  The manifest names no tag, so no tag signature was looked for.\n",
+            fixture.revs[2]
+        )),
+        "{human}"
+    );
+    // A planted fact that claims a check is refused and shown as not recorded.
+    let mut planted = fact.clone();
+    planted["commit"] = "verified".into();
+    fs::write(
+        fixture.runtime(2).join("source-signature.json"),
+        serde_json::to_vec(&planted).unwrap(),
+    )
+    .unwrap();
+    let output = fixture.run(&["inspect", "bo2rust", "--json"]);
+    assert!(stderr(&output).contains("warning: the source signature fact could not be read"));
+    assert!(ok(&output)["source_signature"].is_null());
 }

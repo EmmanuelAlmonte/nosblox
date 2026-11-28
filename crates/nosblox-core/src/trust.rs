@@ -197,6 +197,15 @@ fn validate_blocklist(list: &Blocklist) -> Result<()> {
     Ok(())
 }
 
+/// The catalog directory whose `registry/catalog/` revocations join the local
+/// blocklist in every [`TrustStore::check_hashes`] (HX9). Set once per process.
+static BUNDLED_CATALOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Binds this process to the catalog shipped beside it. Later calls are ignored.
+pub fn use_bundled_catalog(catalog_dir: &Path) {
+    let _ = BUNDLED_CATALOG.set(catalog_dir.to_path_buf());
+}
+
 #[derive(Clone, Debug)]
 pub struct TrustStore {
     data_dir: PathBuf,
@@ -235,6 +244,10 @@ impl TrustStore {
             if !valid_hash(hash) {
                 return Err(Error::new("INVALID_HASH", "Expected lowercase SHA-256"));
             }
+        }
+        // Beside the local list: the catalog's bundled revocations (HX9).
+        if let Some(catalog) = BUNDLED_CATALOG.get() {
+            crate::hub::check_bundled_revocations(catalog, hashes)?;
         }
         let Some(list) =
             read_optional::<Blocklist>(&self.data_dir.join("blocklist.json"), "INVALID_BLOCKLIST")?

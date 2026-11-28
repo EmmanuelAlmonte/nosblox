@@ -202,11 +202,36 @@ One manifest schema, extended with a `kind` per entry (schema v2, ADR needed):
   extra curators by choice; never a default trust grant.
 - No upload, no publishing service, no third-party catalog APIs (D8).
 
+**Built (HX9, 2026-11-19; fixture-tested on Windows).** Layout and rules:
+`registry/catalog/README.md`; code: `crates/nosblox-core/src/hub.rs`. `index.json` lists
+the entry ids in display order; each `<id>/` holds `entry.json` (the curator record:
+lifecycle per release, pins with who and when and their evidence), optional
+`reviews.json` and `revocations.json` (D7a records), and `pins/` for manifests of
+non-current pins. The current pin's manifest stays `manifests/<id>.json`. Shipped: the
+two existing entries, SkyCraft (`mod-package`) and BO2Rust (`engine`), at `listed`,
+both manifests still schema v1 (the record carries their display kind, title, summary
+and platforms); no review and no revocation record. CLI: `nosblox catalog list|show
+[--json]`; install, fetch, prepare and launch refuse an entry that is not listed
+(`NOT_LISTED`); bundled revocations join the local blocklist check (`REVOKED_HASH`) and
+leave uninstall working. `nosblox catalog` and `nosblox catalog <id>` are unchanged.
+
 ### 3.3 Entry lifecycle
 
 `candidate` → `evaluated` → `pinned` → `listed` → (`update-pending` → `pinned`) →
 `revoked`. A new upstream release never replaces a listed pin by itself; it creates an
 `update-pending` record that goes through evaluation again.
+
+**Built (HX9).** The state is kept per release record, and only the six transitions
+above are accepted (candidate to evaluated, evaluated to pinned, pinned to listed,
+listed to update-pending, update-pending to pinned, listed to revoked). A newer
+upstream release is its own `update-pending` record beside the listed pin, which stays
+installable; nosblox does not offer it until it is pinned and listed. Several listed
+pins may exist; `current` names the one nosblox offers. `nosblox updates --json` (HX14
+data) compares what is installed with that current pin: `up-to-date`,
+`update-available` (both versions, the artifacts whose hashes differ, and the existing
+commands to run: remove, then plan and install through consent),
+`update-pending-review`, `installed-pin-revoked` or `installed-pin-unknown`. It reads
+only and asks no upstream.
 
 ### 3.4 Intake criteria (before evaluation starts)
 
@@ -231,6 +256,13 @@ One manifest schema, extended with a `kind` per entry (schema v2, ADR needed):
 3. Licence and notices present; repository and commit provenance.
 4. Capability report (built: imports, network calls, declared runtime downloads).
 5. Signature facts, when present: "signed by X" (new work, about 1-3 days).
+   Status (HX16 with TV12, 2026-11-19): built in core and `inspect`, fixture-tested on
+   Windows only, not yet in the desktop (verification-and-tips.md 2.1.1, ADR 0015).
+   Authenticode: Windows says whether it accepted a PE file's embedded signature,
+   offline, and names the signer only then; revocation and catalog signatures are not
+   checked. Ports: whether the pinned commit carries a signature header, never checked
+   against a key (no manifest pins one); tags are not looked up (no tag field). A fact
+   changes no level, approval or blocklist result.
 6. Build provenance attestation, only where the upstream publishes one (new dependency
    and ADR; about 1-2 weeks; few projects publish them today).
 7. Rebuilt-and-matched, only for ports nosblox itself builds.
@@ -262,6 +294,8 @@ or the local blocklist.
 | Official source | Downloaded from the project's own release page. |
 | Build provenance | A signed attestation says <workflow> in <repo> built this at <commit>. It says how it was built, not whether it is harmless. |
 | Rebuilt and matched | Rebuilt from <commit> on <date> with identical bytes. |
+| Signed by <signer> | Windows accepted this file's embedded signature on this PC, offline; revocation was not checked. It says who signed the file, not what it does. Shown for `signed-valid` only; other results are listed in the checks panel as their fact text (verification-and-tips.md 2.1.1). |
+| Commit signature present | The pinned commit carries a signature that nosblox did not check: no key is pinned. |
 | Capabilities: network · runs programs · downloads at run time | Neutral disclosure. |
 | Reviewed by <curator>, <date> | A person read the scripts and capability report for this exact file. An opinion, not a guarantee. |
 | Not reviewed | Default; shown plainly. |
@@ -285,6 +319,13 @@ checks work" page. It replaces the four scattered repeats today.
 4. **Bring your own file.** The player picks a file or nosblox finds it in a known
    location; it is hashed locally against the project's list; the project's own
    extractor runs locally. The file never leaves the PC.
+   *Built (HX10, CLI and core only, tested on Windows with synthetic files):* the
+   player gives the path; `nosblox user-file check | status | forget` compare size
+   first, then a streamed SHA-256, with the entry's `user_files` list; a match writes
+   one user-only record under the data root (the only place the path is kept), and
+   `userfiles::verified_path` re-checks it before use. *Not built:* finding the file in
+   a known location (no location list exists, and scanning a player's disk needs its
+   own decision), the project's own extractor (D6b) and the desktop surface.
 5. **Dependencies.** Tools (SKSE, Address Library) appear as steps in the same flow.
    Where Nexus is the only source, the flow opens the official page, the
    download-folder watcher picks the file up and checks it against the pin. This stays
@@ -395,7 +436,7 @@ written, so these rows are listed here for the coordinator to add. Status for al
 | HX13 | Badge set and "How checks work" page per section 4.4 | HX5 | proposed |
 | HX14 | Updates view; every update goes through review and consent | HX9 | proposed |
 | HX15 | Curator review and revocation records over Nostr (D7) | HX9, D7 | proposed |
-| HX16 | Signature facts (Authenticode, signed tags) | HX9 | proposed |
+| HX16 | Signature facts (Authenticode, signed tags) | HX9 | core and `inspect` built 2026-11-19 (4.1 item 5); desktop not built |
 
 ---
 

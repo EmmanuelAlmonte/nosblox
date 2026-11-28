@@ -823,6 +823,14 @@ fn escape_label(raw: &[u8], max: usize, out: &mut String) {
     }
 }
 
+/// `raw` escaped and cut to at most `max` bytes at an escape boundary, as an
+/// evidence entry is (a signer name of `signature.rs`).
+pub(crate) fn escape_bounded(raw: &[u8], max: usize) -> String {
+    let mut out = String::new();
+    escape_label(raw, max, &mut out);
+    cut_escaped(&out, max).to_owned()
+}
+
 /// At most `max` bytes of an escaped string, never ending inside a `\xNN`.
 fn cut_escaped(escaped: &str, max: usize) -> &str {
     let bytes = escaped.as_bytes();

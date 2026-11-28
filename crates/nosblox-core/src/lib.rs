@@ -3,6 +3,7 @@ pub mod catalog;
 pub mod components;
 pub mod deploy;
 pub mod detect;
+pub mod hub;
 pub mod inspect;
 mod inspect_archive;
 mod inspect_jvm;
@@ -10,8 +11,10 @@ mod inspect_pe;
 pub mod ports;
 pub mod reports;
 pub mod setup;
+pub mod signature;
 pub mod supervisor;
 pub mod trust;
+pub mod userfiles;
 pub mod util;
 
 #[derive(Debug)]

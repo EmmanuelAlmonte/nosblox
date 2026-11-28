@@ -715,6 +715,159 @@ lobby, everything that failed.
 - The port-sdk status contract, sandboxing (AppContainer), capability reports,
   antivirus scanning (roadmap phase 2 items, which Emma can add).
 
+## Amendment: pinned releases (HX11, 2026-11-19)
+
+Status: **built on lane HX11, fixture-tested on Windows only; not reviewed yet.** Source:
+hub-redesign.md D4, D5 and flows 2, 3, 6 and 11 (coordinator's choice on Emma's "you pick
+and work", 2026-11-16) and ADR 0014's `release` block. BO2Rust stays `local-dev` and is
+unchanged. Code: `crates/nosblox-core/src/ports/release.rs`, CLI `nosblox release …`
+(`crates/nosblox-cli/src/release.rs`).
+
+**Review budget:** two independent reviewers, one fix round.
+
+### What runs
+
+Only a v2 port-model entry whose `release.execution` is `pinned-release`, and only its
+`release.run` target for the current platform. Its program owns simulation, saves and
+networking; nosblox starts and stops it and never forwards its traffic.
+
+### Admission (before anything else)
+
+- Every `requires.games` entry must be a registry game, else `UNKNOWN_GAME`. A game with
+  `online_anti_cheat: true` is refused in any role (`POLICY_REFUSED`), before anything is
+  read, cached, unpacked or started.
+- The same gap existed for `local-dev` ports: no code asked the registry. `plan_session`
+  now refuses a policy-listed game, top-level or in a content mode, unless it is a
+  registered read-only content source used in that role (Black Ops 2 for BO2Rust, P4.1).
+  An unknown game id is not refused there, as before. `prepare` (the BO2Rust build) does
+  not call it yet.
+
+### Obtaining
+
+Only through the existing content-addressed cache (`<data>/cache/<sha256>`, exact size
+and SHA-256 at import and again before unpacking):
+
+- a local file with the pinned bytes: `--file <path>` or a file of the pinned size in the
+  top level of the Downloads folder (`manual`, and any `direct` pin the player already
+  has). Files of another size are never opened;
+- a `direct` pin not yet cached: the existing HTTPS fetch of `install`/`fetch`, only with
+  `--approve-download`. No new network code and no new host rule were added.
+
+Limits of that path: a pin above the cache bound (512 MiB) is refused at plan
+(`RELEASE_TOO_LARGE`); the fetch's 60 s time limit applies to `direct` downloads.
+
+### Folder layout
+
+```
+<data>/ports/<package>/
+  release/
+    <artifact sha256>/        unpacked files only; the program's working directory
+    <artifact sha256>.json    record (nosblox-release-unpacked/v1), written last
+    .unpack-<id>/ .discard-<id>/   leftovers, never trusted, deleted by the next setup
+  release-session.json        pointer to the latest session
+  sessions/<id>/              plan.json, state.json, session.log, logs/program.*.log
+```
+
+Unpacking uses the existing guarded zip and 7z readers (no traversal, absolute, drive or
+backslash paths, reserved device names, link or reparse entries, encrypted entries;
+at most 16,384 entries, 512 MiB in total and 128 MiB per file; duplicate, case-colliding
+and file/folder-prefix names refused). Files are written new into a temp sibling, every
+parent checked to stay inside it, then the folder is renamed into place and the record is
+written. A folder without a valid record is never trusted; a crash at any point leaves
+something the next `setup` discards (tested with an injected failure after the second
+file, after the rename and after the record). The record lists every file's relative
+path, size, SHA-256, format, approval reasons and stamp (size, modification time, volume
+and file id).
+
+### Approval set
+
+A file needs the player's per-hash approval when any reason applies: `run-target` (always
+the exe), `native-code` (PE, ELF, Mach-O or class by content), `container` (zip or 7z by
+content, or a `.zip`, `.jar` or `.7z` name), `native-name` (`.exe`, `.dll`, `.sys`, `.ocx`,
+`.asi`, `.so`, `.dylib`, `.bundle`, `.node`, `.efi`, `.drv`), `script-name` (ADR 0014's
+script suffixes) or `partial-analysis` (an analysed format whose report is not full). An
+empty file needs none (it has no code); once it gains content the drift rule refuses it.
+Capability reports are stored for these files at setup. Approvals use the existing trust
+store (name `<artifact id>/<path>`, size, SHA-256, the artifact's official URL); a new
+hash needs a new approval; approval is consent, not a safety claim.
+
+One consent per new hash set: `release plan --json` carries what will be obtained (name,
+bytes, SHA-256, official source, acquisition), where it unpacks, the run target and
+arguments, the player files, the manifest's runtime-download disclosure, every file to
+approve with its reasons and capabilities, the files a fresh unpack would delete
+(`setupReplaces`), and a `digest` over the pins, the run target, the runtime-download
+disclosure and the approval set. The set is known once every pinned file is cached
+(`approvalsKnown`; `plan` then reads the cached archives in memory, `status` never does);
+`release approve --expect-plan <digest>` approves exactly that set and refuses any other
+digest (`PLAN_CHANGED`). The desktop therefore needs two consents when a file must be
+downloaded first (download, then hashes), one when every file is already cached.
+
+### Blocklist and drift
+
+The blocklist is checked for every pinned archive hash at plan and setup, for every member
+hash before anything is written, and for every archive and recorded file hash at approval,
+at Play planning and again in the session host. Removal never needs it.
+
+Before every launch (CLI) and again in the session host after the approved files are
+held open against writes: every approved file must be present, a regular file, and have
+its recorded stamp, or when the stamp changed, its recorded size and SHA-256. Any other
+recorded file whose stamp changed, and any file the record does not list (the program may
+write data into its folder), must not be native, runnable or a container by name or by its
+first 64 KiB; a file that cannot be read is refused. Links and reparse points anywhere in
+the folder are refused. Each refusal is `RELEASE_CHANGED` with the remedy "run `nosblox
+release setup <id> --yes`", which unpacks the pinned file again; unchanged hashes keep
+their approval. Unpacking fresh deletes what the program wrote inside that folder (its
+own settings or portable saves): the plan lists those files as `setupReplaces`, the CLI
+names them before its confirmation, and the setup report lists them as `replaced`.
+
+### Launch
+
+- The run target is re-validated at launch: a relative path inside the unpacked folder,
+  a regular recorded file whose record says `run-target`, canonically inside the folder.
+- Arguments are an argument vector, never a shell line. The only placeholder is the whole
+  argument `{user-file:<id>}` for an id the manifest's `user_files` declares (validator;
+  every other brace form stays refused). At launch it becomes the absolute path that
+  `userfiles::verified_path` (lane HX10) returns; launch fails closed with
+  `USER_FILE_MISSING` when there is none, or when the path is not an absolute regular
+  file. The player's file is never copied or changed.
+- The session host (`release __host`) is spawned without inherited handles and with the
+  game environment allowlist. It refuses when elevated (`ELEVATED_LAUNCH`), holds the
+  approved files open against writes, checks the blocklist and approvals again, then starts
+  the exe in a named Job Object (no kill-on-close) with the working directory set to the
+  unpacked folder, the environment allowlist, only its three standard handles and
+  `logs/program.stdout.log` / `.stderr.log`. The CLI's exit does not end the program.
+- `release stop`: a close request to the program's visible windows (only processes in the
+  session's Job), the grace period (15 s; none when there is no window), then the Job is
+  ended. A reused PID of another program is never touched.
+
+### Removal
+
+`release remove --yes` deletes `<data>/ports/<package>/release/` only (unpacked folders,
+records, leftovers, and any file the program wrote inside them, listed in the plan as
+`unrecorded`), refused while a session runs. The cache entry, approvals, reports, session
+logs, the player's own file and everything the program wrote elsewhere (saves, settings)
+stay.
+
+### Refused
+
+A source build or passthrough entry (`NOT_A_PINNED_RELEASE`); a policy-listed or unknown
+game; a pin over the cache bound; an archive that the guarded readers refuse; a run target
+missing from the archive or not the platform's native program by content
+(`RELEASE_CONTRACT`); bytes that differ from the pin (`CACHE_CORRUPT`); an unapproved or
+revoked hash; drift; elevation; an undeclared or unverified player file; a second session
+while one runs; setup or removal while a session runs.
+
+### Not built
+
+- macOS: plan, setup, approval and removal are platform-neutral code, but Play is refused
+  (`UNSUPPORTED_PLATFORM`). The unix session code is not compiled on this Windows PC, the
+  archive readers keep no exec bits, and the unix supervisor has no cross-process Job.
+- Multiplayer and invites for pinned releases; `run-pinned-extractor` (D6b); updates
+  (HX14); the catalog records (HX9; manifests are read from `<catalog>/manifests/<id>.json`
+  until then); the desktop surface.
+- A real upstream release has not been set up or run (each pin is a gate-1 approval, and a
+  first real run is gate 3).
+
 ## Changes to existing documents (part of P4.0)
 
 - AGENTS.md: replace "never execute a BO2Rust port from nosblox in this milestone" and
