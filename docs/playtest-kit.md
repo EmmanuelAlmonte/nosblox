@@ -3,7 +3,7 @@
 Version of 2026-11-28. For Emma. These are the checks only you can do.
 
 - Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus, Prism, SkyCraft chat.
-- The Mac app is built from `main` at commit **e907c0e** (rebuilt 2026-11-28, 10:43 EST; the kit first cited 68cee59, which was stale). Commits after e907c0e change only docs and tests, not the app or the CLI. If the coordinator gives you a newer build number, use that one.
+- The Mac app is built from `main` at commit **993bb4a** (rebuilt 2026-11-28, 13:01 EST; its code is the merge 62b9955: RV2 "Game missing" and the HX16 signature lines). Earlier builds: e907c0e at 10:43 and, before that, a stale 68cee59. If the coordinator gives you a newer build number, use that one.
 - Guide 05 (ai-game-modding-guides) governs live playtest reports. That folder is not on the PC, so this kit uses the report shape of the old kit (2026-10-17).
 
 Placeholders the coordinator fills in before you start:
@@ -54,21 +54,21 @@ The Mac keychain prompt is yours only. It is not a numbered gate.
 You don't need to do any of this. It is listed so you know what is ready.
 
 **Mac** (24 GB RAM, macOS 26.7.2, Rust 1.95.0; now the main development machine)
-- Done: `~/dev/nosblox` is at e907c0e or a later commit that changes only docs and tests. `origin` has e907c0e (the PC pushed it at 10:09 EST).
-- Done: the command-line tool is built from e907c0e (`~/dev/nosblox-target/debug/nosblox`, 10:43 today; the 05:41 build had gone missing from that folder).
-- Done: the whole Rust workspace passes on the Mac at e907c0e (1327 passed, 0 failed, 11 ignored; Tauri 148 passed, 1 ignored; clippy and fmt clean).
+- Done: `~/dev/nosblox` is at 993bb4a (merged RV2 and HX16 desktop at 62b9955). `origin` has only e907c0e (the PC pushed it at 10:09 EST); the later commits are not pushed.
+- Done: the command-line tool is built from 993bb4a (`~/dev/nosblox-target/debug/nosblox`, 13:01 today). The relay binary in the same folder was not rebuilt; the relay running since 12:35 was left alone.
+- Done: the whole Rust workspace passes on the Mac at 62b9955 (1333 passed, 0 failed, 11 ignored; Tauri 149 passed, 1 ignored; clippy and fmt clean).
 - Done: `port-status bo2rust` finds Black Ops II at `/Users/amme/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II`, nothing missing. Runtime 5211c776 is built and approved.
 - Done: the saved relay reads `ws://10.0.0.118:7777` (private only). A backup sits beside the file.
 - Done: your start script `~/dev/start-nosblox.sh` and the relay script `~/dev/start-relay.sh`. The relay is already built.
-- Done: the app was rebuilt from e907c0e at 10:43 with the current front end (Updates page, clock reset, relay list, update flows, TV6 consent rule, HX16 source tags). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
+- Done: the app was rebuilt from 993bb4a at 13:01 with the current front end (adds "Game missing · reinstall it" and the "Signature" lines on the BO2Rust page to the 10:43 build). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
 - To do: stop the stray BO2Rust server, if you agree (Decide first 1).
 - To do: start the relay over SSH with `~/dev/start-relay.sh`. Check that it prints `READY ws://10.0.0.118:7777`. No one needs to sit at the Mac for this. macOS may then show a firewall prompt for `dev-relay` on the Mac's screen; you answer it in A3.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
 **PC 1**
 - Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it.
-- Not done: later docs-only commits are not on `origin`. Over SSH neither machine can sign in to GitHub (the PC's credential store needs your desktop session; `gh` has no valid token). PC 2 still gets e907c0e, which is enough for B3.
-- Done: CLI and app rebuilt from the e907c0e code at 11:03 and 11:04 (app with the front end embedded). The old PC app was from 2026-11-19 and would have failed at "Agree and set up" (the new front end sends the TV6 approvals digest).
+- Not done: the commits after e907c0e are not on `origin`, including the RV2 and HX16 code. Over SSH neither machine can sign in to GitHub (the PC's credential store needs your desktop session; `gh` has no valid token). PC 2 still gets e907c0e, which is enough for B3, but it then lacks RV2's "Game missing" handling that PC 1 has.
+- Done: PC 1's checkout fast-forwarded to 993bb4a; CLI and app rebuilt at 13:02 (app SHA-256 ec855a5d…, embeds `index-CFBwNaZF.js`; CLI 27cc1bf3…). With SkyCraft still recorded as installed and the game gone, the window should now say "Game missing · reinstall it" instead of "Game updated" (not seen: no agent can run the window).
 - Done (earlier run): this code passed on PC 1 in an unelevated session after the TV6 merge: root 1437 passed, Tauri 177, vitest 1385, fmt and clippy clean (backlog TV6; the commits since are docs only). That covers the fixture install/uninstall and crash-injection tests gate 2 needs.
 - Not valid over SSH: a re-run on 2026-11-28 over SSH failed 7 CLI and 31 Tauri tests. The failures read showed `ELEVATED_REFUSED`/`ELEVATED_PROCESS`, but not every failure message was checked. A later run hung in one `deploy` test and was stopped. Windows SSH sessions run elevated (High Mandatory Level), and nosblox refuses elevated runs by design. fmt and clippy were clean.
 - To do, at the PC's own desktop: start the app with its DevTools port on, for P3. An agent cannot start it over SSH for the same reason (nosblox refuses to run elevated).
@@ -79,11 +79,11 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Part C only (needs an unelevated session at PC 1; an agent's SSH session is elevated and nosblox refuses it): build BO2Rust 5211c776 in your data folder. It still holds the older d60deaa7 build (MODLOG.md:643). The approval click stays yours (C3). Confirm that the imported prepared folder's digest starts `1167dc4b`.
 
 **Mac app build** (checked by the coordinator over SSH, 2026-11-28)
-- Built from: `main` e907c0e, clean tree. The kit first cited 68cee59; that build was stale (TV6 consent rule and HX16 source tags landed after it).
-- Front end: `npm run build` on the PC at e907c0e; vitest 1385 passed, typecheck and lint clean there. Copied to the Mac; SHA-256 match on both sides: `index.html` 109a9f7e…, `assets/index-DkMsm-Nu.js` 34d80b65…, `assets/index-DFqR40D8.css` 18c94733….
-- App: `cargo build --locked --offline --features tauri/custom-protocol` (embeds the front end), 10:43. The binary names `index-DkMsm-Nu.js`. SHA-256 of `~/dev/nosblox-target-tauri/debug/nosblox-desktop`: e798b1f0….
-- CLI: `cargo build --locked --offline -p nosblox-cli`, rebuilt by the test run at 10:44 from the same tree. SHA-256 of `~/dev/nosblox-target/debug/nosblox`: a9d97e2e….
-- Checked: Tauri 148 passed, 1 ignored; `port-status bo2rust` with the new CLI finds Black Ops II, 5211c776 built and approved, prepared folder 1167dc4b….
+- Built from: `main` 993bb4a, clean tree (code of the merge 62b9955). Earlier: e907c0e at 10:43; before that the stale 68cee59.
+- Front end: `npm run build` on the PC at 62b9955; vitest 1391 passed, typecheck and lint clean there. Copied to the Mac; SHA-256 match on both sides: `index.html` 8153304f…, `assets/index-CFBwNaZF.js` 58195909…, `assets/index-DFqR40D8.css` 18c94733….
+- App: `cargo build --locked --offline --features tauri/custom-protocol` (embeds the front end), 13:01. The binary names `index-CFBwNaZF.js` and no longer `index-DkMsm-Nu.js`. SHA-256 of `~/dev/nosblox-target-tauri/debug/nosblox-desktop`: 558542aa….
+- CLI: `cargo build --locked --offline -p nosblox-cli`, 13:01, same tree. SHA-256 of `~/dev/nosblox-target/debug/nosblox`: 832c2d87….
+- Checked: Tauri 149 passed, 1 ignored; `port-status bo2rust --steam-root ~/Games/SteamLibrary` (as the app passes it) with the new CLI finds Black Ops II, nothing missing, 5211c776 built and approved, prepared folder 1167dc4b…; its new signature line reads "No source signature fact recorded yet: prepare records it from the checkout."
 - Not checked: the window itself and the keychain prompt. An SSH session has no window server. Those are A4 to A7.
 
 **P3 tricks (unverified; the coordinator tries them before you watch)**
@@ -137,10 +137,10 @@ git -C ~/dev/nosblox log -1 --oneline
 - Then run:
 
 ```bash
-git -C ~/dev/nosblox merge-base --is-ancestor e907c0e HEAD && echo ok
+git -C ~/dev/nosblox merge-base --is-ancestor 62b9955 HEAD && echo ok
 ```
 
-- Expect: the first line names e907c0e or a later commit, and the second command prints `ok`.
+- Expect: the first line names 993bb4a or a later commit, and the second command prints `ok`.
 - Record this: the whole first line.
 
 **A8.** In nosblox, click "Profile".
