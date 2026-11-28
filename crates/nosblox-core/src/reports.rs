@@ -7,8 +7,8 @@
 //!
 //! Nothing here creates `<data>` or `<data>/reports/` except at the moment a
 //! report or a lineage file is written. Every reader treats a file it cannot
-//! use as missing. No function here is part of the approval gate, a plan, a
-//! plan digest or a ledger.
+//! use as missing. Same-run content supplies TV6 decisions; stored reports
+//! never narrow them. Reports stay outside the Plan, its digest and ledger.
 use crate::cache::{self, reject_link_chain};
 use crate::catalog::Package;
 use crate::components::{self, ArchiveFormat};
@@ -599,6 +599,9 @@ impl Default for Options {
 pub struct Collected {
     /// The report set, in order.
     pub slots: Vec<Slot>,
+    pub memo: crate::approval::Memo,
+    /// Consent completeness before any stored display report is filled in.
+    pub approval_incomplete: bool,
     /// Keyed by SHA-256.
     pub reports: BTreeMap<String, Report>,
     /// Hashes whose report was computed in this run from hash-checked bytes.
@@ -617,6 +620,8 @@ impl Collected {
     fn empty(hash_pin: HashPin) -> Self {
         Self {
             slots: Vec::new(),
+            memo: crate::approval::Memo::default(),
+            approval_incomplete: false,
             reports: BTreeMap::new(),
             computed: BTreeSet::new(),
             unavailable: Vec::new(),
@@ -628,7 +633,7 @@ impl Collected {
 
     fn add_computed(&mut self, sha256: &str, bytes: &[u8], options: &Options, origin: Origin<'_>) {
         if !self.reports.contains_key(sha256) {
-            let report = inspect::analyze_with(sha256, bytes, &options.limits);
+            let report = self.memo.analyze(bytes, &options.limits).clone();
             if options.signatures {
                 self.signatures
                     .insert(sha256.to_owned(), signature::authenticode(&report, origin));
@@ -730,6 +735,42 @@ fn archive_format(name: &str) -> Option<ArchiveFormat> {
     }
 }
 
+fn candidate_slots(plan: &Plan) -> Result<Vec<Slot>> {
+    let mut slots = plan_slots(plan)?;
+    for file in deploy::plan_files(plan) {
+        if !slots
+            .iter()
+            .any(|slot| slot.kind != SlotKind::Archive && slot.name == file.path)
+        {
+            slots.push(Slot {
+                name: file.path.into(),
+                sha256: file.sha256.into(),
+                kind: if file.write.is_some() {
+                    SlotKind::Written
+                } else {
+                    SlotKind::Kept
+                },
+                native: true,
+            });
+        }
+    }
+    // Source archives first; then writes and kept files in plan order.
+    let mut ordered: Vec<_> = slots
+        .iter()
+        .filter(|slot| slot.kind == SlotKind::Archive)
+        .cloned()
+        .collect();
+    for file in deploy::plan_files(plan) {
+        if let Some(slot) = slots
+            .iter()
+            .find(|slot| slot.kind != SlotKind::Archive && slot.name == file.path)
+        {
+            ordered.push(slot.clone());
+        }
+    }
+    Ok(ordered)
+}
+
 /// Reports of a passthrough plan from bytes on this PC. Each cached source
 /// archive is read once, hash-checked and analysed from that buffer; the bytes
 /// of a written file come from `held` (the member bytes `install` already
@@ -741,7 +782,7 @@ pub fn collect_plan(
     held: Option<&[Change]>,
     options: &Options,
 ) -> Collected {
-    let slots = match plan_slots(plan) {
+    let slots = match candidate_slots(plan) {
         Ok(slots) => slots,
         Err(error) => {
             let mut out = Collected::empty(HashPin::NotChecked);
@@ -896,6 +937,29 @@ pub fn collect_plan(
             }
             PinnedRead::Unreadable => out.miss(slot, UnavailableReason::Unreadable),
         }
+    }
+    if let Ok(set) = crate::approval::set(plan, &out.memo) {
+        out.approval_incomplete = set.iter().any(|r| {
+            r.approval.iter().any(|why| why == "content-not-read")
+                && out.unavailable.iter().any(|u| {
+                    u.name == r.artifact.name && u.reason == UnavailableReason::ArchiveNotCached
+                })
+        });
+        out.slots.retain(|slot| {
+            set.iter().any(|r| {
+                r.artifact.sha256 == slot.sha256
+                    && (r.artifact.name == slot.name || slot.kind == SlotKind::Archive)
+            })
+        });
+        for slot in &mut out.slots {
+            slot.native = true;
+        }
+        let hashes: BTreeSet<_> = out.slots.iter().map(|slot| slot.sha256.clone()).collect();
+        out.reports.retain(|hash, _| hashes.contains(hash));
+        out.computed.retain(|hash| hashes.contains(hash));
+        out.signatures.retain(|hash, _| hashes.contains(hash));
+        out.unavailable
+            .retain(|entry| out.slots.iter().any(|slot| slot.name == entry.name));
     }
     out.hash_pin = if mismatch {
         HashPin::Mismatch

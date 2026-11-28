@@ -12,6 +12,8 @@ function PortSetup({ api, id }: { api: LauncherApi; id: string; notify: () => vo
 import { Discover } from '../src/screens/CatalogScreens';
 import type { ProgressStep } from '../src/api/types';
 
+const approvalsDigest = '9'.repeat(64);
+
 // Stale-while-revalidate reads (src/api/cache.ts): every CLI read costs 1–2 s in the real window.
 class Channel { onmessage: (event: { event: string }) => void = () => {}; }
 const digest = 'a'.repeat(64);
@@ -100,7 +102,7 @@ describe('TauriApi: stale-while-revalidate reads', () => {
         api.onDataChange(changes);
         expect((await api.getPackage('skycraft')).state).toBe('restored');
         const generation = api.dataGeneration();
-        await drain(api.install('skycraft', { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false }));
+        await drain(api.install('skycraft', { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false }));
         expect(api.dataGeneration()).toBe(generation + 1);
         expect(changes).toHaveBeenCalled();
         // No time passed, so without invalidation this would be the cached 'restored'.
@@ -117,7 +119,7 @@ describe('TauriApi: stale-while-revalidate reads', () => {
         hold('status');
         const early = api.status();
         await settle();
-        await drain(api.install('skycraft', { confirmed: true, expectPlan: digest, approveDownload: false, approveNative: false }));
+        await drain(api.install('skycraft', { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false }));
         release('status');
         await early;
         expect((await api.status())[0]!.state).toBe('deployed');

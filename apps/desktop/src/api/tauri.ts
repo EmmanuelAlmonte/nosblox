@@ -72,7 +72,7 @@ interface CliScan {
 interface CliImport { component: string; cached: boolean; source_path?: string }
 /** `nosblox plan skycraft --json`. */
 interface CliPlan {
-    package: string; digest: string | null; game_root: string;
+    package: string; digest: string | null; approvals_digest: string | null; game_root: string;
     adds: string[]; overwrites: string[]; created_directories: string[]; external_state: string[]; missing_components: string[];
     required_approvals: { download: NonNullable<InstallPlan['downloads']>; native: NonNullable<InstallPlan['nativeApprovals']> };
     components?: { id: string; title: string; satisfied_in_place: boolean; note: string }[];
@@ -282,7 +282,7 @@ export class TauriApi implements LauncherApi, DataCache {
     async planInstall(id: string): Promise<InstallPlan> {
         const p = await this.invoke<CliPlan>('install_plan', { package: id });
         return {
-            packageId: p.package, digest: p.digest, gameRoot: p.game_root,
+            packageId: p.package, digest: p.digest, approvalsDigest: p.approvals_digest, gameRoot: p.game_root,
             adds: [...p.adds, ...p.created_directories.map(d => `${d}/ (new folder)`)], overwrites: p.overwrites, externalState: p.external_state,
             firstLaunch: ['Bundled Prism may ask for Microsoft sign-in and download Minecraft, Fabric and Java.'], missing: p.missing_components,
             trustApprovalRequired: p.required_approvals.native.length > 0, downloadApprovalRequired: p.required_approvals.download.length > 0,
@@ -364,8 +364,8 @@ export class TauriApi implements LauncherApi, DataCache {
         return stopAll;
     }
     install(id: string, confirmation?: InstallConfirmation): AsyncIterable<ProgressStep> {
-        if (!confirmation?.confirmed || !confirmation.expectPlan) throw new Error('Review and explicitly confirm a complete installation plan first.');
-        return this.stream('install', { package: id, expectPlan: confirmation.expectPlan, confirmed: true, approveDownload: confirmation.approveDownload === true, approveNative: confirmation.approveNative === true }, 'installing', 'installed');
+        if (!confirmation?.confirmed || !confirmation.expectPlan || !confirmation.expectApprovals) throw new Error('Review and explicitly confirm a complete installation plan first.');
+        return this.stream('install', { package: id, expectPlan: confirmation.expectPlan, expectApprovals: confirmation.expectApprovals, confirmed: true, approveDownload: confirmation.approveDownload === true, approveNative: confirmation.approveNative === true }, 'installing', 'installed');
     }
     launch(id: string, confirmation?: ActionConfirmation): AsyncIterable<ProgressStep> {
         if (!confirmation?.confirmed) throw new Error('Review and explicitly confirm the launch command first.');

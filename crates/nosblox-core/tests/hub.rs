@@ -1064,8 +1064,14 @@ impl Pc {
         .unwrap();
         plan.source_artifacts = serde_json::from_value(manifest["artifacts"].clone()).unwrap();
         let store = nosblox_core::trust::TrustStore::new(&self.data).unwrap();
-        for artifact in deploy::native_artifacts(&plan).unwrap() {
-            store.approve(&artifact, true).unwrap();
+        let collected = nosblox_core::reports::collect_plan(
+            &self.data,
+            &plan,
+            Some(&changes),
+            &nosblox_core::reports::Options::default(),
+        );
+        for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+            store.approve(&required.artifact, true).unwrap();
         }
         self.engine().install(plan, &changes).unwrap();
     }

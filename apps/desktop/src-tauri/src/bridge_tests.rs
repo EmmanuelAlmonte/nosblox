@@ -119,6 +119,8 @@ impl Fixture {
                     "--approve-native",
                     "--expect-plan",
                     &wrong,
+                    "--expect-approvals",
+                    &wrong,
                 ]
                 .map(OsString::from)
                 .to_vec(),
@@ -212,7 +214,8 @@ fn main() {
  let changes = vec![Change { path: "original.ini".into(), bytes: b"replacement".to_vec() }, Change { path: "skse64_loader.exe".into(), bytes: b"synthetic loader; never launched".to_vec() }];
  let plan = deploy::plan(PlanRequest { package_id:"skycraft", package_version:"fixture", game_id:"skyrim-se", root:&args[0], game_executable:"SkyrimSE.exe", external_state:vec!["worlds preserved".into()], full_baseline:true }, &changes).unwrap();
  let store = TrustStore::new(&args[1]).unwrap();
- for artifact in deploy::native_artifacts(&plan).unwrap() { store.approve(&artifact, true).unwrap(); }
+ let collected = nosblox_core::reports::collect_plan(&args[1], &plan, Some(&changes), &nosblox_core::reports::Options::default());
+ for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() { store.approve(&required.artifact, true).unwrap(); }
  let engine = Engine::with_steam_roots(&args[1], vec![args[2].clone()]).unwrap();
  engine.install(plan, &changes).unwrap(); engine.verify("skycraft", true).unwrap();
 }
@@ -1368,4 +1371,45 @@ fn va44_catalog_show_standin_receives_exact_argv() {
         catalog_show_response(bridge.run(catalog_show_args("fixture").unwrap()).unwrap()).is_ok()
     );
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tv6_install_passes_both_reviewed_digests() {
+    let plan = "1".repeat(64);
+    let approvals = "2".repeat(64);
+    let args = install_args(
+        "skycraft".into(),
+        plan.clone(),
+        approvals.clone(),
+        true,
+        false,
+        true,
+    )
+    .unwrap();
+    let expected: Vec<OsString> = [
+        "install",
+        "skycraft",
+        "--yes",
+        "--json",
+        "--expect-plan",
+        &plan,
+        "--expect-approvals",
+        &approvals,
+        "--approve-native",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    assert_eq!(args, expected);
+    for bad in [String::new(), "X".repeat(64), "1".repeat(63)] {
+        assert!(
+            install_args("skycraft".into(), plan.clone(), bad, true, false, true)
+                .unwrap_err()
+                .starts_with("PLAN_CHANGED")
+        );
+    }
+    assert!(
+        install_args("skycraft".into(), plan, approvals, false, false, true)
+            .unwrap_err()
+            .starts_with("CONFIRMATION_REQUIRED")
+    );
 }

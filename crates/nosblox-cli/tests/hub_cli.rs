@@ -108,8 +108,14 @@ impl Fixture {
         )
         .unwrap();
         let store = nosblox_core::trust::TrustStore::new(&self.data).unwrap();
-        for artifact in deploy::native_artifacts(&plan).unwrap() {
-            store.approve(&artifact, true).unwrap();
+        let collected = nosblox_core::reports::collect_plan(
+            &self.data,
+            &plan,
+            Some(&changes),
+            &nosblox_core::reports::Options::default(),
+        );
+        for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+            store.approve(&required.artifact, true).unwrap();
         }
         Engine::with_steam_roots(&self.data, vec![self.root.join("steam")])
             .unwrap()

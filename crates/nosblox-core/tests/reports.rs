@@ -370,7 +370,12 @@ fn va5_hard_linked_kept_file_and_port_output_still_give_a_stored_report() {
         temp.0.join("second-link.exe"),
     )
     .unwrap();
-    let collected = collect_plan(&data, &plan, None, &Options::default());
+    let collected = collect_plan(
+        &data,
+        &plan,
+        Some(&[change("Data/note.txt", b"note")]),
+        &Options::default(),
+    );
     assert_eq!(collected.slots.len(), 1);
     assert_eq!(collected.slots[0].kind, SlotKind::Kept);
     assert!(
@@ -1166,6 +1171,8 @@ fn va6_each_diff_reason_has_its_case_and_added_survives_a_partial_report() {
 
 fn collected_for(slots: Vec<Slot>, files: &[&[u8]]) -> Collected {
     Collected {
+        memo: Default::default(),
+        approval_incomplete: false,
         slots,
         reports: files
             .iter()

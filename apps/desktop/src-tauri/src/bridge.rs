@@ -441,20 +441,47 @@ pub(crate) async fn fetch(
 pub(crate) async fn install(
     package: String,
     expect_plan: String,
+    expect_approvals: String,
     confirmed: bool,
     approve_download: bool,
     approve_native: bool,
     progress: Channel,
 ) -> Result<Response, String> {
+    execute(
+        install_args(
+            package,
+            expect_plan,
+            expect_approvals,
+            confirmed,
+            approve_download,
+            approve_native,
+        )?,
+        Some(progress),
+    )
+    .await
+}
+pub(crate) fn install_args(
+    package: String,
+    expect_plan: String,
+    expect_approvals: String,
+    confirmed: bool,
+    approve_download: bool,
+    approve_native: bool,
+) -> Result<Vec<OsString>, String> {
     let mut args = confirmed_args("install", package, confirmed)?;
-    args.extend(["--expect-plan".into(), reviewed_digest(expect_plan)?]);
+    args.extend([
+        "--expect-plan".into(),
+        reviewed_digest(expect_plan)?,
+        "--expect-approvals".into(),
+        reviewed_digest(expect_approvals)?,
+    ]);
     if approve_download {
         args.push("--approve-download".into());
     }
     if approve_native {
         args.push("--approve-native".into());
     }
-    execute(args, Some(progress)).await
+    Ok(args)
 }
 #[tauri::command]
 pub(crate) async fn launch(

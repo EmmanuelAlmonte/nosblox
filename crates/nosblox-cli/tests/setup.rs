@@ -771,8 +771,14 @@ fn deploy_with_kept_skse(f: &Fixture) -> deploy::Ledger {
     )
     .unwrap();
     let store = nosblox_core::trust::TrustStore::new(&f.data).unwrap();
-    for artifact in deploy::native_artifacts(&plan).unwrap() {
-        store.approve(&artifact, true).unwrap();
+    let collected = nosblox_core::reports::collect_plan(
+        &f.data,
+        &plan,
+        Some(&changes),
+        &nosblox_core::reports::Options::default(),
+    );
+    for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+        store.approve(&required.artifact, true).unwrap();
     }
     Engine::with_steam_roots(&f.data, vec![f.root.join("steam")])
         .unwrap()
@@ -905,8 +911,14 @@ fn partial_existing_skse_is_replaced_with_backups_and_restored_on_uninstall() {
         .collect();
     assert_eq!(overwrites, ["skse64_loader.exe", "Data/Scripts/actor.pex"]);
     let store = nosblox_core::trust::TrustStore::new(&f.data).unwrap();
-    for artifact in deploy::native_artifacts(&plan).unwrap() {
-        store.approve(&artifact, true).unwrap();
+    let collected = nosblox_core::reports::collect_plan(
+        &f.data,
+        &plan,
+        Some(&changes),
+        &nosblox_core::reports::Options::default(),
+    );
+    for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+        store.approve(&required.artifact, true).unwrap();
     }
     let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
     engine.install(plan, &changes).unwrap();
@@ -958,8 +970,14 @@ fn skse_installed_by_nosblox_is_not_reported_as_the_players_own_copy() {
     )
     .unwrap();
     let store = nosblox_core::trust::TrustStore::new(&f.data).unwrap();
-    for artifact in deploy::native_artifacts(&plan).unwrap() {
-        store.approve(&artifact, true).unwrap();
+    let collected = nosblox_core::reports::collect_plan(
+        &f.data,
+        &plan,
+        Some(&changes),
+        &nosblox_core::reports::Options::default(),
+    );
+    for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+        store.approve(&required.artifact, true).unwrap();
     }
     let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
     engine.install(plan, &changes).unwrap();

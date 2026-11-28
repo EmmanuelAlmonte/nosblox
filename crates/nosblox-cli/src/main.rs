@@ -93,6 +93,8 @@ enum Action {
         #[arg(long)]
         expect_plan: Option<String>,
         #[arg(long)]
+        expect_approvals: Option<String>,
+        #[arg(long)]
         json: bool,
     },
     Launch {
@@ -322,6 +324,10 @@ fn main() {
     }
 }
 fn print_json(value: impl serde::Serialize) -> Result<()> {
+    #[cfg(test)]
+    if reports_tests::capture_run_json(&value)? {
+        return Ok(());
+    }
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }
@@ -544,7 +550,7 @@ fn run(cli: Cli) -> Result<()> {
                     &plan,
                     blocklist,
                     &mut io::stderr(),
-                );
+                )?;
                 return print_json(view);
             }
             let (plan, changes) = prepare(
@@ -557,15 +563,27 @@ fn run(cli: Cli) -> Result<()> {
                 true,
             )?;
             display_plan(&plan);
-            reports::plan_view(
+            let view = reports::plan_view(
                 &engine.data_dir,
                 &plan,
                 Some(&changes),
                 reports::runtime_downloads(&catalog),
                 reports::Mode::Read,
                 &mut io::stderr(),
-            )
-            .print(false, &mut io::stdout())?;
+            );
+            view.print(false, &mut io::stdout())?;
+            for required in
+                nosblox_core::approval::missing(&engine.data_dir, &plan, &view.collected.memo)?
+            {
+                println!(
+                    "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {} | approval {}",
+                    required.artifact.name,
+                    required.artifact.size,
+                    required.artifact.sha256,
+                    required.artifact.source,
+                    required.approval.join(", ")
+                );
+            }
             Ok(())
         }
         Action::Install {
@@ -576,8 +594,12 @@ fn run(cli: Cli) -> Result<()> {
             approve_download,
             approve_native,
             expect_plan,
+            expect_approvals,
             json,
         } => {
+            if expect_plan.is_some() && approve_native && expect_approvals.is_none() {
+                check_digest("", None)?;
+            }
             // Compare before acquisition or approval writes, then compare the actual byte plan.
             if let Some(expected) = &expect_plan {
                 let (view, _) = preview(
@@ -586,7 +608,8 @@ fn run(cli: Cli) -> Result<()> {
                     &package,
                     game_dir.as_deref(),
                     full_baseline,
-                )?;
+                )
+                .map_err(|e| consent_error(e, expect_approvals.is_some()))?;
                 check_digest(expected, view["digest"].as_str())?;
             }
             let (plan, changes) = prepare(
@@ -597,20 +620,22 @@ fn run(cli: Cli) -> Result<()> {
                 full_baseline,
                 approve_download,
                 !json,
-            )?;
+            )
+            .map_err(|e| consent_error(e, expect_approvals.is_some()))?;
             if let Some(expected) = &expect_plan {
                 check_digest(expected, Some(&plan_digest(&plan)?))?;
             }
             if !json {
                 display_plan(&plan);
             }
-            install_approval(
+            let mut memo = install_approval_checked(
                 &engine,
                 &plan,
                 &changes,
                 reports::runtime_downloads(&catalog),
                 approve_native,
                 !json,
+                expect_approvals.as_deref(),
                 &mut io::stdout(),
                 &mut io::stderr(),
             )?;
@@ -619,7 +644,7 @@ fn run(cli: Cli) -> Result<()> {
                 "Apply exactly this plan to the displayed game folder?",
                 !json,
             )?;
-            let ledger = install_with_rollback(&engine, plan, &changes, json)?;
+            let ledger = install_with_rollback_memo(&engine, plan, &changes, json, &mut memo)?;
             print_json(
                 json!({"package":ledger.plan.package_id,"state":ledger.state,"files":ledger.plan.writes.len(),"kept_in_place":ledger.plan.verified_present.len(),"data_dir":engine.data_dir}),
             )
@@ -1114,6 +1139,14 @@ fn confirm_output(yes: bool, message: &str, interactive: bool) -> Result<()> {
 /// already approved; lineage is appended only after the gate returned success.
 /// A report or lineage problem is one warning on `err` and changes nothing
 /// else: not the approval decision, the plan, the ledger or the exit code.
+fn consent_error(error: Error, bound: bool) -> Error {
+    if bound && error.code == "REVOKED_HASH" {
+        check_digest("", None).unwrap_err()
+    } else {
+        error
+    }
+}
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn install_approval(
     engine: &Engine,
@@ -1125,22 +1158,67 @@ fn install_approval(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<()> {
+    install_approval_checked(
+        engine,
+        plan,
+        changes,
+        runtime_downloads,
+        approve_native,
+        display,
+        None,
+        out,
+        err,
+    )
+    .map(|_| ())
+}
+#[allow(clippy::too_many_arguments)]
+fn install_approval_checked(
+    engine: &Engine,
+    plan: &Plan,
+    changes: &[Change],
+    runtime_downloads: bool,
+    approve_native: bool,
+    display: bool,
+    expect_approvals: Option<&str>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<nosblox_core::approval::Memo> {
+    engine
+        .check_blocklist(plan)
+        .map_err(|e| consent_error(e, expect_approvals.is_some()))?;
     let view = reports::plan_view(
         &engine.data_dir,
         plan,
         Some(changes),
         runtime_downloads,
-        reports::Mode::Write,
+        reports::Mode::Read,
         err,
     );
-    approve_native_hashes_output(engine, plan, approve_native, display, Some(&view), out)?;
+    let missing = nosblox_core::approval::missing(&engine.data_dir, plan, &view.collected.memo)?;
+    if let Some(expected) = expect_approvals {
+        check_digest(expected, Some(&nosblox_core::approval::digest(&missing)?))?;
+    }
+    if let Ok(store) = nosblox_core::reports::ReportStore::new(&engine.data_dir) {
+        for warning in view.collected.store(&store) {
+            let _ = writeln!(err, "warning: {warning}");
+        }
+    }
+    approve_missing_output(
+        engine,
+        plan,
+        approve_native,
+        display,
+        Some(&view),
+        missing.into_iter().map(|r| r.artifact).collect(),
+        out,
+    )?;
     reports::append_lineage(
         &engine.data_dir,
         &plan.package_id,
         &view.collected.slots,
         err,
     );
-    Ok(())
+    Ok(view.collected.memo)
 }
 /// The native approval step of `install` and `launch`. `reports` is given only
 /// by `install`: with it, the state of each artifact's report and its diff text
@@ -1156,7 +1234,28 @@ fn approve_native_hashes_output(
 ) -> Result<()> {
     engine.check_blocklist(plan)?;
     let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
-    let missing = store.missing_approvals(&deploy::native_artifacts(plan)?)?;
+    let missing = if let Some(view) = reports {
+        nosblox_core::approval::missing(&engine.data_dir, plan, &view.collected.memo)?
+            .into_iter()
+            .map(|r| r.artifact)
+            .collect()
+    } else {
+        store.missing_approvals(&deploy::native_artifacts(plan)?)?
+    };
+    approve_missing_output(engine, plan, approved, display, reports, missing, out)
+}
+#[allow(clippy::too_many_arguments)]
+fn approve_missing_output(
+    engine: &Engine,
+    plan: &Plan,
+    approved: bool,
+    display: bool,
+    reports: Option<&reports::View>,
+    missing: Vec<nosblox_core::trust::NativeArtifact>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    engine.check_blocklist(plan)?;
+    let store = nosblox_core::trust::TrustStore::new(&engine.data_dir)?;
     if missing.is_empty() {
         return Ok(());
     }
@@ -1171,10 +1270,26 @@ fn approve_native_hashes_output(
             {
                 writeln!(out, "{line}")?;
             }
+            let suffix = if let Some(view) = reports {
+                let set = nosblox_core::approval::set(plan, &view.collected.memo)?;
+                let reasons = nosblox_core::approval::REASONS
+                    .iter()
+                    .filter(|reason| {
+                        set.iter().any(|r| {
+                            r.artifact.sha256 == artifact.sha256
+                                && r.approval.iter().any(|r| r == **reason)
+                        })
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
+                format!(" | approval {}", reasons.join(", "))
+            } else {
+                String::new()
+            };
             writeln!(
                 out,
-                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
-                artifact.name, artifact.size, artifact.sha256, artifact.source
+                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}{}",
+                artifact.name, artifact.size, artifact.sha256, artifact.source, suffix
             )?;
         }
     }
@@ -1198,7 +1313,11 @@ fn approve_native_hashes_output(
     for artifact in missing {
         store.approve(&artifact, true)?;
     }
-    engine.check_execution_approval(plan)
+    engine.check_execution_approval(plan)?;
+    if let Some(view) = reports {
+        nosblox_core::approval::require(&engine.data_dir, plan, &view.collected.memo)?;
+    }
+    Ok(())
 }
 /// `prepare <port> --source <checkout>`: build the pinned runtime once, then ask for
 /// native approval of its outputs. A kept build is only re-verified and approved.
@@ -1715,6 +1834,11 @@ fn select_game(path: Option<&Path>, roots: &[PathBuf]) -> Result<PathBuf> {
     registry.admit("skyrim-se")?;
     let game = registry.game("skyrim-se")?;
     let exe = game.executable.as_ref().unwrap();
+    // Unit tests admit only a scoped synthetic fixture. No runtime/environment switch ships.
+    #[cfg(test)]
+    if reports_tests::run_fixture_admits(&path) {
+        return Ok(path);
+    }
     let fingerprint = detect::fingerprint(&util::safe_join(&path, exe)?)?;
     if !game.versions.iter().any(|v| {
         Some(v.file_version.as_str()) == fingerprint.file_version.as_deref()
@@ -2222,15 +2346,31 @@ fn remove_skycraft_state(
     Ok(())
 }
 
+#[cfg(test)]
 fn install_with_rollback(
     engine: &Engine,
     plan: Plan,
     changes: &[Change],
     rollback_on_error: bool,
 ) -> Result<deploy::Ledger> {
+    install_with_rollback_memo(
+        engine,
+        plan,
+        changes,
+        rollback_on_error,
+        &mut nosblox_core::approval::Memo::default(),
+    )
+}
+fn install_with_rollback_memo(
+    engine: &Engine,
+    plan: Plan,
+    changes: &[Change],
+    rollback_on_error: bool,
+    memo: &mut nosblox_core::approval::Memo,
+) -> Result<deploy::Ledger> {
     let id = plan.package_id.clone();
     let transaction = plan.transaction_id.clone();
-    match engine.install(plan, changes) {
+    match engine.install_with_memo(plan, changes, memo) {
         Ok(ledger) => Ok(ledger),
         Err(error) => {
             if rollback_on_error
