@@ -141,8 +141,8 @@ describe('blocklisted and revoked', () => {
     const listed = { level: 'blocked', checks: [{ id: 'hash-pin', outcome: 'matches' }, { id: 'blocklist', outcome: 'listed' }] };
     it('puts the block first and says uninstall still works', () => {
         const facts = deriveCheckFacts({ pkg: { ...skycraft, evidence: listed } });
-        expect(facts[0]).toMatchObject({ kind: 'blocklist', label: 'On your blocklist', tone: 'danger', blocks: true });
-        expect(facts[0]!.description).toBe('A file of this package is on your own blocklist. It blocks install and launch; uninstall still works.');
+        expect(facts[0]).toMatchObject({ kind: 'blocklist', label: 'On your own blocklist or revoked', tone: 'danger', blocks: true });
+        expect(facts[0]!.description).toBe('A file of this package is on your own blocklist or revoked. It blocks install and launch; uninstall still works.');
         expect(checksBlock(facts)).toBe(true);
     });
     it('fails closed: a blocked level or a Blocked package shows the block', () => {

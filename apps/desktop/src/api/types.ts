@@ -255,6 +255,7 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     getProfile(): Promise<Profile>;
     listCatalog(): Promise<LauncherPackage[]>;
     getPackage(id: string): Promise<LauncherPackage>;
+    catalogShow?(id: string): Promise<unknown>;
     detectGames(): Promise<Game[]>;
     planInstall(id: string): Promise<InstallPlan>;
     importManualFile(componentId: string, path: string): Promise<Component>;

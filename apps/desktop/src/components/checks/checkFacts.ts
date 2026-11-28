@@ -75,18 +75,27 @@ export const checkTexts = {
         notNeeded: { label: 'No native file to approve', description: 'This package has no native file that needs your approval.' },
     },
     blocklist: {
-        listed: { label: 'On your blocklist', description: 'A file of this package is on your own blocklist. It blocks install and launch; uninstall still works.' },
+        listed: { label: 'On your own blocklist or revoked', description: 'A file of this package is on your own blocklist or revoked. It blocks install and launch; uninstall still works.' },
         notListed: { label: 'Not on your blocklist', description: 'nosblox checks your own blocklist before install, before replay and before every launch.' },
-        unreadable: { label: 'Blocklist could not be read', description: 'Your blocklist file could not be read, so nosblox could not check it.' },
+        unreadable: { label: 'Blocklist could not be read', description: 'Your blocklist or the curator records could not be read, so nosblox could not check it.' },
         none: { label: 'Blocklist not checked yet', description: 'nosblox has no blocklist record for this package on this PC yet.' },
     },
     review: {
         reviewed: (curator: string, date: string) => `Reviewed by ${curator}, ${date}`,
-        reviewedDescription: 'A person read the scripts and capability report for this exact file. An opinion, not a guarantee.',
+        reviewedDescription: 'A person looked at this exact file and recorded what they read. An opinion, not a guarantee.',
         none: { label: 'Not reviewed', description: 'No person has reviewed this exact file yet.' },
     },
+    records: {
+        type: 'Type', observation: 'Observation', readLabel: 'Read',
+        unreadable: 'Curator records on this PC could not be read.',
+        read: { 'upstream-identity': 'Upstream identity', 'maintainer-signals': 'Maintainer signals', 'install-scripts': 'Install scripts', 'build-scripts': 'Build scripts', 'capability-report': 'Capability report', 'diff-since-last-review': 'Diff since last review', licence: 'Licence' },
+    },
+    report: { label: (curator: string, date: string) => `Reported by ${curator}, ${date}`, description: 'A dated observation about this exact file. It does not block install; a revocation does.' },
+    provenance: { label: 'Build provenance', description: (signer: string, workflow: string, repo: string, commit: string) => `${signer} signed a record that says ${workflow} in ${repo} built this file at ${commit}. It says how it was built, not whether it is harmless.` },
+    rebuilt: { label: 'Rebuilt and matched', description: (signer: string, date: string, commit: string) => `${signer} signed a record on ${date} that says they rebuilt ${commit} and got identical bytes. It says the bytes match that source, not what the code does.` },
     revoked: {
         label: (reason: string) => `Revoked: ${reason}`,
+        unprojectable: 'Revoked (details could not be shown)',
         description: 'Blocks install and launch; uninstall still works.',
     },
     how: {
@@ -97,6 +106,10 @@ export const checkTexts = {
         whatShows: 'What it shows',
         whatNot: 'What it does not show',
         checks: [
+            { name: 'Revoked', shows: 'A curator withdrew this exact file. Install and launch are blocked; uninstall and restore stay available.', not: 'An expiry or later record never lifts a revocation.' },
+            { name: 'Reported by', shows: 'A curator recorded a dated observation about this exact file.', not: 'A verdict. A report does not block install.' },
+            { name: 'Build provenance', shows: 'A signer recorded the repository, commit and workflow that built this file.', not: 'nosblox checking an upstream attestation itself.' },
+            { name: 'Rebuilt and matched', shows: 'A signer recorded a rebuild with identical bytes.', not: 'What the code does, or a rebuild by nosblox.' },
             { name: 'Hash pinned', shows: 'The file on your PC is the exact file recorded from its official page. Its SHA-256, a fingerprint of every byte, matches the recorded one.', not: 'What the file does. A file can match its fingerprint and still do things you do not want.' },
             { name: 'Official source', shows: "The file's fingerprint was recorded from the project's own release page, not from a mirror or a re-upload.", not: 'Who wrote the code or what it does.' },
             { name: 'Licence', shows: "The licence the package's manifest names, and where its source code lives.", not: 'Whether the licence fits what you want to do with it.' },
@@ -132,7 +145,7 @@ export function checkStrings(table: unknown): string[] {
     return [];
 }
 
-export type CheckKind = 'hash' | 'source' | 'licence' | 'build' | 'capabilities' | 'approval' | 'blocklist' | 'review' | 'revoked';
+export type CheckKind = 'hash' | 'source' | 'licence' | 'build' | 'capabilities' | 'approval' | 'blocklist' | 'review' | 'revoked' | 'report' | 'provenance' | 'rebuilt';
 /** `recorded`: a fact with data; `missing`: no data ("not recorded"); `notice`: needs you; `danger`: blocks use. No tone is a verdict. */
 export type CheckTone = 'recorded' | 'missing' | 'notice' | 'danger';
 export interface CheckDetail { label: string; value: string; code: boolean; }
@@ -149,11 +162,14 @@ export interface CheckFact {
     blocks: boolean;
 }
 /** A dated curator review of one exact file (4.2). No data source provides one yet. */
-export interface ReviewRecord { kind: 'review'; sha256: string; curator: string; date: string; }
+export interface ReviewRecord { kind: 'review'; sha256: string; curator: string; date: string; read?: string[]; }
 /** A revocation: a record with a reason that blocks install and launch (4.2). No data source provides one yet. */
-export interface RevocationRecord { kind: 'revocation'; sha256: string; reason: string; date: string; }
+export interface RevocationRecord { kind: 'revocation'; sha256: string; reason: string; date: string; unprojectable?: boolean; }
 /** The release-host check of 4.1 item 2. No data source provides it yet; the badge appears only when given. */
 export interface OfficialSourceRecord { url: string; checkedOn: string | null; }
+export interface ReportRecord { kind: 'report'; sha256: string; curator: string; date: string; reportType: 'malware' | 'other'; text: string; }
+export interface ProvenanceRecord { kind: 'provenance'; sha256: string; curator: string; date: string; repo: string; commit: string; workflow: string; }
+export interface RebuildRecord { kind: 'rebuilt'; sha256: string; curator: string; date: string; repo: string; commit: string; }
 export interface CheckInput {
     pkg: Pick<LauncherPackage, 'kind' | 'sha256' | 'licence' | 'repo' | 'runtimeDownloads' | 'evidence' | 'trust' | 'trustApprovalPending' | 'components'>;
     /** The install plan, once read: download pins (hash and source URL) and capability reports. */
@@ -161,7 +177,8 @@ export interface CheckInput {
     /** A port's status: built outputs, their approval, reports and evidence. */
     port?: PortStatus | null;
     officialSource?: OfficialSourceRecord | null;
-    records?: readonly (ReviewRecord | RevocationRecord)[];
+    records?: readonly (ReviewRecord | RevocationRecord | ReportRecord | ProvenanceRecord | RebuildRecord)[];
+    recordsUnreadable?: boolean;
 }
 
 const MAX_TEXT = 300;
@@ -284,7 +301,7 @@ export function deriveCheckFacts(input: CheckInput): CheckFact[] {
     const facts: CheckFact[] = [];
 
     for (const record of records) if (record.kind === 'revocation') facts.push({
-        kind: 'revoked', tone: 'danger', label: checkTexts.revoked.label(untrustedText(record.reason, MAX_SHORT)), description: checkTexts.revoked.description,
+        kind: 'revoked', tone: 'danger', label: record.unprojectable ? checkTexts.revoked.unprojectable : checkTexts.revoked.label(untrustedText(record.reason, MAX_SHORT)), description: checkTexts.revoked.description,
         details: [detail(checkTexts.detail.sha256, record.sha256, true), detail(checkTexts.detail.checkedOn, untrustedText(record.date, MAX_SHORT))], blocks: true,
     });
     facts.push(hashFact(input, outcome('hash-pin')));
@@ -309,10 +326,16 @@ export function deriveCheckFacts(input: CheckInput): CheckFact[] {
     const reviews = records.filter(record => record.kind === 'review');
     if (reviews.length > 0) for (const review of reviews) facts.push({
         kind: 'review', tone: 'recorded', label: checkTexts.review.reviewed(untrustedText(review.curator, MAX_SHORT), untrustedText(review.date, MAX_SHORT)),
-        description: checkTexts.review.reviewedDescription, details: [detail(checkTexts.detail.sha256, review.sha256, true)], blocks: false,
+        description: checkTexts.review.reviewedDescription, details: [detail(checkTexts.detail.sha256, review.sha256, true), ...(review.read ?? []).filter((id): id is keyof typeof checkTexts.records.read => Object.hasOwn(checkTexts.records.read, id)).map(id => detail(checkTexts.records.readLabel, checkTexts.records.read[id]))], blocks: false,
     });
     else facts.push({ kind: 'review', tone: 'missing', ...checkTexts.review.none, details: [], blocks: false });
 
+    for (const record of records) {
+        if (record.kind === 'report') facts.push({ kind: 'report', tone: 'notice', label: checkTexts.report.label(untrustedText(record.curator, MAX_SHORT), untrustedText(record.date, MAX_SHORT)), description: checkTexts.report.description, details: [detail(checkTexts.records.type, record.reportType, true), detail(checkTexts.records.observation, untrustedText(record.text, MAX_TEXT)), detail(checkTexts.detail.sha256, record.sha256, true)], blocks: false });
+        if (record.kind === 'provenance') facts.push({ kind: 'provenance', tone: 'recorded', label: checkTexts.provenance.label, description: checkTexts.provenance.description(untrustedText(record.curator, MAX_SHORT), untrustedText(record.workflow, MAX_TEXT), untrustedText(record.repo, MAX_TEXT), untrustedText(record.commit, MAX_SHORT)), details: [detail(checkTexts.detail.sha256, record.sha256, true)], blocks: false });
+        if (record.kind === 'rebuilt') facts.push({ kind: 'rebuilt', tone: 'recorded', label: checkTexts.rebuilt.label, description: checkTexts.rebuilt.description(untrustedText(record.curator, MAX_SHORT), untrustedText(record.date, MAX_SHORT), untrustedText(record.commit, MAX_SHORT)), details: [detail(checkTexts.detail.sha256, record.sha256, true)], blocks: false });
+    }
+    if (input.recordsUnreadable) facts.push({ kind: 'review', tone: 'notice', label: checkTexts.records.unreadable, description: checkTexts.records.unreadable, details: [], blocks: false });
     // Stable: blocking facts first, the rest keep their order.
     return [...facts.filter(fact => fact.blocks || fact.tone === 'danger'), ...facts.filter(fact => !fact.blocks && fact.tone !== 'danger')];
 }

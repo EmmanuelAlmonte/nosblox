@@ -1099,6 +1099,7 @@ name = "nosblox-core"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "secp256k1 0.30.0",
  "serde",
  "serde_json",
  "sevenz-rust2",

@@ -7,8 +7,10 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
+# ADR 0016: offline, public-key-only curator record checking.
+secp256k1 = { version = "=0.30.0", default-features = false, features = ["alloc"] }
 sevenz-rust2 = { version = "=0.23.0", default-features = false }
 zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

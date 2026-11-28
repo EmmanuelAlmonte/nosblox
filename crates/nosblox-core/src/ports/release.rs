@@ -1961,6 +1961,8 @@ pub fn plan_play_with(
     admit(package, &Registry::bundled()?)?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
     let inventory = inventory(package, &layout)?;
+    // Revocation and damaged-store refusals also apply on a platform without Play.
+    TrustStore::new(data_dir)?.check_hashes(&recorded_hashes(&inventory))?;
     if inventory.target.platform != Platform::Windows || !cfg!(windows) {
         return Err(Error::new(
             "UNSUPPORTED_PLATFORM",

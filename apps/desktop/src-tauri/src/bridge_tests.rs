@@ -1329,3 +1329,43 @@ fn main() {
         drop(sentinel);
     }
 }
+
+#[test]
+fn va44_catalog_show_is_read_only_bounded_and_admits_only_ids() {
+    let args = catalog_show_args("fixture-port").unwrap();
+    assert_eq!(
+        args,
+        ["catalog", "show", "fixture-port", "--json"].map(OsString::from)
+    );
+    for bad in ["", "../skycraft", "--yes", "skycraft;echo", "UPPER"] {
+        assert!(catalog_show_args(bad).is_err());
+    }
+    assert!(catalog_show_response("x".repeat(256 * 1024)).is_ok());
+    assert!(catalog_show_response("x".repeat(256 * 1024 + 1)).is_err());
+}
+#[cfg(unix)]
+#[test]
+fn va44_catalog_show_standin_receives_exact_argv() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "nosblox-curator-bridge-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let binary = root.join("cli");
+    fs::write(&binary,b"#!/bin/sh\n[ \"$3\" = catalog ] && [ \"$4\" = show ] && [ \"$5\" = fixture ] && [ \"$6\" = --json ] || exit 1\nprintf '{\"schema\":\"nosblox-catalog-view/v1\"}'\n").unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let bridge = CliBridge {
+        binary,
+        catalog: root.clone(),
+        steam: None,
+        data: None,
+    };
+    assert!(
+        catalog_show_response(bridge.run(catalog_show_args("fixture").unwrap()).unwrap()).is_ok()
+    );
+    fs::remove_dir_all(root).unwrap();
+}

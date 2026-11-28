@@ -223,6 +223,7 @@ export class TauriApi implements LauncherApi, DataCache {
         const skycraft = await Promise.all(manifests.filter(m => m.id === 'skycraft').map(m => this.mapPackage(m)));
         return [...skycraft, ...manifests.filter(m => m.id === PORT_ID).map(portPackage)];
     }
+    catalogShow(id: string): Promise<unknown> { return this.invoke('catalog_show', { id }); }
     async getPackage(id: string): Promise<LauncherPackage> {
         // The host admits BO2Rust only for its four port commands, so its card comes from the catalog listing.
         if (id === PORT_ID) {

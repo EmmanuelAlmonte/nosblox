@@ -1622,6 +1622,8 @@ pub struct EvidenceInput {
     pub blocklist: BlocklistCheck,
     pub capability_report: CapabilityCheck,
     pub built_from_pinned_source: PinnedSource,
+    pub curator_recorded: bool,
+    pub rebuild_recorded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1662,8 +1664,16 @@ pub fn evidence(input: &EvidenceInput) -> Evidence {
         input.built_from_pinned_source.id(),
         "not-run",
         "not-run",
-        "not-run",
-        "none",
+        if input.rebuild_recorded {
+            "recorded"
+        } else {
+            "not-run"
+        },
+        if input.curator_recorded {
+            "recorded"
+        } else {
+            "none"
+        },
     ];
     Evidence {
         level: if input.blocklist == BlocklistCheck::Listed {

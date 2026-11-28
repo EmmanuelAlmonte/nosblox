@@ -27,6 +27,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bridge::games_detect,
             bridge::catalog_list,
+            bridge::catalog_show,
             bridge::package_get,
             bridge::components_list,
             bridge::component_import_any,

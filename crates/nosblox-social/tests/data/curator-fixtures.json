@@ -1,0 +1,176 @@
+{
+  "curators": {
+    "curators": [
+      {
+        "added_by": "Fixture",
+        "added_on": "2026-11-28",
+        "evidence": "Synthetic test key.",
+        "name": "Fixture curator",
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "roles": [
+          "curator"
+        ],
+        "status": "active"
+      },
+      {
+        "added_by": "Fixture",
+        "added_on": "2026-11-28",
+        "evidence": "Synthetic test key.",
+        "name": "Fixture verifier",
+        "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "roles": [
+          "verifier"
+        ],
+        "status": "active"
+      },
+      {
+        "added_by": "Fixture",
+        "added_on": "2026-11-01",
+        "evidence": "Synthetic test key.",
+        "name": "Fixture old curator",
+        "pubkey": "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+        "retired_on": "2026-11-20",
+        "retired_reason": "Rotated.",
+        "roles": [
+          "curator"
+        ],
+        "status": "retired"
+      }
+    ],
+    "schema": "nosblox-catalog-curators/v1"
+  },
+  "events": [
+    {
+      "content": "Dated observation.",
+      "created_at": 1795780800,
+      "id": "e7b9b2aabd98eb7170fac2468b459c8a1bacbd0456bd6dfddd9e1b9ed0623687",
+      "kind": 1985,
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "sig": "8a993f0500208ea4f26c21d910301cb76ca338e9213968b98464b13c8c6f867c8b8bbd38b829deb26106d0dfc9a3a4cc167ac3d31ccaf946fef95d6ea9c43377",
+      "tags": [
+        [
+          "L",
+          "nosblox.trust"
+        ],
+        [
+          "l",
+          "reviewed",
+          "nosblox.trust"
+        ],
+        [
+          "r",
+          "https://example.test/fixture/0.zip"
+        ],
+        [
+          "x",
+          "422a47904e0009cff87881f624802979e31121dfc203dd492a2f3802467b9b3f"
+        ],
+        [
+          "read",
+          "licence"
+        ]
+      ]
+    },
+    {
+      "content": "Dated observation.",
+      "created_at": 1795780800,
+      "id": "d84393dc086c3a845aa4259424a3c080b050dad05d0d561db13be9cbe573fd2b",
+      "kind": 1985,
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "sig": "2a7c740be34084679cbdb5bd3f71a2d872080cf86beac89cdf3b85797c479057f71733bcf065f27cd9310dfb48760332505f3aebfe8a3ca71df8eb4972f40e4b",
+      "tags": [
+        [
+          "L",
+          "nosblox.trust"
+        ],
+        [
+          "l",
+          "revoked",
+          "nosblox.trust"
+        ],
+        [
+          "r",
+          "https://example.test/fixture/0.zip"
+        ],
+        [
+          "x",
+          "422a47904e0009cff87881f624802979e31121dfc203dd492a2f3802467b9b3f"
+        ]
+      ]
+    },
+    {
+      "content": "Dated observation.",
+      "created_at": 1795780800,
+      "id": "2d4fd41fa06d3aa0183af3346c813d0c57ee2dd591defc48d2fa1fcd60641b21",
+      "kind": 1985,
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "sig": "1e7abfc607147dd2fbd8711f12f6e841328e787c7f45c2bc28e65d30ce449f115b490bea61ee43a2300bead282fa7cabf34312872e4ea31d6bdf690fbab4ac35",
+      "tags": [
+        [
+          "L",
+          "nosblox.trust"
+        ],
+        [
+          "l",
+          "build-provenance",
+          "nosblox.trust"
+        ],
+        [
+          "r",
+          "https://example.test/fixture/0.zip"
+        ],
+        [
+          "x",
+          "422a47904e0009cff87881f624802979e31121dfc203dd492a2f3802467b9b3f"
+        ],
+        [
+          "repo",
+          "https://example.test/fixture"
+        ],
+        [
+          "commit",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ],
+        [
+          "workflow",
+          ".github/workflows/build.yml"
+        ]
+      ]
+    },
+    {
+      "content": "Dated observation.",
+      "created_at": 1795780800,
+      "id": "569ce496ab70bcae858f28fce24db669461215499ec5b1621482598d85a46141",
+      "kind": 1985,
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "sig": "cb347c18484395bb44d86ed556fae50e029a60d9adbea8e509588c19c55e6b88b3150e77ca93201fcea7d1d1082ab1cdf3ec14fae272642029f0d7bc359a6eb1",
+      "tags": [
+        [
+          "L",
+          "nosblox.trust"
+        ],
+        [
+          "l",
+          "rebuilt-and-matched",
+          "nosblox.trust"
+        ],
+        [
+          "r",
+          "https://example.test/fixture/0.zip"
+        ],
+        [
+          "x",
+          "422a47904e0009cff87881f624802979e31121dfc203dd492a2f3802467b9b3f"
+        ],
+        [
+          "repo",
+          "https://example.test/fixture"
+        ],
+        [
+          "commit",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ]
+      ]
+    }
+  ]
+}

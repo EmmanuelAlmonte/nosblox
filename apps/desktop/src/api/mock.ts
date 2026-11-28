@@ -265,6 +265,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     clearPortTask(id: string): void { this.portTasks.clear(id); }
     async getProfile() { await this.read(); return identityProfile(await this.getIdentity(), await this.getSocial()); }
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
+    async catalogShow(_id: string): Promise<unknown> { return { current_pin: { artifacts: [] }, records_state: { imported: 'none' } }; }
     async getPackage(id: string) { await this.read(); if (this.review === 'empty')
         throw new Error('No package available. Return to Discover.'); return copy(this.find(id)); }
     async detectGames() { await this.read(); return this.review === 'empty' ? [] : copy(gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim')); }
