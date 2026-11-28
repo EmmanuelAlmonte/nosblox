@@ -1239,3 +1239,22 @@ server); the push of the docs commits (no GitHub sign-in over SSH on either mach
   nosblox elevated): vitest 1391 passed in 47 files, `tsc` and eslint clean, and
   `npm run build` made `assets/index-CFBwNaZF.js` (SHA-256 58195909…), copied to the Mac
   with matching hashes.
+
+## 2026-11-28 - RV3 and RV4: the next reliability gaps after RV2
+
+- RV3 (932019a): the second RV2 review's open findings. `verify` and `repair` with no
+  package id survive a gone game folder and report every failing package; a deployment
+  whose game is missing is not offered for invites; an interrupted install whose game is
+  missing offers no Repair that would fail (page, start-up banner, Updates link);
+  `verify` names a listing failure (`GAME_FILES_UNLISTED`). A case-insensitive file match
+  was tried and reverted after an independent review: uninstall compares names exactly,
+  so `verify` must too. Mac: workspace 1336 passed, 11 ignored; PC 1: vitest 1392
+  passed, `tsc` and eslint clean. Negative controls for the listing code, the case rule
+  and the banner each fail their test.
+- RV4 (0c4c753): two full Tauri runs failed in different presence tests with
+  "Address already in use"; the test relays found a port by closing a probe socket, so a
+  parallel test could take it. The desktop test relays now retry with a fresh port;
+  three full Tauri runs then passed (149 each). The same pattern in nine root-crate test
+  sites is recorded in backlog RV4, not changed.
+- Mac and PC 1 apps and CLIs rebuilt from these commits (playtest kit, "Mac app build").
+  The stray BO2Rust server (pid 25090) had stopped by 13:39; no agent here stopped it.

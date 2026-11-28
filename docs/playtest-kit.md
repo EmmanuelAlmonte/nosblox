@@ -3,7 +3,7 @@
 Version of 2026-11-28. For Emma. These are the checks only you can do.
 
 - Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus, Prism, SkyCraft chat.
-- The Mac app is built from `main` at commit **993bb4a** (rebuilt 2026-11-28, 13:01 EST; its code is the merge 62b9955: RV2 "Game missing" and the HX16 signature lines). Earlier builds: e907c0e at 10:43 and, before that, a stale 68cee59. If the coordinator gives you a newer build number, use that one.
+- The Mac app is built from `main` at commit **0c4c753** (rebuilt 2026-11-28, 13:39 EST; its code is RV3 932019a on top of the RV2 and HX16 merges: "Game missing", the HX16 signature lines, no Repair offer while a game is missing). Earlier builds today: 993bb4a at 13:01, e907c0e at 10:43, and before that a stale 68cee59. If the coordinator gives you a newer build number, use that one.
 - Guide 05 (ai-game-modding-guides) governs live playtest reports. That folder is not on the PC, so this kit uses the report shape of the old kit (2026-10-17).
 
 Placeholders the coordinator fills in before you start:
@@ -23,7 +23,7 @@ Recommended default in [brackets].
 
 0. **PC 1 has no Skyrim right now (checked 11:05 EST on 2026-11-28). Part B cannot start on PC 1 until this is fixed.** `G:\SteamLibrary\steamapps\common\Skyrim Special Edition` holds only nosblox's own files from the 2026-10-07 install (`.nosblox-owner.json`, `skse64_1_7_104.dll`, `skse64_loader.exe`, `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` and the rest of the game are gone (folder changed 2026-11-20). `G:\SteamLibrary\steamapps` has no `.acf` manifest for any game, so Steam may not list that library. `nosblox games` finds no Skyrim. nosblox's own record still says SkyCraft is "deployed" there (transaction of 2026-10-07 03:04), although AGENTS.md says SkyCraft is not installed. nosblox's ledger and transaction folders are unchanged since 2026-10-07 03:04, so no nosblox command wrote there afterwards; what removed the game on 2026-11-20 is not known (consistent with a Steam uninstall, not confirmed). [You reinstall Skyrim Special Edition through Steam into the same folder (gate 1, a download). Then the coordinator checks the version before Part B: only 1.7.104.0 is supported, and Steam may give a newer one. If it is not 1.7.104.0, Part B stops on PC 1. Reinstalling under a live deployment record is fixture-tested only (backlog RV1, on the Mac): there, `uninstall` then restored the folder exactly. It was not tried on a real game.]
    - Because nosblox records SkyCraft as installed on PC 1, Part B's PC 1 steps that assume a fresh setup (B18 to B21, "Agree and set up") will not match: the page will show the installed state instead. The coordinator rewrites those steps once the reinstall is done and `status` is read again.
-1. **A BO2Rust server is still running on the Mac (pid 25090; checked 05:58 EST on 2026-11-28).** It started at 03:00 today, from a Codex app task in `~/Documents/Codex/2026-11-28/clone-and-launch-bo2rust-on-my`. No agent in this session started it. Its game window is gone; the server sits alone in its lobby. nosblox does not list it as its own session (`port-status` says `"running": false`), so the app's "Stop" cannot end it. Whether it gets in the way of Play was not tested. [The coordinator stops it with its own shutdown file before your session. Say no if that Codex task is yours and still needs it.]
+1. **The stray BO2Rust server on the Mac (pid 25090) has stopped** (gone at 13:39 EST on 2026-11-28; no agent here stopped it). It had started at 03:00 from a Codex app task in `~/Documents/Codex/2026-11-28/clone-and-launch-bo2rust-on-my` and was not a nosblox session. Nothing to decide unless it comes back.
 2. **Which PC is PC 2?** It needs Windows, Steam and Skyrim Special Edition 1.7.104.0. The two-PC BO2Rust part also needs Black Ops II. [No default. Part B needs it.]
 3. **Who sets up PC 2?** No agent can reach PC 2. [You, at PC 2.]
 4. **Accounts on two PCs at once.** [Steam offline mode on PC 2. This is untested (README.md:41). Two Minecraft accounts, one per PC.]
@@ -54,21 +54,21 @@ The Mac keychain prompt is yours only. It is not a numbered gate.
 You don't need to do any of this. It is listed so you know what is ready.
 
 **Mac** (24 GB RAM, macOS 26.7.2, Rust 1.95.0; now the main development machine)
-- Done: `~/dev/nosblox` is at 993bb4a (merged RV2 and HX16 desktop at 62b9955). `origin` has only e907c0e (the PC pushed it at 10:09 EST); the later commits are not pushed.
-- Done: the command-line tool is built from 993bb4a (`~/dev/nosblox-target/debug/nosblox`, 13:01 today). The relay binary in the same folder was not rebuilt; the relay running since 12:35 was left alone.
-- Done: the whole Rust workspace passes on the Mac at 62b9955 (1333 passed, 0 failed, 11 ignored; Tauri 149 passed, 1 ignored; clippy and fmt clean).
+- Done: `~/dev/nosblox` is at 0c4c753 (RV2 and HX16 merged at 62b9955, RV3 at 932019a, RV4 test fix). `origin` has only e907c0e (the PC pushed it at 10:09 EST); the later commits are not pushed.
+- Done: the command-line tool is built from 0c4c753 (`~/dev/nosblox-target/debug/nosblox`, 13:39 today). The relay binary in the same folder was not rebuilt; the relay running since 12:35 was left alone.
+- Done: the whole Rust workspace passes on the Mac at 932019a (1336 passed, 0 failed, 11 ignored; clippy and fmt clean); Tauri at 0c4c753, three full runs, 149 passed, 1 ignored each.
 - Done: `port-status bo2rust` finds Black Ops II at `/Users/amme/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II`, nothing missing. Runtime 5211c776 is built and approved.
 - Done: the saved relay reads `ws://10.0.0.118:7777` (private only). A backup sits beside the file.
 - Done: your start script `~/dev/start-nosblox.sh` and the relay script `~/dev/start-relay.sh`. The relay is already built.
-- Done: the app was rebuilt from 993bb4a at 13:01 with the current front end (adds "Game missing · reinstall it" and the "Signature" lines on the BO2Rust page to the 10:43 build). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
-- To do: stop the stray BO2Rust server, if you agree (Decide first 1).
+- Done: the app was rebuilt from 0c4c753 at 13:39 with the current front end (adds "Game missing · reinstall it", the "Signature" lines on the BO2Rust page and no Repair offer while a game is missing). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
+- Nothing to do for the stray BO2Rust server: it has stopped (Decide first 1).
 - To do: start the relay over SSH with `~/dev/start-relay.sh`. Check that it prints `READY ws://10.0.0.118:7777`. No one needs to sit at the Mac for this. macOS may then show a firewall prompt for `dev-relay` on the Mac's screen; you answer it in A3.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
 **PC 1**
 - Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it.
 - Not done: the commits after e907c0e are not on `origin`, including the RV2 and HX16 code. Over SSH neither machine can sign in to GitHub (the PC's credential store needs your desktop session; `gh` has no valid token). PC 2 still gets e907c0e, which is enough for B3, but it then lacks RV2's "Game missing" handling that PC 1 has.
-- Done: PC 1's checkout fast-forwarded to 993bb4a; CLI and app rebuilt at 13:02 (app SHA-256 ec855a5d…, embeds `index-CFBwNaZF.js`; CLI 27cc1bf3…). With SkyCraft still recorded as installed and the game gone, the window should now say "Game missing · reinstall it" instead of "Game updated" (not seen: no agent can run the window).
+- Done: PC 1's checkout fast-forwarded to 932019a; CLI and app rebuilt at 13:23 EST (app SHA-256 a0abfdb1…, embeds `index-KMnkVnRM.js`; CLI d401b815…). With SkyCraft still recorded as installed and the game gone, the window should now say "Game missing · reinstall it" instead of "Game updated" (not seen: no agent can run the window).
 - Done (earlier run): this code passed on PC 1 in an unelevated session after the TV6 merge: root 1437 passed, Tauri 177, vitest 1385, fmt and clippy clean (backlog TV6; the commits since are docs only). That covers the fixture install/uninstall and crash-injection tests gate 2 needs.
 - Not valid over SSH: a re-run on 2026-11-28 over SSH failed 7 CLI and 31 Tauri tests. The failures read showed `ELEVATED_REFUSED`/`ELEVATED_PROCESS`, but not every failure message was checked. A later run hung in one `deploy` test and was stopped. Windows SSH sessions run elevated (High Mandatory Level), and nosblox refuses elevated runs by design. fmt and clippy were clean.
 - To do, at the PC's own desktop: start the app with its DevTools port on, for P3. An agent cannot start it over SSH for the same reason (nosblox refuses to run elevated).
@@ -79,11 +79,11 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Part C only (needs an unelevated session at PC 1; an agent's SSH session is elevated and nosblox refuses it): build BO2Rust 5211c776 in your data folder. It still holds the older d60deaa7 build (MODLOG.md:643). The approval click stays yours (C3). Confirm that the imported prepared folder's digest starts `1167dc4b`.
 
 **Mac app build** (checked by the coordinator over SSH, 2026-11-28)
-- Built from: `main` 993bb4a, clean tree (code of the merge 62b9955). Earlier: e907c0e at 10:43; before that the stale 68cee59.
-- Front end: `npm run build` on the PC at 62b9955; vitest 1391 passed, typecheck and lint clean there. Copied to the Mac; SHA-256 match on both sides: `index.html` 8153304f…, `assets/index-CFBwNaZF.js` 58195909…, `assets/index-DFqR40D8.css` 18c94733….
-- App: `cargo build --locked --offline --features tauri/custom-protocol` (embeds the front end), 13:01. The binary names `index-CFBwNaZF.js` and no longer `index-DkMsm-Nu.js`. SHA-256 of `~/dev/nosblox-target-tauri/debug/nosblox-desktop`: 558542aa….
-- CLI: `cargo build --locked --offline -p nosblox-cli`, 13:01, same tree. SHA-256 of `~/dev/nosblox-target/debug/nosblox`: 832c2d87….
-- Checked: Tauri 149 passed, 1 ignored; `port-status bo2rust --steam-root ~/Games/SteamLibrary` (as the app passes it) with the new CLI finds Black Ops II, nothing missing, 5211c776 built and approved, prepared folder 1167dc4b…; its new signature line reads "No source signature fact recorded yet: prepare records it from the checkout."
+- Built from: `main` 0c4c753, clean tree (RV3 code 932019a; 0c4c753 changes tests only). Earlier today: 993bb4a at 13:01, e907c0e at 10:43; before that the stale 68cee59.
+- Front end: `npm run build` on the PC at 932019a; vitest 1392 passed in 47 files, typecheck and lint clean there. Copied to the Mac; SHA-256 match on both sides: `index.html` f9cfc8b2…, `assets/index-KMnkVnRM.js` 3fec90bc…, `assets/index-DFqR40D8.css` 18c94733….
+- App: `cargo build --locked --offline --features tauri/custom-protocol` (embeds the front end), 13:39. The binary names `index-KMnkVnRM.js` and no longer `index-CFBwNaZF.js`. SHA-256 of `~/dev/nosblox-target-tauri/debug/nosblox-desktop`: d157123d….
+- CLI: `cargo build --locked --offline -p nosblox-cli`, 13:39, same tree. SHA-256 of `~/dev/nosblox-target/debug/nosblox`: bc5aa697….
+- Checked: Tauri 149 passed, 1 ignored (three runs); `port-status bo2rust --steam-root ~/Games/SteamLibrary` (as the app passes it) with the new CLI finds Black Ops II, nothing missing, 5211c776 built and approved, prepared folder 1167dc4b…; its signature line reads "No source signature fact recorded yet: prepare records it from the checkout."
 - Not checked: the window itself and the keychain prompt. An SSH session has no window server. Those are A4 to A7.
 
 **P3 tricks (unverified; the coordinator tries them before you watch)**
@@ -137,10 +137,10 @@ git -C ~/dev/nosblox log -1 --oneline
 - Then run:
 
 ```bash
-git -C ~/dev/nosblox merge-base --is-ancestor 62b9955 HEAD && echo ok
+git -C ~/dev/nosblox merge-base --is-ancestor 932019a HEAD && echo ok
 ```
 
-- Expect: the first line names 993bb4a or a later commit, and the second command prints `ok`.
+- Expect: the first line names 0c4c753 or a later commit, and the second command prints `ok`.
 - Record this: the whole first line.
 
 **A8.** In nosblox, click "Profile".
@@ -862,7 +862,7 @@ What this kit cannot cover, and where the source and the specs disagree.
 10. **MP7 scope wording.** macos.md:143 puts "a host window through the Mac app" in MP7; the backlog calls it MP8's first step. The kit does it in A23 to A27.
 11. **Mac Stop exit codes.** Mac windows end with 143 and the server with 1 (macos.md:88-91, BO2Rust GAP-MAC-NATIVE-SIGTERM). Whether the page shows an error for that was not read from the code.
 12. **The Mac app's front end is built on the PC.** The Mac has Node v24.22.2 (Homebrew) but no `node_modules`, and its npm cache lacks the locked packages, so `npm ci` on the Mac would be a download (gate 1). The PC built `dist` at e907c0e and the coordinator copied it to the Mac with matching SHA-256 ("Mac app build" below). The start script lives at `~/dev/start-nosblox.sh` on the Mac only; it is not in the repo.
-13. **The stray BO2Rust server (pid 25090)** is not tracked by nosblox. Whether it blocks or slows Play was not tested (Decide first 1).
+13. **The stray BO2Rust server (pid 25090)** has stopped (13:39 EST); it was never tracked by nosblox.
 14. **The clock reset cannot be tested on purpose.** It shows only when the PC clock is behind the saved signaling time. Making that happen means changing the system clock (gate 4). This kit only checks that it does not appear.
 15. **SkyCraft chat commands and log path are unverified.** `/publish false survival 25565`, `/join`, their messages and the `latest.log` path come only from the old kit.
 16. **Steam offline mode and one Minecraft account twice** are untested (README.md:41; old kit).
