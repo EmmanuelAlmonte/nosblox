@@ -754,7 +754,18 @@ async fn sync_expires_both_books_and_clock_rollback_cannot_restore_them() {
         guest.invites().received[0].state,
         ReceivedInviteState::Expired
     );
-    guest.sync_inbox_at(entry.created_at).await.unwrap();
+    // A sync with the clock rolled back past the saved floor is refused (F3) and
+    // changes nothing; the expired invite stays expired.
+    let before_sync = unchanged(&guest, &b_dir);
+    assert_eq!(
+        guest
+            .sync_inbox_at(entry.created_at)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::SignalClockBehind
+    );
+    assert_eq!(unchanged(&guest, &b_dir), before_sync);
     assert_eq!(
         guest.invites().received[0].state,
         ReceivedInviteState::Expired
