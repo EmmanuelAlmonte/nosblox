@@ -100,7 +100,7 @@ fn private_mentions_match_text_and_equivalent_ip_spellings() {
             true,
         ),
         ("ws://192.168.1.10:7777", "ws://0xc0.168.1.012./", true),
-        ("ws://192.168.1.10:7777", "relay at 3232235786", true),
+        ("ws://192.168.1.10:7777", "relay at 3232235786", false),
         ("ws://192.168.1.10:7777", "user@0xc0a8010a", true),
         ("wss://[::ffff:c0a8:10a]:7777", "ws://3232235786:7777", true),
         ("ws://192.168.1.10:7777", "ws://3232235787:7777", false),
@@ -589,4 +589,37 @@ fn d5_entry_rule_holds_at_range_boundaries_and_against_bypass_spellings() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn short_decimal_private_mentions_require_host_position() {
+    for (host, text) in [
+        ("10.0.0.15", "macOS 10.15"),
+        ("10.0.0.5", "version 10.5"),
+        ("10.0.0.1", "167772161 points"),
+        ("10.0.0.0", "ratio 10.0"),
+    ] {
+        assert!(
+            !mentions_private_relay(text, &[private(&format!("ws://{host}:7777"))]),
+            "{text}"
+        );
+    }
+    // 167772161 is 10.0.0.1; 167772175 is 10.0.0.15.
+    assert!(mentions_private_relay(
+        "//167772161/",
+        &[private("ws://10.0.0.1:7777")]
+    ));
+    let relays = [private("ws://10.0.0.15:7777")];
+    assert!(!mentions_private_relay("//167772161/", &relays));
+    for text in [
+        "ws://10.15:7777",
+        "@10.15",
+        "10.15:7777",
+        "10.0.0.15",
+        "🦀 //10.15/",
+        "//167772175/",
+        "full 10.0.0.15 here",
+    ] {
+        assert!(mentions_private_relay(text, &relays), "{text}");
+    }
 }

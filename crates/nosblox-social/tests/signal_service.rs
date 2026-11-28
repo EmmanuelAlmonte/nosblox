@@ -954,14 +954,16 @@ async fn clock_rollback_cannot_resurrect_expired_wrap_after_prune_or_restart() {
     assert!(service.messages().is_empty());
     assert_eq!(dir.read()["replay"], json!([]));
     assert_eq!(dir.read()["highWaterNow"], now + 600);
-    let report = service.sync_inbox_at(now).await.unwrap();
-    assert_eq!(report.accepted, 0);
-    assert_eq!(report.rejected.get("SIGNAL_EXPIRED"), Some(&1));
+    assert_eq!(
+        service.sync_inbox_at(now).await.unwrap_err().code,
+        ErrorCode::SignalClockBehind
+    );
     service.shutdown().await;
     let restarted = relay.service(&dir, &owner, contacts(&sender)).await;
-    let report = restarted.sync_inbox_at(now).await.unwrap();
-    assert_eq!(report.accepted, 0);
-    assert_eq!(report.rejected.get("SIGNAL_EXPIRED"), Some(&1));
+    assert_eq!(
+        restarted.sync_inbox_at(now).await.unwrap_err().code,
+        ErrorCode::SignalClockBehind
+    );
     assert!(restarted.messages().is_empty());
     restarted.shutdown().await;
     relay.stop().await;

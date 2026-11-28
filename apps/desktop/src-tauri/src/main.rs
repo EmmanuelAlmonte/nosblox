@@ -68,6 +68,7 @@ fn main() {
             presence::presence_set,
             signal::invites_get,
             signal::invites_sync,
+            signal::signal_reset_clock_floor,
             signal::invite_send,
             signal::invite_respond,
             signal::invite_send_session,
