@@ -46,8 +46,11 @@ lightninglabs/lnd:v0.21.8-beta, pinned by digest.
 **Latest automated runs (each with its own date):**
 - PC, 2026-11-28: root 1365 passed, 13 ignored; Tauri 163; desktop 1351 vitest; clippy and
   fmt clean.
-- Mac, 2026-11-28 (merge 69f250a): whole workspace 1256 passed, 0 failed, 9 ignored; Tauri
-  133; clippy and fmt clean; Windows-only tests gated with a reason.
+- PC, 2026-11-28, after the TV6 merge (283b720 plus test-only fixes): root 1437 passed;
+  Tauri 177; desktop 1385 vitest, tsc, lint, build; clippy and fmt clean.
+- Mac, 2026-11-28 (e907c0e): whole workspace 1327 passed, 0 failed, 11 ignored; Tauri 148,
+  1 ignored; clippy and fmt clean; Windows-only tests gated with a reason. The front end is
+  built on the PC (the Mac has no `node_modules`).
 
 ## 2. Status by area
 
@@ -64,7 +67,7 @@ delegated agent.
 candidates, S7.1a, S7.1b and S7.3 private relays, S7.2/S7.2a relay sign-in (no live relay),
 S7.2b F3 and P5, H1 transport. S4 desktop invites: fixture-tested plus a 1280 px visual check.
 LAN dev relay: live on one PC, coordinator, 2026-10-25 (JF7). S8.1: done (reviews of
-2026-10-17, 2026-10-25 and 2026-11-28); the hub-lock finding is partly done. Not tested,
+2026-10-17, 2026-10-25 and 2026-11-28); every open finding is fixed and fixture-tested (backlog "S8.1 findings after wave 2"). Not tested,
 need Emma: S6.4, S6.5, S8.2.
 
 **Desktop (Windows):** P1 fixture-tested; P2 mock captures only; P4 fixture-tested plus a
@@ -76,20 +79,24 @@ fixture-tested then live on one PC. JF7: steps 1-11 live; one kill each and
 HOST_NOT_RUNNING not tested. P4.4 removal: fixture only. JF8, P4.8: not tested. JF9: mock only.
 
 **Mac:** MP1, MP2 fixture-tested on the Mac (root refusal not tested). MP4: builds, tests
-pass, real window untested. MP6 built, approved and imported on both machines, 2026-10-26.
+pass; the playtest app was rebuilt from e907c0e on 2026-11-28; real window and keychain
+prompt untested (Emma). MP6 built, approved and imported on both machines, 2026-10-26.
 MP7: CLI Play on the Mac, 2026-10-26; not through the app. MP8: not tested.
 
 **Verification and tips:** TV1 fixture-tested, real SkyCraft archive read once
-(2026-11-15). TV2-TV5 fixture-tested. TV7 fixture-tested on both machines, real Mac outputs
-read 2026-11-28. TV8 markup tests only. TV12 fixture-tested, Windows only. TV6, HX15, TV10,
-TV11: specified 2026-11-28, being built. TV9: needs Emma. ZT1-ZT8, ZT11 fixture-tested;
+(2026-11-15). TV2-TV5 fixture-tested; TV1-TV5 and ZT1-ZT7, ZT11 now also pass on the Mac
+(2026-11-28, e907c0e; Windows-only cases are named in the backlog rows). TV7 fixture-tested on both machines, real Mac outputs
+read 2026-11-28. TV8 markup tests only. TV12 fixture-tested, Windows only. TV6: fixture-tested,
+merged 2026-11-28 with Emma's approval; VA33 read the real SkyCraft archive (three approvals);
+no live install under the new rule (gate 2). HX15, TV10, TV11: local slice fixture-tested,
+no real record shipped. TV9: needs Emma. ZT1-ZT8, ZT11 fixture-tested;
 dialogs not seen in a running window. ZT12, ZT13 built (Windows). ZT14 partial: one 21-sat
 regtest tip without the window, Emma's PC, 2026-11-16. ZT10 not tested (gate 5).
 
 **Hub redesign:** HX1, HX2 done (vision wording awaits Emma's read). HX3-HX7, HX13 fixture
 or mock tested, not in the Tauri window. HX8-HX11 fixture-tested, no real release pinned or
-run. HX12 not built (gate 1). HX14 partial (desktop read view; some window flows missing).
-HX16 partial (signed tags not built).
+run. HX12 not built (gate 1). HX14 fixture-tested with mock and fake/real CLI, not in the Tauri
+window. HX16 fixture-tested: commit signature fact and signed source tags; no key check.
 
 ## 3. S8.2 results: pending Emma's playtest
 
@@ -105,7 +112,7 @@ The playtest kit is prepared by the coordinator for Emma's session.
 ## 4. What remains untested
 
 Needs Emma: S8.2, S6.4, S6.5, P3, JF7 (kills, HOST_NOT_RUNNING), JF8, P4.8, MP4, MP7, MP8,
-ZT10, TV9, VA33 (the real SkyCraft approval set, needed before TV6 merges), HX12.
+ZT10, TV9, HX12, the first live install under the TV6 rule (gate 2).
 
 Other "not tested" notes in the backlog: `verify --full` live; Get and drag-and-drop in the
 native window; Steam offline mode; other Skyrim versions and stores; native-window
@@ -116,9 +123,10 @@ folder; MP1 root refusal; the Mac app (MP2, MP3); a downloading fetch (TV4); a r
 handoff (ZT7); `reset.ps1 -Yes`, `pay.ps1 -Show` and a start after reboot (ZT13); a tip
 through the window and a third-party provider (ZT14); a live relay (SEC1); HX3 and HX13 not
 reviewed by Emma; HX4-HX7 and HX13 not run in the app; HX6 session recovery still needs the
-terminal; the hub lock in offline batches and `prepare_presence` (S8.1).
+terminal.
 
 ## 5. README changes
 
 README lines 24 and 26 (macOS "not tested", Mach-O "not analysed", the SkyCraft archive "not
-run through it") are stale since 2026-11-28; the README update lands with the final S8.3.
+run through it") were corrected on 2026-11-28. The S8.2 results and the rest of the README
+update land with the final S8.3.

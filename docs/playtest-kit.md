@@ -3,7 +3,7 @@
 Version of 2026-11-28. For Emma. These are the checks only you can do.
 
 - Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus, Prism, SkyCraft chat.
-- The build is `main` at commit **68cee59** (2026-11-28). If the coordinator gives you a newer number, use that one.
+- The Mac app is built from `main` at commit **e907c0e** (rebuilt 2026-11-28, 10:43 EST; the kit first cited 68cee59, which was stale). Commits after e907c0e change only docs. If the coordinator gives you a newer build number, use that one.
 - Guide 05 (ai-game-modding-guides) governs live playtest reports. That folder is not on the PC, so this kit uses the report shape of the old kit (2026-10-17).
 
 Placeholders the coordinator fills in before you start:
@@ -52,19 +52,19 @@ The Mac keychain prompt is yours only. It is not a numbered gate.
 You don't need to do any of this. It is listed so you know what is ready.
 
 **Mac** (24 GB RAM, macOS 26.7.2, Rust 1.95.0; now the main development machine)
-- Done: `~/dev/nosblox` is at 68cee59, the same `main` as on `origin`.
-- Done: the command-line tool is built (`~/dev/nosblox-target/debug/nosblox`, 05:41 today).
-- Done: the whole Rust workspace passes on the Mac (1256 tests, 0 failed; merge 69f250a).
+- Done: `~/dev/nosblox` is at e907c0e or a later docs-only commit. `origin` has e907c0e (the PC pushed it at 10:09 EST).
+- Done: the command-line tool is built from e907c0e (`~/dev/nosblox-target/debug/nosblox`, 10:43 today; the 05:41 build had gone missing from that folder).
+- Done: the whole Rust workspace passes on the Mac at e907c0e (1327 passed, 0 failed, 11 ignored; Tauri 148 passed, 1 ignored; clippy and fmt clean).
 - Done: `port-status bo2rust` finds Black Ops II at `/Users/amme/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II`, nothing missing. Runtime 5211c776 is built and approved.
 - Done: the saved relay reads `ws://10.0.0.118:7777` (private only). A backup sits beside the file.
 - Done: your start script `~/dev/start-nosblox.sh` and the relay script `~/dev/start-relay.sh`. The relay is already built.
-- Done: the app was rebuilt from 68cee59 with the current front end (Updates page, clock reset, relay list, update flows). This rebuild makes the keychain ask once (A4).
+- Done: the app was rebuilt from e907c0e at 10:43 with the current front end (Updates page, clock reset, relay list, update flows, TV6 consent rule, HX16 source tags). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
 - To do: stop the stray BO2Rust server, if you agree (Decide first 1).
 - To do: start the relay over SSH with `~/dev/start-relay.sh`. Check that it prints `READY ws://10.0.0.118:7777`. No one needs to sit at the Mac for this. macOS may then show a firewall prompt for `dev-relay` on the Mac's screen; you answer it in A3.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
 **PC 1**
-- Done: `main` 68cee59 is pushed to `origin`, so PC 2 can clone it.
+- Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it. Later docs-only commits are pushed by the coordinator before your session.
 - To do: build this checkout and run `cargo test`, clippy, fmt and the desktop tests. Gate 2 needs the fixture install/uninstall and crash-injection tests to pass first.
 - To do: read `<PC1_IP>` and the network profile (read-only).
 - To do: check whether your data folder holds a Nostr identity, and which kind.
@@ -72,6 +72,14 @@ You don't need to do any of this. It is listed so you know what is ready.
 - To do: copy the SKSE 2.3.1 and Address Library v13 archives into `<USB_FOLDER>`, SHA-256 checked against `manifests/components.json`.
 - To do: start the app with its DevTools port on, for P3.
 - Part C only: build BO2Rust 5211c776 in your data folder. It still holds the older d60deaa7 build (MODLOG.md:643). The approval click stays yours (C3). Confirm that the imported prepared folder's digest starts `1167dc4b`.
+
+**Mac app build** (checked by the coordinator over SSH, 2026-11-28)
+- Built from: `main` e907c0e, clean tree. The kit first cited 68cee59; that build was stale (TV6 consent rule and HX16 source tags landed after it).
+- Front end: `npm run build` on the PC at e907c0e; vitest 1385 passed, typecheck and lint clean there. Copied to the Mac; SHA-256 match on both sides: `index.html` 109a9f7e…, `assets/index-DkMsm-Nu.js` 34d80b65…, `assets/index-DFqR40D8.css` 18c94733….
+- App: `cargo build --locked --offline --features tauri/custom-protocol` (embeds the front end), 10:43. The binary names `index-DkMsm-Nu.js`. SHA-256 of `~/dev/nosblox-target-tauri/debug/nosblox-desktop`: e798b1f0….
+- CLI: `cargo build --locked --offline -p nosblox-cli`, rebuilt by the test run at 10:44 from the same tree. SHA-256 of `~/dev/nosblox-target/debug/nosblox`: a9d97e2e….
+- Checked: Tauri 148 passed, 1 ignored; `port-status bo2rust` with the new CLI finds Black Ops II, 5211c776 built and approved, prepared folder 1167dc4b….
+- Not checked: the window itself and the keychain prompt. An SSH session has no window server. Those are A4 to A7.
 
 **P3 tricks (unverified; the coordinator tries them before you watch)**
 - Screen crash, in the DevTools console on Home: `Object.fromEntries = () => { throw new Error('P3 screen crash test'); };` then click "Discover". `discoverCounts` calls `Object.fromEntries` while rendering inside the screen boundary (CatalogScreens.tsx; App.tsx).
@@ -121,8 +129,14 @@ You don't need to do any of this. It is listed so you know what is ready.
 git -C ~/dev/nosblox log -1 --oneline
 ```
 
-- Expect: the line starts with 68cee59, or the number the coordinator gave you.
-- Record this: the whole line.
+- Then run:
+
+```bash
+git -C ~/dev/nosblox merge-base --is-ancestor e907c0e HEAD && echo ok
+```
+
+- Expect: the first line names e907c0e or a later commit, and the second command prints `ok`.
+- Record this: the whole first line.
 
 **A8.** In nosblox, click "Profile".
 - Expect: the "Nostr identity" panel with the badge "Key on this PC".
@@ -261,7 +275,13 @@ git clone https://github.com/EmmanuelAlmonte/nosblox.git "$env:USERPROFILE\nosbl
 git -C "$env:USERPROFILE\nosblox" log -1 --oneline
 ```
 
-- Expect: the line starts with 68cee59, or the number the coordinator gave you. If not, tell the coordinator before you go on.
+- Then run:
+
+```powershell
+git -C "$env:USERPROFILE\nosblox" merge-base --is-ancestor e907c0e HEAD; if ($?) { "ok" }
+```
+
+- Expect: the first line names e907c0e or a later commit, and the second command prints `ok`. If not, tell the coordinator before you go on.
 - Record this: the line.
 
 **B4.** Download the Rust dependencies. Sizes were not measured.
@@ -355,6 +375,7 @@ Do B11 to B30 on each PC. SkyCraft is not installed on either PC now. Both need 
 
 **B20.** Read the "Runs on this PC" card and the list under "What this code can do".
 - Expect: "N program files need your approval" and each file's list, for example "This file can:" then "use the network". "Agree and set up" stays off until every list shows.
+- New since TV6 (e907c0e): a file is approved by its content, not by its name. On the real SkyCraft archive the CLI found three approvals: the outer zip, `SkyCraft.dll` and `SkyCraft-Minecraft.zip` (new; VA33, read-only). So this list may name `SkyCraft-Minecraft.zip` even on PC 1, where SkyCraft was approved before. This was not seen in a window yet.
 
 **B21.** Click "Agree and set up". This one click downloads what is listed (if not done yet), approves the listed program files and writes your Skyrim folder.
 - Gates: 2 (first write to real Skyrim). Gate 1 on PC 2 if B19 did not run.
@@ -835,7 +856,7 @@ What this kit cannot cover, and where the source and the specs disagree.
 9. **Relay placement differs between specs.** ports-m4.md:662 puts the JF8 relay on PC 1; macos.md:26 puts the MP8 relay on the Mac. This kit uses one relay on the Mac for both. "Why the Mac hosts first" (macos.md:25-30) no longer holds: the Mac's firewall is on and its address changed (macos.md:51-53).
 10. **MP7 scope wording.** macos.md:143 puts "a host window through the Mac app" in MP7; the backlog calls it MP8's first step. The kit does it in A23 to A27.
 11. **Mac Stop exit codes.** Mac windows end with 143 and the server with 1 (macos.md:88-91, BO2Rust GAP-MAC-NATIVE-SIGTERM). Whether the page shows an error for that was not read from the code.
-12. **The Mac app was rebuilt from 68cee59 on 2026-11-28 with the PC-built front end.** The start script lives at `~/dev/start-nosblox.sh` on the Mac only; it is not in the repo. Node v24.22.2 is installed on the Mac through Homebrew, although the backlog says the Mac has no Node.js; the PC still built this `dist`.
+12. **The Mac app's front end is built on the PC.** The Mac has Node v24.22.2 (Homebrew) but no `node_modules`, and its npm cache lacks the locked packages, so `npm ci` on the Mac would be a download (gate 1). The PC built `dist` at e907c0e and the coordinator copied it to the Mac with matching SHA-256 ("Mac app build" below). The start script lives at `~/dev/start-nosblox.sh` on the Mac only; it is not in the repo.
 13. **The stray BO2Rust server (pid 25090)** is not tracked by nosblox. Whether it blocks or slows Play was not tested (Decide first 1).
 14. **The clock reset cannot be tested on purpose.** It shows only when the PC clock is behind the saved signaling time. Making that happen means changing the system clock (gate 4). This kit only checks that it does not appear.
 15. **SkyCraft chat commands and log path are unverified.** `/publish false survival 25565`, `/join`, their messages and the `latest.log` path come only from the old kit.
