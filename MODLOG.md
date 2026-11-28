@@ -1254,7 +1254,9 @@ server); the push of the docs commits (no GitHub sign-in over SSH on either mach
 - RV4 (0c4c753): two full Tauri runs failed in different presence tests with
   "Address already in use"; the test relays found a port by closing a probe socket, so a
   parallel test could take it. The desktop test relays now retry with a fresh port;
-  three full Tauri runs then passed (149 each). The same pattern in nine root-crate test
-  sites is recorded in backlog RV4, not changed.
+  three full Tauri runs then passed (149 each). Of the root-crate sites, only one test in
+  `nosblox-social` `src/signal/service.rs` started a relay on a probed port; it now
+  retries the same way. The others want a closed port on purpose and are unchanged.
+  `nosblox-social` tests passed in three full runs after the fix.
 - Mac and PC 1 apps and CLIs rebuilt from these commits (playtest kit, "Mac app build").
   The stray BO2Rust server (pid 25090) had stopped by 13:39; no agent here stopped it.

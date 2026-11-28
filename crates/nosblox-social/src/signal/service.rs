@@ -3500,14 +3500,27 @@ mod tests {
     #[tokio::test]
     async fn fast_clock_sync_then_reset_recovers_sends_without_accepting_seen_events() {
         // Probe first: SDK automatic port discovery can spin when sockets are denied.
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .expect("clock recovery fixture needs a loopback socket");
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let relay = nostr_sdk::local_relay::LocalRelay::builder()
-            .port(port)
-            .build();
-        relay.run().await.unwrap();
+        // A parallel test can take the probed port before the relay binds it,
+        // so retry on AddrInUse (RV4).
+        let mut started = None;
+        for _ in 0..16 {
+            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .expect("clock recovery fixture needs a loopback socket");
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let relay = nostr_sdk::local_relay::LocalRelay::builder()
+                .port(port)
+                .build();
+            match relay.run().await {
+                Ok(_) => {
+                    started = Some(relay);
+                    break;
+                }
+                Err(error) if format!("{error:?}").contains("AddrInUse") => continue,
+                Err(error) => panic!("LocalRelay did not start: {error}"),
+            }
+        }
+        let relay = started.expect("no free loopback port for LocalRelay after 16 tries");
         let dir = FlowTemp::new();
         let owner = Keys::generate();
         let peer = Keys::generate();
