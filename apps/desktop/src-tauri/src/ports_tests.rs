@@ -1297,6 +1297,12 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
     assert_eq!(member(&view, "/runtime/outputs"), "[]");
     assert_eq!(member(&view, "/runtime/reports"), "{}");
     assert_eq!(member(&view, "/runtime/diffs"), "{}");
+    // HX16: the real CLI's key and the backend's key agree; before `prepare` the one
+    // line says no fact is recorded.
+    assert_eq!(
+        member(&view, "/runtime/sourceSignature"),
+        r#"["No source signature fact recorded yet: prepare records it from the checkout."]"#
+    );
     // Every declared output is listed with its reason, exactly as the CLI sent it.
     let unavailable = value["runtime"]["unavailable"].as_array().unwrap();
     assert!(!unavailable.is_empty());
