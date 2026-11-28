@@ -1260,3 +1260,23 @@ server); the push of the docs commits (no GitHub sign-in over SSH on either mach
   `nosblox-social` tests passed in three full runs after the fix.
 - Mac and PC 1 apps and CLIs rebuilt from these commits (playtest kit, "Mac app build").
   The stray BO2Rust server (pid 25090) had stopped by 13:39; no agent here stopped it.
+
+## 2026-11-28 - The Mac set up for development
+
+Emma asked to continue development on macOS and approved the installs (AGENTS.md,
+approvals list).
+- Front end: `npm ci` in `apps/desktop` (npm 11.21.1, 213 packages, 91 MB). npm 11 did
+  not run the install scripts of `esbuild` and `fsevents` (not in an allow list); none
+  was needed. On the working tree of that moment (RV3 then uncommitted): `tsc` clean,
+  eslint clean, vitest 47 files and 1392 tests passed, `vite build` to a scratch folder
+  passed. `dist/` was not touched. The Mac no longer needs the PC for front-end checks.
+- Docker: Homebrew colima 0.10.3, docker 29.10.1, docker-compose 5.8.1 (lima 2.3.0).
+  The old `~/.docker/config.json` (left by an uninstalled Docker Desktop; its
+  `credsStore: desktop` no longer works) was not changed: nosblox's Docker use takes
+  `DOCKER_CONFIG=~/.docker-nosblox`, which only adds the compose plugin folder. colima
+  runs with vz, 2 CPUs, 4 GB, 40 GB disk (server 29.5.2, Ubuntu 24.04, aarch64). The
+  lab's two images pulled by their pinned digests (arm64 layers 99,811,179 and
+  58,818,036 bytes; the amd64 layer sums match the approved sizes exactly).
+- Not done: the lab scripts are PowerShell only, so the lab does not run on the Mac
+  yet (macos.md). GitHub sign-in on the Mac is still broken (`gh` cannot log in), so
+  the Mac cannot push or pull `origin`; that sign-in is Emma's.

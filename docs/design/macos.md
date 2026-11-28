@@ -108,6 +108,8 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
 | Nostr secret key at rest (`nosblox-social` `identity.rs`) | DPAPI, current user | Keychain: a random 256-bit wrapping key in the login keychain (generic password, service `nosblox`, account `identity-wrap-v1`); the key file holds XChaCha20-Poly1305 output with associated data `nosblox-identity-v1`. Unsigned rebuilds may make macOS ask once to allow keychain access; Emma answers |
 | Desktop app (`apps/desktop/src-tauri`) | WebView2, `ShellExecute` for links | WKWebView; identity store with the Keychain protector; `open` with an admitted URL for links (no shell); elevation refusal for root; the CLI bridge already looks for `nosblox` without `.exe` |
 
+| Regtest Lightning lab (`lab/lightning`) | PowerShell scripts (`up.ps1`, `pay.ps1`, `check.ps1` and others) driving Docker Desktop | Docker runs on the Mac since 2026-11-28 (colima, `DOCKER_CONFIG=~/.docker-nosblox`, the two pinned images pulled for arm64), but the scripts are PowerShell only and PowerShell is not installed, so the lab does not run on the Mac yet. Not ported |
+
 Not changed: Nostr relays, signaling, presence, invites, the join flow and every file
 format. A Windows host and a Mac joiner exchange the same `t6-join-invite/v1`.
 

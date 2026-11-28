@@ -324,7 +324,15 @@ update (1 crate, 386,227 bytes).
 On 2026-11-16 Emma approved ("Yes, download") the two Docker images of the regtest
 lab, pinned by digest in `lab/lightning/docker-compose.yml` (ADR 0013):
 `bitcoin/bitcoin:32.1` (103,488,605 bytes) and `lightninglabs/lnd:v0.21.8-beta`
-(62,510,199 bytes), from Docker Hub. No other download is approved.
+(62,510,199 bytes), from Docker Hub.
+On 2026-11-28 Emma approved setting up the Mac for development ("Me to continue
+development on macOS ... Can you set up everything on macOS?", then "npm ci" and
+"Yes, install"): `npm ci` in `apps/desktop` (the 213 packages pinned in its
+`package-lock.json`, from registry.npmjs.org, about 91 MB installed); Homebrew
+`colima` 0.10.3, `docker` 29.10.1, `docker-compose` 5.8.1 and their dependency `lima`
+2.3.0 (74.8 MB of bottles); colima's Linux VM image from github.com/abiosoft/colima-core
+(about 332 MB); and the lab's two pinned images for arm64 on the Mac (the same index
+digests; 99,811,179 and 58,818,036 bytes). No other download is approved.
 
 ## Required verification and delivery
 
