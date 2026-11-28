@@ -778,6 +778,12 @@
                 "outputs"
               ],
               "additionalProperties": false
+            },
+            "tag": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^(?!.*UNRESOLVED)(?!.*\\.\\.)(?!.*(?:^|/)\\.)(?!.*\\.(?:/|$))(?!.*\\.lock(?:/|$))refs/tags/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*(?![\\s\\S])",
+              "description": "Optional local-dev source tag. Prepare requires its locally peeled object to equal runtime.rev; signature armour is recorded without checking a key."
             }
           },
           "required": [
@@ -943,7 +949,27 @@
         "contract",
         "execution"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "required": [
+                  "tag"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "execution": {
+                "const": "local-dev"
+              }
+            }
+          }
+        }
+      ]
     },
     "httpsUrl": {
       "type": "string",

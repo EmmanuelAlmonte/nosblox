@@ -909,8 +909,8 @@ fn va17_no_fixed_cli_text_reads_as_a_verdict() {
     texts.extend(Capability::ALL.map(Capability::text));
     texts.extend(Note::ALL.map(Note::text));
     // 21 report texts with the signature label, then the blocklist, capability
-    // and note texts, then the 25 fixed parts of a signature fact (TV12, HX16).
-    assert_eq!(texts.len(), 21 + 9 + 9 + 15 + 25);
+    // and note texts, then the 28 fixed parts of a signature fact (TV12, HX16).
+    assert_eq!(texts.len(), 21 + 9 + 9 + 15 + 28);
     for text in &texts {
         assert_eq!(banned(text), None, "{text}");
         assert!(!text.is_empty());

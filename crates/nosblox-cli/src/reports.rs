@@ -702,8 +702,24 @@ fn read_source_signature(
         .as_ref()
         .map(|port| port.runtime.rev.clone())
         .unwrap_or_default();
+    let tag = package
+        .port
+        .as_ref()
+        .and_then(|port| port.runtime.tag.as_deref());
     let fact = runtime::runtime_dir(data, package)
         .and_then(|dir| core::read_source_signature(&dir, &rev))
+        .and_then(|fact| {
+            if fact
+                .as_ref()
+                .is_some_and(|fact| fact.tag_name.as_deref() != tag)
+            {
+                return Err(nosblox_core::Error::new(
+                    "REPORT_UNREADABLE",
+                    "The source fact names another tag",
+                ));
+            }
+            Ok(fact)
+        })
         .unwrap_or_else(|error| {
             warn(
                 &[format!(
@@ -718,35 +734,66 @@ fn read_source_signature(
 
 /// `prepare`: records whether the pinned commit carries a signature, from the
 /// objects already in the checkout, beside the build in its runtime folder.
-/// Best effort: a failure is one warning, records `not-read` when it can, and
-/// never changes the command's result.
+/// Read failures warn and record `not-read` when possible. A tag that peels to
+/// another commit is a pin mismatch and refuses prepare.
 pub(crate) fn record_source_signature(
     data: &Path,
     package: &Package,
     source: &Path,
     rev: &str,
     err: &mut dyn Write,
-) {
-    let object = (|| -> Result<Vec<u8>> {
+) -> Result<()> {
+    let mut fact = signature::commit_fact(rev, None);
+    let tag = package
+        .port
+        .as_ref()
+        .and_then(|port| port.runtime.tag.as_deref());
+    if let Some(tag) = tag {
+        signature::tag_fact(&mut fact, tag, None);
+    }
+    let read = (|| -> Result<()> {
         let work = runtime::WorkDir::new(data, package)?;
         let git = runtime::find_on_path(if cfg!(windows) { "git.exe" } else { "git" })?;
         let checkout = runtime::check_source(&git, source, rev, work.path())?;
-        let object = runtime::read_commit_object(&git, &checkout, rev, work.path())?;
-        work.remove()?;
-        Ok(object)
-    })();
-    let fact = match object {
-        Ok(object) => signature::commit_fact(rev, Some(&object)),
-        Err(error) => {
-            warn(
+        match runtime::read_commit_object(&git, &checkout, rev, work.path()) {
+            Ok(object) => {
+                let commit = signature::commit_fact(rev, Some(&object));
+                fact.commit = commit.commit;
+                fact.format = commit.format;
+            }
+            Err(error) => warn(
                 &[format!(
                     "the pinned commit could not be read for its signature fact: {error}"
                 )],
                 err,
-            );
-            signature::commit_fact(rev, None)
+            ),
         }
-    };
+        if let Some(tag) = tag {
+            match runtime::read_tag_object(&git, &checkout, tag, rev, work.path()) {
+                Ok(object) => signature::tag_fact(&mut fact, tag, Some(&object)),
+                Err(error) if error.code == "TAG_REV_MISMATCH" => return Err(error),
+                Err(error) => warn(
+                    &[format!(
+                        "the named tag could not be read for its signature fact: {error}"
+                    )],
+                    err,
+                ),
+            }
+        }
+        work.remove()?;
+        Ok(())
+    })();
+    if let Err(error) = read {
+        if error.code == "TAG_REV_MISMATCH" {
+            return Err(error);
+        }
+        warn(
+            &[format!(
+                "the source could not be read for its signature fact: {error}"
+            )],
+            err,
+        );
+    }
     if let Err(error) = runtime::runtime_dir(data, package)
         .and_then(|dir| core::write_source_signature(&dir, &fact))
     {
@@ -755,4 +802,5 @@ pub(crate) fn record_source_signature(
             err,
         );
     }
+    Ok(())
 }

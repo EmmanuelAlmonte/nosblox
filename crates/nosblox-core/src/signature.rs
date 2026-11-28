@@ -277,6 +277,9 @@ pub fn fixed_texts() -> Vec<&'static str> {
         COMMIT_NONE,
         COMMIT_NOT_READ,
         TAG_NOT_NAMED,
+        TAG_PRESENT_BEFORE,
+        TAG_NONE,
+        TAG_NOT_READ,
         SOURCE_NOT_RECORDED,
     ];
     texts.extend(NotCheckedReason::ALL.map(NotCheckedReason::text));
@@ -741,11 +744,35 @@ impl SignatureFormat {
     }
 }
 
-/// Tags are not looked up: the manifest has no tag field.
+/// Whether the named source tag carries signature armour. Never a key check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TagSignature {
     NotNamed,
+    PresentNotChecked,
+    None,
+    NotRead,
+}
+
+/// Tag armour formats; other armour makes no claim about its kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TagFormat {
+    Openpgp,
+    Ssh,
+    X509,
+    Other,
+}
+
+impl TagFormat {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Openpgp => "OpenPGP",
+            Self::Ssh => "SSH",
+            Self::X509 => "X.509",
+            Self::Other => "of a kind nosblox does not name",
+        }
+    }
 }
 
 /// The signing key a signature could be checked against.
@@ -766,6 +793,10 @@ pub struct SourceSignatureFact {
     /// Set exactly when `commit` is `present-not-checked`.
     pub format: Option<SignatureFormat>,
     pub tag: TagSignature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_format: Option<TagFormat>,
     pub key: PinnedKey,
 }
 
@@ -776,6 +807,11 @@ pub const COMMIT_NONE: &str = "The pinned commit carries no signature.";
 pub const COMMIT_NOT_READ: &str =
     "The pinned commit could not be read from the checkout, so no signature was looked for.";
 pub const TAG_NOT_NAMED: &str = "The manifest names no tag, so no tag signature was looked for.";
+pub const TAG_PRESENT_BEFORE: &str = "The named tag carries a signature (";
+pub const TAG_NONE: &str =
+    "The named tag carries no signature (an unsigned annotated tag or a lightweight tag).";
+pub const TAG_NOT_READ: &str =
+    "The named tag could not be read from the checkout, so no tag signature was looked for.";
 pub const SOURCE_NOT_RECORDED: &str =
     "No source signature fact recorded yet: prepare records it from the checkout.";
 
@@ -793,6 +829,15 @@ impl SourceSignatureFact {
     pub fn is_well_formed(&self) -> bool {
         self.schema_version == FACT_SCHEMA_VERSION
             && valid_rev(&self.rev)
+            && match (&self.tag_name, self.tag) {
+                (None, TagSignature::NotNamed) => self.tag_format.is_none(),
+                (Some(name), tag) if tag != TagSignature::NotNamed => {
+                    crate::catalog::validate_source_tag(name).is_ok()
+                        && !name.contains("UNRESOLVED")
+                        && (self.tag_format.is_some() == (tag == TagSignature::PresentNotChecked))
+                }
+                _ => false,
+            }
             && (self.format.is_some() == (self.commit == CommitSignature::PresentNotChecked))
     }
 
@@ -806,7 +851,16 @@ impl SourceSignatureFact {
             CommitSignature::None => COMMIT_NONE.to_owned(),
             CommitSignature::NotRead => COMMIT_NOT_READ.to_owned(),
         };
-        [commit, TAG_NOT_NAMED.to_owned()]
+        let tag = match self.tag {
+            TagSignature::NotNamed => TAG_NOT_NAMED.to_owned(),
+            TagSignature::PresentNotChecked => format!(
+                "{TAG_PRESENT_BEFORE}{}{COMMIT_PRESENT_AFTER}",
+                self.tag_format.unwrap_or(TagFormat::Other).text()
+            ),
+            TagSignature::None => TAG_NONE.to_owned(),
+            TagSignature::NotRead => TAG_NOT_READ.to_owned(),
+        };
+        [commit, tag]
     }
 }
 
@@ -821,6 +875,8 @@ pub fn commit_fact(rev: &str, object: Option<&[u8]>) -> SourceSignatureFact {
         commit: CommitSignature::NotRead,
         format: None,
         tag: TagSignature::NotNamed,
+        tag_name: None,
+        tag_format: None,
         key: PinnedKey::NonePinned,
     };
     let Some(object) = object.filter(|object| {
@@ -847,6 +903,45 @@ pub fn commit_fact(rev: &str, object: Option<&[u8]>) -> SourceSignatureFact {
         }
     }
     fact
+}
+
+/// Add a named tag's fact. `None` means unreadable; an empty object denotes a
+/// lightweight tag whose peeled commit was checked by `read_tag_object`.
+/// Annotated tag signatures are armour lines in the message, not commit headers.
+pub fn tag_fact(fact: &mut SourceSignatureFact, name: &str, object: Option<&[u8]>) {
+    fact.tag_name = Some(name.to_owned());
+    fact.tag = TagSignature::NotRead;
+    fact.tag_format = None;
+    let Some(object) = object.filter(|bytes| bytes.len() as u64 <= MAX_COMMIT_BYTES) else {
+        return;
+    };
+    if object.is_empty() {
+        fact.tag = TagSignature::None;
+        return;
+    }
+    if !object.starts_with(b"object ") {
+        return;
+    }
+    let Some(body) = object
+        .windows(2)
+        .position(|w| w == b"\n\n")
+        .map(|at| &object[at + 2..])
+    else {
+        return;
+    };
+    fact.tag = TagSignature::None;
+    for line in body.split(|&byte| byte == b'\n') {
+        if line.starts_with(b"-----BEGIN ") && line.ends_with(b"-----") {
+            fact.tag = TagSignature::PresentNotChecked;
+            fact.tag_format = Some(match SignatureFormat::of(line) {
+                SignatureFormat::Openpgp => TagFormat::Openpgp,
+                SignatureFormat::Ssh => TagFormat::Ssh,
+                SignatureFormat::X509 => TagFormat::X509,
+                SignatureFormat::Unknown => TagFormat::Other,
+            });
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -201,6 +201,8 @@ pub struct SourceRuntime {
     pub kind: String,
     pub git: String,
     pub rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub build: BuildRecipe,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -745,6 +747,30 @@ fn generated_shape(file: &GeneratedFile) -> Result<bool> {
         }
     })
 }
+/// Closed source-tag vocabulary: fully qualified, printable ASCII git tag refs.
+/// No revision expressions, options, hidden components or lock-file names.
+pub fn validate_source_tag(tag: &str) -> Result<()> {
+    let valid = tag.len() <= 255
+        && tag.starts_with("refs/tags/")
+        && !tag.contains("..")
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        && tag["refs/tags/".len()..].split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+        });
+    if !valid {
+        return Err(Error::new(
+            "INVALID_SOURCE_TAG",
+            "Expected a refs/tags/ name of at most 255 ASCII bytes",
+        ));
+    }
+    Ok(())
+}
+
 impl Package {
     pub fn load(path: &Path) -> Result<Self> {
         let value: serde_json::Value = util::read_json(path)?;
@@ -1031,6 +1057,15 @@ impl Package {
                         "INVALID_MANIFEST",
                         "Invalid source-build port contract or execution value",
                     ));
+                }
+                if let Some(tag) = &spec.runtime.tag {
+                    validate_source_tag(tag)?;
+                    if spec.execution != "local-dev" {
+                        return Err(Error::new(
+                            "INVALID_SOURCE_TAG",
+                            "A source tag is only allowed for a local-dev port",
+                        ));
+                    }
                 }
                 for value in &spec.runtime.build.args {
                     templates(value, ArgContext::Build)?;
