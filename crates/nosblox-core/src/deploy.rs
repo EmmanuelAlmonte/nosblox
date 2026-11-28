@@ -1609,7 +1609,7 @@ impl Engine {
             ledger.state = State::Restored;
             return self.save(ledger, "restored", hook);
         }
-        if !(ledger.owner_release_started && !ledger.plan.game_root.join(OWNER_MARKER).exists()) {
+        if !ledger.owner_release_started || ledger.plan.game_root.join(OWNER_MARKER).exists() {
             self.claim_owner(ledger, hook)?;
         }
         ledger.direction = "restore".into();
@@ -2388,7 +2388,8 @@ fn same_members(a: &[TreeEntry], b: &[TreeEntry]) -> bool {
     expected.len() == a.len() && current.len() == b.len() && expected == current
 }
 
-#[cfg(test)]
+// SkyCraft passthrough deployment and restoration are Windows-only (macos.md).
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     struct Fixture {
@@ -4590,5 +4591,33 @@ mod tests {
                 .unwrap();
         }
         std::process::exit(82);
+    }
+}
+
+// The CLI operation lock also protects Mac port and catalog commands. Keep its
+// exclusion/release test on Mac independently of the Windows passthrough fixtures.
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_is_exclusive() {
+        struct Temp(PathBuf);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let root = Temp(
+            std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
+                .join(format!("nosblox-operation-lock-{}", util::unique_id())),
+        );
+        let engine = Engine::with_steam_roots(&root.0, vec![]).unwrap();
+        let lock = engine.lock().unwrap();
+        assert!(engine.lock().is_err());
+        drop(lock);
+        assert!(engine.lock().is_ok());
     }
 }

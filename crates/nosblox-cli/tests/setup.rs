@@ -202,7 +202,7 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-setup-cli-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-setup-cli-{}", util::unique_id()));
         fs::create_dir(&root).unwrap();
         let data = root.join("data");
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
@@ -307,6 +307,7 @@ impl Fixture {
         )
         .unwrap();
     }
+    #[cfg(windows)]
     fn manifests(&self) -> (Vec<u8>, Vec<u8>) {
         (
             fs::read(self.catalog.join("manifests/components.json")).unwrap(),
@@ -429,6 +430,8 @@ fn components_list_reports_guide_cache_and_in_place_state() {
     assert_eq!(f.cache_entries(), 0);
 }
 
+// SKSE import verifies PE version resources through the Windows version API.
+#[cfg(windows)]
 #[test]
 fn import_identifies_a_renamed_download_by_hash_and_caches_it() {
     let f = Fixture::new();
@@ -559,6 +562,8 @@ fn import_explains_wrong_files_with_stable_codes() {
     assert_eq!(f.cache_entries(), 0);
 }
 
+// SKSE import verifies PE version resources through the Windows version API.
+#[cfg(windows)]
 #[test]
 fn scan_searches_downloads_vortex_mo2_and_dirs_and_imports_on_request() {
     let f = Fixture::new();
@@ -809,12 +814,16 @@ fn kept_skse_is_never_written_launch_checks_its_loader_and_uninstall_leaves_it()
             .to_string()
             .contains("\"kept_changed\":[\"skse64_loader.exe\"]")
     );
-    let output = f.run(&["launch", "skycraft", "--yes", "--json"]);
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.starts_with("VERSION_MISMATCH:"), "{error}");
-    assert!(error.contains("already in your game folder"), "{error}");
-    assert!(!f.data.join("sessions").exists());
+    // SkyCraft launch drift checks require Windows Job Objects.
+    #[cfg(windows)]
+    {
+        let output = f.run(&["launch", "skycraft", "--yes", "--json"]);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.starts_with("VERSION_MISMATCH:"), "{error}");
+        assert!(error.contains("already in your game folder"), "{error}");
+        assert!(!f.data.join("sessions").exists());
+    }
     // A changed kept script blocks verification too.
     fs::write(&loader, &original).unwrap();
     fs::write(f.game.join("Data/Scripts/actor.pex"), b"edited script").unwrap();
@@ -987,6 +996,8 @@ fn skse_installed_by_nosblox_is_not_reported_as_the_players_own_copy() {
     assert_eq!(skse["installed_by_nosblox"], false);
 }
 
+// SKSE import verifies PE version resources through the Windows version API.
+#[cfg(windows)]
 #[test]
 fn repeated_import_scans_skip_cached_files_and_network_folders_are_refused() {
     let f = Fixture::new();
@@ -1026,3 +1037,6 @@ fn repeated_import_scans_skip_cached_files_and_network_folders_are_refused() {
         assert_eq!(code, "PATH_REQUIRED", "{dir}");
     }
 }
+
+#[path = "../../nosblox-core/tests/test_paths.rs"]
+mod test_paths;

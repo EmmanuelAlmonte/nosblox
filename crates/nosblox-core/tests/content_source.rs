@@ -16,7 +16,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = test_paths::temp_root().join(format!(
             "nosblox-content-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -69,7 +69,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        assert!(self.root.starts_with(std::env::temp_dir()));
+        assert!(self.root.starts_with(test_paths::temp_root()));
         // Junction fixtures are removed as links, never followed.
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -285,3 +285,6 @@ fn junction_escapes_are_refused() {
         None
     );
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

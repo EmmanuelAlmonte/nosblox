@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-components-test-{}", unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-components-test-{}", unique_id()));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -1069,6 +1069,8 @@ fn skse_spec() -> ManualSpec {
 
 // Fully authored x64 PE with a minimal RT_VERSION tree and VS_FIXEDFILEINFO.
 // This fixture is data only and has no executable entry point or game bytes.
+// Synthetic PE version resources are read through the Windows version API.
+#[cfg(windows)]
 fn authored_pe(version: [u16; 4]) -> Vec<u8> {
     let mut bytes = vec![0u8; 0x400];
     bytes[..2].copy_from_slice(b"MZ");
@@ -1258,3 +1260,6 @@ fn real_skse_archive_still_reads_through_the_seven_zip_guard() {
             .any(|member| member.path.ends_with("skse64_loader.exe"))
     );
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

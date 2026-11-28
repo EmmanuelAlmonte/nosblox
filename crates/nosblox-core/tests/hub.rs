@@ -151,7 +151,7 @@ struct Cat {
 }
 impl Cat {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-hub-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-hub-{}", util::unique_id()));
         fs::create_dir_all(root.join("manifests")).unwrap();
         fs::create_dir_all(root.join("registry/catalog")).unwrap();
         Self { root }
@@ -416,7 +416,7 @@ fn a_synthetic_catalog_loads_and_its_views_carry_the_listing_data() {
 
 #[test]
 fn no_catalog_folder_means_no_records_and_no_gate() {
-    let root = std::env::temp_dir().join(format!("nosblox-hub-none-{}", util::unique_id()));
+    let root = test_paths::temp_root().join(format!("nosblox-hub-none-{}", util::unique_id()));
     fs::create_dir_all(root.join("manifests")).unwrap();
     assert!(Catalog::load(&root).unwrap().is_none());
     hub::require_listed(&root, "anything").unwrap();
@@ -1022,7 +1022,7 @@ struct Pc {
 }
 impl Pc {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-hub-pc-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-hub-pc-{}", util::unique_id()));
         let data = root.join("data");
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
         fs::create_dir_all(&data).unwrap();
@@ -1375,3 +1375,6 @@ fn port_builds_are_compared_by_their_source_rev() {
             .contains("could not be read")
     );
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

@@ -145,7 +145,10 @@ pub fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     zip_with(&entries)
 }
 
+#[cfg(windows)]
 pub const EXE: &str = "bin/game.exe";
+#[cfg(not(windows))]
+pub const EXE: &str = "bin/game";
 pub const DLL: &str = "bin/plugin.dll";
 pub const README: &str = "data/readme.txt";
 
@@ -200,7 +203,7 @@ impl Fixture {
         fixture
     }
 
-    /// A synthetic v2 pinned release for Windows whose one artifact is `archive`.
+    /// A synthetic v2 pinned release for this platform; artifact IDs are arbitrary.
     pub fn manifest_value(&self, id: &str, archive: &[u8], format: &str, args: &[&str]) -> Value {
         json!({
             "schema_version": 2,
@@ -211,7 +214,7 @@ impl Fixture {
             "title": "Fixture Release",
             "summary": "A synthetic entry built at test time.",
             "licence_spdx": "MIT",
-            "platforms": ["windows"],
+            "platforms": [release::this_platform().unwrap().as_str()],
             "creator": "Fixture author",
             "repo": "https://example.test/fixture/project",
             "license": "MIT",
@@ -252,9 +255,9 @@ impl Fixture {
                     "acquired_by": "Fixture reviewer",
                     "acquisition": "manual",
                     "format": format,
-                    "platform": "windows"
+                    "platform": release::this_platform().unwrap().as_str()
                 }],
-                "run": [{"platform": "windows", "artifact": "win", "exe": EXE, "args": args}]
+                "run": [{"platform": release::this_platform().unwrap().as_str(), "artifact": "win", "exe": EXE, "args": args}]
             }
         })
     }

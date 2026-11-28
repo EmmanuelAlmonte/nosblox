@@ -4,21 +4,22 @@
 //! archives and a program compiled at test time only; nothing is downloaded.
 mod release_fixture;
 
+#[cfg(windows)]
+use nosblox_core::ports::{release::SessionState, session::Phase};
 use nosblox_core::{
     Result,
     catalog::{Package, Registry},
-    ports::{
-        release::{self, PlayOptions, SessionState, Stage},
-        session::Phase,
-    },
+    ports::release::{self, PlayOptions, Stage},
     trust::TrustStore,
     util,
 };
-use release_fixture::{
-    DLL, EXE, Fixture, README, files_holding, program, release_zip, wait_until, zip, zip_with,
-};
+use release_fixture::{DLL, EXE, Fixture, README, program, release_zip, zip, zip_with};
+#[cfg(windows)]
+use release_fixture::{files_holding, wait_until};
 use serde_json::{Value, json};
-use std::{fs, io::Cursor, path::Path, time::Duration};
+#[cfg(windows)]
+use std::path::Path;
+use std::{fs, io::Cursor, time::Duration};
 
 fn code<T: std::fmt::Debug>(result: Result<T>) -> &'static str {
     result.unwrap_err().code
@@ -31,10 +32,12 @@ fn quick() -> PlayOptions {
 }
 
 /// The host runs in a thread here; the CLI runs it as its own process.
+#[cfg(windows)]
 fn start(fixture: &Fixture, plan: &release::SessionPlan) -> Result<release::LaunchReport> {
     start_with(fixture, plan, false)
 }
 
+#[cfg(windows)]
 fn start_with(
     fixture: &Fixture,
     plan: &release::SessionPlan,
@@ -53,6 +56,7 @@ fn start_with(
     })
 }
 
+#[cfg(windows)]
 fn final_state(fixture: &Fixture, package: &Package, id: &str) -> SessionState {
     let dir = fixture.layout(package).sessions_dir().join(id);
     let mut state = None;
@@ -121,12 +125,19 @@ fn full_journey_plan_setup_approve_play_status_stop_remove() {
     assert_eq!(plan.stage, Stage::Setup);
     assert!(plan.approvals_known);
     let names: Vec<_> = plan.approvals.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["win/bin/game.exe", "win/bin/plugin.dll"]);
+    assert_eq!(names, [format!("win/{EXE}"), format!("win/{DLL}")]);
     assert_eq!(
         plan.approvals[0].reasons,
-        ["run-target", "native-code", "native-name"]
+        if cfg!(windows) {
+            vec!["run-target", "native-code", "native-name"]
+        } else {
+            vec!["run-target", "native-code"]
+        }
     );
-    assert_eq!(plan.approvals[0].format, "pe");
+    assert_eq!(
+        plan.approvals[0].format,
+        if cfg!(windows) { "pe" } else { "macho" }
+    );
     assert_eq!(plan.approvals[1].reasons, ["native-name"]);
     assert!(plan.approvals.iter().all(|a| !a.approved));
     let digest = plan.digest.clone().unwrap();
@@ -169,6 +180,8 @@ fn full_journey_plan_setup_approve_play_status_stop_remove() {
     assert_eq!(plan.run.args, ["--level", "one", "--name=x"]);
 
     // Missing approval refuses Play.
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "NATIVE_APPROVAL_REQUIRED"
@@ -194,81 +207,95 @@ fn full_journey_plan_setup_approve_play_status_stop_remove() {
         Stage::Ready
     );
 
+    // Mac setup and approval work, but pinned-release Play is not built yet.
+    #[cfg(not(windows))]
+    assert_eq!(
+        code(release::plan_play(&package, &fixture.data, quick())),
+        "UNSUPPORTED_PLATFORM"
+    );
+
     // A second setup keeps the unchanged folder.
     let again = release::setup(&package, &fixture.data).unwrap();
     assert!(again.unpacked[0].reused);
 
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    assert_eq!(session.args, ["--level", "one", "--name=x"]);
-    let report = start(&fixture, &session).unwrap();
-    assert!(report.pid > 0);
-    let run = unpacked.join("fixture-run.txt");
-    wait_until("the program's run file", 20_000, || run.is_file());
-    let lines: Vec<String> = fs::read_to_string(&run)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(
-        fs::canonicalize(&lines[0]).unwrap(),
-        unpacked.canonicalize().unwrap(),
-        "working directory is the unpacked folder"
-    );
-    assert_eq!(&lines[1..], ["--level", "one", "--name=x"]);
-    let allowed = nosblox_core::supervisor::GAME_ENVIRONMENT_ALLOWLIST;
-    wait_until("the program's env file", 20_000, || {
-        unpacked.join("fixture-env.txt").is_file()
-    });
-    for name in fs::read_to_string(unpacked.join("fixture-env.txt"))
-        .unwrap()
-        .lines()
-    {
-        assert!(
-            allowed.iter().any(|a| a.eq_ignore_ascii_case(name)),
-            "{name} is outside the allowlist"
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    let logs = {
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        assert_eq!(session.args, ["--level", "one", "--name=x"]);
+        let report = start(&fixture, &session).unwrap();
+        assert!(report.pid > 0);
+        let run = unpacked.join("fixture-run.txt");
+        wait_until("the program's run file", 20_000, || run.is_file());
+        let lines: Vec<String> = fs::read_to_string(&run)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            fs::canonicalize(&lines[0]).unwrap(),
+            unpacked.canonicalize().unwrap(),
+            "working directory is the unpacked folder"
         );
-    }
-    let status = release::status(&package, &fixture.data).unwrap();
-    assert!(status.session.running);
-    assert_eq!(status.stage, Stage::Running);
-    assert_eq!(status.session.pid, Some(report.pid));
-    // Setup and removal are refused while it runs.
-    assert_eq!(
-        code(release::setup(&package, &fixture.data)),
-        "SESSION_RUNNING"
-    );
-    assert_eq!(
-        code(release::remove(&package, &fixture.data)),
-        "SESSION_RUNNING"
-    );
-    // A second Play is refused while one runs.
-    let second = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    assert_eq!(code(start(&fixture, &second)), "SESSION_RUNNING");
+        assert_eq!(&lines[1..], ["--level", "one", "--name=x"]);
+        let allowed = nosblox_core::supervisor::GAME_ENVIRONMENT_ALLOWLIST;
+        wait_until("the program's env file", 20_000, || {
+            unpacked.join("fixture-env.txt").is_file()
+        });
+        for name in fs::read_to_string(unpacked.join("fixture-env.txt"))
+            .unwrap()
+            .lines()
+        {
+            assert!(
+                allowed.iter().any(|a| a.eq_ignore_ascii_case(name)),
+                "{name} is outside the allowlist"
+            );
+        }
+        let status = release::status(&package, &fixture.data).unwrap();
+        assert!(status.session.running);
+        assert_eq!(status.stage, Stage::Running);
+        assert_eq!(status.session.pid, Some(report.pid));
+        // Setup and removal are refused while it runs.
+        assert_eq!(
+            code(release::setup(&package, &fixture.data)),
+            "SESSION_RUNNING"
+        );
+        assert_eq!(
+            code(release::remove(&package, &fixture.data)),
+            "SESSION_RUNNING"
+        );
+        // A second Play is refused while one runs.
+        let second = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        assert_eq!(code(start(&fixture, &second)), "SESSION_RUNNING");
 
-    let stopped = release::stop(&package, &fixture.data).unwrap();
-    assert!(stopped.stopped);
-    let state = final_state(&fixture, &package, &report.session_id);
-    assert_eq!(state.phase, Phase::Finished);
-    assert!(state.stop_requested);
-    let status = release::status(&package, &fixture.data).unwrap();
-    assert!(!status.session.running);
-    assert_eq!(status.stage, Stage::Ready);
-    assert_eq!(
-        code(release::stop(&package, &fixture.data)),
-        "SESSION_NOT_RUNNING"
-    );
-    let logs = fixture
-        .layout(&package)
-        .sessions_dir()
-        .join(&report.session_id)
-        .join("logs");
-    assert!(logs.join("program.stdout.log").is_file());
+        let stopped = release::stop(&package, &fixture.data).unwrap();
+        assert!(stopped.stopped);
+        let state = final_state(&fixture, &package, &report.session_id);
+        assert_eq!(state.phase, Phase::Finished);
+        assert!(state.stop_requested);
+        let status = release::status(&package, &fixture.data).unwrap();
+        assert!(!status.session.running);
+        assert_eq!(status.stage, Stage::Ready);
+        assert_eq!(
+            code(release::stop(&package, &fixture.data)),
+            "SESSION_NOT_RUNNING"
+        );
+        let logs = fixture
+            .layout(&package)
+            .sessions_dir()
+            .join(&report.session_id)
+            .join("logs");
+        assert!(logs.join("program.stdout.log").is_file());
 
+        logs
+    };
     // Removal: only nosblox's release folder; the cache, logs and approvals stay.
     let removal = release::removal_plan(&package, &fixture.data).unwrap();
-    let target = removal.remove.unwrap();
+    let _target = removal.remove.unwrap();
+    // The program's unrecorded file exists only after Windows Play.
+    #[cfg(windows)]
     assert!(
-        target
+        _target
             .unrecorded
             .iter()
             .any(|p| p.ends_with("fixture-run.txt"))
@@ -278,6 +305,8 @@ fn full_journey_plan_setup_approve_play_status_stop_remove() {
     release::remove(&package, &fixture.data).unwrap();
     assert!(!fixture.layout(&package).release_dir().exists());
     assert!(fixture.data.join("cache").join(&sha).is_file());
+    // Session logs are produced by the Windows-only release host.
+    #[cfg(windows)]
     assert!(logs.join("program.stdout.log").is_file());
     assert!(fixture.data.join("approvals").is_dir());
     assert_eq!(fs::read(&player_file).unwrap(), b"mine");
@@ -323,11 +352,15 @@ fn a_seven_zip_release_unpacks_and_runs_the_same_way() {
         true,
     )
     .unwrap();
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    let report = start(&fixture, &session).unwrap();
-    let state = final_state(&fixture, &package, &report.session_id);
-    assert_eq!(state.exit_code, Some(7));
-    assert_eq!(state.phase, Phase::Finished);
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        let report = start(&fixture, &session).unwrap();
+        let state = final_state(&fixture, &package, &report.session_id);
+        assert_eq!(state.exit_code, Some(7));
+        assert_eq!(state.phase, Phase::Finished);
+    }
 }
 
 fn with_game(fixture: &Fixture, id: &str, game: &str, role: &str) -> Package {
@@ -599,6 +632,8 @@ fn an_interrupted_unpack_is_never_trusted_and_the_next_setup_converges() {
                 Stage::Setup,
                 "{step}: a half-unpacked folder is not trusted"
             );
+            // Play admission belongs to the Windows-only release supervisor.
+            #[cfg(windows)]
             assert_eq!(
                 code(release::plan_play(&package, &fixture.data, quick())),
                 "SETUP_REQUIRED"
@@ -637,6 +672,12 @@ fn an_interrupted_unpack_is_never_trusted_and_the_next_setup_converges() {
 #[test]
 fn a_new_hash_needs_a_new_approval() {
     let (fixture, package) = approved("new-hash", &["--exit"]);
+    assert_eq!(
+        release::plan(&package, &fixture.data).unwrap().stage,
+        Stage::Ready
+    );
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
     // Version 2: the same program with other bytes appended (still a PE).
     let mut exe = program().to_vec();
@@ -656,7 +697,9 @@ fn a_new_hash_needs_a_new_approval() {
         .map(|a| a.name.as_str())
         .collect();
     // The unchanged library keeps its approval; the new program needs one.
-    assert_eq!(pending, ["win/bin/game.exe"]);
+    assert_eq!(pending, [format!("win/{EXE}")]);
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&v2, &fixture.data, quick())),
         "NATIVE_APPROVAL_REQUIRED"
@@ -669,6 +712,8 @@ fn the_blocklist_is_checked_at_every_step_and_removal_still_works() {
     let trust = TrustStore::new(&fixture.data).unwrap();
     let dll = util::sha256(b"synthetic library bytes");
     trust.blocklist_add(&dll, "synthetic revocation").unwrap();
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "REVOKED_HASH"
@@ -676,10 +721,14 @@ fn the_blocklist_is_checked_at_every_step_and_removal_still_works() {
     assert_eq!(code(release::plan(&package, &fixture.data)), "REVOKED_HASH");
     // Revoked between planning and the host's own check.
     trust.blocklist_remove(&dll).unwrap();
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    trust.blocklist_add(&dll, "synthetic revocation").unwrap();
-    assert_eq!(code(start(&fixture, &session)), "REVOKED_HASH");
-    assert!(!fixture.unpacked(&package).join("fixture-run.txt").exists());
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        trust.blocklist_add(&dll, "synthetic revocation").unwrap();
+        assert_eq!(code(start(&fixture, &session)), "REVOKED_HASH");
+        assert!(!fixture.unpacked(&package).join("fixture-run.txt").exists());
+    }
     // The archive's own hash.
     trust.blocklist_remove(&dll).unwrap();
     let archive = package.release.as_ref().unwrap().artifacts[0]
@@ -692,6 +741,8 @@ fn the_blocklist_is_checked_at_every_step_and_removal_still_works() {
         code(release::setup(&package, &fixture.data)),
         "REVOKED_HASH"
     );
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "REVOKED_HASH"
@@ -703,6 +754,8 @@ fn the_blocklist_is_checked_at_every_step_and_removal_still_works() {
     // Negative control: without revocations Play plans again after setup.
     trust.blocklist_remove(&archive).unwrap();
     release::setup(&package, &fixture.data).unwrap();
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
 }
 
@@ -718,21 +771,29 @@ fn a_drifted_or_planted_program_refuses_launch_with_a_remedy() {
     file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
         .unwrap();
     drop(file);
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
     // Data written by the program is fine.
     fs::write(dir.join("settings.cfg"), b"volume=3").unwrap();
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
 
     let mut changed = program().to_vec();
     changed.push(0);
     fs::write(dir.join(EXE), &changed).unwrap();
-    let error = release::plan_play(&package, &fixture.data, quick()).unwrap_err();
-    assert_eq!(error.code, "RELEASE_CHANGED");
-    assert!(
-        error.message.contains("release setup fixture-release"),
-        "{}",
-        error.message
-    );
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let error = release::plan_play(&package, &fixture.data, quick()).unwrap_err();
+        assert_eq!(error.code, "RELEASE_CHANGED");
+        assert!(
+            error.message.contains("release setup fixture-release"),
+            "{}",
+            error.message
+        );
+    }
     assert!(
         release::status(&package, &fixture.data)
             .unwrap()
@@ -752,43 +813,51 @@ fn a_drifted_or_planted_program_refuses_launch_with_a_remedy() {
             .setup_replaces
             .is_empty()
     );
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
 
-    for (name, bytes) in [
-        ("bin/evil.dll", b"x".as_slice()),
-        ("bin/evil.ps1", b"x".as_slice()),
-        ("bin/evil.dat", program()),
-        ("data/extra.zip", zip(&[("a.txt", b"x")]).leak()),
-    ] {
-        fs::write(dir.join(name), bytes).unwrap();
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        for (name, bytes) in [
+            ("bin/evil.dll", b"x".as_slice()),
+            ("bin/evil.ps1", b"x".as_slice()),
+            ("bin/evil.dat", program()),
+            ("data/extra.zip", zip(&[("a.txt", b"x")]).leak()),
+        ] {
+            fs::write(dir.join(name), bytes).unwrap();
+            assert_eq!(
+                code(release::plan_play(&package, &fixture.data, quick())),
+                "RELEASE_CHANGED",
+                "{name}"
+            );
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        // A recorded data file replaced by a program.
+        fs::write(dir.join(README), program()).unwrap();
         assert_eq!(
             code(release::plan_play(&package, &fixture.data, quick())),
-            "RELEASE_CHANGED",
-            "{name}"
+            "RELEASE_CHANGED"
         );
-        fs::remove_file(dir.join(name)).unwrap();
+        release::setup(&package, &fixture.data).unwrap();
+        // The approved library deleted.
+        fs::remove_file(dir.join(DLL)).unwrap();
+        assert_eq!(
+            code(release::plan_play(&package, &fixture.data, quick())),
+            "RELEASE_CHANGED"
+        );
+        release::setup(&package, &fixture.data).unwrap();
+        // Changed after planning: the host refuses before starting it.
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        fs::write(dir.join(EXE), &changed).unwrap();
+        assert_eq!(code(start(&fixture, &session)), "RELEASE_CHANGED");
+        assert!(!dir.join("fixture-run.txt").exists());
     }
-    // A recorded data file replaced by a program.
-    fs::write(dir.join(README), program()).unwrap();
-    assert_eq!(
-        code(release::plan_play(&package, &fixture.data, quick())),
-        "RELEASE_CHANGED"
-    );
-    release::setup(&package, &fixture.data).unwrap();
-    // The approved library deleted.
-    fs::remove_file(dir.join(DLL)).unwrap();
-    assert_eq!(
-        code(release::plan_play(&package, &fixture.data, quick())),
-        "RELEASE_CHANGED"
-    );
-    release::setup(&package, &fixture.data).unwrap();
-    // Changed after planning: the host refuses before starting it.
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    fs::write(dir.join(EXE), &changed).unwrap();
-    assert_eq!(code(start(&fixture, &session)), "RELEASE_CHANGED");
-    assert!(!dir.join("fixture-run.txt").exists());
 }
 
+// Pinned-release process execution uses Windows Job Objects (ports-m4.md HX11).
+#[cfg(windows)]
 #[test]
 fn an_elevated_session_host_refuses_before_starting_anything() {
     let (fixture, package) = approved("elevated", &["--exit"]);
@@ -807,6 +876,8 @@ fn an_elevated_session_host_refuses_before_starting_anything() {
     );
 }
 
+// Pinned-release process execution uses Windows Job Objects (ports-m4.md HX11).
+#[cfg(windows)]
 #[test]
 fn stop_ends_only_its_own_job() {
     let (fixture, package) = approved("stop-own", &[]);
@@ -832,6 +903,8 @@ fn stop_ends_only_its_own_job() {
     let _ = outside.wait();
 }
 
+// Pinned-release process execution uses Windows Job Objects (ports-m4.md HX11).
+#[cfg(windows)]
 #[test]
 fn the_cli_process_ending_does_not_end_the_program() {
     // The host outlives `start` (here: the host thread outlives the call).
@@ -898,57 +971,63 @@ fn the_player_file_placeholder_is_validated_and_resolved_only_at_launch() {
         true,
     )
     .unwrap();
-    // No file has been checked yet (`userfiles`, HX10): fail closed.
-    assert_eq!(
-        code(release::plan_play(&package, &fixture.data, quick())),
-        "USER_FILE_MISSING"
-    );
-    // A resolver result must be an absolute regular file.
-    for bad in [
-        Path::new("relative.bin").to_owned(),
-        fixture.root.join("absent.bin"),
-        fixture.root.clone(),
-    ] {
-        let result = release::plan_play_with(&package, &fixture.data, quick(), &move |_, _| {
-            Ok(bad.clone())
-        });
-        assert_eq!(code(result), "USER_FILE_MISSING");
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        // No file has been checked yet (`userfiles`, HX10): fail closed.
+        assert_eq!(
+            code(release::plan_play(&package, &fixture.data, quick())),
+            "USER_FILE_MISSING"
+        );
+        // A resolver result must be an absolute regular file.
+        for bad in [
+            Path::new("relative.bin").to_owned(),
+            fixture.root.join("absent.bin"),
+            fixture.root.clone(),
+        ] {
+            let result = release::plan_play_with(&package, &fixture.data, quick(), &move |_, _| {
+                Ok(bad.clone())
+            });
+            assert_eq!(code(result), "USER_FILE_MISSING");
+        }
+        let player_file = fixture.root.join("my game.bin");
+        fs::write(&player_file, b"own").unwrap();
+        let file = player_file.clone();
+        let session =
+            release::plan_play_with(&package, &fixture.data, quick(), &move |id, accepted| {
+                assert_eq!(id, "game-data");
+                assert_eq!(accepted.len(), 1);
+                Ok(file.clone())
+            })
+            .unwrap();
+        // The plan keeps the placeholder and the declared requirement, never the path:
+        // the host resolves it with the real check right before it starts the program.
+        assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
+        assert_eq!(session.user_files.len(), 1);
+        assert_eq!(session.user_files[0].id, "game-data");
+        // The player's file was never checked, so the host refuses to start.
+        assert_eq!(code(start(&fixture, &session)), "USER_FILE_MISSING");
+        let check =
+            nosblox_core::userfiles::check(&fixture.data, &package, "game-data", &player_file)
+                .unwrap();
+        assert_eq!(check.result, nosblox_core::userfiles::Outcome::Matched);
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
+        let report = start(&fixture, &session).unwrap();
+        let state = final_state(&fixture, &package, &report.session_id);
+        assert_eq!(state.exit_code, Some(7));
+        let lines: Vec<String> =
+            fs::read_to_string(fixture.unpacked(&package).join("fixture-run.txt"))
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+        assert_eq!(
+            &lines[1..],
+            ["--data", player_file.to_str().unwrap(), "--exit"]
+        );
+        assert_eq!(fs::read(&player_file).unwrap(), b"own");
     }
-    let player_file = fixture.root.join("my game.bin");
-    fs::write(&player_file, b"own").unwrap();
-    let file = player_file.clone();
-    let session =
-        release::plan_play_with(&package, &fixture.data, quick(), &move |id, accepted| {
-            assert_eq!(id, "game-data");
-            assert_eq!(accepted.len(), 1);
-            Ok(file.clone())
-        })
-        .unwrap();
-    // The plan keeps the placeholder and the declared requirement, never the path:
-    // the host resolves it with the real check right before it starts the program.
-    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
-    assert_eq!(session.user_files.len(), 1);
-    assert_eq!(session.user_files[0].id, "game-data");
-    // The player's file was never checked, so the host refuses to start.
-    assert_eq!(code(start(&fixture, &session)), "USER_FILE_MISSING");
-    let check =
-        nosblox_core::userfiles::check(&fixture.data, &package, "game-data", &player_file).unwrap();
-    assert_eq!(check.result, nosblox_core::userfiles::Outcome::Matched);
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
-    let report = start(&fixture, &session).unwrap();
-    let state = final_state(&fixture, &package, &report.session_id);
-    assert_eq!(state.exit_code, Some(7));
-    let lines: Vec<String> = fs::read_to_string(fixture.unpacked(&package).join("fixture-run.txt"))
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(
-        &lines[1..],
-        ["--data", player_file.to_str().unwrap(), "--exit"]
-    );
-    assert_eq!(fs::read(&player_file).unwrap(), b"own");
 }
 
 #[test]
@@ -976,9 +1055,16 @@ fn a_release_without_a_run_target_for_this_platform_is_refused() {
     let fixture = Fixture::new("platform");
     let archive = release_zip(&[]);
     let mut value = fixture.manifest_value("fixture-mac-only", &archive, "zip", &[]);
-    value["platforms"] = json!(["macos"]);
-    value["release"]["artifacts"][0]["platform"] = "macos".into();
-    value["release"]["run"] = json!([{"platform": "macos", "artifact": "win", "exe": "Game.app/Contents/MacOS/game", "args": []}]);
+    let other = if cfg!(windows) { "macos" } else { "windows" };
+    value["platforms"] = json!([other]);
+    value["release"]["artifacts"][0]["platform"] = other.into();
+    let other_exe = if cfg!(windows) {
+        "Game.app/Contents/MacOS/game"
+    } else {
+        "bin/game.exe"
+    };
+    value["release"]["run"] =
+        json!([{"platform": other, "artifact": "win", "exe": other_exe, "args": []}]);
     let package = fixture.write_manifest(&value);
     assert_eq!(
         code(release::plan(&package, &fixture.data)),
@@ -994,15 +1080,19 @@ fn empty_files_need_no_approval_but_refuse_launch_once_they_gain_content() {
     fixture.cache(&package, &archive);
     let plan = release::plan(&package, &fixture.data).unwrap();
     let names: Vec<_> = plan.approvals.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["win/bin/game.exe", "win/bin/plugin.dll"]);
+    assert_eq!(names, [format!("win/{EXE}"), format!("win/{DLL}")]);
     release::setup(&package, &fixture.data).unwrap();
     let digest = release::plan(&package, &fixture.data)
         .unwrap()
         .digest
         .unwrap();
     release::approve(&package, &fixture.data, &digest, true).unwrap();
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
     fs::write(fixture.unpacked(&package).join("web/app.js"), b"run()").unwrap();
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "RELEASE_CHANGED"
@@ -1123,6 +1213,8 @@ fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
     assert_eq!(plan.run.user_files[0].problem, None);
     let status = release::status(&package, &fixture.data).unwrap();
     assert!(status.user_files[0].verified);
+    // Play admission belongs to the Windows-only release supervisor.
+    #[cfg(windows)]
     release::plan_play(&package, &fixture.data, quick()).unwrap();
 
     // The same bytes with another modification time. A re-hash would match and
@@ -1149,6 +1241,8 @@ fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
     assert!(!status.user_files[0].verified);
     assert!(needs_check(&status.user_files[0].problem), "{status:?}");
     assert_eq!(fs::read(&record_path).unwrap(), record, "status");
+    // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
+    #[cfg(windows)]
     assert_eq!(
         code(release::plan_play(&package, &fixture.data, quick())),
         "USER_FILE_CHANGED"
@@ -1176,83 +1270,93 @@ fn plan_status_and_play_planning_never_hash_or_rewrite_a_player_file_record() {
 
 #[test]
 fn the_player_file_path_is_kept_in_its_record_only() {
+    #[cfg(windows)]
     use nosblox_core::userfiles;
     // The token is in the file's name, so it is in every form of its path.
     const TOKEN: &str = "player-path-token-9f3c7";
-    let (fixture, package, player_file) = with_checked_player_file(
+    let (fixture, package, _player_file) = with_checked_player_file(
         "path-stays",
         &format!("{TOKEN}.bin"),
         b"own synthetic bytes",
     );
+    #[cfg(windows)]
+    let player_file = _player_file;
+    #[cfg(windows)]
     let record = userfiles::record_path(&fixture.data, &package.id, "game-data").unwrap();
+    #[cfg(windows)]
     let sessions = fixture.layout(&package).sessions_dir();
 
-    // What the player sees before Play names the requirement, never the path.
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
-    assert!(!serde_json::to_string(&session).unwrap().contains(TOKEN));
-    let lines = session.describe().join(" | ");
-    assert!(
-        lines.contains("{user-file:game-data}") && !lines.contains(TOKEN),
-        "{lines}"
-    );
     let plan = release::plan(&package, &fixture.data).unwrap();
     assert!(!serde_json::to_string(&plan).unwrap().contains(TOKEN));
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        // What the player sees before Play names the requirement, never the path.
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        assert_eq!(session.args, ["--data", "{user-file:game-data}", "--exit"]);
+        assert!(!serde_json::to_string(&session).unwrap().contains(TOKEN));
+        let lines = session.describe().join(" | ");
+        assert!(
+            lines.contains("{user-file:game-data}") && !lines.contains(TOKEN),
+            "{lines}"
+        );
+        let plan = release::plan(&package, &fixture.data).unwrap();
+        assert!(!serde_json::to_string(&plan).unwrap().contains(TOKEN));
 
-    // A first session ends at once (`--exit`). A second one starts after the file
-    // got another modification time, so the host re-hashes it (the hashing check).
-    let report = start(&fixture, &session).unwrap();
-    assert_eq!(
-        final_state(&fixture, &package, &report.session_id).exit_code,
-        Some(7)
-    );
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .open(&player_file)
-        .unwrap();
-    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
-        .unwrap();
-    drop(file);
-    let report = start(&fixture, &session).unwrap();
-    assert_eq!(
-        final_state(&fixture, &package, &report.session_id).exit_code,
-        Some(7)
-    );
-    // The program got the path as its argument.
-    let run_file = fixture.unpacked(&package).join("fixture-run.txt");
-    let lines: Vec<String> = fs::read_to_string(&run_file)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(
-        &lines[1..],
-        ["--data", player_file.to_str().unwrap(), "--exit"]
-    );
+        // A first session ends at once (`--exit`). A second one starts after the file
+        // got another modification time, so the host re-hashes it (the hashing check).
+        let report = start(&fixture, &session).unwrap();
+        assert_eq!(
+            final_state(&fixture, &package, &report.session_id).exit_code,
+            Some(7)
+        );
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&player_file)
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        let report = start(&fixture, &session).unwrap();
+        assert_eq!(
+            final_state(&fixture, &package, &report.session_id).exit_code,
+            Some(7)
+        );
+        // The program got the path as its argument.
+        let run_file = fixture.unpacked(&package).join("fixture-run.txt");
+        let lines: Vec<String> = fs::read_to_string(&run_file)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            &lines[1..],
+            ["--data", player_file.to_str().unwrap(), "--exit"]
+        );
 
-    // A third session whose file is gone when the host looks: refused by the host
-    // with the check's own code, and still no path anywhere.
-    let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
-    let moved = fixture.root.join("moved-away.bin");
-    fs::rename(&player_file, &moved).unwrap();
-    let error = start(&fixture, &session).unwrap_err();
-    assert_eq!(error.code, "USER_FILE_MISSING");
-    assert!(!error.message.contains(TOKEN), "{error}");
-    fs::rename(&moved, &player_file).unwrap();
+        // A third session whose file is gone when the host looks: refused by the host
+        // with the check's own code, and still no path anywhere.
+        let session = release::plan_play(&package, &fixture.data, quick()).unwrap();
+        let moved = fixture.root.join("moved-away.bin");
+        fs::rename(&player_file, &moved).unwrap();
+        let error = start(&fixture, &session).unwrap_err();
+        assert_eq!(error.code, "USER_FILE_MISSING");
+        assert!(!error.message.contains(TOKEN), "{error}");
+        fs::rename(&moved, &player_file).unwrap();
 
-    // Search the bytes: three session folders, none holds the path.
-    assert_eq!(fs::read_dir(&sessions).unwrap().count(), 3);
-    assert_eq!(
-        files_holding(&sessions, TOKEN),
-        Vec::<std::path::PathBuf>::new()
-    );
-    // Under the whole data root only the record holds it, and the file the fixture
-    // program itself wrote from its own arguments.
-    let mut expected = vec![record, run_file];
-    expected.sort();
-    assert_eq!(files_holding(&fixture.data, TOKEN), expected);
-
+        // Search the bytes: three session folders, none holds the path.
+        assert_eq!(fs::read_dir(&sessions).unwrap().count(), 3);
+        assert_eq!(
+            files_holding(&sessions, TOKEN),
+            Vec::<std::path::PathBuf>::new()
+        );
+        // Under the whole data root only the record holds it, and the file the fixture
+        // program itself wrote from its own arguments.
+        let mut expected = vec![record, run_file];
+        expected.sort();
+        assert_eq!(files_holding(&fixture.data, TOKEN), expected);
+    }
     // A path that is not a regular file is refused by naming the requirement.
     let folder = fixture.root.join(format!("{TOKEN}-folder"));
     fs::create_dir(&folder).unwrap();
@@ -1263,13 +1367,17 @@ fn the_player_file_path_is_kept_in_its_record_only() {
         problem.contains("game-data") && !problem.contains(TOKEN),
         "{problem}"
     );
-    let error = release::plan_play_with(&package, &fixture.data, quick(), &move |_, _| {
-        Ok(folder.clone())
-    })
-    .unwrap_err();
-    assert_eq!(error.code, "USER_FILE_MISSING");
-    assert!(
-        error.message.contains("game-data") && !error.message.contains(TOKEN),
-        "{error}"
-    );
+    // Pinned-release Play uses the Windows Job Object supervisor (ports-m4.md HX11).
+    #[cfg(windows)]
+    {
+        let error = release::plan_play_with(&package, &fixture.data, quick(), &move |_, _| {
+            Ok(folder.clone())
+        })
+        .unwrap_err();
+        assert_eq!(error.code, "USER_FILE_MISSING");
+        assert!(
+            error.message.contains("game-data") && !error.message.contains(TOKEN),
+            "{error}"
+        );
+    }
 }

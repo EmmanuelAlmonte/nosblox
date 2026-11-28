@@ -2267,7 +2267,7 @@ mod tests {
     }
     #[test]
     fn session_hosts_start_with_the_parents_data_and_catalog_directories() {
-        let root = std::env::temp_dir().join(format!("nosblox-host-args-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-host-args-{}", util::unique_id()));
         let _cleanup = FixtureCleanup(root.clone());
         for dir in ["data", "catalog", "session"] {
             fs::create_dir_all(root.join(dir)).unwrap();
@@ -2304,7 +2304,7 @@ mod tests {
     }
     #[test]
     fn checking_a_file_against_an_existing_pin_leaves_source_manifests_byte_identical() {
-        let root = std::env::temp_dir().join(format!("nosblox-pin-check-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-pin-check-{}", util::unique_id()));
         let _cleanup = FixtureCleanup(root.clone());
         let manifests = root.join("manifests");
         fs::create_dir_all(&manifests).unwrap();
@@ -2403,7 +2403,7 @@ mod tests {
         // Registry/package agreement (PIN_MISMATCH) is checked inside resolution.
         let package = resolved_package(&catalog).unwrap();
         let data =
-            Temp(std::env::temp_dir().join(format!("nosblox-cli-unit-{}", util::unique_id())));
+            Temp(test_paths::temp_root().join(format!("nosblox-cli-unit-{}", util::unique_id())));
         let cache = Cache::new(&data.0).unwrap();
         // prepare() acquires in artifact order; the uncached release ZIP needs approval first.
         let first = &package.artifacts[0];
@@ -2434,7 +2434,8 @@ mod tests {
     }
     #[test]
     fn confirmation_digest_binds_stable_intent_and_excludes_random_names() {
-        let root = std::env::temp_dir().join(format!("nosblox-plan-digest-{}", util::unique_id()));
+        let root =
+            test_paths::temp_root().join(format!("nosblox-plan-digest-{}", util::unique_id()));
         let _cleanup = FixtureCleanup(root.clone());
         fs::create_dir(&root).unwrap();
         fs::write(root.join("SkyrimSE.exe"), b"synthetic executable").unwrap();
@@ -2478,8 +2479,8 @@ mod tests {
     }
     #[test]
     fn confirmed_byte_plan_uses_cli_install_wrapper_and_restores_fixture() {
-        let fixture =
-            std::env::temp_dir().join(format!("nosblox-confirmed-install-{}", util::unique_id()));
+        let fixture = test_paths::temp_root()
+            .join(format!("nosblox-confirmed-install-{}", util::unique_id()));
         let _cleanup = FixtureCleanup(fixture.clone());
         let steam = fixture.join("steam");
         let root = steam.join("steamapps/common/FixtureSkyrim");
@@ -2554,7 +2555,7 @@ mod tests {
     #[test]
     fn refused_install_through_cli_wrapper_writes_nothing_and_stays_installable() {
         let fixture =
-            std::env::temp_dir().join(format!("nosblox-refused-install-{}", util::unique_id()));
+            test_paths::temp_root().join(format!("nosblox-refused-install-{}", util::unique_id()));
         let _cleanup = FixtureCleanup(fixture.clone());
         let steam = fixture.join("steam");
         let root = steam.join("steamapps/common/FixtureSkyrim");
@@ -2574,7 +2575,7 @@ mod tests {
         fs::write(&target, b"original settings").unwrap();
         let system32 = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
         let icacls = |args: &[&str]| {
-            assert!(target.starts_with(std::env::temp_dir()));
+            assert!(target.starts_with(test_paths::temp_root()));
             std::process::Command::new(system32.join("icacls.exe"))
                 .arg(&target)
                 .args(args)
@@ -2655,3 +2656,7 @@ mod tests {
         fs::remove_dir_all(&fixture).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../../nosblox-core/tests/test_paths.rs"]
+mod test_paths;

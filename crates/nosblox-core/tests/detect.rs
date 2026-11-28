@@ -17,7 +17,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
+        let root = test_paths::temp_root().join(format!(
             "nosblox-detect-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -49,7 +49,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         // Only our uniquely created, absolute temporary directory is removed.
-        assert!(self.root.starts_with(std::env::temp_dir()));
+        assert!(self.root.starts_with(test_paths::temp_root()));
         assert!(
             self.root
                 .file_name()
@@ -715,3 +715,6 @@ fn fixed_version_resource_uses_file_version_from_synthetic_pe() {
     assert_eq!(print.file_version.as_deref(), Some("1.7.104.0"));
     assert_eq!(print.sha256, format!("{:x}", Sha256::digest(&bytes)));
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;

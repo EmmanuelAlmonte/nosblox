@@ -422,13 +422,13 @@ fn validate_sources(sources: &[LogSource]) -> Result<()> {
         }
         // Explicit declarations cannot turn collection into an account/config/dump copier.
         let name = source.path.file_name().and_then(|value| value.to_str());
-        if !matches!(
+        if !(matches!(
             name,
             Some("skse64.log" | "skse64_loader.log" | "skse64_steam_loader.log" | "SkyCraft.log")
-        ) && !(name == Some("latest.log")
+        ) || (name == Some("latest.log")
             && source
                 .path
-                .ends_with("SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log"))
+                .ends_with("SkyCraft/Prism/instances/SkyCraft/.minecraft/logs/latest.log")))
         {
             return Err(Error::new(
                 "LOG_SOURCE",

@@ -951,6 +951,8 @@ fn va9_blocklist_commands_confirm_validate_and_keep_the_file_loadable() {
     }
 }
 
+// SkyCraft launch approval and revocation checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn va9_a_listed_hash_stops_launch_and_leaves_uninstall_usable() {
     let f = Fixture::new();
@@ -994,6 +996,8 @@ fn va9_a_listed_hash_stops_launch_and_leaves_uninstall_usable() {
 
 // ---------------------------------------------------------------- VA14: launch
 
+// SkyCraft launch approval and revocation checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn va14_launch_stores_no_report_and_prints_no_state_sentence() {
     let f = Fixture::new();

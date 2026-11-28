@@ -15,7 +15,8 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-cli-fixture-{}", util::unique_id()));
+        let root =
+            test_paths::temp_root().join(format!("nosblox-cli-fixture-{}", util::unique_id()));
         let data = root.join("data");
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
         fs::create_dir_all(&data).unwrap();
@@ -140,6 +141,8 @@ fn cli_restore_roundtrip_uses_real_ledger_and_full_verification() {
     );
     assert!(!f.game.join("skse64_loader.exe").exists());
 }
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn cli_launch_drift_fails_before_any_process_spawn() {
     let f = Fixture::new();
@@ -153,6 +156,8 @@ fn cli_launch_drift_fails_before_any_process_spawn() {
     assert!(error.contains("Re-plan"));
     assert!(!f.data.join("sessions").exists());
 }
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn cli_native_approval_and_revocation_block_launch_but_allow_restore() {
     let f = Fixture::new();
@@ -1039,6 +1044,8 @@ fn cli_repair_passes_game_additions_choice_to_interrupted_restore() {
     }
 }
 
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn launch_json_preserves_drift_remedy_without_running_synthetic_bytes() {
     let f = Fixture::new();
@@ -1050,6 +1057,8 @@ fn launch_json_preserves_drift_remedy_without_running_synthetic_bytes() {
     assert!(result.stdout.is_empty());
 }
 
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn json_mode_never_prompts_and_keeps_stdout_clean_on_refusal() {
     let f = Fixture::new();
@@ -1083,6 +1092,7 @@ fn json_mode_never_prompts_and_keeps_stdout_clean_on_refusal() {
     );
 }
 
+#[cfg(windows)]
 fn run_with_local(f: &Fixture, local: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nosblox"))
         .env("NOSBLOX_DATA_DIR", &f.data)
@@ -1096,6 +1106,8 @@ fn run_with_local(f: &Fixture, local: &std::path::Path, args: &[&str]) -> Output
         .unwrap()
 }
 
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn external_state_removal_stays_interactive_without_json() {
     let f = Fixture::new();
@@ -1118,6 +1130,8 @@ fn external_state_removal_stays_interactive_without_json() {
     );
 }
 
+// SkyCraft launch/external-state removal checks require Windows Job Objects.
+#[cfg(windows)]
 #[test]
 fn json_uninstall_removes_only_opted_in_external_state() {
     let f = Fixture::new();
@@ -1210,3 +1224,6 @@ fn status_json_reports_drift_without_failing_when_executable_changes_or_vanishes
     let plain: serde_json::Value = serde_json::from_slice(&f.run(&["status"]).stdout).unwrap();
     assert!(plain[0].get("game_drift").is_none());
 }
+
+#[path = "../../nosblox-core/tests/test_paths.rs"]
+mod test_paths;

@@ -41,7 +41,7 @@ struct Setup {
 }
 impl Setup {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("nosblox-hub-trust-{}", util::unique_id()));
+        let root = test_paths::temp_root().join(format!("nosblox-hub-trust-{}", util::unique_id()));
         let data = root.join("data");
         let game = root.join("steam/steamapps/common/FixtureSkyrim");
         let catalog = root.join("catalog");
@@ -228,3 +228,6 @@ fn bundled_revocation_blocks_install_approval_and_launch_and_uninstall_still_res
     setup.engine().uninstall("skycraft").unwrap();
     setup.assert_original();
 }
+
+#[path = "test_paths.rs"]
+mod test_paths;
