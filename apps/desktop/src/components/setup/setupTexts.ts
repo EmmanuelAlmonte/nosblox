@@ -32,6 +32,9 @@ export const itemTexts = {
         title: 'You’ll need',
         gameFound: (version: string | null) => version ? `On this PC · version ${version}` : 'On this PC',
         gameMissing: 'Not found on this PC',
+        gameFolder: 'Found in',
+        changeFolder: 'Change folder',
+        locate: 'Locate game files',
         fileReady: 'On this PC. It matches its recorded file.',
         fileMissing: 'Not on this PC yet. Set up shows where to get it.',
     },
@@ -328,8 +331,9 @@ export const consentTexts = {
 export const portTexts = {
     playLines: [
         'Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.',
-        'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join.',
     ],
+    /** Shown everywhere but on a Mac. */
+    firewallLine: 'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join.',
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',

@@ -62,8 +62,8 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         const view = await mockView('missing-files');
         const page = render(view);
         expect(current(page)).toBe('Your game files');
-        expect(page).toContain('Choose your Black Ops 2 folder.');
-        expect(page).toContain('Black Ops 2 folder');
+        expect(page).toContain('nosblox did not find Black Ops II on this PC. Locate your game files');
+        expect(page).toContain('Black Ops II folder');
         expect(ticks(page)).toBe(0);
         expect(button(page, 'Play')).toBeNull();
         const play = render(view, { selected: 'play' });
@@ -77,7 +77,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
     });
     it('missing files in a chosen folder: names each missing file and offers another folder', () => {
         const page = render({ status: cliStatus({ missing: ['zone/all/mp_raid.ff'] }), folders });
-        expect(page).toContain('Missing in <code>D:\\Games\\Black Ops II</code>');
+        expect(page).toContain('These files are missing in <code>D:\\Games\\Black Ops II</code>');
         expect(page).toContain('<code>zone/all/mp_raid.ff</code>');
         expect(page).toContain('value="D:\\Games\\Black Ops II"');
         expect(button(render({ status: cliStatus({ missing: ['x'] }), folders }, { selected: 'play' }), 'Play')).toEqual({ disabled: true });
@@ -156,7 +156,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
     });
     it('running: Stop instead of Play', async () => {
         const page = render(await mockView('running'));
-        expect(page).toContain('<b>Running:</b> 1 server and 2 game windows.');
+        expect(page).toContain('<b>Test running:</b> 1 server and 2 game windows on this PC (Developer mode).');
         expect(button(page, 'Stop')).toEqual({ disabled: false });
         expect(button(page, 'Play')).toBeNull();
         expect(button(render(await mockView('running'), { phase: 'stopping' }), 'Stopping…')).toEqual({ disabled: true });
@@ -245,6 +245,38 @@ describe('BO2Rust: Play first, test behind Developer mode', () => {
 });
 
 describe('BO2Rust page rules', () => {
+    it('game files found: names the folder in use and offers Change folder', () => {
+        const page = render({ status: cliStatus(), folders }, { selected: 'files' });
+        expect(page).toContain('Using your Black Ops II files in <code>D:\\Games\\Black Ops II</code>');
+        expect(button(page, 'Change folder')).toEqual({ disabled: false });
+        expect(page).not.toContain('Choose folder…');
+    });
+    it('offers the system folder picker only when the host has one', () => {
+        const view = { status: cliStatus({ gameDir: null, missing: ['zone/all/common_mp.ff'] }), folders: { ...folders, gameDir: null } };
+        const withPicker = renderToStaticMarkup(React.createElement(PortChecklist, {
+            view, phase: null, problem: null, notice: '', devMode: false, selected: null, actions: actions({ pickFolder: async () => null }),
+        }));
+        expect(button(withPicker, 'Choose folder…')).toEqual({ disabled: false });
+        expect(withPicker).toContain('Or type the folder and press Save.');
+        expect(render(view)).not.toContain('Choose folder…');
+    });
+    it('the page offers the picker on macOS and Windows only, when the host has one', async () => {
+        const { hasFolderPicker } = await import('../src/platform');
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' });
+        expect(hasFolderPicker()).toBe(true);
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
+        expect(hasFolderPicker()).toBe(true);
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' });
+        expect(hasFolderPicker()).toBe(false);
+    });
+    it('on a Mac: a Mac path hint, and no Windows firewall line', async () => {
+        vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' });
+        const missing = render({ status: cliStatus({ gameDir: null, missing: ['zone/all/common_mp.ff'] }), folders: { ...folders, gameDir: null } });
+        expect(missing).toContain('placeholder="/Users/…"');
+        expect(missing).toContain('Copied from a Windows PC?');
+        const ready = render(await mockView('ready'), { selected: 'play' });
+        expect(ready).not.toContain('firewall');
+    });
     it('derives each step from port-status alone', () => {
         expect(portSteps({ status: cliStatus(), folders }).map(s => s.done)).toEqual([true, true, true, true]);
         expect(portSteps({ status: cliStatus({ gameDir: null }), folders }).map(s => s.done)).toEqual([false, true, true, true]);
@@ -285,7 +317,7 @@ describe('BO2Rust page rules', () => {
         expect(joinFailureText('__proto__')).toBe('Joining failed. The session log has the details.');
         expect(droppedName('client.skate_board')).toBe('Skate 3 board (not Black Ops 2 content)');
         expect(droppedName('new.thing')).toBe('new.thing');
-        expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows.');
+        expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows on this PC (Developer mode).');
         expect(sessionText({ ...idleSession(), running: true, kind: 'host', address: '192.168.1.20:52144' })).toBe('friends can join with an invite.');
     });
     it('tells listeners about every action that starts, until they unsubscribe', async () => {
@@ -305,7 +337,7 @@ describe('BO2Rust page rules', () => {
         for (const path of [String.raw`D:\Games\Black Ops II`, String.raw`\\nas\games`, String.raw`\\.\C:\x`, String.raw`\\?\Volume{1}\x`, ''])
             expect(plainPath(path)).toBe(path);
         const missing = render({ status: cliStatus({ gameDir: String.raw`\\?\C:\Games\BO2`, missing: ['zone/all/mp_raid.ff'] }), folders });
-        expect(missing).toContain(String.raw`Missing in <code>C:\Games\BO2</code>`);
+        expect(missing).toContain(String.raw`These files are missing in <code>C:\Games\BO2</code>`);
     });
     it('keeps long actions while the page is closed and lets Stop through', async () => {
         const tasks = new PortTasks();
@@ -421,10 +453,11 @@ describe('TauriApi: BO2Rust commands', () => {
         const cliImport = { package: 'bo2rust', prepared: cliStatus().prepared };
         const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };
         const cliJoin = { package: 'bo2rust', sessionId: 's-3', inviteId: '4'.repeat(32) };
-        const { api, invoke } = host({ port_status: cliStatus(), port_folders_get: folders, port_folder_set: folders, port_prepare: cliPrepare, port_launch: cliLaunch, port_stop: cliStop, port_assets_import: cliImport, port_host: cliHost, port_join: cliJoin });
+        const { api, invoke } = host({ port_status: cliStatus(), port_folders_get: folders, port_folder_set: folders, port_folder_pick: { path: '/Users/you/Games/BO2' }, port_prepare: cliPrepare, port_launch: cliLaunch, port_stop: cliStop, port_assets_import: cliImport, port_host: cliHost, port_join: cliJoin });
         expect(await api.getPortStatus('bo2rust')).toEqual(cliStatus());
         expect(await api.getPortFolders('bo2rust')).toEqual(folders);
         await api.setPortFolder('bo2rust', 'gameDir', '  D:\\Games\\Black Ops II  ');
+        expect(await api.pickPortFolder('bo2rust', 'gameDir')).toBe('/Users/you/Games/BO2');
         await expect(api.preparePort('bo2rust', { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         await expect(api.launchPort('bo2rust', { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         expect(await api.preparePort('bo2rust', { confirmed: true })).toEqual(cliPrepare);
@@ -442,6 +475,7 @@ describe('TauriApi: BO2Rust commands', () => {
             ['port_status', { package: 'bo2rust' }],
             ['port_folders_get', { package: 'bo2rust' }],
             ['port_folder_set', { package: 'bo2rust', kind: 'gameDir', path: 'D:\\Games\\Black Ops II' }],
+            ['port_folder_pick', { package: 'bo2rust', kind: 'gameDir' }],
             ['port_prepare', { package: 'bo2rust', confirmed: true, approveNative: false }],
             ['port_prepare', { package: 'bo2rust', confirmed: true, approveNative: true, approved: [['release/t6-session.exe', 1234567, 'a'.repeat(64)], ['release/t6-client.exe', 7654321, 'b'.repeat(64)]] }],
             ['port_launch', { package: 'bo2rust', confirmed: true }],

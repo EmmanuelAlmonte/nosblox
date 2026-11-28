@@ -153,7 +153,7 @@ function portPackage(m: Manifest): LauncherPackage {
         id: m.id, title: repo ?? m.id, displayTitle: 'Black Ops II · Rust port', kind: 'port', repo, author: m.creator,
         maturity: 'Prototype', featured: false, addedAt: m.provenance?.at(-1)?.checked_on ?? '', lastPlayedAt: null,
         version: m.version, licence: m.license, sha256: null,
-        description: 'Builds BO2Rust on this PC and runs 1 server and 2 game windows with your own Black Ops II files.',
+        description: 'Black Ops II multiplayer, rebuilt in Rust. Play opens your lobby in one game window, and friends on your network join with an invite. It uses your own Black Ops II files and never copies or shares them.',
         games: ['bo2'], ownedGameIds: [], missingGameIds: [], readiness: 'Set up on its page',
         // Approval and readiness live on the port page; the card only opens it.
         trustApprovalPending: true, ready: false, gamePresent: true, multiplayer: true, trust: 'Unverified', example: false,
@@ -427,6 +427,9 @@ export class TauriApi implements LauncherApi, DataCache {
     getPortFolders(id: string): Promise<PortFolders> { return this.read('port_folders_get', { package: id }, `port_folders:${id}`); }
     setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
         return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' }))();
+    }
+    pickPortFolder(id: string, kind: PortFolderKind): Promise<string | null> {
+        return this.invoke<{ path: string | null }>('port_folder_pick', { package: id, kind }).then(picked => picked.path);
     }
     preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the build first.'));

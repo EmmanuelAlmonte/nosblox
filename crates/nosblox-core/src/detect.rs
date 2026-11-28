@@ -568,9 +568,18 @@ pub fn default_steam_roots() -> Vec<PathBuf> {
         .filter_map(std::env::var_os)
         .map(|value| PathBuf::from(value).join("Steam"))
         .collect::<Vec<_>>();
+    // Steam's own Mac folder, then the Steam-style library folder that holds
+    // game files copied from a Windows PC when the Mac has no Steam
+    // (docs/design/macos.md, "Black Ops 2 on the Mac").
     #[cfg(target_os = "macos")]
     let roots = std::env::var_os("HOME")
-        .map(|home| vec![PathBuf::from(home).join("Library/Application Support/Steam")])
+        .map(|home| {
+            let home = PathBuf::from(home);
+            vec![
+                home.join("Library/Application Support/Steam"),
+                home.join("Games/SteamLibrary"),
+            ]
+        })
         .unwrap_or_default();
     #[cfg(all(not(windows), not(target_os = "macos")))]
     let roots = std::env::var_os("HOME")

@@ -1760,6 +1760,109 @@ pub(crate) async fn port_status(
 pub(crate) async fn port_folders_get(package: String) -> Result<Response, String> {
     blocking(move || Ports::locate()?.folders(&package)).await
 }
+/// The prompt of the folder picker for one saved folder kind (fixed text only).
+pub(crate) fn pick_prompt(kind: &str) -> Result<&'static str, String> {
+    match kind {
+        "gameDir" => Ok("Choose your Black Ops II folder"),
+        "source" => Ok("Choose your BO2Rust folder"),
+        _ => Err("UNKNOWN_FOLDER: choose the BO2Rust folder or the Black Ops 2 folder".into()),
+    }
+}
+
+/// `{"path":string|null}` from what the picker printed: null when the player cancelled.
+pub(crate) fn picked_json(printed: Option<&str>) -> Result<String, String> {
+    let path = printed
+        .map(|text| text.trim_end_matches(['\n', '\r']))
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            PathBuf::from(
+                text.strip_suffix('/')
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(text),
+            )
+        });
+    Ok(format!(r#"{{"path":{}}}"#, json_string(path.as_deref())?))
+}
+
+/// macOS: the system "choose folder" dialog through `/usr/bin/osascript`. The script
+/// is fixed; the prompt is one of `pick_prompt`'s fixed texts, passed as an argument.
+/// No shell, empty environment, no input. Cancel (`-128`) is not an error.
+#[cfg(target_os = "macos")]
+fn pick_folder(prompt: &str) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    const SCRIPT: &str = "on run argv\n\
+        tell me to activate\n\
+        try\n\
+        return POSIX path of (choose folder with prompt (item 1 of argv))\n\
+        on error number -128\n\
+        return \"\"\n\
+        end try\n\
+        end run";
+    let output = Command::new("/usr/bin/osascript")
+        .env_clear()
+        .args(["-e", SCRIPT, prompt])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| {
+            format!("PICKER_FAILED: the folder picker did not open ({e}). Type the folder instead")
+        })?;
+    if !output.status.success() {
+        return Err(
+            "PICKER_FAILED: the folder picker did not open. Type the folder instead".into(),
+        );
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| {
+        "PICKER_FAILED: the folder name is not readable. Type the folder instead".to_string()
+    })?;
+    picked_json(Some(&text))
+}
+
+/// Windows: the system folder dialog through `tauri-plugin-dialog` (Emma approved the
+/// download, 2026-11-28; ADR 0017). Only this Rust call uses it: no dialog permission is
+/// granted to the page. Cancel is not an error.
+#[cfg(windows)]
+fn pick_folder_windows(app: &tauri::AppHandle, prompt: &str) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    match app.dialog().file().set_title(prompt).blocking_pick_folder() {
+        None => picked_json(None),
+        Some(picked) => {
+            let path = picked.into_path().map_err(|_| {
+                "PICKER_FAILED: the folder name is not readable. Type the folder instead"
+                    .to_string()
+            })?;
+            picked_json(Some(&path.to_string_lossy()))
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn pick_folder(_prompt: &str) -> Result<String, String> {
+    Err("PICKER_UNAVAILABLE: type the folder instead".into())
+}
+
+/// Opens the system folder picker (macOS and Windows) and returns the chosen folder
+/// without saving it; `port_folder_set` admits and saves it. Other platforms keep the
+/// typed field.
+#[tauri::command]
+pub(crate) async fn port_folder_pick(
+    app: tauri::AppHandle,
+    package: String,
+    kind: String,
+) -> Result<Response, String> {
+    blocking(move || {
+        port_package(&package)?;
+        let prompt = pick_prompt(&kind)?;
+        #[cfg(windows)]
+        return pick_folder_windows(&app, prompt);
+        #[cfg(not(windows))]
+        {
+            let _ = &app;
+            pick_folder(prompt)
+        }
+    })
+    .await
+}
 #[tauri::command]
 pub(crate) async fn port_folder_set(
     package: String,

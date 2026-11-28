@@ -690,7 +690,17 @@ fn component_commands_are_registered_and_the_old_typed_import_is_gone() {
     ] {
         assert!(manifest.contains(feature), "{feature}");
     }
-    assert!(!manifest.contains("tauri-plugin"));
+    // The one plugin is the Windows folder picker (ADR 0017): Windows-only, pinned,
+    // default features off. Any other plugin fails here.
+    let plugins: Vec<&str> = manifest
+        .lines()
+        .filter(|line| line.contains("tauri-plugin") && !line.trim_start().starts_with('#'))
+        .collect();
+    assert_eq!(
+        plugins,
+        ["[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]"]
+    );
+    assert!(manifest.contains("[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]\nversion = \"=2.8.4\"\ndefault-features = false\n"));
 }
 #[test]
 fn fixture_component_listing_resolves_both_official_pages_through_real_cli() {

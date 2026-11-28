@@ -443,6 +443,8 @@ export interface PortApi {
     getPortFolders(id: string): Promise<PortFolders>;
     /** Saves an absolute, existing local folder; the host refuses anything else. */
     setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders>;
+    /** Opens the system folder picker (macOS and Windows); null when the player cancels. Saves nothing. */
+    pickPortFolder?(id: string, kind: PortFolderKind): Promise<string | null>;
     /**
      * Builds the runtime from the saved BO2Rust folder. New files fail with NATIVE_APPROVAL_REQUIRED
      * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).

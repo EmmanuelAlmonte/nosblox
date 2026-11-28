@@ -8,12 +8,13 @@ import { inviteIdentityNote } from '../components/Invites';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
-import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup } from '../components/PortSetup';
+import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey } from '../components/PortSetup';
 import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
 import { releaseApproved } from '../api/release';
 import type { ItemFlow } from '../router';
 import { portTexts } from '../components/setup/setupTexts';
-import { hasPortPage } from '../api/ports';
+import { hasPortPage, plainPath } from '../api/ports';
+import { onMac } from '../platform';
 import { PackageCapabilities } from '../components/CapabilityReports';
 import { reportTexts } from '../api/reports';
 import { untrustedText } from '../api/socialMapping';
@@ -110,6 +111,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const [identity] = useLoad(async () => { try { return await api.getIdentity(); } catch (e) { throw new Error(inviteErrorMessage(e)); } }, revision);
     const [setupOpen, setSetupOpen] = useState(false);
     const [selected, setSelected] = useState<InstallStepId | null>(null);
+    // BO2Rust: the step the item page's Change / Locate opens (the game files step), else the first not done.
+    const [portSelected, setPortSelected] = useState<PortStepKey | null>(null);
     const [plan, setPlan] = useState<InstallPlan | null>(null);
     const [planning, setPlanning] = useState(false);
     const [planError, setPlanError] = useState('');
@@ -200,7 +203,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         catch (e) { if (mounted.current) setPlanError(messageOf(e)); }
         finally { if (mounted.current) setPlanning(false); }
     };
-    const openSetup = () => { setError(''); setSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
+    const openSetup = () => { setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
+    const openPortFiles = () => { openSetup(); setPortSelected('files'); };
     const closeSetup = () => { setSetupOpen(false); setSelected(null); setPlan(null); };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
     const launch = () => { setError(''); void run(() => api.launch(id, { confirmed: true }), 'launch'); };
@@ -345,7 +349,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       <ReleaseRemoveFixedBody phase={release.phase} confirm={() => { setFallbackOpen(false); release.actions.remove(); }} cancel={() => setFallbackOpen(false)}/></Dialog>}
     {pkg && setupOpen && <>
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
-        {portPage ? <PortSection port={port} title={pkg.title} facts={facts} onHowChecks={howChecks}/>
+        {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} facts={facts} onHowChecks={howChecks}/>
             : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
             : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
     </>}
@@ -397,7 +401,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
       {portPage && !port.problem && portJoinFailed && port.view && <div className="notice error" role="alert"><p>{sessionText(port.view.status.session)}</p></div>}
       {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
-        <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
+        <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{!onMac() && <li>{portTexts.firewallLine}</li>}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}
       </div>}
       {pkg.keptChanged && pkg.keptChanged.length > 0 && <div className="notice error"><b>{itemTexts.notices.keptTitle}</b><p>{itemTexts.notices.kept}</p><ul className="list">{pkg.keptChanged.map(path => <li key={path}><code>{path}</code></li>)}</ul></div>}
@@ -421,7 +425,10 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
           {pkg.description && <p className="item-description"><bdi>{untrustedText(pkg.description, 500)}</bdi></p>}
           <h2>{itemTexts.needs.title}</h2>
           <ul className="item-needs">
-            {pkg.games.map((game, index) => { const owned = gameOwned(game, index); return <li key={game} className="req" data-state={owned ? 'found' : 'missing'}><span className={`ico ${owned ? 'ico-ok' : 'ico-warn'}`} aria-hidden="true">{owned ? '✓' : '!'}</span><div><b>{gameNames[index]}</b><p>{owned ? itemTexts.needs.gameFound(index === 0 && !portPage ? pkg.gameVersion ?? null : null) : itemTexts.needs.gameMissing}</p></div></li>; })}
+            {pkg.games.map((game, index) => { const owned = gameOwned(game, index); const folder = portPage && index === 0 ? port.view?.status.content.gameDir ?? null : null; return <li key={game} className="req" data-state={owned ? 'found' : 'missing'}><span className={`ico ${owned ? 'ico-ok' : 'ico-warn'}`} aria-hidden="true">{owned ? '✓' : '!'}</span><div><b>{gameNames[index]}</b>
+              {portPage && index === 0 && port.view
+                ? <><p>{owned && folder ? <>{itemTexts.needs.gameFolder} <code>{plainPath(folder)}</code></> : itemTexts.needs.gameMissing}</p><button className="btn" disabled={port.phase !== null || portRunning} onClick={openPortFiles}>{owned ? itemTexts.needs.changeFolder : itemTexts.needs.locate}</button></>
+                : <p>{owned ? itemTexts.needs.gameFound(index === 0 && !portPage ? pkg.gameVersion ?? null : null) : itemTexts.needs.gameMissing}</p>}</div></li>; })}
             {pkg.components.map(component => <li key={component.id} className="req" data-state={component.verified ? 'found' : 'missing'}><span className={`ico ${component.verified ? 'ico-ok' : 'ico-warn'}`} aria-hidden="true">{component.verified ? '✓' : '!'}</span><div><b>{component.title}</b><p>{component.verified ? itemTexts.needs.fileReady : itemTexts.needs.fileMissing}</p></div></li>)}
             {(extras.needs ?? []).map(need => <li key={need.title} className="req"><span className="ico" aria-hidden="true">i</span><div><b>{need.title}</b><p>{need.text}</p></div></li>)}
           </ul>

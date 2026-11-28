@@ -577,6 +577,34 @@ fn a_build_past_its_bound_is_stopped_with_every_process_it_started() {
 }
 
 #[test]
+fn folder_picker_prompts_are_fixed_and_cancel_is_null() {
+    assert_eq!(
+        pick_prompt("gameDir").unwrap(),
+        "Choose your Black Ops II folder"
+    );
+    assert_eq!(pick_prompt("source").unwrap(), "Choose your BO2Rust folder");
+    assert!(pick_prompt("assets")
+        .unwrap_err()
+        .starts_with("UNKNOWN_FOLDER"));
+    assert_eq!(picked_json(None).unwrap(), r#"{"path":null}"#);
+    assert_eq!(picked_json(Some("\n")).unwrap(), r#"{"path":null}"#);
+    // osascript prints a POSIX path with a trailing slash and a newline.
+    assert_eq!(
+        picked_json(Some("/Users/you/Games/BO2 \"copy\"/\n")).unwrap(),
+        r#"{"path":"/Users/you/Games/BO2 \"copy\""}"#
+    );
+    assert_eq!(picked_json(Some("/\n")).unwrap(), r#"{"path":"/"}"#);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[test]
+fn folder_picker_is_unavailable_off_macos_and_windows() {
+    assert!(pick_folder("x")
+        .unwrap_err()
+        .starts_with("PICKER_UNAVAILABLE"));
+}
+
+#[test]
 fn prepare_and_launch_run_one_at_a_time() {
     let first = Busy::take().unwrap();
     assert!(Busy::take().unwrap_err().starts_with("PORT_BUSY"));
@@ -591,6 +619,7 @@ fn port_commands_are_registered_with_bounds() {
         "ports::port_status,",
         "ports::port_folders_get,",
         "ports::port_folder_set,",
+        "ports::port_folder_pick,",
         "ports::port_prepare,",
         "ports::port_launch,",
         "ports::port_stop,",

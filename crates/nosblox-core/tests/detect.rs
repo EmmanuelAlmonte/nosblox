@@ -403,8 +403,10 @@ fn default_roots_match_platform_defaults_without_scanning() {
     let roots = default_steam_roots();
     assert!(roots.iter().all(|root| root.is_absolute()));
     assert!(roots.iter().all(|root| {
-        root.file_name()
-            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("steam"))
+        root.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            name.eq_ignore_ascii_case("steam") || name == "SteamLibrary"
+        })
     }));
     #[cfg(windows)]
     {
@@ -423,7 +425,10 @@ fn default_roots_match_platform_defaults_without_scanning() {
     if let Some(home) = std::env::var_os("HOME") {
         assert_eq!(
             roots,
-            [PathBuf::from(home).join("Library/Application Support/Steam")]
+            [
+                PathBuf::from(&home).join("Library/Application Support/Steam"),
+                PathBuf::from(home).join("Games/SteamLibrary")
+            ]
         );
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]

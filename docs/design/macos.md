@@ -84,7 +84,12 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
 - The Mac has no Steam. nosblox finds Black Ops 2 there through a Steam-style library
   folder, `~/Games/SteamLibrary/steamapps/common/Call of Duty Black Ops II` with a
   minimal `appmanifest_202990.acf` (app id, name, install folder, build id; no account
-  data), passed as `--steam-root` / `NOSBLOX_STEAM_ROOT` (debug builds).
+  data), passed as `--steam-root` / `NOSBLOX_STEAM_ROOT` (debug builds). Since
+  2026-11-28 (Emma approved "build 1–3" of docs/bo2rust-launcher-review.md, item 3)
+  `~/Games/SteamLibrary` is also a default Steam root on macOS, after
+  `~/Library/Application Support/Steam`, so a normal build finds it without the debug
+  override. The player can also choose the folder in the app: the macOS folder picker
+  (`/usr/bin/osascript` "choose folder", fixed script, no download) or a typed path.
 - MP6 and MP7 Play: both machines built and approved 5211c776 and imported the same
   prepared folder (digest 1167dc4b…). Play through the CLI on the Mac connected both
   windows and wrote sound; Stop ends the windows with 143 and the server then exits 1

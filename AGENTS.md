@@ -332,7 +332,12 @@ development on macOS ... Can you set up everything on macOS?", then "npm ci" and
 `colima` 0.10.3, `docker` 29.10.1, `docker-compose` 5.8.1 and their dependency `lima`
 2.3.0 (74.8 MB of bottles); colima's Linux VM image from github.com/abiosoft/colima-core
 (about 332 MB); and the lab's two pinned images for arm64 on the Mac (the same index
-digests; 99,811,179 and 58,818,036 bytes). No other download is approved.
+digests; 99,811,179 and 58,818,036 bytes).
+On 2026-11-28 Emma approved the Windows folder picker's crates ("Approve the dialog
+plugin download for Windows", then "Yes, download" after the exact list; ADR 0017):
+`tauri-plugin-dialog` 2.8.4, `tauri-plugin-fs` 2.7.1, `tauri-plugin` 2.7.1 and `rfd`
+0.17.2 from crates.io (4 crates, 243,645 bytes), a Windows-only dependency of the
+desktop crate. No other download is approved.
 
 ## Required verification and delivery
 

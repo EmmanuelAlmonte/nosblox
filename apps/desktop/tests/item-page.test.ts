@@ -410,6 +410,20 @@ describe('BO2Rust on the item page', () => {
         mounted!.click('Test on this PC (2 windows)'); await settle();
         expect(launchPort).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true });
     });
+    it('the game line names the folder in use, and Change folder opens the game files step', async () => {
+        await port('ready');
+        const html = renderToStaticMarkup(mounted!.tree());
+        expect(html).toContain('Found in <code>C:\\Program Files (x86)\\Steam\\steamapps\\common\\Call of Duty Black Ops II</code>');
+        expect(html).not.toContain('The BO2Rust source folder');
+        expect(html).not.toContain('2 game windows');
+        mounted!.click('Change folder'); mounted!.render();
+        expect(mounted!.find<{ selected: unknown }>(PortSection)?.selected).toBe('files');
+    });
+    it('no game files found: the game line offers Locate game files', async () => {
+        await port('missing-files');
+        mounted!.click('Locate game files'); mounted!.render();
+        expect(mounted!.find<{ selected: unknown }>(PortSection)?.selected).toBe('files');
+    });
     it('a blocklisted build keeps Play off', async () => {
         const api = new MockApi(0);
         api.setPortScenario('ready');

@@ -31,6 +31,14 @@ nosblox-connect = { path = "../../../crates/nosblox-connect" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Com", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
+# Windows folder picker (ports.rs `pick_folder_windows`; ADR 0017). Emma approved the
+# download on 2026-11-28: tauri-plugin-dialog 2.8.4, tauri-plugin-fs 2.7.1,
+# tauri-plugin 2.7.1 and rfd 0.17.2 (4 crates, 243,645 bytes). macOS uses the system
+# "choose folder" dialog through /usr/bin/osascript instead.
+[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]
+version = "=2.8.4"
+default-features = false
+
 [dev-dependencies]
 # In-process relay for social command tests (same pinned version as the crate).
 nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }

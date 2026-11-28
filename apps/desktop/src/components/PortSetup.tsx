@@ -4,6 +4,7 @@ import { joinFailureText, plainPath, portError } from '../api/ports';
 import { messageOf, type Notify } from './shared';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
+import { hasFolderPicker, onMac, pathPlaceholder } from '../platform';
 import { ReportBlock } from './CapabilityReports';
 import { consentShown, readEvidence, reportTexts, reportViews } from '../api/reports';
 import { CheckPanel } from './checks/CheckBadges';
@@ -60,7 +61,7 @@ export function portOutcome(kind: PortTaskKind, failure: string | null): { notic
 export function sessionLabel(session: PortSession): string {
     if (session.kind === 'host') return 'In your lobby ·';
     if (session.kind === 'join') return session.join?.state === 'admitted' ? 'Joined:' : 'Joining:';
-    return 'Running:';
+    return 'Test running:';
 }
 
 /** One line for a running session, or for the join that ended last. */
@@ -72,24 +73,45 @@ export function sessionText(session: PortSession): string {
         if (session.join?.state === 'failed') return joinFailureText(session.join.failure);
         return `Connecting to your friend at ${address}… Building the world can take 1–2 minutes.`;
     }
-    return '1 server and 2 game windows.';
+    return '1 server and 2 game windows on this PC (Developer mode).';
 }
 
-function FolderField({ label, kind, initial, save }: { label: string; kind: PortFolderKind; initial: string; save: (kind: PortFolderKind, path: string) => Promise<void> }) {
+/**
+ * A folder the player chooses: "Choose folder…" opens the system picker where the host has one
+ * (macOS), and the typed field stays as the fallback. A picked folder is saved at once; the host
+ * admits it, and port-status then says which files are missing, if any.
+ */
+export function FolderField({ label, kind, initial, save, pick }: {
+    label: string; kind: PortFolderKind; initial: string;
+    save: (kind: PortFolderKind, path: string) => Promise<void>;
+    pick?: (kind: PortFolderKind) => Promise<string | null>;
+}) {
     const [value, setValue] = useState(initial);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const id = useId();
-    const submit = async () => {
+    const submit = async (path: string) => {
         setSaving(true);
         setError('');
-        try { await save(kind, value.trim()); }
+        try { await save(kind, path.trim()); }
         catch (e) { setError(portError(e).text); }
         finally { setSaving(false); }
     };
-    return <form className="port-folder" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    const choose = async () => {
+        if (!pick) return;
+        setError('');
+        let picked: string | null;
+        try { picked = await pick(kind); }
+        catch (e) { setError(portError(e).text); return; }
+        if (picked === null) return;
+        setValue(picked);
+        await submit(picked);
+    };
+    return <form className="port-folder" onSubmit={event => { event.preventDefault(); void submit(value); }}>
         <label className="field" htmlFor={id}>{label}</label>
-        <div className="port-folder-row"><input id={id} value={value} placeholder="C:\…" spellCheck={false} onChange={e => setValue(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{saving ? 'Saving…' : 'Save'}</button></div>
+        {pick && <div className="actions"><button className="btn btn-play" type="button" disabled={saving} onClick={() => void choose()}>Choose folder…</button></div>}
+        <div className="port-folder-row"><input id={id} value={value} placeholder={pathPlaceholder()} spellCheck={false} onChange={e => setValue(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{saving ? 'Saving…' : 'Save'}</button></div>
+        {pick && <p className="hint">Or type the folder and press Save.</p>}
         {error && <p className="error-text" role="alert">{error}</p>}
     </form>;
 }
@@ -116,6 +138,8 @@ export function portSetupSteps(view: PortView): SetupStep<PortStepKey>[] {
 
 export interface PortActions {
     saveFolder: (kind: PortFolderKind, path: string) => Promise<void>;
+    /** The system folder picker (macOS); absent where the host has none. */
+    pickFolder?: (kind: PortFolderKind) => Promise<string | null>;
     /** The Build click: builds from the saved folder (consent for the build itself). */
     build: () => void;
     /** The Agree click: approves exactly the outputs that were on screen. */
@@ -150,9 +174,32 @@ export function PortPlayControls({ view, phase, devMode, blocked = false, play, 
         </div>
         <ul className="list port-line">
             <li>Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.</li>
-            <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>
+            {!onMac() && <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>}
             {devMode && <li>The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.</li>}
         </ul>
+    </div>;
+}
+
+/**
+ * The game files step: the folder in use (found by detection or chosen before) with Change, or
+ * Locate when none is found. The check is port-status's: it names each missing file.
+ */
+function GameFilesStep({ view, actions }: { view: PortView; actions: Pick<PortActions, 'saveFolder' | 'pickFolder'> }) {
+    const { status, folders } = view;
+    const found = status.content.gameDir !== null && status.content.missing.length === 0;
+    const [changing, setChanging] = useState(false);
+    const field = <FolderField label="Black Ops II folder" kind="gameDir" initial={folders.gameDir ?? status.content.gameDir ?? ''} pick={actions.pickFolder}
+        save={async (kind, path) => { await actions.saveFolder(kind, path); setChanging(false); }}/>;
+    if (found) return <div className="req-text">
+        <p>Using your Black Ops II files in <code>{plainPath(status.content.gameDir ?? '')}</code></p>
+        {changing ? field : <div className="actions"><button className="btn" onClick={() => setChanging(true)}>Change folder</button></div>}
+    </div>;
+    return <div className="req-text">
+        {status.content.gameDir === null
+            ? <><p>nosblox did not find Black Ops II on this PC. Locate your game files: the folder that holds <code>zone</code>.</p>
+                <p className="hint">{onMac() ? 'Copied from a Windows PC? Choose the copied “Call of Duty Black Ops II” folder.' : 'Steam keeps it in steamapps\\common\\Call of Duty Black Ops II.'}</p></>
+            : <><p>These files are missing in <code>{plainPath(status.content.gameDir)}</code>:</p><ul className="list">{status.content.missing.map(file => <li key={file}><code>{file}</code></li>)}</ul><p className="hint">Choose the Black Ops II folder that holds them.</p></>}
+        {field}
     </div>;
 }
 
@@ -168,17 +215,11 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
     const busy = phase !== null;
     const done = Object.fromEntries(portSteps(view).map(item => [item.id, item.done])) as Record<PortStepId, boolean>;
     switch (step) {
-        case 'files': return <div className="req-text">
-            {done.files ? <p>Found in <code>{plainPath(status.content.gameDir ?? '')}</code></p> : <>
-                {status.content.gameDir === null ? <p>Choose your Black Ops 2 folder.</p>
-                    : <><p>Missing in <code>{plainPath(status.content.gameDir)}</code>:</p><ul className="list">{status.content.missing.map(file => <li key={file}><code>{file}</code></li>)}</ul></>}
-                <FolderField label="Black Ops 2 folder" kind="gameDir" initial={folders.gameDir ?? ''} save={actions.saveFolder}/>
-            </>}
-        </div>;
+        case 'files': return <GameFilesStep view={view} actions={actions}/>;
         case 'built': return <div className="req-text">
             {phase === 'building' ? <p role="status">Building… This can take many minutes. You can keep using nosblox.</p>
                 : done.built ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
-                    : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder}/></>
+                    : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder} pick={actions.pickFolder}/></>
                         : <>
                             <p>From <code>{folders.source}</code></p>
                             <p>Build makes BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> from that folder into nosblox’s own data folder. This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
@@ -375,6 +416,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     };
     const actions: PortActions = {
         saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); refresh(); },
+        ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => api.pickPortFolder!(id, kind) } : {}),
         build: () => start('building', () => api.preparePort(id, { confirmed: true })),
         approve: outputs => start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })),
         importFolder: path => start('importing', () => api.importPrepared(id, path, { confirmed: true })),

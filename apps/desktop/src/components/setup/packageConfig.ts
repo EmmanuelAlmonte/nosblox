@@ -27,10 +27,7 @@ const extras: Record<string, PackageExtras> = {
     },
     bo2rust: {
         platforms: 'Windows · macOS on Apple Silicon',
-        needs: [
-            { title: 'Your own Black Ops II files', text: 'nosblox only reads your Black Ops II folder. It never copies or shares the game files.' },
-            { title: 'The BO2Rust source folder', text: 'nosblox builds the pinned version on this PC.' },
-        ],
+        // No static needs: the game line on the item page shows the folder port-status found.
     },
 };
 

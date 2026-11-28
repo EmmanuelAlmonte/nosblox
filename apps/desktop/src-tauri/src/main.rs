@@ -18,7 +18,11 @@ compile_error!("The regtest lab build (feature zap-lab) is a debug build only: i
 fn main() {
     let exiting = std::sync::atomic::AtomicBool::new(false);
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The Windows folder picker (ports.rs `pick_folder_windows`); no page permission.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .manage(social::SocialHub::from_env())
         .manage(ports::PortRuntime::default())
         .setup(|app| {
@@ -47,6 +51,7 @@ fn main() {
             ports::port_status,
             ports::port_folders_get,
             ports::port_folder_set,
+            ports::port_folder_pick,
             ports::port_prepare,
             ports::port_launch,
             ports::port_stop,
