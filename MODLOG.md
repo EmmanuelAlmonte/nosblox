@@ -1219,3 +1219,23 @@ Coordinator (Claude), docs/playtest-kit.md, backlog MP4 and S8.2.
 
 Not run: either app's window and the Mac keychain prompt (SSH sessions have no window
 server); the push of the docs commits (no GitHub sign-in over SSH on either machine).
+
+## 2026-11-28 - RV2 and HX16 desktop merged
+
+- RV2 (a deployment whose game vanished) merged into `main` (896284e). The `verify`
+  command lists the game folder once and fails with `GAME_FILES_MISSING`; launch and
+  `Engine::verify` refuse only a missing game executable (`GAME_MISSING`), before the
+  session and drift checks, so a removed game is no longer called an update; a gone game
+  folder gives `GAME_FOLDER_MISSING` (NotFound only) and `status` still lists that
+  package instead of failing for all of them; the window shows "Game missing · reinstall
+  it" with the remedy and offers no update guide or Remove. Two independent reviews;
+  the remaining low findings are in backlog RV2. Fixture-tested only; not run on Windows.
+- HX16 desktop surface merged (62b9955): `port-status --json` carries `sourceSignature`
+  and `sourceSignatureLines`; the backend passes at most two printable ASCII lines of at
+  most 300 bytes; the port page shows them as "Signature" details of the build fact. One
+  independent review; fixes applied.
+- Checks on merged `main` (62b9955), Mac: root workspace 1333 passed, 11 ignored; Tauri
+  149 passed, 1 ignored; clippy and fmt clean. PC 1 (over SSH; these tests do not run
+  nosblox elevated): vitest 1391 passed in 47 files, `tsc` and eslint clean, and
+  `npm run build` made `assets/index-CFBwNaZF.js` (SHA-256 58195909…), copied to the Mac
+  with matching hashes.
