@@ -1174,3 +1174,42 @@ Not tested: the same tip through the lab build's window; macOS (the lab is Windo
 only); a third-party provider; a second start after a reboot; `reset.ps1 -Yes` against
 the real stack. ZT10 (the first real mainnet tip, Emma only) stays open: the lab does
 not check the bundled web roots, a real provider or a phone wallet.
+
+## 2026-11-28 - Playtest apps rebuilt from e907c0e; PC 1 has no Skyrim
+
+Coordinator (Claude), docs/playtest-kit.md, backlog MP4 and S8.2.
+
+- The Mac playtest app was stale: built from 68cee59, before TV6 (approvals digest sent
+  by the front end, `--expect-approvals` in the CLI) and HX16. The Mac CLI binary
+  `~/dev/nosblox-target/debug/nosblox` was missing. Both rebuilt offline (`--locked
+  --offline`; the app with `--features tauri/custom-protocol`, MODLOG 2026-10-26). The
+  front end `dist` came from `npm run build` on the PC at e907c0e (vitest 1385 passed,
+  typecheck, lint) and was copied; SHA-256 of `index.html`, the JS and the CSS match on
+  both machines, and the JS asset name is in the app binary. The Mac cannot build `dist`:
+  no `node_modules`, and its npm cache lacks the locked packages (gate 1).
+- The PC app was from 2026-11-19 and would have refused the new install confirmation;
+  CLI and app rebuilt there from the same code (the app with the front end embedded).
+- Mac at e907c0e: workspace 1327 passed, 0 failed, 11 ignored; Tauri 148 passed, 1
+  ignored; clippy and fmt clean; the slow VA12 7z test passed alone (140 s). A `cargo
+  test -- --list` diff of both machines names the Windows-only cases recorded in the
+  TV and ZT rows. `port-status bo2rust` with the new CLI: 5211c776 built and approved,
+  prepared folder 1167dc4b…, Black Ops II found.
+- PC 1, read-only: `G:\SteamLibrary\steamapps\common\Skyrim Special Edition` holds only
+  the files of nosblox's 2026-10-07 install (owner marker, SKSE loader and DLL,
+  `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` is gone and `G:\SteamLibrary\steamapps`
+  has no `.acf` manifest. `nosblox games` finds no Skyrim; `nosblox status` still says
+  SkyCraft `deployed` (transaction 34728-1791360254747088700-0) with a drift error.
+  This contradicts AGENTS.md ("SkyCraft is not installed now"). Cause unknown; no agent
+  wrote there. PC 1 facts for the kit: 10.0.0.197, network "MONT2.4" Private, identity
+  kind `local`, the three archives in the cache with pinned SHA-256; the two component
+  archives copied to `Downloads\nosblox-pc2-components` and hash-checked.
+
+- Windows tests over SSH are not valid evidence: the PC's SSH session is elevated (High
+  Mandatory Level), so the CLI refuses with `ELEVATED_REFUSED` and the desktop with
+  `ELEVATED_PROCESS`, by design. A re-run that way failed 7 CLI and 31 Tauri tests, all
+  with those codes; fmt and clippy were clean. `runas /trustlevel:0x20000` did not start a
+  process from SSH. The last valid Windows run is the unelevated one after the TV6 merge
+  (backlog TV6), on the same code.
+
+Not run: either app's window and the Mac keychain prompt (SSH sessions have no window
+server); the push of the docs commits (no GitHub sign-in over SSH on either machine).

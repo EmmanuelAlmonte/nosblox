@@ -11,9 +11,9 @@ Placeholders the coordinator fills in before you start:
 | Placeholder | Meaning |
 |---|---|
 | `<MAC_IP>` | the Mac's LAN address: 10.0.0.118 on 2026-11-28 |
-| `<PC1_IP>` | PC 1's LAN address |
+| `<PC1_IP>` | PC 1's LAN address: 10.0.0.197 on 2026-11-28 (`ipconfig`, Ethernet 3) |
 | `<RELAY_URL>` | the LAN relay on the Mac: `ws://10.0.0.118:7777` |
-| `<USB_FOLDER>` | folder on PC 1 holding the SKSE and Address Library archives for PC 2 |
+| `<USB_FOLDER>` | `C:\Users\emman\Downloads\nosblox-pc2-components` on PC 1: the SKSE 2.3.1 and Address Library v13 archives under their exact pinned names, SHA-256 checked on 2026-11-28 |
 
 ---
 
@@ -21,6 +21,7 @@ Placeholders the coordinator fills in before you start:
 
 Recommended default in [brackets].
 
+0. **PC 1 has no Skyrim right now (checked 11:05 EST on 2026-11-28). Part B cannot start on PC 1 until this is fixed.** `G:\SteamLibrary\steamapps\common\Skyrim Special Edition` holds only nosblox's own files from the 2026-10-07 install (`.nosblox-owner.json`, `skse64_1_7_104.dll`, `skse64_loader.exe`, `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` and the rest of the game are gone (folder changed 2026-11-20). `G:\SteamLibrary\steamapps` has no `.acf` manifest for any game, so Steam may not list that library. `nosblox games` finds no Skyrim. nosblox's own record still says SkyCraft is "deployed" there (transaction of 2026-10-07 03:04), although AGENTS.md says SkyCraft is not installed. Cause not known; no agent touched that folder. [You reinstall Skyrim Special Edition through Steam into the same folder (gate 1, a download). Then the coordinator checks the version before Part B: only 1.7.104.0 is supported, and Steam may give a newer one. If it is not 1.7.104.0, Part B stops on PC 1.]
 1. **A BO2Rust server is still running on the Mac (pid 25090; checked 05:58 EST on 2026-11-28).** It started at 03:00 today, from a Codex app task in `~/Documents/Codex/2026-11-28/clone-and-launch-bo2rust-on-my`. No agent in this session started it. Its game window is gone; the server sits alone in its lobby. nosblox does not list it as its own session (`port-status` says `"running": false`), so the app's "Stop" cannot end it. Whether it gets in the way of Play was not tested. [The coordinator stops it with its own shutdown file before your session. Say no if that Codex task is yours and still needs it.]
 2. **Which PC is PC 2?** It needs Windows, Steam and Skyrim Special Edition 1.7.104.0. The two-PC BO2Rust part also needs Black Ops II. [No default. Part B needs it.]
 3. **Who sets up PC 2?** No agent can reach PC 2. [You, at PC 2.]
@@ -29,7 +30,7 @@ Recommended default in [brackets].
 6. **Relays for Part B.** S8.2 asks for live relays. [The three public relays every new identity gets.]
 7. **Firewall prompts (gate 4).** [Allow, only for the network type that machine is on now. Change no firewall setting by hand during this kit.]
    - Mac: the firewall is on. `t6-session` is already allowed. `dev-relay` is not on the list yet, so macOS may ask about it once the relay runs. The prompt may already be on screen when you sit down.
-   - PC 1: Java (SkyCraft host) and `t6-session` (BO2Rust host). The app says "Allow it on private networks", but macos.md:28 says PC 1 uses the Windows Public profile. The coordinator rechecks this before you start.
+   - PC 1: Java (SkyCraft host) and `t6-session` (BO2Rust host). The app says "Allow it on private networks". PC 1's network "MONT2.4" (Ethernet 3) is Private on 2026-11-28, so that matches (macos.md:28 said Public; that is out of date).
 8. **Mac keychain prompt.** [Click "Always Allow". Every rebuild of the app asks again (ADR 0011).]
 9. **MP4: redo Build, Approve and Import in the Mac window?** The Mac did all three through the command line on 2026-10-26. The page has no button that redoes them (Known gaps 2). [No. Record what the page shows.]
 10. **Part C scope.** [Run "Mac and PC 1" (MP8) only if Part A passes. Do "PC 1 and PC 2" (JF8) another day: PC 2 first needs Black Ops II, BO2Rust's source and crates, and libclang.]
@@ -64,13 +65,16 @@ You don't need to do any of this. It is listed so you know what is ready.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
 **PC 1**
-- Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it. Later docs-only commits are pushed by the coordinator before your session.
-- To do: build this checkout and run `cargo test`, clippy, fmt and the desktop tests. Gate 2 needs the fixture install/uninstall and crash-injection tests to pass first.
-- To do: read `<PC1_IP>` and the network profile (read-only).
-- To do: check whether your data folder holds a Nostr identity, and which kind.
-- To do: check that the SKSE, Address Library and SkyCraft archives are still in nosblox's cache.
-- To do: copy the SKSE 2.3.1 and Address Library v13 archives into `<USB_FOLDER>`, SHA-256 checked against `manifests/components.json`.
-- To do: start the app with its DevTools port on, for P3.
+- Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it.
+- Not done: later docs-only commits are not on `origin`. Over SSH neither machine can sign in to GitHub (the PC's credential store needs your desktop session; `gh` has no valid token). PC 2 still gets e907c0e, which is enough for B3.
+- Done: CLI and app rebuilt from the e907c0e code at 11:03 and 11:04 (app with the front end embedded). The old PC app was from 2026-11-19 and would have failed at "Agree and set up" (the new front end sends the TV6 approvals digest).
+- Done (earlier run): this code passed on PC 1 in an unelevated session after the TV6 merge: root 1437 passed, Tauri 177, vitest 1385, fmt and clippy clean (backlog TV6; the commits since are docs only). That covers the fixture install/uninstall and crash-injection tests gate 2 needs.
+- Not valid over SSH: a re-run on 2026-11-28 over SSH failed 7 CLI and 31 Tauri tests, every one with `ELEVATED_REFUSED`/`ELEVATED_PROCESS`. Windows SSH sessions run elevated (High Mandatory Level), and nosblox refuses elevated runs by design. fmt and clippy were clean.
+- To do, at the PC's own desktop: start the app with its DevTools port on, for P3. An agent cannot start it over SSH for the same reason (nosblox refuses to run elevated).
+- Done: `<PC1_IP>` is 10.0.0.197; the network profile is Private (read-only check).
+- Done: your data folder holds a Nostr identity of kind `local`, so its badge should say "Key on this PC" (Decide first 5: keep it).
+- Done: all three archives are in nosblox's cache: SkyCraft 0.1.2 (25,111,237 bytes, 1133ecde…), SKSE 2.3.1 (952,607 bytes, 7bad616e…), Address Library v13 (6,640,552 bytes, be0c7c07…); SHA-256 match `manifests/components.json`.
+- Done: both archives copied into `<USB_FOLDER>` under their exact pinned names; SHA-256 checked after the copy.
 - Part C only: build BO2Rust 5211c776 in your data folder. It still holds the older d60deaa7 build (MODLOG.md:643). The approval click stays yours (C3). Confirm that the imported prepared folder's digest starts `1167dc4b`.
 
 **Mac app build** (checked by the coordinator over SSH, 2026-11-28)
@@ -375,7 +379,7 @@ Do B11 to B30 on each PC. SkyCraft is not installed on either PC now. Both need 
 
 **B20.** Read the "Runs on this PC" card and the list under "What this code can do".
 - Expect: "N program files need your approval" and each file's list, for example "This file can:" then "use the network". "Agree and set up" stays off until every list shows.
-- New since TV6 (e907c0e): a file is approved by its content, not by its name. On the real SkyCraft archive the CLI found three approvals: the outer zip, `SkyCraft.dll` and `SkyCraft-Minecraft.zip` (new; VA33, read-only). So this list may name `SkyCraft-Minecraft.zip` even on PC 1, where SkyCraft was approved before. This was not seen in a window yet.
+- New since TV6 (e907c0e): a file is approved by its content, not by its name. On the real SkyCraft archive the CLI found three approvals: the outer zip, `SkyCraft.dll` and `SkyCraft-Minecraft.zip` (new; VA33, read-only). So this list may name `SkyCraft-Minecraft.zip` even on PC 1, where SkyCraft was approved before. Not checked: `nosblox plan skycraft` cannot run on PC 1 while its Skyrim is missing (Decide first 0), and nobody has seen this in a window yet.
 
 **B21.** Click "Agree and set up". This one click downloads what is listed (if not done yet), approves the listed program files and writes your Skyrim folder.
 - Gates: 2 (first write to real Skyrim). Gate 1 on PC 2 if B19 did not run.
@@ -848,7 +852,7 @@ What this kit cannot cover, and where the source and the specs disagree.
 1. **Guide 05 is missing.** The ai-game-modding-guides folder is not on the PC, so reports use the old kit's shape.
 2. **MP4 Build, Approve and Import cannot be redone in the Mac window.** The stepper opens only from "Set up", which shows only while a step is undone (PackageScreen.tsx). A ready port's "Details" shows only "Version" and "Licence". ports-m4.md:206-208 says the setup checklist sits in a collapsed "Details" once setup is complete. The page has no remove button for BO2Rust either. Join on the Mac happens only in C30.
 3. **No launch confirmation for BO2Rust "Play".** ports-m4.md:507-510 says hosting opens a confirmation listing the exact effects. The code starts hosting at once (PortSetup.tsx). SkyCraft "Play" is one click by design (D10).
-4. **Firewall line vs PC 1's network.** The app says "Allow it on private networks so friends can join." (setupTexts.ts, PortSetup.tsx). macos.md:28 says PC 1 is on the Windows Public profile, where a Private-only allow does not help.
+4. **Firewall line vs PC 1's network.** The app says "Allow it on private networks so friends can join." (setupTexts.ts, PortSetup.tsx). macos.md:28 says PC 1 is on the Windows Public profile; on 2026-11-28 it is Private ("MONT2.4"), so the line fits PC 1 today. PC 2's profile is not known.
 5. **Windows wording on the Mac.** "protected by your Windows account" (SocialSettings.tsx:12); "Windows may ask to allow t6-session…" (setupTexts.ts); the Build hint names the Visual Studio C++ tools and libclang, which macos.md:105 says the Mac does not need; "C:\…" folder placeholders; HOST_UNREACHABLE says "Windows Firewall" (api/ports.ts) even when the host is a Mac.
 6. **"Settings" vs "Profile".** The rail page is "Profile" (router.ts), but the app still says "Open Settings" (SocialFriends.tsx), "Add a Nostr identity in Settings to use invites." (Invites.tsx) and "Create or import an identity in Settings first." (socialErrors.ts).
 7. **BO2Rust card text is stale.** "Builds BO2Rust on this PC and runs 1 server and 2 game windows…" (api/tauri.ts:154). "Play" now hosts a lobby with one window; two windows are the Developer mode test.
