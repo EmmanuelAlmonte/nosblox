@@ -137,7 +137,8 @@ pub struct ReleaseArtifact {
     pub platform: Option<Platform>,
 }
 /// What to run inside a release: a path inside one extracted artifact and fixed
-/// arguments. Never a shell string; no placeholders yet.
+/// arguments. Never a shell string; the only placeholder is a whole
+/// `{user-file:<id>}` argument for a declared player file.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseRun {
@@ -420,14 +421,37 @@ fn user_files(files: &[UserFile]) -> Result<()> {
     Ok(())
 }
 
-fn run_arg(value: &str) -> Result<()> {
+/// The one release-argument placeholder (ports-m4.md amendment HX11): the whole
+/// argument `{user-file:<id>}`, replaced at launch by the absolute path of the
+/// player's verified file for that `user_files` id.
+pub const USER_FILE_PLACEHOLDER_PREFIX: &str = "{user-file:";
+
+/// The `user_files` id of an argument that is exactly `{user-file:<id>}`.
+pub fn user_file_placeholder(value: &str) -> Option<&str> {
+    value
+        .strip_prefix(USER_FILE_PLACEHOLDER_PREFIX)?
+        .strip_suffix('}')
+        .filter(|id| identifier(id).is_ok())
+}
+
+fn run_arg(value: &str, user_files: &BTreeSet<&str>) -> Result<()> {
     if value.is_empty()
         || value.chars().count() > MAX_RUN_ARG_CHARS
         || value.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
     {
         return Err(invalid("Invalid run argument"));
     }
-    // No placeholder vocabulary exists for releases yet; adding one widens this.
+    // The whole argument `{user-file:<declared id>}` is the only placeholder;
+    // every other brace form, also with an undeclared id, stays refused.
+    if let Some(id) = user_file_placeholder(value) {
+        if user_files.contains(id) {
+            return Ok(());
+        }
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            format!("Run argument names an undeclared player file {id:?}"),
+        ));
+    }
     // Each `=`-separated part, so `--dir=/x` and `--dir=C:/x` are refused too.
     let absolute =
         |part: &str| part.starts_with('/') || (part.len() >= 2 && part.as_bytes()[1] == b':');
@@ -438,7 +462,7 @@ fn run_arg(value: &str) -> Result<()> {
     {
         return Err(Error::new(
             "PATH_ESCAPE",
-            "Run arguments are fixed data: no placeholders, absolute or escaping paths",
+            "Run arguments are fixed data: no placeholder but a whole {user-file:<id>}, no absolute or escaping paths",
         ));
     }
     Ok(())
@@ -510,6 +534,11 @@ pub(crate) fn release(package: &Package) -> Result<()> {
             )));
         }
     }
+    let user_files: BTreeSet<&str> = package
+        .user_files
+        .iter()
+        .map(|file| file.id.as_str())
+        .collect();
     let mut covered = BTreeSet::new();
     for run in &release.run {
         if !platforms.contains(&run.platform) || !covered.insert(run.platform) {
@@ -532,7 +561,7 @@ pub(crate) fn release(package: &Package) -> Result<()> {
             return Err(invalid("Too many run arguments"));
         }
         for arg in &run.args {
-            run_arg(arg)?;
+            run_arg(arg, &user_files)?;
         }
     }
     if covered != platforms {

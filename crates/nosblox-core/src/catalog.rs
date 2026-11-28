@@ -9,7 +9,8 @@ mod v2;
 pub use v2::{
     AcceptedFile, ENTRY_KINDS, EntryKind, MAX_RELEASE_BYTES, MAX_USER_FILE_BYTES, PINNED_RELEASE,
     PLATFORMS, PinnedRelease, Platform, RELEASE_FORMATS, ReleaseArtifact, ReleaseRun, SCHEMA_V1,
-    SCHEMA_V2, UserFile, V2_FIELDS, spdx_expression,
+    SCHEMA_V2, SCRIPT_SUFFIXES, USER_FILE_PLACEHOLDER_PREFIX, UserFile, V2_FIELDS, spdx_expression,
+    user_file_placeholder,
 };
 
 /// The data model: where a package writes and how it runs. Schema v2 adds an
