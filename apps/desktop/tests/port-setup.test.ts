@@ -30,7 +30,7 @@ const cliStop = { package: 'bo2rust', stopped: true, exits: [{ role: 'server', c
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 
 const noop = () => {};
-const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, ...over });
+const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, remove: noop, ...over });
 function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; devMode?: boolean; selected?: PortStepKey } = {}): string {
     return renderToStaticMarkup(React.createElement(PortChecklist, {
         view, phase: options.phase ?? null, problem: options.problem ?? null, notice: options.notice ?? '', devMode: options.devMode ?? false,

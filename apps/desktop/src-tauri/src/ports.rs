@@ -53,6 +53,10 @@ pub(crate) struct Bounds {
     pub import: Bound,
     pub launch: Bound,
     pub stop: Bound,
+    /// `remove`: moves the runtime and prepared folder (about 2 GiB) aside, then deletes them.
+    pub remove: Bound,
+    /// `release setup|approve|remove`: obtain (60 s fetch), unpack or hash up to 512 MiB.
+    pub release: Bound,
 }
 impl Default for Bounds {
     fn default() -> Self {
@@ -71,6 +75,9 @@ impl Default for Bounds {
             // (at most 180 s), P4.6. Play runs the same verify first.
             launch: bound(10, false),
             stop: bound(2, false),
+            // Nothing these start may outlive them.
+            remove: bound(30, true),
+            release: bound(30, true),
         }
     }
 }
@@ -193,6 +200,114 @@ pub(crate) fn import_args(
     }
     args.extend(["--yes".into(), "--json".into()]);
     Ok(args)
+}
+
+/// `remove <package> --yes [--remove-saves] --json` (P4.4, P4.6): deletes the runtime and
+/// the prepared folder; saves stay unless the player chose `remove_saves`. Session logs
+/// and native approvals always stay.
+pub(crate) fn remove_args(
+    package: &str,
+    confirmed: bool,
+    remove_saves: bool,
+) -> Result<Vec<OsString>, String> {
+    let package = port_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the removal first".into());
+    }
+    let mut args: Vec<OsString> = vec!["remove".into(), package.into(), "--yes".into()];
+    if remove_saves {
+        args.push("--remove-saves".into());
+    }
+    args.push("--json".into());
+    Ok(args)
+}
+
+/// A catalog entry for the `release` commands (ports-m4.md, "Amendment: pinned
+/// releases"): the CLI's own id rule (ASCII lower-case letters, digits and `-`, at
+/// most 80), and never a leading `-`, so an id can never read as a flag. Whether the
+/// entry is a listed pinned release is the CLI's decision.
+pub(crate) fn release_package(package: &str) -> Result<&str, String> {
+    if package.is_empty()
+        || package.len() > 80
+        || package.starts_with('-')
+        || !package
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("UNSUPPORTED_PACKAGE: not a catalog entry id".into());
+    }
+    Ok(package)
+}
+
+/// `release plan <id> --json`. Read-only: it writes nothing and fetches nothing.
+pub(crate) fn release_plan_args(package: &str) -> Result<Vec<OsString>, String> {
+    Ok(vec![
+        "release".into(),
+        "plan".into(),
+        release_package(package)?.into(),
+        "--json".into(),
+    ])
+}
+
+/// `release setup <id> --yes [--approve-download] --json`. `--approve-download` only
+/// when the player agreed to the download the plan lists; the CLI binds no digest here.
+pub(crate) fn release_setup_args(
+    package: &str,
+    confirmed: bool,
+    approve_download: bool,
+) -> Result<Vec<OsString>, String> {
+    let package = release_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the set-up first".into());
+    }
+    let mut args: Vec<OsString> = vec![
+        "release".into(),
+        "setup".into(),
+        package.into(),
+        "--yes".into(),
+    ];
+    if approve_download {
+        args.push("--approve-download".into());
+    }
+    args.push("--json".into());
+    Ok(args)
+}
+
+/// `release approve <id> --expect-plan <digest> --yes --json`: approves exactly the
+/// plan the player saw; the CLI refuses any other digest (`PLAN_CHANGED`).
+pub(crate) fn release_approve_args(
+    package: &str,
+    expect_plan: &str,
+    confirmed: bool,
+) -> Result<Vec<OsString>, String> {
+    let package = release_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the approval first".into());
+    }
+    Ok(vec![
+        "release".into(),
+        "approve".into(),
+        package.into(),
+        "--expect-plan".into(),
+        crate::bridge::reviewed_digest(expect_plan.to_owned())?,
+        "--yes".into(),
+        "--json".into(),
+    ])
+}
+
+/// `release remove <id> --yes --json`: deletes nosblox's own release folder only.
+pub(crate) fn release_remove_args(package: &str, confirmed: bool) -> Result<Vec<OsString>, String> {
+    let package = release_package(package)?;
+    if !confirmed {
+        return Err("CONFIRMATION_REQUIRED: confirm the removal first".into());
+    }
+    Ok(vec![
+        "release".into(),
+        "remove".into(),
+        package.into(),
+        "--yes".into(),
+        "--json".into(),
+    ])
 }
 
 fn no_lan_address() -> String {
@@ -733,6 +848,127 @@ pub(crate) fn import_view(json: &str) -> Result<String, String> {
     )
 }
 
+/// `remove --json` (`PortRemoveResult`): `{package, removed, kept, leftovers}`.
+pub(crate) fn remove_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"removed":[],"kept":[],"leftovers":[]}"#,
+        &["/package", "/removed", "/kept", "/leftovers"],
+    )
+}
+
+/// Largest `release plan` JSON the window gets: a plan lists every file to approve
+/// and every file a fresh unpack deletes, each bounded by the CLI.
+pub(crate) const MAX_RELEASE_PLAN_JSON: usize = 2 * 1024 * 1024;
+
+/// `release plan --json` (`ReleasePlan`, types.ts): exactly the members the consent
+/// screen shows. The run target's absolute paths and the schema stay in the CLI.
+pub(crate) fn release_plan_view(json: &str) -> Result<String, String> {
+    if json.len() > MAX_RELEASE_PLAN_JSON {
+        return Err("RELEASE_PLAN_BOUND: the plan is larger than 2 MiB".into());
+    }
+    project(
+        json,
+        r#"{"package":null,"version":null,"title":null,"entryKind":null,"licenceSpdx":null,"repo":null,"stage":null,"obtain":[],"unpack":[],"run":{"exe":null,"args":[],"userFiles":[]},"approvalsKnown":false,"approvals":[],"writes":[],"keeps":[],"runtimeDownloads":null,"setupReplaces":[],"digest":null,"remove":null}"#,
+        &[
+            "/package",
+            "/version",
+            "/title",
+            "/entryKind",
+            "/licenceSpdx",
+            "/repo",
+            "/stage",
+            "/obtain",
+            "/unpack",
+            "/run/exe",
+            "/run/args",
+            "/run/userFiles",
+            "/approvalsKnown",
+            "/approvals",
+            "/writes",
+            "/keeps",
+            "/runtimeDownloads",
+            "/setupReplaces",
+            "/digest",
+            "/remove",
+        ],
+    )
+}
+
+/// `release setup --json` (`ReleaseSetupResult`): what was unpacked and replaced, and
+/// the plan after it (its digest is the next consent's). The paths of the files the
+/// CLI imported (the player's Downloads) stay in the CLI.
+pub(crate) fn release_setup_view(json: &str) -> Result<String, String> {
+    let view = project(
+        json,
+        r#"{"package":null,"setup":{"unpacked":[],"replaced":[],"leftovers":[]},"plan":null}"#,
+        &[
+            "/package",
+            "/setup/unpacked",
+            "/setup/replaced",
+            "/setup/leftovers",
+        ],
+    )?;
+    let InvokeBody::Json(cli) = parse(json.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let plan = text_of(
+        cli.get("plan")
+            .cloned()
+            .ok_or_else(|| "CLI_JSON: the CLI result has no /plan".to_string())?,
+    )?;
+    let InvokeBody::Json(plan) = parse(release_plan_view(&plan)?)? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let InvokeBody::Json(mut view) = parse(view)? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    view["plan"] = plan;
+    text_of(view)
+}
+
+/// `release approve --json` (`ReleaseApproveResult`): `{package, digest, approved}`.
+pub(crate) fn release_approve_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"digest":null,"approved":[]}"#,
+        &["/package", "/digest", "/approved"],
+    )
+}
+
+/// `release remove --json` (`ReleaseRemoveResult`): `{package, removed, keep, leftovers}`.
+pub(crate) fn release_remove_view(json: &str) -> Result<String, String> {
+    project(
+        json,
+        r#"{"package":null,"removed":null,"keep":[],"leftovers":[]}"#,
+        &["/package", "/removed", "/keep", "/leftovers"],
+    )
+}
+
+/// The `setupReplaces` of a plan, sorted: the files a fresh unpack deletes.
+pub(crate) fn setup_replaces(plan: &str) -> Result<Vec<String>, String> {
+    let InvokeBody::Json(value) = parse(plan.into())? else {
+        return Err("CLI_JSON: missing result".into());
+    };
+    let mut replaces = value["setupReplaces"]
+        .as_array()
+        .ok_or_else(|| "CLI_JSON: the plan lists no setupReplaces".to_string())?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "CLI_JSON: the plan lists no setupReplaces".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    replaces.sort();
+    Ok(replaces)
+}
+
+fn plan_changed() -> String {
+    "PLAN_CHANGED: the files set-up would delete are not the ones you saw. Review the plan again"
+        .into()
+}
+
 fn parse(text: String) -> Result<InvokeBody, String> {
     Ok(InvokeBody::Json(
         InvokeResponseBody::Json(text)
@@ -934,6 +1170,27 @@ impl Drop for Busy {
     }
 }
 
+/// `release setup`, `approve` and `remove` run one at a time; `release plan` stays free.
+static RELEASE_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug)]
+pub(crate) struct ReleaseBusy;
+impl ReleaseBusy {
+    pub(crate) fn take() -> Result<Self, String> {
+        if RELEASE_BUSY.swap(true, Ordering::SeqCst) {
+            return Err(
+                "RELEASE_BUSY: another release step is still running. Wait for it to finish".into(),
+            );
+        }
+        Ok(Self)
+    }
+}
+impl Drop for ReleaseBusy {
+    fn drop(&mut self) {
+        RELEASE_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The CLI bridge plus where this desktop keeps port folders and where the CLI keeps
 /// port assets (`D/ports/<id>/assets`, D = the CLI's data directory).
 #[derive(Clone)]
@@ -1111,6 +1368,64 @@ impl Ports {
         self.bridge
             .run_with_input(args, Some(self.bounds.launch), Some(request.payload()))
             .map_err(|error| scrub(&error, request.code()))
+    }
+
+    /// Deletes the runtime and the prepared folder (P4.4); saves only with `remove_saves`.
+    pub(crate) fn remove(
+        &self,
+        package: &str,
+        confirmed: bool,
+        remove_saves: bool,
+    ) -> Result<String, String> {
+        let args = remove_args(package, confirmed, remove_saves)?;
+        remove_view(&self.bridge.run_bounded(args, Some(self.bounds.remove))?)
+    }
+
+    /// `release plan`: everything the release consent screen shows.
+    pub(crate) fn release_plan(&self, package: &str) -> Result<String, String> {
+        release_plan_view(
+            &self
+                .bridge
+                .run_bounded(release_plan_args(package)?, Some(self.bounds.status))?,
+        )
+    }
+
+    /// `release setup`. The CLI binds no digest here, so the files a fresh unpack
+    /// deletes are compared first: the player agreed to delete exactly `replaces`.
+    pub(crate) fn release_setup(
+        &self,
+        package: &str,
+        confirmed: bool,
+        approve_download: bool,
+        replaces: Vec<String>,
+    ) -> Result<String, String> {
+        let args = release_setup_args(package, confirmed, approve_download)?;
+        let mut seen = replaces;
+        seen.sort();
+        let plan = self
+            .bridge
+            .run_bounded(release_plan_args(package)?, Some(self.bounds.status))?;
+        if setup_replaces(&plan)? != seen {
+            return Err(plan_changed());
+        }
+        release_setup_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
+    }
+
+    /// `release approve --expect-plan <digest>`: exactly the plan the player saw.
+    pub(crate) fn release_approve(
+        &self,
+        package: &str,
+        expect_plan: &str,
+        confirmed: bool,
+    ) -> Result<String, String> {
+        let args = release_approve_args(package, expect_plan, confirmed)?;
+        release_approve_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
+    }
+
+    /// `release remove`: nosblox's own release folder only.
+    pub(crate) fn release_remove(&self, package: &str, confirmed: bool) -> Result<String, String> {
+        let args = release_remove_args(package, confirmed)?;
+        release_remove_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
     }
 
     /// `catalog <package>`: the manifest JSON.
@@ -1523,6 +1838,58 @@ pub(crate) async fn port_join(
     .await?;
     spawn_watch(&app);
     Ok(Response::new(result))
+}
+
+/// `port_remove` (P4.4): runs one at a time with build, import and Play; the CLI
+/// refuses while a session runs.
+#[tauri::command]
+pub(crate) async fn port_remove(
+    package: String,
+    confirmed: bool,
+    remove_saves: bool,
+) -> Result<Response, String> {
+    blocking(move || {
+        let _busy = Busy::take()?;
+        Ports::locate()?.remove(&package, confirmed, remove_saves)
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn release_plan(package: String) -> Result<Response, String> {
+    blocking(move || Ports::locate()?.release_plan(&package)).await
+}
+#[tauri::command]
+pub(crate) async fn release_setup(
+    package: String,
+    confirmed: bool,
+    approve_download: bool,
+    replaces: Vec<String>,
+) -> Result<Response, String> {
+    blocking(move || {
+        let _busy = ReleaseBusy::take()?;
+        Ports::locate()?.release_setup(&package, confirmed, approve_download, replaces)
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn release_approve(
+    package: String,
+    expect_plan: String,
+    confirmed: bool,
+) -> Result<Response, String> {
+    blocking(move || {
+        let _busy = ReleaseBusy::take()?;
+        Ports::locate()?.release_approve(&package, &expect_plan, confirmed)
+    })
+    .await
+}
+#[tauri::command]
+pub(crate) async fn release_remove(package: String, confirmed: bool) -> Result<Response, String> {
+    blocking(move || {
+        let _busy = ReleaseBusy::take()?;
+        Ports::locate()?.release_remove(&package, confirmed)
+    })
+    .await
 }
 
 #[cfg(test)]

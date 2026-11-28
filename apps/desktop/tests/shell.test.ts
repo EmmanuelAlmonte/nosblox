@@ -26,7 +26,7 @@ const summary = { online: null, invites: 0 };
 
 describe('routes and Back', () => {
     it('starts on Home and maps the old page names', () => {
-        expect(startRoute()).toEqual({ page: 'home', packageId: 'skycraft', autoPlay: false, trail: [] });
+        expect(startRoute()).toEqual({ page: 'home', packageId: 'skycraft', autoPlay: false, flow: null, trail: [] });
         expect(pageFromName('library')).toBe('games');
         expect(pageFromName('settings')).toBe('profile');
         for (const page of [...navPages, 'package', 'how-checks', 'create']) expect(pageFromName(page)).toBe(page);

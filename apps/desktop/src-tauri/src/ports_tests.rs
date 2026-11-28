@@ -2163,3 +2163,488 @@ async fn watch_follows_a_session_that_ends_by_itself() {
     assert!(runtime.start_watch());
     friends.shutdown().await;
 }
+
+// ---- HX14: port remove and the pinned-release steps ---------------------------
+
+/// A stand-in `nosblox` for `remove` and `release plan|setup|approve|remove`, with the
+/// members the real CLI prints plus a `leak` member the window must never get.
+/// Arguments are logged as in FAKE_CLI. Control files in its root: `replaces` (one
+/// name per line) is the plan's `setupReplaces`; `unlisted` makes every writing
+/// release command fail with NOT_LISTED.
+const FAKE_RELEASE_CLI: &str = r##"
+use std::io::Write;
+use std::path::PathBuf;
+const DIGEST: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}
+fn plan(id: &str, stage: &str, replaces: &str) -> String {
+    let digest = if stage == "obtain" { "null".to_string() } else { format!("\"{DIGEST}\"") };
+    format!(r#"{{"schema":"nosblox-release-plan/v1","package":"{id}","version":"1.0.0","title":"Fixture Release","entryKind":"source-port","licenceSpdx":"MIT","repo":"https://example.test/fixture","platform":"windows","stage":"{stage}","obtain":[{{"id":"win","filename":"fixture-win.zip","size":3,"sha256":"{d}","sourceUrl":"https://example.test/fixture-win.zip","checkedOn":"2026-11-19","acquiredBy":"Fixture reviewer","acquisition":"manual","format":"zip","cached":false,"steps":"Put the file in Downloads."}}],"unpack":[],"run":{{"artifact":"win","exe":"bin/game.exe","exePath":"C:/leak/bin/game.exe","workingDir":"C:/leak","args":["--level","one"],"userFiles":[]}},"approvalsKnown":{known},"approvals":[],"writes":["C:/data/ports/{id}/release"],"keeps":["The cache"],"runtimeDownloads":{{"declared":false,"description":"","sources":[]}},"setupReplaces":[{replaces}],"digest":{digest},"remove":{{"package":"{id}","remove":null,"keep":["Session logs"]}},"leak":"C:/leak"}}"#, d = "d".repeat(64), known = stage != "obtain")
+}
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let data = args.iter().position(|a| a == "--data-dir").map(|at| PathBuf::from(&args[at + 1])).unwrap();
+    let root = data.parent().unwrap().to_path_buf();
+    let command: Vec<String> = args.iter().skip(4).cloned().collect();
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("calls.log")).unwrap();
+    writeln!(log, "{}", command.join("\u{1f}")).unwrap();
+    let flag = |name: &str| command.iter().any(|a| a == name);
+    let value = |name: &str| command.iter().position(|a| a == name).map(|at| command[at + 1].clone());
+    let replaces = std::fs::read_to_string(root.join("replaces")).unwrap_or_default().lines().map(|line| format!("\"{line}\"")).collect::<Vec<_>>().join(",");
+    let writing = matches!(command.get(1).map(String::as_str), Some("setup" | "approve"));
+    if command.first().map(String::as_str) == Some("release") && writing && root.join("unlisted").exists() {
+        fail("NOT_LISTED: fixture-release is not in the nosblox catalog");
+    }
+    match (command.first().map(String::as_str), command.get(1).map(String::as_str)) {
+        (Some("remove"), _) => {
+            let saves = if flag("--remove-saves") { r#",{"name":"saves","path":"C:/data/ports/bo2rust/saves","files":1,"bytes":2}"# } else { "" };
+            let kept = if flag("--remove-saves") { r#"["C:/data/ports/bo2rust/sessions"]"# } else { r#"["C:/data/ports/bo2rust/saves","C:/data/ports/bo2rust/sessions"]"# };
+            println!(r#"{{"package":"bo2rust","removed":[{{"name":"runtime","path":"C:/data/ports/bo2rust/runtime","files":3,"bytes":30}}{saves}],"kept":{kept},"leftovers":[],"leak":"x"}}"#);
+        }
+        (Some("release"), Some("plan")) => println!("{}", plan(&command[2], "obtain", &replaces)),
+        (Some("release"), Some("setup")) => println!(r#"{{"package":"{}","obtained":[{{"artifact":"win","filename":"fixture-win.zip","from":"C:/Users/leak/Downloads/fixture-win.zip","cached":"C:/data/cache/d"}}],"downloaded":[],"setup":{{"package":"{0}","version":"1.0.0","platform":"windows","unpacked":[{{"artifact":"win","sha256":"{d}","dir":"C:/data/ports/{0}/release/{d}","files":4,"bytes":40,"reused":false}}],"replaced":[{replaces}],"leftovers":[]}},"plan":{}}}"#, command[2], plan(&command[2], "approve", ""), d = "d".repeat(64)),
+        (Some("release"), Some("approve")) => {
+            if value("--expect-plan").as_deref() != Some(DIGEST) { fail("PLAN_CHANGED: the plan changed; review it again") }
+            println!(r#"{{"package":"{}","digest":"{DIGEST}","approved":[{{"name":"win/bin/game.exe","size":3,"sha256":"{}"}}],"leak":"x"}}"#, command[2], "e".repeat(64));
+        }
+        (Some("release"), Some("remove")) => println!(r#"{{"package":"{}","removed":{{"path":"C:/data/ports/{0}/release","files":4,"bytes":40,"unrecorded":["win/fixture-run.txt"]}},"keep":["Session logs"],"leftovers":[],"leak":"x"}}"#, command[2]),
+        _ => fail(&format!("UNKNOWN_COMMAND: {}", command.join(" "))),
+    }
+}
+"##;
+const FAKE_RELEASE_DIGEST: &str =
+    "5555555555555555555555555555555555555555555555555555555555555555";
+
+/// The JSON value of a view, for member checks (the type stays Tauri's).
+macro_rules! json_of {
+    ($text:expr) => {{
+        let InvokeBody::Json(value) = parse(String::from($text)).unwrap() else {
+            panic!("JSON expected")
+        };
+        value
+    }};
+}
+
+#[test]
+fn remove_and_release_arguments_are_exact_admitted_and_need_confirmation() {
+    // Port remove: BO2Rust only, saves only when chosen.
+    assert_eq!(
+        remove_args("bo2rust", true, false).unwrap(),
+        os(&["remove", "bo2rust", "--yes", "--json"])
+    );
+    assert_eq!(
+        remove_args("bo2rust", true, true).unwrap(),
+        os(&["remove", "bo2rust", "--yes", "--remove-saves", "--json"])
+    );
+    for saves in [false, true] {
+        assert!(remove_args("bo2rust", false, saves)
+            .unwrap_err()
+            .starts_with("CONFIRMATION_REQUIRED"));
+    }
+    for package in ["skycraft", "BO2Rust", "", "../bo2rust", "fixture-release"] {
+        assert!(remove_args(package, true, false)
+            .unwrap_err()
+            .starts_with("UNSUPPORTED_PACKAGE"));
+    }
+    // Release ids: the CLI's rule, never a flag, never a path.
+    for package in [
+        "", "-x", "--yes", "Fixture", "a b", "../x", "x/y", "x\\y", "ünï",
+    ] {
+        assert!(
+            release_package(package)
+                .unwrap_err()
+                .starts_with("UNSUPPORTED_PACKAGE"),
+            "{package}"
+        );
+        assert!(release_plan_args(package).is_err());
+        assert!(release_setup_args(package, true, false).is_err());
+        assert!(release_approve_args(package, FAKE_RELEASE_DIGEST, true).is_err());
+        assert!(release_remove_args(package, true).is_err());
+    }
+    assert!(release_package(&"a".repeat(81)).is_err());
+    assert_eq!(release_package(&"a".repeat(80)).unwrap().len(), 80);
+    assert_eq!(
+        release_plan_args("fixture-release").unwrap(),
+        os(&["release", "plan", "fixture-release", "--json"])
+    );
+    assert_eq!(
+        release_setup_args("fixture-release", true, false).unwrap(),
+        os(&["release", "setup", "fixture-release", "--yes", "--json"])
+    );
+    assert_eq!(
+        release_setup_args("fixture-release", true, true).unwrap(),
+        os(&[
+            "release",
+            "setup",
+            "fixture-release",
+            "--yes",
+            "--approve-download",
+            "--json"
+        ])
+    );
+    assert_eq!(
+        release_approve_args("fixture-release", FAKE_RELEASE_DIGEST, true).unwrap(),
+        os(&[
+            "release",
+            "approve",
+            "fixture-release",
+            "--expect-plan",
+            FAKE_RELEASE_DIGEST,
+            "--yes",
+            "--json"
+        ])
+    );
+    assert_eq!(
+        release_remove_args("fixture-release", true).unwrap(),
+        os(&["release", "remove", "fixture-release", "--yes", "--json"])
+    );
+    // Every write needs the explicit confirmation.
+    assert!(release_setup_args("fixture-release", false, true)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert!(
+        release_approve_args("fixture-release", FAKE_RELEASE_DIGEST, false)
+            .unwrap_err()
+            .starts_with("CONFIRMATION_REQUIRED")
+    );
+    assert!(release_remove_args("fixture-release", false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    // Approval needs a complete reviewed digest.
+    for digest in [
+        String::new(),
+        "5555".into(),
+        "5".repeat(63),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        assert!(release_approve_args("fixture-release", &digest, true)
+            .unwrap_err()
+            .starts_with("PLAN_CHANGED"));
+    }
+}
+
+#[test]
+fn remove_and_release_commands_are_registered_with_bounds() {
+    let main = include_str!("main.rs");
+    for command in [
+        "ports::port_remove,",
+        "ports::release_plan,",
+        "ports::release_setup,",
+        "ports::release_approve,",
+        "ports::release_remove,",
+    ] {
+        assert!(main.contains(command), "{command}");
+    }
+    let bounds = Bounds::default();
+    assert!(bounds.remove.kill_tree && bounds.remove.timeout >= Duration::from_secs(10 * 60));
+    // Above the fetch's own 60 s limit plus a 512 MiB unpack; nothing it starts survives.
+    assert!(bounds.release.kill_tree && bounds.release.timeout >= Duration::from_secs(10 * 60));
+    // Release writes wait for each other.
+    let release = ReleaseBusy::take().unwrap();
+    assert!(ReleaseBusy::take().unwrap_err().starts_with("RELEASE_BUSY"));
+    drop(release);
+    assert!(ReleaseBusy::take().is_ok());
+}
+
+#[test]
+fn port_remove_through_a_fixture_cli_needs_confirmation_and_shows_only_its_members() {
+    let f = Fake::compile("remove", FAKE_RELEASE_CLI);
+    assert!(f
+        .ports
+        .remove("bo2rust", false, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert!(f.calls().is_empty(), "the CLI ran without confirmation");
+    let kept = f.ports.remove("bo2rust", true, false).unwrap();
+    let value = json_of!(kept.clone());
+    assert_eq!(value["removed"][0]["name"], "runtime");
+    assert_eq!(value["removed"].as_array().unwrap().len(), 1);
+    assert!(value["kept"][0].as_str().unwrap().ends_with("saves"));
+    assert!(!kept.contains("leak"), "{kept}");
+    let all = json_of!(f.ports.remove("bo2rust", true, true).unwrap());
+    assert_eq!(all["removed"][1]["name"], "saves");
+    assert_eq!(
+        f.calls(),
+        vec![
+            vec!["remove", "bo2rust", "--yes", "--json"],
+            vec!["remove", "bo2rust", "--yes", "--remove-saves", "--json"],
+        ]
+    );
+}
+
+#[test]
+fn release_steps_through_a_fixture_cli_bind_what_the_player_saw() {
+    let f = Fake::compile("release", FAKE_RELEASE_CLI);
+    let id = "fixture-release";
+    // Plan: the consent screen's members only; the run target's paths stay in the CLI.
+    let plan = f.ports.release_plan(id).unwrap();
+    let value = json_of!(plan.clone());
+    assert_eq!(value["stage"], "obtain");
+    assert_eq!(value["title"], "Fixture Release");
+    assert_eq!(value["obtain"][0]["filename"], "fixture-win.zip");
+    assert_eq!(value["run"]["exe"], "bin/game.exe");
+    assert!(value["digest"].is_null());
+    assert!(value["remove"]["remove"].is_null());
+    for member in ["leak", "exePath", "workingDir", "schema", "platform"] {
+        assert!(!plan.contains(member), "{member}: {plan}");
+    }
+    // Setup: refused before any CLI call without confirmation.
+    assert!(f
+        .ports
+        .release_setup(id, false, false, vec![])
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    assert_eq!(f.calls().len(), 1);
+    // Setup deletes what the program wrote in a folder unpacked fresh: only the exact
+    // list the player saw, else nothing runs but the plan.
+    fs::write(
+        f.root.join("replaces"),
+        "win/saves/slot1.sav\nwin/settings.cfg\n",
+    )
+    .unwrap();
+    assert!(f
+        .ports
+        .release_setup(id, true, false, vec!["win/settings.cfg".into()])
+        .unwrap_err()
+        .starts_with("PLAN_CHANGED"));
+    assert!(f
+        .ports
+        .release_setup(id, true, false, vec![])
+        .unwrap_err()
+        .starts_with("PLAN_CHANGED"));
+    let done = f
+        .ports
+        .release_setup(
+            id,
+            true,
+            true,
+            vec!["win/settings.cfg".into(), "win/saves/slot1.sav".into()],
+        )
+        .unwrap();
+    let value = json_of!(done.clone());
+    assert_eq!(value["setup"]["unpacked"][0]["files"], 4);
+    assert_eq!(value["setup"]["replaced"][1], "win/settings.cfg");
+    assert_eq!(value["plan"]["stage"], "approve");
+    assert_eq!(value["plan"]["digest"], FAKE_RELEASE_DIGEST);
+    // The imported file's path (the player's Downloads) never reaches the window.
+    for member in ["leak", "obtained", "downloaded", "exePath"] {
+        assert!(!done.contains(member), "{member}: {done}");
+    }
+    // Approve: the digest the player saw; any other is the CLI's PLAN_CHANGED.
+    assert!(f
+        .ports
+        .release_approve(id, FAKE_RELEASE_DIGEST, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    let other = "6".repeat(64);
+    let wrong = f.ports.release_approve(id, &other, true).unwrap_err();
+    assert!(wrong.starts_with("PLAN_CHANGED:"), "{wrong}");
+    let approved = f
+        .ports
+        .release_approve(id, FAKE_RELEASE_DIGEST, true)
+        .unwrap();
+    same_json(
+        &approved,
+        &format!(
+            r#"{{"package":"fixture-release","digest":"{FAKE_RELEASE_DIGEST}","approved":[{{"name":"win/bin/game.exe","size":3,"sha256":"{}"}}]}}"#,
+            "e".repeat(64)
+        ),
+    );
+    // Remove: its own confirmation; the files the program wrote there are named.
+    assert!(f
+        .ports
+        .release_remove(id, false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED"));
+    let removed = json_of!(f.ports.release_remove(id, true).unwrap());
+    assert_eq!(removed["removed"]["unrecorded"][0], "win/fixture-run.txt");
+    assert_eq!(removed["keep"][0], "Session logs");
+    assert!(removed.get("leak").is_none());
+    let expected: Vec<Vec<&str>> = vec![
+        vec!["release", "plan", id, "--json"],
+        vec!["release", "plan", id, "--json"],
+        vec!["release", "plan", id, "--json"],
+        vec!["release", "plan", id, "--json"],
+        vec![
+            "release",
+            "setup",
+            id,
+            "--yes",
+            "--approve-download",
+            "--json",
+        ],
+        vec![
+            "release",
+            "approve",
+            id,
+            "--expect-plan",
+            &other,
+            "--yes",
+            "--json",
+        ],
+        vec![
+            "release",
+            "approve",
+            id,
+            "--expect-plan",
+            FAKE_RELEASE_DIGEST,
+            "--yes",
+            "--json",
+        ],
+        vec!["release", "remove", id, "--yes", "--json"],
+    ];
+    assert_eq!(f.calls(), expected);
+}
+
+#[test]
+fn release_plan_views_are_bounded_and_need_every_member() {
+    assert!(release_plan_view(&" ".repeat(MAX_RELEASE_PLAN_JSON + 1))
+        .unwrap_err()
+        .starts_with("RELEASE_PLAN_BOUND"));
+    let missing = release_plan_view(r#"{"package":"x"}"#).unwrap_err();
+    assert!(missing.starts_with("CLI_JSON"), "{missing}");
+    assert!(setup_replaces(r#"{"setupReplaces":[1]}"#).is_err());
+    assert!(setup_replaces(r#"{}"#).is_err());
+    assert_eq!(
+        setup_replaces(r#"{"setupReplaces":["b","a"]}"#).unwrap(),
+        vec!["a".to_string(), "b".to_string()]
+    );
+}
+
+/// The repository's own CLI build, with a fresh data folder and an empty Steam root,
+/// against `catalog` (the repository, or a hand-written one).
+fn real_ports(label: &str, catalog: Option<&Path>) -> (Ports, PathBuf) {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap();
+    let binary = repository.join(if cfg!(windows) {
+        "target/debug/nosblox.exe"
+    } else {
+        "target/debug/nosblox"
+    });
+    assert!(binary.is_file(), "Build the root CLI offline first");
+    let root = std::env::temp_dir().join(format!(
+        "nosblox-desktop-hx14-{label}-{}-{}",
+        std::process::id(),
+        new_id()
+    ));
+    let (data, steam) = (root.join("data"), root.join("steam"));
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir(&steam).unwrap();
+    let ports = Ports {
+        bridge: CliBridge {
+            binary,
+            catalog: catalog.map_or(repository, Path::to_path_buf),
+            steam: Some(steam),
+            data: Some(data.clone()),
+        },
+        data,
+        bounds: Bounds::default(),
+    };
+    (ports, root)
+}
+
+#[test]
+fn real_cli_port_remove_deletes_runtime_and_prepared_folder_and_keeps_saves() {
+    let (ports, root) = real_ports("remove", None);
+    // Nothing set up: nothing removed, nothing created.
+    let empty = json_of!(ports.remove(PORT_PACKAGE, true, false).unwrap());
+    assert_eq!(empty["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(fs::read_dir(&ports.data).unwrap().count(), 0);
+    // Synthetic folders in the port's own data folder.
+    let port = ports.data.join("ports").join(PORT_PACKAGE);
+    for (folder, file) in [
+        ("runtime", "t6.bin"),
+        ("assets", "a.bin"),
+        ("saves", "slot.sav"),
+    ] {
+        fs::create_dir_all(port.join(folder)).unwrap();
+        fs::write(port.join(folder).join(file), b"synthetic").unwrap();
+    }
+    let kept = json_of!(ports.remove(PORT_PACKAGE, true, false).unwrap());
+    let names: Vec<&str> = kept["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["runtime", "assets"]);
+    assert!(kept["kept"][0].as_str().unwrap().ends_with("saves"));
+    assert!(!port.join("runtime").exists() && !port.join("assets").exists());
+    assert_eq!(fs::read(port.join("saves/slot.sav")).unwrap(), b"synthetic");
+    // Saves go only when the player chose it.
+    let all = json_of!(ports.remove(PORT_PACKAGE, true, true).unwrap());
+    assert_eq!(all["removed"][0]["name"], "saves");
+    assert!(!port.join("saves").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A synthetic pinned-release manifest for this platform, no real project.
+fn release_manifest(platform: &str) -> String {
+    format!(
+        r#"{{"schema_version":2,"id":"fixture-release","version":"1.0.0","kind":"port","entry_kind":"source-port","title":"Fixture Release","summary":"A synthetic entry built at test time.","licence_spdx":"MIT","platforms":["{platform}"],"creator":"Fixture author","repo":"https://example.test/fixture/project","license":"MIT","notices":["Synthetic test entry."],"provenance":[{{"source_repo":"https://example.test/fixture/project","commit":"{commit}","licence_identifier":"MIT","notices_path":"LICENSE","source_url":"https://example.test/fixture/project/releases","checked_on":"2026-11-19","note":"Synthetic test record."}}],"status":{{"works":[],"missing":[]}},"requires":{{"games":[],"components":[],"accounts":[]}},"artifacts":[],"runtimeDownloads":false,"release":{{"execution":"pinned-release","artifacts":[{{"id":"win","filename":"fixture-win.zip","size":17,"sha256":"{sha}","source_url":"https://example.test/fixture/releases/fixture-win.zip","checked_on":"2026-11-19","acquired_by":"Fixture reviewer","acquisition":"manual","format":"zip","platform":"{platform}"}}],"run":[{{"platform":"{platform}","artifact":"win","exe":"bin/game.exe","args":["--level","one"]}}]}}}}"#,
+        commit = "a".repeat(40),
+        sha = "1".repeat(64),
+    )
+}
+
+#[test]
+fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
+    let catalog = std::env::temp_dir().join(format!(
+        "nosblox-desktop-hx14-catalog-{}-{}",
+        std::process::id(),
+        new_id()
+    ));
+    fs::create_dir_all(catalog.join("manifests")).unwrap();
+    let platform = if cfg!(windows) { "windows" } else { "macos" };
+    fs::write(
+        catalog.join("manifests/fixture-release.json"),
+        release_manifest(platform),
+    )
+    .unwrap();
+    let (ports, root) = real_ports("release", Some(&catalog));
+    let id = "fixture-release";
+    // Plan: read-only, nothing cached yet, so no digest and no files to approve.
+    let plan = ports.release_plan(id).unwrap();
+    let value = json_of!(plan.clone());
+    assert_eq!(value["package"], id);
+    assert_eq!(value["title"], "Fixture Release");
+    assert_eq!(value["stage"], "obtain");
+    assert_eq!(value["approvalsKnown"], false);
+    assert!(value["digest"].is_null());
+    assert_eq!(value["obtain"][0]["filename"], "fixture-win.zip");
+    assert_eq!(value["obtain"][0]["acquisition"], "manual");
+    assert_eq!(value["run"]["args"][1], "one");
+    assert_eq!(value["runtimeDownloads"]["declared"], false);
+    assert!(value["remove"]["remove"].is_null());
+    assert!(!plan.contains("exePath"), "{plan}");
+    // This catalog lists nothing: set-up and approval are refused by the CLI's own
+    // gate before anything is read, cached or unpacked (never the real Downloads).
+    let setup = ports.release_setup(id, true, false, vec![]).unwrap_err();
+    assert!(setup.starts_with("NOT_LISTED:"), "{setup}");
+    let approve = ports
+        .release_approve(id, FAKE_RELEASE_DIGEST, true)
+        .unwrap_err();
+    assert!(approve.starts_with("NOT_LISTED:"), "{approve}");
+    // Remove is never gated: nothing set up, nothing removed.
+    let removed = json_of!(ports.release_remove(id, true).unwrap());
+    assert!(removed["removed"].is_null());
+    assert_eq!(removed["package"], id);
+    // A source build is not a pinned release.
+    let (repo_ports, repo_root) = real_ports("release-bo2rust", None);
+    let not_release = repo_ports.release_plan(PORT_PACKAGE).unwrap_err();
+    assert!(
+        not_release.starts_with("NOT_A_PINNED_RELEASE:"),
+        "{not_release}"
+    );
+    for dir in [&root, &repo_root] {
+        assert!(!dir.join("data/ports").exists(), "a refused step wrote");
+        assert!(!dir.join("data/cache").exists(), "a refused step cached");
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fs::remove_dir_all(&catalog).unwrap();
+}

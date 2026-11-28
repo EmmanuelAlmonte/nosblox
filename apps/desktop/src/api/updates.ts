@@ -1,4 +1,5 @@
 import { untrustedText } from './socialMapping';
+import type { ItemFlow } from '../router';
 import { updateStatuses, type UpdateItem, type UpdateStatus, type UpdateStep, type UpdatesReport } from './types';
 // HX14: `nosblox updates --json` read for the window (hub-redesign.md 3.3, 5.7). The CLI reads
 // only; so does this view. Every step that changes something runs in the existing flows (the
@@ -42,6 +43,7 @@ function readItem(value: unknown): UpdateItem | null {
         changedFiles: array(item.changed_artifacts).length,
         revocationReason: Object.keys(revocation).length > 0 ? text(revocation.reason) ?? updateTexts.noReason : null,
         steps: array(item.steps).slice(0, MAX_STEPS).map(readStep).sort((a, b) => a.order - b.order),
+        release: installed.source === 'pinned-release',
     };
 }
 /** Reads the CLI's `nosblox-updates/v1` JSON; anything else is an error, never an empty list. */
@@ -77,6 +79,14 @@ export const updateTexts = {
     openEntry: (title: string) => `Open ${title}`,
     noFlow: 'This app cannot do these steps yet.',
     someNoFlow: 'The game page cannot do every step here yet.',
+    /** The one button of a row with steps: it opens the game page at the first step, which asks first. */
+    flows: {
+        update: 'Review update',
+        remove: 'Review removal',
+        approve: 'Review and approve',
+        repair: 'Review the repair',
+    },
+    flowNote: 'This opens the game page at the first step. Each step shows what it changes and asks you first.',
     status: {
         'up-to-date': { label: 'Matches the listed version', description: 'What is installed is the version the catalog lists now.' },
         'update-available': { label: 'Newer version listed', description: 'The catalog lists a newer version. Its new files need your approval before they run.' },
@@ -96,19 +106,32 @@ export const updateTexts = {
         'release setup': 'Get and unpack the listed release after you agree',
         'release plan': 'Review the files to approve',
         'release approve': 'Approve the new files',
-        'release remove': 'Remove the release folder (your own files and saves stay)',
+        'release remove': 'Remove the release folder (files the program wrote inside it go too; your own files stay)',
     } as Record<string, string>,
 } as const;
 export const updateBadgeKind: Record<UpdateStatus, 'ok' | 'warn' | 'bad' | 'plain'> = {
     'up-to-date': 'ok', 'update-available': 'warn', 'update-pending-review': 'plain', 'installed-pin-revoked': 'bad', 'installed-pin-unknown': 'plain',
 };
+/** Every CLI step the item page has a flow for (HX14): its stepper, consent screen or a confirmation. */
+const windowSteps = new Set(['repair', 'uninstall', 'plan', 'install', 'remove', 'prepare', 'port-assets', 'release setup', 'release plan', 'release approve', 'release remove']);
+const stepKey = (step: UpdateStep): string => step.command === 'release' ? `release ${step.args[0] ?? ''}` : step.command;
+/** Whether the item page has a flow for this step; a command this build does not know has none. */
+export const hasWindowFlow = (step: UpdateStep): boolean => windowSteps.has(stepKey(step));
 /**
- * Whether the item page has a flow for this step. The desktop host registers no port `remove`
- * and no `release …` command, so those steps exist only in the CLI for now.
+ * The item page step a row's one button opens, from the CLI's steps: a repair first, an update's
+ * first step (remove, or a release set-up), a revoked pin's removal, or a release approval.
  */
-export const hasWindowFlow = (step: UpdateStep): boolean => step.command !== 'release' && step.command !== 'remove';
+export function rowFlow(item: UpdateItem): ItemFlow | null {
+    const first = item.steps[0];
+    if (!first || !hasWindowFlow(first)) return null;
+    if (item.interrupted || first.command === 'repair') return 'repair';
+    if (item.status === 'update-available') return 'update';
+    if (item.status === 'installed-pin-revoked') return 'remove';
+    if (stepKey(first) === 'release approve') return 'approve';
+    return null;
+}
 /** The plain name of one step; a command this build does not know shows the CLI's own sentence. */
 export function stepLabel(step: UpdateStep): string {
-    const key = step.command === 'release' ? `release ${step.args[0] ?? ''}` : step.command;
+    const key = stepKey(step);
     return Object.hasOwn(updateTexts.steps, key) ? updateTexts.steps[key]! : step.what || step.command;
 }

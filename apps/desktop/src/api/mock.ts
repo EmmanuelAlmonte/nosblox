@@ -2,6 +2,9 @@ import { MockSocialApi } from './mockSocial';
 import { identityProfile, inviteCard } from './socialMapping';
 import { catalogFixtures, defaultSettings, exampleDiffs, exampleReportFiles, exampleReports, friendFixtures, gameFixtures, portInviteFixtures, skycraftFiles, tipRecipientFixtures, updatesFixture } from './fixtures';
 import { readUpdates } from './updates';
+import { MockReleases } from './mockRelease';
+import { releasePackage } from './release';
+import type { PortRemoveResult, ReleaseApproveConfirmation, ReleaseApproveResult, ReleasePlan, ReleaseRemoveResult, ReleaseSetupConfirmation, ReleaseSetupResult } from './types';
 import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
@@ -40,6 +43,8 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private portFolders: PortFolders = copy(examplePortFolders);
     private portScenario: PortScenario = 'missing-files';
     private portTasks = new PortTasks();
+    /** EXAMPLE DATA: pinned releases for the item page's release steps (HX14). */
+    private releases = new MockReleases();
     /** EXAMPLE DATA: the tip flow of the desktop app, with made-up recipients and codes no wallet can read. */
     readonly zap = new MockZap({
         wait: () => this.wait(), now: () => this.presenceNow(), identity: () => this.getIdentity(),
@@ -100,6 +105,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             pkg.readiness = 'Needs Skyrim Special Edition';
         }
         pkg.ready = pkg.components.every(c => c.verified) && pkg.gamePresent;
+        this.releases.reset();
         this.setPortScenario('missing-files');
     }
     /** Mock only: a signaling state. `clock-behind` refuses sync and sends until a confirmed reset;
@@ -260,6 +266,28 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, stopped: true, exits: [{ role: 'server', code: 0 }, { role: 'client', code: 0 }, { role: 'client', code: 0 }] };
         });
     }
+    /** Mock mode deletes nothing: the runtime and the prepared folder read as gone; saves are named kept unless chosen. */
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult> {
+        if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the removal first.'));
+        return this.portTasks.run(id, 'removing', async () => {
+            this.checkPort(id);
+            await this.wait();
+            if (this.port.session.running) throw new Error('SESSION_RUNNING: Stop BO2Rust first. Nothing was removed.');
+            const base = 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust';
+            const removed = [
+                ...(this.port.runtime.built ? [{ name: 'runtime', path: `${base}\\runtime`, files: 214, bytes: 61_204_480 }] : []),
+                ...(this.port.prepared.imported ? [{ name: 'assets', path: `${base}\\assets`, files: 1_903, bytes: 2_104_557_312 }] : []),
+                ...(options.removeSaves ? [{ name: 'saves', path: `${base}\\saves`, files: 3, bytes: 40_960 }] : []),
+            ];
+            const rev = this.port.runtime.rev;
+            this.port = { ...emptyPortStatus(), content: this.port.content, runtime: { ...emptyPortStatus().runtime, rev } };
+            return { package: PORT_ID, removed, kept: [...(options.removeSaves ? [] : [`${base}\\saves`]), `${base}\\sessions`], leftovers: [] };
+        });
+    }
+    async getReleasePlan(id: string): Promise<ReleasePlan> { await this.read(); return this.releases.plan(id); }
+    async setupRelease(id: string, confirmation: ReleaseSetupConfirmation): Promise<ReleaseSetupResult> { await this.wait(); return this.releases.setup(id, confirmation); }
+    async approveRelease(id: string, confirmation: ReleaseApproveConfirmation): Promise<ReleaseApproveResult> { await this.wait(); return this.releases.approve(id, confirmation); }
+    async removeRelease(id: string, confirmation: ActionConfirmation): Promise<ReleaseRemoveResult> { await this.wait(); return this.releases.remove(id, confirmation); }
     portTask(id: string): PortTask | null { return this.portTasks.current(id); }
     onPortTask(listener: (id: string, task: PortTask) => void): () => void { return this.portTasks.onStart(listener); }
     clearPortTask(id: string): void { this.portTasks.clear(id); }
@@ -267,7 +295,10 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     async listCatalog() { await this.read(); return this.review === 'empty' ? [] : copy(this.packages); }
     async catalogShow(_id: string): Promise<unknown> { return { current_pin: { artifacts: [] }, records_state: { imported: 'none' } }; }
     async getPackage(id: string) { await this.read(); if (this.review === 'empty')
-        throw new Error('No package available. Return to Discover.'); return copy(this.find(id)); }
+        throw new Error('No package available. Return to Discover.');
+        // A pinned release has no catalog card in mock mode: its page is built from its plan, as in the real window.
+        if (!this.packages.some(p => p.id === id) && this.releases.has(id)) return releasePackage(this.releases.plan(id));
+        return copy(this.find(id)); }
     async detectGames() { await this.read(); return this.review === 'empty' ? [] : copy(gameFixtures.filter(g => this.scenario !== 'game-missing' || g.id !== 'skyrim')); }
     async planInstall(id: string): Promise<InstallPlan> {
         await this.read();

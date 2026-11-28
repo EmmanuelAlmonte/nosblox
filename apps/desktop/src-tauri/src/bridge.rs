@@ -397,7 +397,7 @@ fn confirmed_args(
     Ok(args)
 }
 /// A plan digest as `plan --json` prints it: 64 lower-case hex characters.
-fn reviewed_digest(expect_plan: String) -> Result<OsString, String> {
+pub(crate) fn reviewed_digest(expect_plan: String) -> Result<OsString, String> {
     if expect_plan.len() != 64
         || !expect_plan
             .bytes()
