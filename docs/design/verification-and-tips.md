@@ -1256,6 +1256,794 @@ rule). A removed entry needs the same confirmation.
 - Zap backend tests build the hub with the test-only constructors `from_loaded` and
   `from_loaded_with_zap_client`, not the Windows-only `new_for_tests`.
 
+### 2.10 Content-based approval rule (TV6)
+
+Status: specified 2026-11-28 (coordinator, from the saved TV6 code f63f22a, its review and a design pass); not built. high_risk. Decisions for Emma before merge are listed at the end of 2.10.
+
+#### 2.10.1 The rule
+
+For a passthrough plan, the approval set is the union of two rules. Each member carries an `approval` list of reason ids, in the vocabulary of `ports/release.rs` plus `artifact-id` and `content-not-read`.
+
+- **Floor (name rule, kept).** Source archives with artifact id `skycraft` or `skse64` (`artifact-id`). Written or kept files whose name ends, ignoring ASCII case, in `.exe`, `.dll` or `.asi` (`native-name`). Nothing the floor names can be removed by content, a report or a store.
+  - Recommended extension, for Emma: also `release::NATIVE_SUFFIXES` (`native-name`) and `catalog::SCRIPT_SUFFIXES` (`script-name`), so both install paths use one list.
+- **Content rule.** It applies to every written or kept file the floor does not name. It is decided only from the bytes read and hash-checked in the same run, and from the report computed from those bytes in that run (2.10.3). It needs no member walk: any container needs approval.
+
+**Fail-closed table.** The first row that applies wins. "Bytes" means the hash-checked buffer.
+
+| Outcome | Approval | Reason id |
+|---|---|---|
+| zero bytes, and the plan pins size 0 and the SHA-256 of nothing | no | none |
+| bytes not held: archive not cached, member missing, hash mismatch, unreadable, link | yes | `content-not-read` (install cannot write such a file anyway, so it fails first with its existing error) |
+| kept file over its cap (`too-large`) | yes | `content-not-read` |
+| written member over 128 MiB | (existing refusal: the guarded reader does not decode it) | n/a |
+| `format` `pe`, `class`, `macho`, `elf`, any `analysis` (`full`, `partial`, `none`) | yes | `native-code` (plus `partial-analysis` when not `full`) |
+| `format` `zip` or `sevenz`, any analysis, including `partial` for skipped, truncated, nested-too-deep, duplicate names, bounds, malformed | yes | `container` |
+| `members` not null in any other format (appended or unreadable archive, a ZIP with bytes after its end record) | yes | `container` |
+| `unknown` whose bytes start with a code or opaque-container marker: `MZ` (no PE header), `#!`, gzip `1F 8B`, cab `MSCF`, rar `Rar!\x1A\x07`, BSA `BSA\0`, or tar `ustar` at offset 257 | yes | `native-code` for `MZ` and `#!`; `container` for the rest |
+| `unknown`, `none`, `format-not-analysed` or `empty`, no members, no marker | **no** (plain data: textures, plugins, configs) | none |
+| a report whose `schema_version` or `analyzer` is not this build's | yes | `content-not-read` (only reports made in this run are used, so this row cannot occur; it exists so a future change fails closed) |
+
+**Where the line for plain data is.** A file needs no approval only when it has no archive and no code format, and does not start with a listed marker. A script without `#!` (`.bat`, `.ps1`, `.vbs`) is plain data by content. It is caught only if Emma accepts the extended name floor. Papyrus `.pex` (`FA 57 C0 DE`) is not on the marker list by default (an Emma item). Fat64 `CAFEBABF` is `macho` after TV7, so it is `native-code`.
+
+#### 2.10.2 Report set
+
+- **Current (2.2):** "A passthrough plan: each native artifact (`deploy::native_artifacts`), source archives first, then each written or kept container. A container is an entry of `Plan.writes` or `Plan.verified_present` that is not a native artifact and whose path ends, ignoring ASCII case, in `.zip`, `.jar` or `.7z`. It is decided by the name, not by the content; TV6 would replace both rules."
+- **New:** "A passthrough plan: each file of its approval set (2.10.1), source archives first, then written and kept files in plan order. Every container is in the approval set, so a file named `x.dat` that holds a ZIP gets a report, and a file named `x.zip` that holds none is decided by its content. When a file's bytes are not held in that run, the set falls back to the floor plus every other file, listed as `content-not-read`."
+
+#### 2.10.3 Content source per command
+
+Stored reports are display only. They never narrow the approval set.
+
+| Command | Content source | Gate |
+|---|---|---|
+| `plan --json` | the cached archive read in this run (hash-checked) and kept files via `read_pinned`. Not cached: every non-floor file is `content-not-read`, and `approvals_digest` is null. | lists `required_approvals.native` with `approval` |
+| human `plan` | the member bytes it holds | prints the list |
+| `install` (CLI `install_approval` and `Engine::install` before the ledger exists, deploy.rs gate at line 1172) | the bytes it is about to write (`Change.bytes`, hash and size checked against `Plan.writes`), and kept files via `read_pinned` in the same run | floor plus content rule |
+| `repair` forward while game writes remain (deploy.rs gate at line 1297, state before `Deployed`) | the transaction's durable post-images `transactions/<id>/post-<index>` via `read_pinned` (hash and size checked; written before the first ledger commit, deploy.rs line 1234), and kept files from the game folder | floor plus content rule. A missing approval is refused with `APPROVAL_REQUIRED` and the remedy `nosblox repair <pkg> --rollback`, which needs no approval (the WIP message is reused) |
+| `repair` of a `Deployed` ledger, `launch`, `status` | none | floor and recorded approvals only (`check_execution_approval`, unchanged). The blocklist check is unchanged: every written, kept and source hash plus the game executable, on every launch |
+| `repair --rollback`, `uninstall` | none | no approval gate (unchanged; revocations leave them usable) |
+| `prepare`, pinned-release paths | unchanged | every port output is native; the release rule stays in `release.rs` |
+
+`launch --approve-native` (WIP) is not added. 2.2's sentence "`launch` computes, reads and writes no report and no lineage" stays true.
+
+**Memo (S4).** One run keeps a map from SHA-256 to the decision and its report. Each distinct hash is analysed at most once per run, and the report set, the state sentences and the gate share that one analysis.
+
+#### 2.10.4 Consent binding (S2)
+
+- `required_approvals.native[]` items gain `approval`, an array of the reason ids above, in `REASONS` order: `{ "name", "size", "sha256", "source", "approval": ["container"] }`.
+- `plan --json` gains a top-level `approvals_digest`, outside `plan` and outside `digest`. It is the SHA-256 of the compact JSON
+  `{"schema_version":1,"analyzer":<ANALYZER>,"native":[{"sha256","size","approval"}…]}`
+  over the **missing** approvals, sorted by `sha256`, one entry per hash. It is null when `digest` is null, or when any file is `content-not-read` because its archive is not cached.
+- `install` gains `--expect-approvals <hex>`. It is required whenever `--expect-plan` and `--approve-native` are both given; without it the command returns `PLAN_CHANGED`.
+  - After `prepare` and the plan-digest check, and before any approval write, install computes its missing set from its held bytes and the same digest. A different value is `PLAN_CHANGED`, with its existing message: no approval or install write was made.
+  - The store changing between plan and install (an approval or a revocation) changes the digest, so the player sees a fresh plan.
+- The human CLI binds by being the same run: the lines printed are the set approved.
+- The desktop `install` bridge command gains `expect_approvals` and passes it. The 2.7 sentence changes (section 3).
+
+#### 2.10.5 Upgrade path (S1)
+
+- `launch`, `status` and repair of a `Deployed` ledger keep the floor. They never newly block an existing deployment.
+- This never loosens anything: these commands checked exactly the floor before TV6. Files that only the content rule names were deployed under the outer archive's approval, which the player gave. The blocklist still covers every written hash at every launch, so revocation works through `blocklist add`.
+- What it does not give: deleting an approval record for a file that only the content rule covers does not stop a later launch. Revocation is the blocklist.
+- An interrupted transaction from before TV6 may be refused forward. Rollback stays available with no approval, then install shows the consent screen.
+- No deployment exists on Emma's PC today (SkyCraft is not installed).
+
+#### 2.10.6 JSON members
+
+- `required_approvals.native[].approval` and top-level `approvals_digest` (`plan --json`).
+- `install --expect-approvals`.
+- No change to `Plan`, `plan_digest`, the ledger, the approval record (`NativeArtifact`, closed) or `status --json`.
+- The WIP `status` member `native_missing` and the core `basis` enum are not added. The ids live as strings, like `release::REASONS`.
+
+#### 2.10.7 Crash injection and repair
+
+TV6 adds no ledger step. Install's gate runs before the ledger and the transaction exist, and approvals are written before the first ledger commit.
+
+- **Existing matrix extended.** The fault-at-every-step matrix, including the kept-in-place variant, is run on a plan that also writes `Data/x.bin` holding a PE and `mods.zip` holding a JAR. It converges to deployed or restored with no partial application.
+- **Approval deleted mid-transaction.** With the content approvals deleted after a crash at each step before `Deployed`, forward repair refuses with the rollback remedy and writes nothing. `--rollback` converges to restored.
+- **Revocation.** A blocklisted content-rule hash makes `launch` fail with `REVOKED_HASH`, while `uninstall` and `--rollback` succeed.
+- **Crash after approvals, before the ledger.** A fresh `plan --json` lists nothing missing. An install sent the old `approvals_digest` gets `PLAN_CHANGED`.
+
+#### 2.10.8 VA rows
+
+Each row names a mutation that must make it fail.
+
+| ID | Check | Negative control | Mutation check |
+|---|---|---|---|
+| VA26 | Fail-closed table: one fixture per row, as a pure function of (bytes, report) | a DDS-shaped plain file and an empty pinned file need none | delete any one row's arm, or change `matches!(format, …)` to drop `elf` or `macho` |
+| VA27 | B1: a ZIP, a 7z and a JAR holding a Mach-O, an ELF, a gzip or only text, at layer 1 and layer 4, each need approval (`container`); a file named `x.dat` that is a ZIP needs it; `x.zip` that is plain text does not | text-only `x.txt` | make the gate read `members.pe + class` (the WIP rule) |
+| VA28 | Content source: a planted stored report saying "plain data" for a PE written as `x.bin` changes neither `install`'s nor `plan --json`'s set. `launch` and `status` on a pre-TV6 fixture ledger are unchanged and read no file (byte-identical data folder) | the same plan without a planted report | route install through the store (WIP `Cached`) |
+| VA29 | Consent binding: `approvals_digest` is stable for the same bytes and store; install with a wrong or missing `--expect-approvals` is `PLAN_CHANGED` with no write; an approval recorded between plan and install is `PLAN_CHANGED` | the matching digest installs | drop the comparison, or hash the plan only |
+| VA30 | Floor and upgrade: every name-rule file still needs approval whatever its content (a `.dll` holding text) | a `.dll` already approved is not asked again | let content remove a floor entry |
+| VA31 | Crash and repair (2.10.7) | rollback needs no approval | gate the rollback path |
+| VA32 | Memo: each distinct hash is analysed once per run (test counter) | two slots with one hash: one analysis | remove the map |
+| VA33 | Real SkyCraft archive, read-only, `#[ignore]` (`NOSBLOX_TEST_SKYCRAFT_ARCHIVE`, SHA-256 checked): record the approval set of the real plan's writes, expected to include `SkyCraft-Minecraft.zip` (`container`) | the outer archive keeps `artifact-id` | n/a (measurement for Emma) |
+
+**Windows-only parts of TV6:**
+- VA33: the cached `SkyCraft-0.1.2.zip` is on Emma's Windows PC.
+- The desktop real-CLI bridge tests.
+- The `cfg(windows)` deploy tests (deploy.rs has 30 `cfg(windows)` markers). New TV6 tests go outside them, and each must be checked.
+- Any live install (gate 2, Emma).
+
+**Portable:** the SkyCraft-shaped PE and JAR fixtures are synthetic bytes from `tests/inspect_support.rs` (`std` only), and `cli src/reports_tests.rs` has no `cfg(windows)`. So VA26 to VA32 run on the Mac.
+
+#### 2.10.9 Section 5 text
+
+> TV6 is `high_risk`: it changes the deploy approval gate (install, forward repair) and the consent binding. Review budget, declared at the start of the build: one independent review after implementation, one fix round, one recheck. Open findings after that go to the backlog, not into another loop. The build starts from this text. It reuses only the WIP's `PlanFile`, `plan_files`, `pinned_empty`, the gate ordering (blocklist, then the set) and the rollback remedy message (f63f22a).
+
+---
+
+#### 2.10.10 Decisions (TV6)
+
+**Taken, each with its default and one line why:**
+
+1. **Container rule: every ZIP, JAR or 7z needs approval.** Why: it matches `release.rs`, and B1 can't be reopened by a later analyser.
+2. **Member counts `macho` and `elf` are added in TV7.** Why: they complete the display. TV7 bumps the analyser anyway.
+3. **Stored reports never narrow the approval set.** Why: they are same-user files written before approval (2.2) and not tamper-proof.
+4. **`launch`, `status` and repair of a `Deployed` ledger keep the floor; no `launch --approve-native`.** Why: they never newly block a deployment, and the blocklist still covers every written hash.
+5. **Forward repair while writes remain uses the content rule, from post-images.** Why: those are the exact bytes repair writes, and rollback is always the way out.
+6. **A separate `approvals_digest`, with `PLAN_CHANGED` on mismatch.** Why: `fetch`'s `--expect-plan` stays unchanged, and the desktop already handles that code.
+7. **Fat64 is recognised, not analysed.** Why: it is the smallest code, it fails closed under TV6, and fat64 is rare.
+8. **`CAFEBABE` that is not a class file is always `macho`.** Why: it closes the hole where a count of 65,536 or more falls to `unknown`.
+9. **`keychain-read` is a new capability id.** Why: a capability text must not name the wrong platform. Changing the shared text would blur the Windows sentence.
+10. **ANALYZER is 2 for TV7 only.** Why: TV6 changes no parser, so baselines are reset only once.
+11. **Command-walk budget of 2 × file size.** Why: two passes, the same rule as the scan budget.
+12. **Pinned-empty files need no approval.** Why: the WIP and `release.rs` both do this.
+
+**Only Emma can decide.** None of these weakens a gate, but each changes what a player must approve:
+
+1. **The concrete new approval list for SkyCraft.** It includes `SkyCraft-Minecraft.zip` and any other written container. It is in her 2026-11-19 "complete all", but she should see the VA33 measurement before merge.
+2. **"Every container" instead of 2.8's "a container holding them".** Default: every container.
+3. **Extending the name floor** to `release::NATIVE_SUFFIXES` and `SCRIPT_SUFFIXES`. Default: yes. Its effect on SkyCraft is not measured.
+4. **The marker list.** Default: `MZ`, `#!`, gzip, tar, cab, rar and BSA count; Papyrus `.pex` does not.
+5. **For her information:** an interrupted pre-TV6 transaction may need a rollback instead of forward repair. A content-only approval is revoked through the blocklist, not by deleting the record.
+
+---
+
+### 2.11 Curator records: the local slice (HX15, TV10, TV11)
+
+**Status.** Specified 2026-11-28 (coordinator, from a design pass); not built.
+
+**What it does.** A curator's review, revocation, malware report, build-provenance attestation or rebuild record reaches nosblox as a signed Nostr event, in one of two ways:
+- a bundled file in `registry/catalog/`;
+- a file the player imports with `nosblox catalog import-records`.
+
+**Where it is checked.** In core, offline, against curator public keys pinned in the catalog. nosblox:
+- never fetches from a relay;
+- never publishes anything;
+- never signs;
+- never holds a secret key.
+
+AGENTS.md "No antivirus scan or online revocation" stays as it is.
+
+**Platforms.** The Mac (Apple Silicon) is now the primary development machine. Every test in this section runs on macOS and Windows unless it is marked **Windows only**.
+
+#### 2.11.1 Rules
+
+1. **Records are data.**
+   - No tag or content value ever becomes a path, a command, a URL that nosblox opens, or a fetch.
+   - URLs are compared and shown as text only.
+2. **No verdicts.**
+   - A record names a check: who, which exact SHA-256, when, and what.
+   - It never raises `level`: VA8 still holds, and `scanned`, `source-matched` and `reviewed` stay unreachable.
+   - It never grants or skips consent, and never removes a blocklist entry.
+   - The hub-redesign 4.3 words are refused in every positive record.
+3. **Fail closed for revocations, fail quiet for positive facts.** This is defined per path in 2.11.6.
+4. **Only pinned keys count.** A record from a key that `curators.json` does not list:
+   - never blocks;
+   - is never shown on an item page;
+   - only appears in `check-records` and `import-records` output as `skipped: unknown-key`.
+5. **Revocation is terminal (3.3).**
+   - No record, `expiration` tag, deletion request or later event lifts a revocation.
+   - Kind 1985 and kind 1984 are regular events: nothing replaces them.
+6. **Uninstall stays usable.**
+   - Records join the gate only through `TrustStore::check_hashes`, which install, replay, approval and launch call.
+   - Uninstall, restore, repair-rollback, `remove`, `release remove`, `stop` and `user-file forget` never read the record store.
+
+#### 2.11.2 Trust root: `registry/catalog/curators.json` (`nosblox-catalog-curators/v1`)
+
+```json
+{
+  "schema": "nosblox-catalog-curators/v1",
+  "curators": [
+    {
+      "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+      "name": "Fixture curator",
+      "roles": ["curator"],
+      "status": "active",
+      "added_on": "2026-11-28",
+      "added_by": "Fixture",
+      "evidence": "Synthetic test key (secret key 1); fixtures only, never shipped."
+    },
+    {
+      "pubkey": "<x-only public key of synthetic secret key 4, computed in the test>",
+      "name": "Fixture old curator",
+      "roles": ["curator"],
+      "status": "retired",
+      "added_on": "2026-11-01",
+      "added_by": "Fixture",
+      "evidence": "Synthetic test key.",
+      "retired_on": "2026-11-20",
+      "retired_reason": "Rotated to a new key."
+    }
+  ]
+}
+```
+
+**Validation.** Any failure gives `INVALID_CATALOG` (fail closed, as HX9 does).
+- No unknown member.
+- At most 16 keys.
+- `pubkey` is 64 lower-case hex and parses as a BIP-340 x-only key. Pubkeys are distinct and names are distinct.
+- `roles` is a non-empty, duplicate-free subset of `curator` and `verifier`.
+- `status` is `active` or `retired`. `retired_on` and `retired_reason` are present exactly when the key is retired.
+- Dates are `YYYY-MM-DD`.
+- Every string passes HX9's `check_strings`: no `UNRESOLVED`, no verdict word.
+
+**Today.** The repository ships **no** `curators.json`. A missing file means no pinned key, so every signed record is `unknown-key`.
+
+**Synthetic keys.** Fixtures use the secret keys 1, 2, 3 and 4:
+- 1 is the curator. Its pubkey is the x-coordinate of G.
+- 2 is the verifier (`c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5`).
+- 3 is an unpinned key and also the NIP-94 file publisher (`f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9`, the BIP-340 vector 0 key).
+- 4 is the retired curator.
+
+A repository test fails if a shipped `curators.json` contains any fixture key.
+
+**Adding a key.**
+- One reviewed commit to `curators.json`.
+- The key comes only from the curator's own source, with Emma's approval. This mirrors the `tipRecipients` rule.
+- `evidence` names that source and the date.
+
+**Retiring a key.**
+- Set `status: retired`, `retired_on` and `retired_reason`. A key is never deleted.
+- Effect: positive facts from a retired key are no longer shown, whatever their `created_at`, because a stolen key can backdate.
+- Revocations from a retired key keep blocking (fail closed).
+
+**Roles.**
+- `curator` may sign all five record types.
+- `verifier` may sign `build-provenance` and `rebuilt-and-matched` only.
+- A revocation blocks only when its key has the `curator` role.
+
+#### 2.11.3 Record formats
+
+**Kinds used.** Only standard NIPs:
+- NIP-32 labels (kind 1985) for reviews, revocations and the two TV11 records;
+- NIP-56 reports (kind 1984) for malware reports;
+- NIP-94 file metadata (kind 1063) as supporting data for a report.
+
+**Alternatives considered and not used:**
+- NIP-78 (kind 30078) is meant for app data that skips interoperability.
+- NIP-85 assertions are addressable web-of-trust scores.
+- An addressable custom kind would be an invented kind.
+
+**No NIP defines a revocation or a rebuild result.** Both are NIP-32 labels in the nosblox namespace, which is a nosblox vocabulary on a standard kind, not a new kind.
+
+**Namespace.** `L` = `nosblox.trust`, the namespace architecture.md 4.11 layer 6 already names. It is not reverse-DNS, because nosblox has no domain. Emma may change it before anything is ever published.
+
+**Envelope (every record), checked in this order.** Any failure is an integrity failure.
+- **Members.** Exactly `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and `sig`. No other member and no duplicate member. The types are those of NIP-01.
+- **Hex fields.** `id` is 64 lower-case hex, `pubkey` is 64 lower-case hex and a valid x-only key, and `sig` is 128 lower-case hex.
+- **`created_at`.** An integer from 0 to 4,294,967,295.
+- **Tags.** 1 to 32 tags, each with 1 to 8 strings, each string at most 1,024 bytes.
+- **Content.** At most 4,096 bytes. The whole event is at most 16 KiB.
+- **Text.** No string contains a control character or a bidi format character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). This sidesteps the NIP-01 escaping rules: with no control characters, serde_json compact output equals the NIP-01 serialization.
+- **`id`.** Must equal SHA-256(`serde_json::to_vec(&(0, pubkey, created_at, kind, tags, content))`). This is the same call `nostr` 0.45.5 makes in `EventId::compute`.
+- **`sig`.** Must be a valid BIP-340 signature over the 32 `id` bytes with `pubkey`.
+
+The examples below use a synthetic file:
+- `created_at` 1795867200 is 2026-11-28T12:00:00Z;
+- `x` is the SHA-256 of empty input (a stand-in hash);
+- the URL is `https://example.test/fixture/releases/download/1.0.0/fixture-1.0.0-windows.zip`.
+
+`id` and `sig` are computed by the fixture generator. It signs with `sign_schnorr_with_aux_rand` and 32 zero bytes of aux, so the signatures are deterministic and BIP-340 vector 0 can be reproduced.
+
+**R1. Review (HX15), kind 1985**
+
+```json
+{
+  "id": "<64 hex, computed>",
+  "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "created_at": 1795867200,
+  "kind": 1985,
+  "tags": [
+    ["L", "nosblox.trust"],
+    ["l", "reviewed", "nosblox.trust"],
+    ["r", "https://example.test/fixture/releases/download/1.0.0/fixture-1.0.0-windows.zip"],
+    ["x", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    ["read", "install-scripts"],
+    ["read", "capability-report"],
+    ["read", "licence"]
+  ],
+  "content": "Read the install script and the capability report of this exact file.",
+  "sig": "<128 hex, computed>"
+}
+```
+
+- **Tags.**
+  - Exactly one `L`, one `l` (`reviewed`, with the namespace as its mark), one `r` and one `x`.
+  - 1 to 7 distinct `read` values from HX9's `READ_ITEMS`.
+  - An optional NIP-40 `expiration`, as 1 to 10 ASCII digits.
+  - No other tag.
+- **Content.** An optional note.
+- **Binding to the catalog.**
+  - `x` must be an artifact hash pinned by some entry: v1 `artifacts` or v2 `release.artifacts`.
+  - `r` must equal that artifact's manifest `source_url` exactly.
+- **Why `r` and `x`.** NIP-32 targets only `e`, `p`, `a`, `r` or `t`. The pin's official URL is the target, and the hash is label data. This is the form the TV11 row already names.
+
+**R2. Revocation (HX15), kind 1985.** Same envelope.
+
+```json
+"tags": [
+  ["L", "nosblox.trust"],
+  ["l", "revoked", "nosblox.trust"],
+  ["r", "https://example.test/fixture/releases/download/1.0.0/fixture-1.0.0-windows.zip"],
+  ["x", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]
+],
+"content": "Upstream withdrew this release: its installer writes outside the game folder."
+```
+
+**Revocation core.** A record that has all of the following blocks every hash in its `x` tags:
+- an envelope that passes;
+- a pinned key with the `curator` role, active or retired;
+- kind 1985;
+- an `l` tag of `revoked` with the mark `nosblox.trust`;
+- at least one `x` tag holding 64 lower-case hex.
+
+Deviations still block, with a warning:
+- extra or missing tags give `extra-tags-ignored` or `target-missing`;
+- `expiration` gives `expiration-ignored`;
+- an out-of-range date gives `date-out-of-range`;
+- a missing or verdict-word reason gives `reason-not-shown`.
+
+The hash does **not** have to be pinned by the catalog. A revocation is honoured for any hash that `check_hashes` is asked about: port outputs, pinned-release artifacts and user files included.
+
+**R3. Malware report (TV10), kind 1984 (NIP-56), plus its kind 1063 file event (NIP-94)**
+
+```json
+{
+  "id": "<64 hex, computed: F>",
+  "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+  "created_at": 1795867200,
+  "kind": 1063,
+  "tags": [
+    ["url", "https://example.test/fixture/releases/download/1.0.0/fixture-1.0.0-windows.zip"],
+    ["m", "application/zip"],
+    ["x", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"]
+  ],
+  "content": "fixture 1.0.0 for Windows",
+  "sig": "<128 hex, computed>"
+}
+```
+
+```json
+{
+  "id": "<64 hex, computed>",
+  "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+  "created_at": 1795867200,
+  "kind": 1984,
+  "tags": [
+    ["x", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "malware"],
+    ["e", "<F>", "malware"],
+    ["p", "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"]
+  ],
+  "content": "Windows Defender on the curator's PC flagged this file on 2026-11-27; looking into it.",
+  "sig": "<128 hex, computed>"
+}
+```
+
+- **Report tags.**
+  - One `x` whose third element is `malware` or `other`.
+  - One `e` naming the 1063 event, with the same type.
+  - One `p` equal to the 1063 event's author.
+  - An optional `expiration`. Nothing else: `server` is refused, because nosblox never fetches.
+- **Required supporting event.** The named 1063 event must be in the same file, or already in the store.
+  - Its envelope must pass. Its author can be any key.
+  - Tags: `url` (HTTPS, never fetched), `m` and `x`; optional `ox` and `size`.
+  - Its `x` must equal the report's `x`.
+  - It produces no fact by itself and is stored beside the report.
+- **Binding.** `x` must be pinned by the catalog, as for R1.
+- **Effect.** A report is a dated observation, never a block and never a verdict.
+- **Signers.** Only pinned `curator` keys are shown.
+
+**R4. Build provenance (TV11), kind 1985**
+
+```json
+"tags": [
+  ["L", "nosblox.trust"],
+  ["l", "build-provenance", "nosblox.trust"],
+  ["r", "https://example.test/fixture/releases/download/1.0.0/fixture-1.0.0-windows.zip"],
+  ["x", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+  ["repo", "https://example.test/fixture"],
+  ["commit", "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"],
+  ["workflow", ".github/workflows/release.yml"]
+],
+"content": ""
+```
+
+- `repo` is HTTPS, display only.
+- `commit` is 40 or 64 lower-case hex.
+- `workflow` is 1 to 256 characters, relative, with no `..`. It is display text only.
+- Signers: `curator` or `verifier`.
+- Meaning: the signer says the upstream's provenance names this workflow, repository and commit. nosblox did not check an upstream attestation itself; that is hub 4.1 item 6, which needs a new dependency.
+
+**R5. Rebuilt and matched (TV11 reproducible-build evidence), kind 1985.** Same as R4, with `l` = `rebuilt-and-matched` and no `workflow` tag.
+
+**Store and bundle file shape (`nosblox-curator-records/v1`).**
+
+```json
+{ "schema": "nosblox-curator-records/v1", "events": [ { "...event...": "" } ] }
+```
+
+- At most 1 MiB and 1,024 events.
+- A regular file with link count 1; links are refused.
+- No other input format is accepted. The player wraps a single event if needed.
+
+#### 2.11.4 Where records come from
+
+1. **Bundled: `registry/catalog/records.json`.** Optional; none ships today.
+   - Read by `Catalog::load` on every load, beside `curators.json`.
+   - Strict: any integrity failure, unknown key, unsupported record, positive-profile mismatch, verdict word, duplicate id, or revocation of a hash pinned by a release that is not `revoked` (the HX9 coherence rule, extended) gives `INVALID_CATALOG`.
+   - Time-dependent checks never invalidate the catalog. They only hide positive facts at read time.
+2. **Imported: `<data>/curator-records.json`.** Written only by `catalog import-records`.
+3. **Every read checks the raw events again.** No derived "facts" file exists, so nothing in the data folder can produce "Reviewed by <curator>" without the curator's key.
+
+#### 2.11.5 Read-time evaluation
+
+`now` is a parameter. Tests inject it; the CLI passes the system clock. Duplicates are found by `id` across the bundle, the store and the input. They are kept once.
+
+| Record | Accepted when | Ignored quietly when (reason id) |
+|---|---|---|
+| R2 revocation | it has the core of R2 | `unknown-key`, `role` |
+| R1, R3, R4, R5 | the profile matches exactly; key active with the right role; hash pinned and `r` equal to its source URL; no verdict word; FORMAT_EPOCH (1793491200, 2026-11-01) ≤ `created_at` ≤ `now`+600; not expired | `unknown-key`, `retired-key`, `role`, `unsupported`, `profile`, `not-in-catalog`, `verdict-word`, `too-old`, `future`, `expired` |
+
+**Ordering and replacement.**
+- Per curator and hash, the latest review (and latest R4 or R5) is shown. Ties go to the lowest `id`, the NIP-01 rule.
+- The result does not depend on import order.
+- Revocations are a union; the badge shows the earliest.
+- Reports: at most 8, newest first.
+- NIP-09 deletions are not accepted in this slice (`unsupported`). When they are added later, one never lifts a revocation.
+
+#### 2.11.6 Fail-closed and fail-quiet, per path
+
+**Bundled file.** Any failure gives `INVALID_CATALOG`, as HX9 does today. Install and launch refuse; uninstall still works.
+
+**Store, at every `check_hashes`.** These give `INVALID_CURATOR_RECORDS`, which refuses install, replay, approval and launch:
+- the file is unreadable, over its bounds, the wrong schema, or a link;
+- any event fails its envelope check.
+
+This happens even when no catalog is bound, because the envelope check needs no pinned key. In `status --json` and `port-status --json` it shows as `blocklist: unreadable`, and the command does not fail. Recovery is deleting the file, which the message names. That also drops imported revocations, and the message says so.
+
+**Input to `import-records`.**
+- **All or nothing on integrity.** Any envelope failure refuses the whole file: `INVALID_CURATOR_RECORDS` with the event index and reason, and nothing is written.
+- **A pinned curator's revocation with no usable `x`** also refuses the whole file, loudly, so a revocation is never silently dropped.
+- **Policy outcomes are per record.** Unknown key, unsupported, not in the catalog, expired, retired and so on are skipped and listed, and the rest is imported. This lets a file that holds several curators' records import the pinned ones. It is a refinement of all-or-nothing, and the reason is that deletion is always open to an attacker offline, so refusing the whole file for policy outcomes protects nothing.
+
+**How each kind of bad record behaves:**
+- forged or tampered: refused (integrity);
+- malformed: integrity refusal, or for a revocation, kept with warnings when its core holds;
+- duplicated: stored once;
+- older: shown only if it is the latest;
+- future-dated: a revocation is honoured; a positive fact is hidden until its time.
+
+#### 2.11.7 What a checked record changes
+
+**Revocation.** `check_hashes` runs in this order: hash validation, bundled revocations (HX9 unsigned and bundled signed), imported records, local blocklist.
+- The error is `REVOKED_HASH`: "SHA-256 <h> is revoked by curator <name> (<short key>) on <date>: <reason>. Install and launch are blocked; uninstall/restore remains available."
+- Evidence: `blocklist: listed`, `level: blocked`.
+- `updates --json` (HX14): `installed-pin-revoked`.
+
+**Review.** "Reviewed by <curator name from curators.json>, <UTC date of created_at>", with the `read` list in the details.
+
+**Report.** "Reported by <curator>, <date>". The type is shown as its NIP-56 id in code style, and the text as bounded untrusted text. Tone is notice. It never blocks.
+
+**Provenance.** "Build provenance": "<signer> signed a record that says <workflow> in <repo> built this file at <commit>. It says how it was built, not whether it is harmless."
+
+**Rebuild.** "Rebuilt and matched": "<signer> signed a record on <date> that says they rebuilt <commit> and got identical bytes. It says the bytes match that source, not what the code does."
+
+**Evidence (2.4).** Two outcome sets gain one value each. The nine ids are unchanged and `level` is unchanged.
+- `curator-attestation` gains `recorded`: "A curator review is recorded for every pinned file of this package". Worst first: `none`, `recorded`.
+- `reproducible-build` gains `recorded`: "A signed record says a rebuild matched every pinned file". Worst first: `not-run`, `recorded`.
+- Both are computed over the current pin's artifact hashes, by one function in core (`hub::record_outcomes`). That function feeds new members of `reports::EvidenceInput`.
+- A package with no pinned artifact hash (BO2Rust) stays `none` and `not-run`.
+
+#### 2.11.8 CLI
+
+`check-records` and `import-records` are added to `RESERVED_IDS`. Both run after the data folder is resolved.
+
+**`nosblox catalog check-records <file> [--json]`**
+- Read-only, no lock. It needs the bound catalog for keys and pins.
+- JSON: `{schema, file_state, events:[{index, id, kind, record, outcome, reason?, warnings[], sha256?, curator?, on?, already_imported}]}`.
+  - `outcome` is `accepted`, `duplicate`, `skipped` or `invalid`.
+  - `record` is `review`, `revocation`, `report`, `file-event`, `build-provenance`, `rebuilt-and-matched` or `unknown`.
+- Exit 0 when the file was read. A file that cannot be read exits 1 with `INVALID_CURATOR_RECORDS`.
+- Human output: one line per event, then the counts.
+
+**`nosblox catalog import-records <file> [--yes] [--json]`**
+- The same evaluation, then the summary, then the existing typed-YES confirmation. JSON without `--yes` gives `CONFIRMATION_REQUIRED` and writes nothing.
+- Then, under `Engine::lock` (`BUSY` when it is held):
+  - read the current store with the normal reader (an invalid store gives `INVALID_CURATOR_RECORDS`, and it is not changed);
+  - append the accepted, non-duplicate events and their supporting 1063 events;
+  - check the candidate bytes with the reader;
+  - `util::atomic_write`;
+  - reload.
+- More than 1,024 events or 1 MiB gives `CURATOR_RECORDS_FULL`, and nothing changes.
+- An input with no catalog bound gives `NO_CATALOG`.
+- There is no removal command (revocation is terminal).
+
+**Fixed texts.** They go in one table and are checked by VA17. None of them uses safe, clean, clear, verified, trusted, malware or virus. Proposed:
+- question: "Import these curator records? A revocation in them blocks install and launch of that exact file on this PC; uninstall and restore stay available. Reviews and reports are dated records, not a promise."
+- refused file: "This file holds a record nosblox cannot read or whose signature does not match. Nothing was imported. Ask the curator for an undamaged copy."
+
+**`catalog show <id> --json` and `catalog list --json`.**
+- These now read the store from `--data-dir` or the default data folder.
+- Each artifact gains `records: {reviews[], revocations[], reports[], provenance[], rebuilds[]}`. Each item carries `source` (`bundled-signed` or `imported`), `event_id`, `curator`, `pubkey`, `on`, and the per-kind fields; revocations also carry `warnings`.
+- A top-level `records_state: {bundled: "none"|"read", imported: "none"|"read"|"unreadable", error: null|code}`.
+- An unreadable store never makes `show` fail.
+- The HX9 members `review`, `revocation` and `installable` are unchanged.
+- Human `show` adds one line per record and the line "Curator records on this PC could not be read: <code>" when needed.
+
+**`inspect`.** Unchanged: records are not file analysis, and `catalog show` is the one place they appear.
+
+#### 2.11.9 Desktop (minimal)
+
+**Backend.** One read-only bridge command, `catalog_show(id)`, which runs `catalog show <id> --json`.
+- The response is bounded to 256 KiB.
+- At most 8 records per kind per artifact, and only hashes known to the package.
+- Strings go through `untrustedText` and `<bdi>`; dates must be `YYYY-MM-DD`; unknown members are dropped.
+- A revocation that cannot be projected still shows a blocking fact: "Revoked (details could not be shown)". This fails closed, like `blocklistFact`.
+
+**Frontend.**
+- `CheckInput.records` adds `ReportRecord`, `ProvenanceRecord` and `RebuildRecord`.
+- `CheckKind` adds `report`, `provenance` and `rebuilt`, each with an icon in `CheckBadges.paths`.
+- `checkTexts` adds the 2.11.7 strings, the closed `read` labels and `records.unreadable`.
+- "How checks work" adds Revoked, Reported by, Build provenance and Rebuilt and matched.
+
+No import UI is built.
+
+#### 2.11.10 Crate placement (ADR 0016)
+
+**Module.** A verify-only module, `crates/nosblox-core/src/curator.rs`, using:
+- `secp256k1 = { version = "=0.30.0", default-features = false, features = ["alloc"] }`, already locked as `nostr` 0.45.5's dependency and present in the cargo cache;
+- the existing `sha2` and `serde_json`.
+
+APIs used: `Secp256k1::verification_only`, `XOnlyPublicKey::from_slice`, `schnorr::Signature::from_slice`, `verify_schnorr(&sig, &id_bytes, &pk)`. Tests sign with `Keypair::from_seckey_slice` and `sign_schnorr_with_aux_rand`.
+
+**Lockfile.** `Cargo.lock` gains one dependency edge, nosblox-core to `secp256k1 0.30.0`. It gains no `[[package]]`, and the desktop lockfile does not change. If `cargo build --offline` needs anything that is not cached, stop: that is gate 1.
+
+**C build.** `secp256k1-sys` builds C through `cc`. It already builds on both machines for `nosblox-social`.
+
+**Why core.**
+- The gate (`check_hashes`) and the CLI live in core.
+- `nosblox-cli` depends on core only.
+- architecture.md 4.2 puts "curator attestations, revocation" in the `trust` subsystem.
+
+**Rejected alternatives:**
+- verify in `nosblox-social` and write a facts file: the CLI cannot reach it, a facts file can be planted, and it adds a second writer of the data folder;
+- the `nostr` crate in core: it brings relay and identity types into core;
+- hand-written Schnorr;
+- `k256`: a new package, so gate 1.
+
+**Later.** A relay fetch would live in `nosblox-social` and hand raw events to the import path. Core would still do the checking.
+
+#### 2.11.11 Acceptance
+
+One test binary per bound catalog, because of the `BUNDLED_CATALOG` OnceLock. Each row names the mutation that must make it fail.
+
+| Row | Check | Mutation check |
+|---|---|---|
+| VA34 | **Envelope.** Positive: each profile R1 to R5 and the 1063 event pass. Negative controls, each rejected on its own:<br>• a tampered tag or content with the original `id` and `sig`;<br>• a random `sig`;<br>• a valid signature by key 3;<br>• kind 1 with R1's tags;<br>• `x` with 63 characters, upper-case hex or non-hex;<br>• upper-case `id`;<br>• an extra member or a duplicate member;<br>• a float `created_at`;<br>• a control or bidi character;<br>• over-bound tags or content. | Remove the id recompute (tampered tag passes); remove signature verification (random sig passes); remove the key pin (key 3 accepted); remove the kind check; remove the hash format check. |
+| VA35 | **Conformance.** Core and `nostr` 0.45.5 agree on the `id` and signature of 12 deterministic vectors (unicode, quotes, backslash, `/`, emoji, non-BMP, empty strings) and reject 4 bad ones. The vectors live in `crates/nosblox-social/tests/data/curator-vectors.json`: social `tests/curator_vectors.rs` uses `Event::from_json` with `verify` and `EventId::compute`; core regenerates the file and compares bytes. BIP-340 vectors 0 to 3 and one failing vector are taken from the cached `secp256k1-sys-0.10.1/.../schnorrsig/tests_impl.h`. | Pretty-print the serialization; sign with null aux (vector 0 no longer reproduces). |
+| VA36 | **Trust root.** Each `curators.json` defect gives `INVALID_CATALOG`. A missing file makes every record `unknown-key`. The shipped repository has no fixture key. Each case of the policy below is tested. | Drop the role check; filter revocations by `retired`; let an unknown key block. |
+| VA37 | **Positive policy.** Each rejection is tested once: `not-in-catalog`, `r` not equal to the source URL, `verdict-word` in the content, a self-declared field (`["trusted","true"]` tag, `["l","safe","nosblox.trust"]`), `future` (`now`+601), `expired`, `too-old`. The `now`+600 boundary is accepted. | Remove each check in turn. |
+| VA38 | **Duplicates and order.** The same file imported twice changes nothing on the second run. A shuffled import order gives byte-identical `catalog show` output. An older review imported after a newer one leaves the newer one shown. Ties go to the lowest id. | "Last imported wins"; drop dedupe (store count). |
+| VA39 | **Revocation fail-closed.** A revocation with extra tags, `expiration` or no reason still blocks and carries its warnings. A pinned-curator revocation with a bad `x` refuses the whole file. A file with one integrity failure writes nothing. A tampered store byte gives `INVALID_CURATOR_RECORDS` on install, approval and launch, and `blocklist: unreadable` in `status --json`. | Skip invalid events; honour `expiration`; per-record integrity. |
+| VA40 | **Gate and uninstall.** A deployed passthrough fixture: an imported revocation makes install, replay, approval and launch fail with `REVOKED_HASH`; uninstall restores exactly to the baseline listing; repair-rollback works. The same holds with a tampered store. **Windows only**, because passthrough deployment is Windows-only. | Remove the hook from `check_hashes`; make uninstall read the store. |
+| VA41 | **Gate on both platforms.** A port fixture whose output hash is revoked in the store: `prepare` and `launch` refuse, `remove` and `stop` work. A pinned-release fixture: `release play` refuses, `release remove` works. `TrustStore::check_hashes` unit tests. | As VA40. |
+| VA42 | **CLI.** `check-records` writes nothing (data-folder listing identical before and after). `import-records`: confirmation, `--json` without `--yes`, `BUSY`, `CURATOR_RECORDS_FULL` (file byte-identical afterwards), link refusal (a junction on Windows, a symlink on Unix), link count 1 after the write. `catalog show` and `list` members and `records_state`. `updates` gives `installed-pin-revoked`. The evidence outcomes `recorded`; `level` never `reviewed`. VA17 over the new tables. Reserved ids. | Drop the reader check of the candidate bytes; compute `level` from records. |
+| VA43 | **Bundled `records.json`.** The coherence rule, strictness, and the repository test over `registry/catalog`. | Allow a listed release with a revoked hash. |
+| VA44 | **Desktop.** The projection bounds, the fail-closed unprojectable revocation, the new facts and texts, the VA17 word test. Backend tests use a stand-in CLI or the mock. | Drop the fail-closed branch. |
+
+**Source scans:**
+- no `sign_schnorr`, `Keypair` or `SecretKey` in `crates/nosblox-core/src/`;
+- no `std::net` in `curator.rs`;
+- `nostr` appears in neither core's nor the CLI's `Cargo.toml`.
+
+**Platforms.** All rows except VA40 run on macOS and Windows.
+- Use `now` injection; take output names from the loaded package.
+- Use the platform's link primitive.
+- Core and CLI suites have historically needed Windows. New tests must not depend on that: no SkyCraft deployment outside VA40, and no Windows paths.
+
+#### 2.11.12 Risk and review
+
+- **high_risk:**
+  - the verifier (`curator.rs`);
+  - its hook in `TrustStore::check_hashes`;
+  - the store reader and writer;
+  - the `Catalog::load` changes (a bad file blocks everything).
+
+  The TV6 precedent applies: this is the install and launch gate.
+- **standard:** the view members, `updates`, the evidence outcomes, the CLI text, the desktop bridge and UI, and the docs.
+- **Review budget:**
+  - one independent review of the high_risk parts, including an adversarial pass on forgery, serialization, fail-open paths and the uninstall path;
+  - one review of the standard parts;
+  - one fix round;
+  - one coordinator recheck on Mac and Windows.
+
+  Open findings go to the backlog and are not looped.
+
+#### 2.11.13 Still missing after the slice (backlog text)
+
+**HX15** — done (fixtures) for the local slice. Missing:
+- relay fetch and publish (needs Emma to lift "no online revocation"; it would belong to `nosblox-social`);
+- Emma's real curator key, from her own source;
+- a way for her to sign records (her own tool, or a typed signing operation in `nosblox-social`);
+- any real record;
+- following extra curators;
+- NIP-09 deletions;
+- signed revocation of a source-built port by commit (HX9's `release.revocation` covers shipped data);
+- desktop import.
+
+**TV10.** Missing:
+- relay fetch (still "no online revocation");
+- NIP-94 kind 1063 events for any pinned file;
+- reports from players or friends (the social plane, and an anti-brigading policy per architecture 4.11 layer 7);
+- creator-signed revocations (no creator Nostr keys exist);
+- report types other than `malware` and `other`.
+
+**TV11.** Missing:
+- a verifier service and its key;
+- a second curator;
+- nosblox's own check of an upstream attestation (Sigstore or GitHub: a new dependency and an ADR);
+- nosblox's own rebuild-and-compare (4.1 item 7);
+- any level change from records.
+
+---
+
+#### 2.11.14 Lines to change (current text, then proposed text)
+
+**AGENTS.md "Manifest and admission"**
+- Current: "Relay traffic and Nostr keys belong to `nosblox-social` only, never to manifests or deploy."
+- Proposed: "Relay traffic and Nostr secret keys belong to `nosblox-social` only, never to manifests or deploy. Core may check a curator record's signature against a public key pinned in `registry/catalog/curators.json`, offline (verification-and-tips.md 2.11, ADR 0016); it never signs, holds a secret key or contacts a relay."
+
+**AGENTS.md**
+- Current: "Check the local blocklist before install/replay and every launch."
+- Proposed: "Check the local blocklist, the catalog's bundled revocations and checked curator revocation records (verification-and-tips.md 2.11) before install/replay and every launch."
+
+**AGENTS.md** — add after "...with the creator's official source with Emma's approval.":
+- Proposed: "A curator key is added to `registry/catalog/curators.json` only from the curator's own source with Emma's approval; tests use synthetic keys."
+
+**AGENTS.md** — add after "Approvals are consent, never malware-free verdicts." (this needs Emma's confirmation, see D7a):
+- Proposed: "A curator record names an exact hash, a date and a curator whose key the catalog pins; it is not a self-declared claim and never overrides consent or the blocklist."
+
+**AGENTS.md Work Mode**
+- Current: "...and for zap tips, because they sign with the player's identity and contact third-party hosts (verification-and-tips.md section 5); standard for the other milestone work."
+- Proposed: insert before "; standard": ", and for the curator-record verifier and its place in the install and launch gate (verification-and-tips.md 2.11)".
+
+**AGENTS.md "Current state"** — a new paragraph naming this slice and stating that it approves no gate. No change to "No antivirus scan or online revocation" or to the dependency line (ADR 0016 is its justification).
+
+**verification-and-tips.md 1.1** (hx-wave)
+- Current: "Core (`nosblox-core`) stays network-free and never holds Nostr keys."
+- Proposed: "Core (`nosblox-core`) stays network-free and never holds a Nostr secret key; it checks curator-record signatures against public keys pinned in the catalog (2.11, ADR 0016) and nothing else."
+
+**Status bullet** (hx-wave)
+- Current: "The rows of 2.8 (TV6, TV7, TV9 to TV11, TV13) are not built."
+- Proposed: "The rows of 2.8 TV6, TV7, TV9 and TV13 are not built; TV10 and TV11 have their local slice (2.11)."
+
+**2.4 table rows** (hx-wave)
+- `blocklist`:
+  - Current: `"Your own blocklist" | listed "On your own blocklist"; unreadable ... "Your blocklist file could not be read"`.
+  - Proposed: `"Your blocklist and revocations" | listed "On your own blocklist or revoked"; unreadable "Your blocklist or the curator records could not be read"`.
+- `reproducible-build`: add `recorded`.
+- `curator-attestation`: add `recorded` (texts in 2.11.7).
+
+**2.4 level paragraph**
+- Current: "nosblox has no antivirus, dependency, rebuild or reviewer evidence yet, so `scanned`, `source-matched` and `reviewed` cannot be reached."
+- Proposed: "Curator and rebuild records (2.11) are shown as named checks and never change the level, so `scanned`, `source-matched` and `reviewed` cannot be reached."
+
+**2.8 TV10 and TV11 "Why later" cells** — replace with "Local slice built (2.11); missing: <2.11.13>".
+
+**Sections 4, 5, 6, 7 and 8** — add:
+- the secp256k1 bullet;
+- the risk bullet and the files rows;
+- VA34 to VA44;
+- the amended-lines list;
+- the Emma items.
+
+**hub-redesign.md 3.2** (hx-wave) — after "Later (D7): ... never a default trust grant.", add: "**Local slice (HX15):** signed records from a bundled file and a local import, checked offline in core against `curators.json`; no relay (verification-and-tips.md 2.11)."
+
+**hub-redesign.md 4.4**
+- "Build provenance" current: "A signed attestation says <workflow> in <repo> built this at <commit>. It says how it was built, not whether it is harmless."
+  - Proposed: "<signer> signed a record that says <workflow> in <repo> built this at <commit>. It says how it was built, not whether it is harmless."
+- "Rebuilt and matched" current: "Rebuilt from <commit> on <date> with identical bytes."
+  - Proposed: keep it for nosblox's own rebuild, and add "(from a record) <signer> signed a record on <date> that says they rebuilt <commit> and got identical bytes."
+- New row: "Reported by <curator>, <date> | A curator's report about this exact file. An observation, not a verdict; it does not block install, a revocation does."
+
+**hub-redesign.md 4.4 "Reviewed by"** — optional:
+- Current: "A person read the scripts and capability report for this exact file."
+- Proposed: "A person looked at this exact file and recorded what they read." This is because `read` varies.
+
+**Section 8, row HX15** — set to "local slice specified".
+
+**Desktop strings**
+- `reports.ts` lines 122 to 125: the blocklist names and outcomes, as in 2.4 above.
+- `blockedNotice` current: "A file of this build is on your own blocklist. It cannot be approved or run while it is listed."
+  - Proposed: "A file of this build is on your own blocklist or revoked. It cannot be approved or run."
+- `checkFacts.ts`: `blocklist.listed.label` and `blocklist.listed.description`, the same way.
+
+**registry/catalog/README.md**
+- Layout: add `curators.json` and `records.json`.
+- "Nothing else is allowed" sentence: add both names.
+- Add the rules from 2.11.2 to 2.11.4.
+
+**ADR 0006** — a dated amendment note: offline signed curator records (ADR 0016); its rules stay.
+
+**architecture.md 4.11 layer 6 (contradiction to report)** — it says curators are "user-editable", that records carry "each check's result (pass, fail, not-run), report hashes, reviewer, date and expiry", and that they cover "one exact release and its artifact hashes". The slice instead has:
+- a pinned list only;
+- HX9's `read` items, with no pass or fail;
+- one hash per event.
+
+Either amend the line or record that the slice deliberately follows D0 and D7a.
+
+**.gitignore** — no change needed in the slice. Vectors go in `crates/nosblox-social/tests/data/*.json`, which is already allowed. Add `!registry/catalog/curators.json` and `!registry/catalog/records.json` together with the first real file.
+
+---
+
+#### 2.11.15 Decisions
+
+1. **Kinds:** NIP-32 1985 (`reviewed`, `revoked`, `build-provenance`, `rebuilt-and-matched`) and NIP-56 1984 with a required NIP-94 1063 event. No new kind; NIP-78 and NIP-85 are rejected.
+2. **Target:** `r` = the pinned `source_url`, with the hash in `x`. The `e`-to-1063 target comes later, once 1063 events exist.
+3. **Namespace:** `nosblox.trust`, as architecture.md already names it.
+4. **Where checking happens:** in core, on the already-locked `secp256k1` 0.30.0, plus ADR 0016. No new package.
+5. **Checked on every read:** the raw events, every time. No facts file.
+6. **Entry points:** an optional bundled `records.json` (none shipped) and `import-records`. No removal command.
+7. **Import:** all or nothing on integrity; per record on policy.
+8. **Revocations:** honoured for any hash; terminal; still honoured from retired keys; only the `curator` role blocks.
+9. **Positive facts:** strict profiles, catalog-bound, active keys only, time-bounded.
+10. **Level:** unchanged. Two evidence outcomes are added (`recorded`).
+11. **Commands:** `check-records` (rather than `verify-records`, because VA17 bans "verified" in output) and `import-records`. `inspect` is unchanged.
+12. **Desktop:** a read-only `catalog_show` bridge and the badges. No import UI.
+
+#### 2.11.16 Only Emma can decide
+
+- Her curator key, from her own source. Is it her player npub or a separate key? I recommend a separate key.
+- How she signs records.
+- The final `L` namespace.
+- Whether the D7a reading extends to signed records (D7a itself says it needs her confirmation).
+- Lifting "no online revocation" for relay fetch.
+- Whether a record may ever raise a level.
+- Whether reports from friends are ever shown.
+- Whether a verifier service and a second curator exist.
+
+#### 2.11.17 Files by crate
+
+- **nosblox-core:**
+  - `Cargo.toml` (secp256k1);
+  - new `src/curator.rs`;
+  - `src/hub.rs` (load `curators.json` and `records.json`, `RESERVED_IDS`, views, `updates`, `record_outcomes`);
+  - `src/trust.rs` (`check_hashes` hook);
+  - `src/reports.rs` (`EvidenceInput`);
+  - `src/lib.rs`;
+  - tests: new `tests/curator_records.rs`, `tests/curator_gate.rs` (its own binary), `tests/curator_support.rs`, plus updates to `tests/hub.rs`.
+- **nosblox-cli:**
+  - `src/hub.rs` (new subcommands, `show` with the data folder);
+  - `src/main.rs` (ordering);
+  - `src/reports.rs` (evidence inputs);
+  - `tests/hub_cli.rs` and a new `tests/curator_cli.rs`.
+- **nosblox-social:** test-only: `tests/curator_vectors.rs` and `tests/data/curator-vectors.json`.
+- **Desktop:**
+  - `apps/desktop/src-tauri/src/bridge.rs` (`catalog_show`) and its tests, plus `main.rs` registration;
+  - `apps/desktop/src/components/checks/checkFacts.ts` and `CheckBadges.tsx`;
+  - `src/api/reports.ts` and `src/api/types.ts`, the mock and fixtures;
+  - tests.
+- **Data and docs:**
+  - `registry/catalog/README.md`;
+  - `docs/adr/0016-curator-records.md`;
+  - `docs/adr/0006-payment-and-trust-boundaries.md`;
+  - `docs/design/verification-and-tips.md`, `docs/design/hub-redesign.md`, optionally `docs/design/architecture.md`;
+  - `AGENTS.md` and `docs/backlog.md`.
+
+**Mac note.** Every new test is designed to run on macOS and Windows. Only VA40 (the passthrough uninstall round trip) is Windows-only. secp256k1-sys already compiles on the Mac for nosblox-social.
+
 ## 3. Zap tips
 
 ### 3.1 Scope
