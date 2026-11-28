@@ -199,7 +199,7 @@ fn validate_blocklist(list: &Blocklist) -> Result<()> {
 
 /// The catalog directory whose `registry/catalog/` revocations join the local
 /// blocklist in every [`TrustStore::check_hashes`] (HX9). Set once per process.
-static BUNDLED_CATALOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+pub(crate) static BUNDLED_CATALOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Binds this process to the catalog shipped beside it. Later calls are ignored.
 pub fn use_bundled_catalog(catalog_dir: &Path) {
@@ -249,6 +249,11 @@ impl TrustStore {
         if let Some(catalog) = BUNDLED_CATALOG.get() {
             crate::hub::check_bundled_revocations(catalog, hashes)?;
         }
+        crate::curator::check_gate(
+            BUNDLED_CATALOG.get().map(PathBuf::as_path),
+            &self.data_dir,
+            hashes,
+        )?;
         let Some(list) =
             read_optional::<Blocklist>(&self.data_dir.join("blocklist.json"), "INVALID_BLOCKLIST")?
         else {
@@ -512,7 +517,10 @@ impl TrustStore {
     }
 }
 
-fn read_optional<T: DeserializeOwned>(path: &Path, code: &'static str) -> Result<Option<T>> {
+pub(crate) fn read_optional<T: DeserializeOwned>(
+    path: &Path,
+    code: &'static str,
+) -> Result<Option<T>> {
     reject_link_chain(path)?;
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_file() || metadata.len() > MAX_JSON_BYTES => {
@@ -529,6 +537,11 @@ fn read_optional<T: DeserializeOwned>(path: &Path, code: &'static str) -> Result
     {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(1).custom_flags(0x0020_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
     let metadata = file.metadata()?;

@@ -48,7 +48,7 @@ pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_RUNTIME_SCAN: usize = 256;
 /// `nosblox catalog list` and `nosblox catalog show` are subcommands; no entry may
 /// take their names.
-pub const RESERVED_IDS: [&str; 2] = ["list", "show"];
+pub const RESERVED_IDS: [&str; 4] = ["list", "show", "check-records", "import-records"];
 /// The two entries shipped before the catalog existed. Only they may be recorded
 /// without the candidate-to-listed history (hub-redesign.md D2); every later entry
 /// enters as `candidate`.
@@ -296,6 +296,9 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub entries: Vec<Entry>,
+    pub curators: crate::curator::Curators,
+    pub records: crate::curator::Records,
+    pub records_present: bool,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -335,7 +338,7 @@ pub fn iso_date(value: &str) -> bool {
     let number = |range: std::ops::Range<usize>| value[range].parse::<u32>().unwrap_or(0);
     (1..=12).contains(&number(5..7)) && (1..=31).contains(&number(8..10))
 }
-fn https_url(value: &str) -> bool {
+pub(crate) fn https_url(value: &str) -> bool {
     if value.chars().count() > 4096
         || value
             .chars()
@@ -489,9 +492,9 @@ impl Catalog {
             }
         }
         let mut folders = BTreeSet::new();
-        for (name, is_dir) in children(&root, MAX_ENTRIES + 2)? {
+        for (name, is_dir) in children(&root, MAX_ENTRIES + 4)? {
             match (name.as_str(), is_dir) {
-                (INDEX_FILE | README_FILE, false) => {}
+                (INDEX_FILE | README_FILE | "curators.json" | "records.json", false) => {}
                 (_, true) => {
                     folders.insert(name);
                 }
@@ -508,7 +511,44 @@ impl Catalog {
             .iter()
             .map(|id| Entry::load(catalog_dir, id))
             .collect::<Result<Vec<_>>>()?;
-        Ok(Some(Self { entries }))
+        let curators = crate::curator::load_curators(&root.join("curators.json"))?;
+        let records_present = !is_missing(&root.join("records.json"))?;
+        let records = crate::curator::read(&root.join("records.json"))
+            .map_err(|e| invalid(e.message))?
+            .unwrap_or_default();
+        let catalog = Self {
+            entries,
+            curators,
+            records,
+            records_present,
+        };
+        crate::curator::validate_bundle(&catalog)?;
+        let signed = crate::curator::bundled_revoked_hashes(&catalog);
+        for entry in &catalog.entries {
+            entry.coherence(&signed)?;
+        }
+        Ok(Some(catalog))
+    }
+
+    /// Official artifact URLs for one exact pin, across v1 and v2 manifests.
+    pub fn pin_urls(&self, hash: &str) -> Vec<&str> {
+        self.entries
+            .iter()
+            .flat_map(|e| e.manifests.values())
+            .flat_map(|p| {
+                p.artifacts
+                    .iter()
+                    .filter(|a| a.sha256 == hash)
+                    .map(|a| a.source_url.as_str())
+                    .chain(
+                        p.release
+                            .iter()
+                            .flat_map(|r| &r.artifacts)
+                            .filter(|a| a.sha256 == hash)
+                            .map(|a| a.source_url.as_str()),
+                    )
+            })
+            .collect()
     }
 
     pub fn entry(&self, id: &str) -> Option<&Entry> {
@@ -814,6 +854,16 @@ impl Entry {
                 return Err(invalid("Duplicate revocation record"));
             }
         }
+        Ok(())
+    }
+
+    fn coherence(&self, signed: &BTreeSet<&str>) -> Result<()> {
+        let revoked: BTreeSet<_> = self
+            .revocations
+            .iter()
+            .map(|r| r.sha256.as_str())
+            .chain(signed.iter().copied())
+            .collect();
         for release in &self.record.releases {
             let hits = release
                 .artifacts
@@ -1246,22 +1296,36 @@ fn listed_in(catalog: &Catalog, id: &str) -> Result<()> {
 
 /// `nosblox catalog list --json`.
 pub fn list_view(catalog_dir: &Path) -> Result<Value> {
+    list_view_with_records(catalog_dir, None, crate::curator::now())
+}
+pub fn list_view_with_records(catalog_dir: &Path, data: Option<&Path>, now: u64) -> Result<Value> {
     let catalog = Catalog::load(catalog_dir)?
         .ok_or_else(|| Error::new("NO_CATALOG", format!("{CATALOG_DIR} is missing")))?;
+    let (records, state) = crate::curator::views(&catalog, data, now);
     Ok(json!({
         "schema": VIEW_SCHEMA,
-        "entries": catalog.entries.iter().map(Entry::view).collect::<Vec<_>>(),
+        "entries": catalog.entries.iter().map(|entry| record_view(entry,&records,&state,data)).collect::<Vec<_>>(),
+        "records_state": state,
     }))
 }
 
 /// `nosblox catalog show <id> --json`.
 pub fn show_view(catalog_dir: &Path, id: &str) -> Result<Value> {
+    show_view_with_records(catalog_dir, id, None, crate::curator::now())
+}
+pub fn show_view_with_records(
+    catalog_dir: &Path,
+    id: &str,
+    data: Option<&Path>,
+    now: u64,
+) -> Result<Value> {
     let catalog = Catalog::load(catalog_dir)?
         .ok_or_else(|| Error::new("NO_CATALOG", format!("{CATALOG_DIR} is missing")))?;
     let entry = catalog
         .entry(id)
         .ok_or_else(|| Error::new("UNKNOWN_ENTRY", format!("{id} is not in the catalog")))?;
-    let mut view = entry.view();
+    let (records, state) = crate::curator::views(&catalog, data, now);
+    let mut view = record_view(entry, &records, &state, data);
     view["schema"] = VIEW_SCHEMA.into();
     Ok(view)
 }
@@ -1638,7 +1702,20 @@ fn update_item(catalog: Option<&Catalog>, data_dir: &Path, installed: &Installed
                 })
                 .unwrap_or(Value::Null)
         });
-    let revocation = hash_revocation.map(|r| json!(r)).or(release_revocation);
+    let signed = catalog.and_then(|c| {
+        let (records, _) = crate::curator::views(c, Some(data_dir), crate::curator::now());
+        installed.sha256.iter().find_map(|h| {
+            records
+                .get(h)
+                .and_then(|r| r["revocations"].as_array())
+                .and_then(|a| a.first())
+                .cloned()
+        })
+    });
+    let revocation = hash_revocation
+        .map(|r| json!(r))
+        .or(release_revocation)
+        .or(signed);
     let pending = entry.map(Entry::pending_updates).unwrap_or_default();
     // A pinned release that is the listed pin and unpacked may still wait for the
     // player's approval of its files: `release status` says so, read-only.
@@ -1896,4 +1973,141 @@ pub fn updates(catalog_dir: &Path, engine: &Engine) -> Result<Value> {
 /// The catalog folder for a catalog directory (for messages and tests).
 pub fn catalog_folder(catalog_dir: &Path) -> PathBuf {
     catalog_dir.join(CATALOG_DIR)
+}
+
+/// Add signed record members without changing HX9's unsigned members.
+fn record_view(
+    entry: &Entry,
+    records: &BTreeMap<String, Value>,
+    state: &Value,
+    data: Option<&Path>,
+) -> Value {
+    fn add(value: &mut Value, records: &BTreeMap<String, Value>) {
+        match value {
+            Value::Object(object) => {
+                if object.contains_key("sha256") {
+                    let found=object.get("sha256").and_then(Value::as_str).and_then(|h|records.get(h)).cloned()
+                        .unwrap_or_else(||json!({"reviews":[],"revocations":[],"reports":[],"provenance":[],"rebuilds":[]}));
+                    object.insert("records".into(), found);
+                }
+                for child in object.values_mut() {
+                    add(child, records);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    add(item, records);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut view = entry.view();
+    add(&mut view, records);
+    view["records_state"] = state.clone();
+    let mut hashes: BTreeSet<String> = entry
+        .record
+        .releases
+        .iter()
+        .flat_map(|r| &r.artifacts)
+        .map(|a| a.sha256.clone())
+        .collect();
+    hashes.extend(
+        entry
+            .manifests
+            .values()
+            .flat_map(|p| &p.user_files)
+            .flat_map(|f| &f.accepted)
+            .map(|a| a.sha256.clone()),
+    );
+    let local_hashes = || -> Result<Vec<String>> {
+        let Some(data) = data else {
+            return Ok(Vec::new());
+        };
+        let mut local = Vec::new();
+        for build in port_builds(data)?.into_iter().chain(release_setups(data)?) {
+            if build.entry == entry.record.id && build.error.is_none() {
+                local.extend(build.sha256);
+            }
+        }
+        let ledger = crate::trust::read_optional::<crate::deploy::Ledger>(
+            &data
+                .join("ledgers")
+                .join(format!("{}.json", entry.record.id)),
+            "INVALID_LEDGER",
+        )?;
+        if let Some(ledger) = ledger
+            .filter(|l| l.plan.package_id == entry.record.id && l.state != LedgerState::Restored)
+        {
+            local.extend(
+                ledger
+                    .plan
+                    .source_artifacts
+                    .iter()
+                    .map(|a| a.sha256.clone()),
+            );
+            local.extend(ledger.plan.writes.iter().map(|w| w.post_sha256.clone()));
+            local.extend(
+                ledger
+                    .plan
+                    .verified_present
+                    .iter()
+                    .map(|f| f.sha256.clone()),
+            );
+            local.push(ledger.plan.game_sha256);
+        }
+        Ok(local)
+    };
+    match local_hashes() {
+        Ok(local) => hashes.extend(local),
+        Err(_) => view["known_files_unreadable"] = true.into(),
+    }
+    // Only checked facts are projected. Paths and private user-file records never
+    // leave core; the item page receives hashes scoped to this package.
+    view["known_files"] = json!(
+        hashes
+            .into_iter()
+            .filter(|h| util::valid_hash(h))
+            .filter_map(|sha256| records
+                .get(&sha256)
+                .map(|r| json!({"sha256":sha256,"records":r})))
+            .collect::<Vec<_>>()
+    );
+    view
+}
+/// Both facts require a record for every artifact of the current pin.
+/// Empty pin sets never imply that a check happened.
+pub fn record_outcomes(catalog: Option<&Catalog>, data: &Path, id: &str, now: u64) -> (bool, bool) {
+    let Some(catalog) = catalog else {
+        return (false, false);
+    };
+    let hashes: Vec<_> = catalog
+        .entry(id)
+        .and_then(Entry::current)
+        .into_iter()
+        .flat_map(|r| &r.artifacts)
+        .map(|a| &a.sha256)
+        .collect();
+    if hashes.is_empty() {
+        return (false, false);
+    }
+    let (records, _) = crate::curator::views(catalog, Some(data), now);
+    let every = |kind: &str| {
+        hashes.iter().all(|h| {
+            records
+                .get(*h)
+                .and_then(|v| v[kind].as_array())
+                .is_some_and(|a| !a.is_empty())
+        })
+    };
+    (every("reviews"), every("rebuilds"))
+}
+
+/// Evidence callers use the catalog bound at CLI startup, without changing inspect.
+pub fn bound_record_outcomes(data: &Path, id: &str) -> (bool, bool) {
+    let catalog = crate::trust::BUNDLED_CATALOG
+        .get()
+        .and_then(|p| Catalog::load(p).ok())
+        .flatten();
+    record_outcomes(catalog.as_ref(), data, id, crate::curator::now())
 }

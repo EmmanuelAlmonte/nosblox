@@ -378,9 +378,9 @@ fn run(cli: Cli) -> Result<()> {
     match &cli.command {
         Action::Games => return games(&cli.steam_root),
         Action::Catalog {
-            view: Some(view), ..
-        } => return hub::view(&catalog, view),
-        Action::Catalog { package, .. } => {
+            package,
+            view: None,
+        } => {
             // SkyCraft plus the one runnable port (ports-m4.md slice 1). The
             // desktop library is built from this listing.
             let read = |id: &str| -> Result<Value> {
@@ -413,6 +413,12 @@ fn run(cli: Cli) -> Result<()> {
         Some(path) => path,
         None => util::data_dir()?,
     };
+    if let Action::Catalog {
+        view: Some(view), ..
+    } = &cli.command
+    {
+        return hub::view(&catalog, &data, view);
+    }
     if let Action::UserFile { command } = &cli.command {
         return user_files::run(&catalog, &data, command);
     }
@@ -1226,7 +1232,7 @@ fn prepare_port(
             // The source is still checked, so the command means the same thing each time.
             let work = runtime::WorkDir::new(data, &package)?;
             runtime::check_source(
-                &runtime::find_on_path("git.exe")?,
+                &runtime::find_on_path(if cfg!(windows) { "git.exe" } else { "git" })?,
                 source,
                 &recipe.rev,
                 work.path(),

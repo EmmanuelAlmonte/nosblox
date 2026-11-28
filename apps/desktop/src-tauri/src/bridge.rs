@@ -518,3 +518,37 @@ pub(crate) async fn verify(package: String) -> Result<Response, String> {
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
 mod tests;
+
+pub(crate) fn catalog_show_args(id: &str) -> Result<Vec<OsString>, String> {
+    if id.is_empty()
+        || id.starts_with('-')
+        || id.len() > 80
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("CATALOG_ID: invalid catalog id".into());
+    }
+    Ok(vec![
+        "catalog".into(),
+        "show".into(),
+        id.into(),
+        "--json".into(),
+    ])
+}
+pub(crate) fn catalog_show_response(text: String) -> Result<Response, String> {
+    if text.len() > 256 * 1024 {
+        return Err("CATALOG_RECORDS_BOUND: response exceeds 256 KiB".into());
+    }
+    Ok(Response::new(text))
+}
+/// Read only. All projection into check facts happens in the bounded window reader.
+#[tauri::command]
+pub(crate) async fn catalog_show(id: String) -> Result<Response, String> {
+    let args = catalog_show_args(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        catalog_show_response(CliBridge::locate()?.run(args)?)
+    })
+    .await
+    .map_err(|e| format!("CLI_TASK: {e}"))?
+}

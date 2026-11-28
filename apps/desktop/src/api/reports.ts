@@ -106,7 +106,7 @@ export const reportTexts = {
         title: 'What nosblox checked on this PC. These are local records, not a safety result.',
         none: 'nosblox has no records for this package on this PC yet. They appear in the install plan and after you install.',
         levels: { unverified: 'Unverified', blocked: 'Blocked' },
-        blockedNotice: 'A file of this build is on your own blocklist. It cannot be approved or run while it is listed.',
+        blockedNotice: 'A file of this build is on your own blocklist or revoked. It cannot be approved or run.',
         outcomeOther: 'Not reported',
     },
     checks: {
@@ -120,9 +120,9 @@ export const reportTexts = {
             'present': 'You approved these exact file hashes',
             'not-needed': 'No native file to approve',
         } },
-        'blocklist': { name: 'Your own blocklist', outcomes: {
-            'listed': 'On your own blocklist',
-            'unreadable': 'Your blocklist file could not be read',
+        'blocklist': { name: 'Your blocklist and revocations', outcomes: {
+            'listed': 'On your own blocklist or revoked',
+            'unreadable': 'Your blocklist or the curator records could not be read',
             'not-listed': 'Not on your own blocklist',
         } },
         'capability-report': { name: 'Capability report', outcomes: {
@@ -137,8 +137,8 @@ export const reportTexts = {
         } },
         'antivirus': { name: 'Antivirus scan', outcomes: { 'not-run': 'Not run' } },
         'dependency-scan': { name: 'Dependency scan', outcomes: { 'not-run': 'Not run' } },
-        'reproducible-build': { name: 'Independent rebuild', outcomes: { 'not-run': 'Not run' } },
-        'curator-attestation': { name: 'Reviewer statement', outcomes: { 'none': 'None' } },
+        'reproducible-build': { name: 'Independent rebuild', outcomes: { 'not-run': 'Not run', recorded: 'A signed record says a rebuild matched every pinned file' } },
+        'curator-attestation': { name: 'Reviewer statement', outcomes: { 'none': 'None', recorded: 'A curator review is recorded for every pinned file of this package' } },
     },
 } as const;
 

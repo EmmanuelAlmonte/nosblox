@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod catalog;
 pub mod components;
+pub mod curator;
 pub mod deploy;
 pub mod detect;
 pub mod hub;

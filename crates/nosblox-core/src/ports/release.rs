@@ -1961,6 +1961,9 @@ pub fn plan_play_with(
     admit(package, &Registry::bundled()?)?;
     let layout = ReleaseLayout::new(data_dir, &package.id)?;
     let inventory = inventory(package, &layout)?;
+    // Keep this before the platform refusal: macOS must still report a revoked
+    // hash or damaged store, even though it cannot run pinned-release Play yet.
+    TrustStore::new(data_dir)?.check_hashes(&recorded_hashes(&inventory))?;
     if inventory.target.platform != Platform::Windows || !cfg!(windows) {
         return Err(Error::new(
             "UNSUPPORTED_PLATFORM",

@@ -15,6 +15,9 @@ const paths: Record<CheckKind | 'missing', ReactElement> = {
     blocklist: <><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></>,
     review: <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></>,
     revoked: <><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></>,
+    report: <><path d="M5 3h14v18H5zM9 8h6M9 12h6M9 16h3"/></>,
+    provenance: <path d="M4 6h16v12H4zM8 10h8M8 14h4"/>,
+    rebuilt: <path d="M4 12a8 8 0 1 0 2-5M4 3v5h5"/>,
     missing: <path d="M6 12h12"/>,
 };
 

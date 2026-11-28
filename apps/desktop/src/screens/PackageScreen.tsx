@@ -1,3 +1,4 @@
+import { readCatalogRecords } from '../api/curator';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { InstallConfirmation, InstallPlan, LauncherApi, LauncherPackage, ProgressStep, DeploymentState } from '../api/types';
 import { missingGameMessage, primaryAction } from '../api/policy';
@@ -100,6 +101,7 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     howChecks?: () => void;
 }) {
     const [load, retry] = useLoad(() => api.getPackage(id), `${id}-${revision}`, { api, memo: `package:${id}` });
+    const [curatorLoad] = useLoad(async () => api.catalogShow ? api.catalogShow(id) : null, `${id}-${revision}`);
     const [identity] = useLoad(async () => { try { return await api.getIdentity(); } catch (e) { throw new Error(inviteErrorMessage(e)); } }, revision);
     const [setupOpen, setSetupOpen] = useState(false);
     const [selected, setSelected] = useState<InstallStepId | null>(null);
@@ -227,7 +229,9 @@ export function PackageScreen({ api, id, revision, autoPlay, back, backLabel = '
     useEffect(() => {
         if (setupOpen && step?.id === 'review' && !plan && !planning && !planError && !busy) void loadPlan();
     });
-    const facts = pkg ? deriveCheckFacts({ pkg, plan, port: port.view?.status ?? null }) : [];
+    const knownRecordHashes = new Set([pkg?.sha256, ...(plan?.downloads ?? []).map(d => d.sha256), ...(port.view?.status.runtime.outputs ?? []).map(o => o.sha256)].filter((h): h is string => typeof h === 'string'));
+    const curatorRecords = readCatalogRecords(curatorLoad.status === 'ready' ? curatorLoad.data : null, knownRecordHashes);
+    const facts = pkg ? deriveCheckFacts({ pkg, plan, port: port.view?.status ?? null, records: curatorRecords.records, recordsKnownHashes: curatorRecords.knownHashes, recordsUnreadable: curatorRecords.unreadable || curatorLoad.status === 'error' }) : [];
     const blocked = checksBlock(facts);
     const canRepair = !!api.repair;
     const primary: ItemPrimary | null = !pkg ? null : portPage

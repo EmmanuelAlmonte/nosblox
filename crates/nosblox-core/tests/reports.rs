@@ -1278,6 +1278,8 @@ fn va8_no_combination_of_checks_reaches_a_level_above_unverified() {
                             blocklist,
                             capability_report,
                             built_from_pinned_source,
+                            curator_recorded: true,
+                            rebuild_recorded: true,
                         });
                         seen += 1;
                         // `blocked` only for a listed hash; everything else is `unverified`.
@@ -1306,6 +1308,8 @@ fn va8_no_combination_of_checks_reaches_a_level_above_unverified() {
         blocklist: BlocklistCheck::NotListed,
         capability_report: CapabilityCheck::Ran,
         built_from_pinned_source: PinnedSource::Recorded,
+        curator_recorded: false,
+        rebuild_recorded: false,
     });
     assert_eq!(
         serde_json::to_value(&best).unwrap(),

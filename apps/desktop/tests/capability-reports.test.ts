@@ -394,7 +394,7 @@ describe('evidence: local records, never a verdict', () => {
     it('lists every check with its plain name and outcome under the fixed title', () => {
         const html = renderToStaticMarkup(React.createElement(EvidenceList, { evidence: nine }));
         expect(html).toContain('<p class="evidence-title">What nosblox checked on this PC. These are local records, not a safety result.</p>');
-        for (const [name, outcome] of [['Pinned hash', 'Every file matches its pinned hash'], ['Your approval on this PC', 'You approved these exact file hashes'], ['Your own blocklist', 'Not on your own blocklist'],
+        for (const [name, outcome] of [['Pinned hash', 'Every file matches its pinned hash'], ['Your approval on this PC', 'You approved these exact file hashes'], ['Your blocklist and revocations', 'Not on your own blocklist'],
             ['Capability report', 'Every file was read'], ['Built on this PC from the pinned commit', 'Recorded by nosblox'], ['Antivirus scan', 'Not run'], ['Dependency scan', 'Not run'], ['Independent rebuild', 'Not run'], ['Reviewer statement', 'None']])
             expect(html).toContain(`<dt><bdi>${name}</bdi></dt><dd><bdi>${outcome}</bdi></dd>`);
         expect(html).not.toMatch(/✓|✔|ico-ok|b-ok|ok-text|\sstyle=/);
@@ -403,8 +403,8 @@ describe('evidence: local records, never a verdict', () => {
         for (const [id, check] of Object.entries(reportTexts.checks))
             for (const [outcome, text] of Object.entries(check.outcomes))
                 expect(readEvidence({ level: 'unverified', checks: [{ id, outcome }] })!.rows[0]).toEqual({ id, name: check.name, outcome: text });
-        expect(readEvidence({ level: 'unverified', checks: [{ id: 'blocklist', outcome: 'unreadable' }] })!.rows[0]!.outcome).toBe('Your blocklist file could not be read');
-        expect(readEvidence({ level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] })!.rows[0]!.outcome).toBe('On your own blocklist');
+        expect(readEvidence({ level: 'unverified', checks: [{ id: 'blocklist', outcome: 'unreadable' }] })!.rows[0]!.outcome).toBe('Your blocklist or the curator records could not be read');
+        expect(readEvidence({ level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] })!.rows[0]!.outcome).toBe('On your own blocklist or revoked');
     });
     it('never reads a level above unverified, whatever a member says', () => {
         for (const level of ['scanned', 'source-matched', 'reviewed', 'Reviewed', 'safe', '']) {

@@ -141,8 +141,8 @@ describe('blocklisted and revoked', () => {
     const listed = { level: 'blocked', checks: [{ id: 'hash-pin', outcome: 'matches' }, { id: 'blocklist', outcome: 'listed' }] };
     it('puts the block first and says uninstall still works', () => {
         const facts = deriveCheckFacts({ pkg: { ...skycraft, evidence: listed } });
-        expect(facts[0]).toMatchObject({ kind: 'blocklist', label: 'On your blocklist', tone: 'danger', blocks: true });
-        expect(facts[0]!.description).toBe('A file of this package is on your own blocklist. It blocks install and launch; uninstall still works.');
+        expect(facts[0]).toMatchObject({ kind: 'blocklist', label: 'On your own blocklist or revoked', tone: 'danger', blocks: true });
+        expect(facts[0]!.description).toBe('A file of this package is on your own blocklist or revoked. It blocks install and launch; uninstall still works.');
         expect(checksBlock(facts)).toBe(true);
     });
     it('fails closed: a blocked level or a Blocked package shows the block', () => {
@@ -165,18 +165,20 @@ describe('blocklisted and revoked', () => {
 describe('VA17: check strings carry no verdict word', () => {
     const banned = ['safe', 'clean', 'clear', 'verified', 'trusted', 'malware', 'virus', 'ok', 'pass', 'passed', 'secure', 'harmless'];
     const verdict = (text: string): string | null => banned.find(word => new RegExp(`\\b${word}\\b`, 'i').test(text)) ?? (/no capabilities/i.test(text) ? 'no capabilities' : null);
-    it('checks every string of the table; the honesty line is the one named exclusion', () => {
+    it('checks every string of the table; only the named honesty and provenance denial texts are excluded', () => {
         const all = checkStrings(checkTexts);
         expect(all.length).toBeGreaterThan(100);
         const hits = all.filter(text => verdict(text) !== null);
-        expect(hits).toEqual([HONESTY_LINE]);
+        expect(hits).toEqual([HONESTY_LINE, checkTexts.provenance.description('x', 'x', 'x', 'x')]);
         expect(HONESTY_LINE).toBe('These checks show where a file came from and what it can do. They are not a promise that it is safe.');
         // The How-checks page text (arrays of strings and objects) is reached too.
         expect(all).toContain(checkTexts.how.verdict[0]);
         expect(all).toContain(checkTexts.how.checks[0]!.not);
     });
     it('control: a verdict word added to the table is caught', () => {
-        expect(checkStrings({ ...checkTexts, extra: 'Verified by nosblox' }).filter(text => verdict(text) !== null)).toHaveLength(2);
+        expect(checkStrings({ ...checkTexts, extra: 'Verified by nosblox' }).filter(text => verdict(text) !== null)).toHaveLength(3);
+        expect(checkTexts.provenance.description()).not.toContain('undefined');
+        expect(checkTexts.provenance.description('x', 'x')).not.toContain('undefined');
         expect(verdict('This file is clean.')).toBe('clean');
         expect(verdict('Looks OK')).toBe('ok');
         expect(checkStrings({ a: (v: string) => `Safe (${v})` }).map(verdict)).toEqual(['safe']);

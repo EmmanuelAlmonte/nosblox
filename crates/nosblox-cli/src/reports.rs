@@ -170,6 +170,7 @@ pub(crate) enum Mode {
 
 /// The reports and diffs of one package in one command run.
 pub(crate) struct View {
+    record_outcomes: (bool, bool),
     pub package: String,
     pub collected: Collected,
     pub diffs: BTreeMap<String, Diff>,
@@ -219,6 +220,7 @@ fn finish(
         }
     };
     View {
+        record_outcomes: nosblox_core::hub::bound_record_outcomes(data, package),
         package: package.to_owned(),
         collected,
         diffs,
@@ -437,6 +439,8 @@ pub(crate) fn add_plan_members(
         blocklist,
         capability_report: CapabilityCheck::of(&reports.collected),
         built_from_pinned_source: PinnedSource::NotApplicable,
+        curator_recorded: reports.record_outcomes.0,
+        rebuild_recorded: reports.record_outcomes.1,
     });
 }
 
@@ -467,6 +471,8 @@ pub(crate) fn ledger_evidence(
         Err(error) if error.code == "REVOKED_HASH" => BlocklistCheck::Listed,
         _ => BlocklistCheck::of(&engine.check_blocklist(&ledger.plan)),
     };
+    let record_outcomes =
+        nosblox_core::hub::bound_record_outcomes(&engine.data_dir, &ledger.plan.package_id);
     evidence_json(&EvidenceInput {
         // `status` hashes only the kept files, so it never reports `matches`.
         hash_pin: if kept_changed {
@@ -484,6 +490,8 @@ pub(crate) fn ledger_evidence(
         blocklist,
         capability_report,
         built_from_pinned_source: PinnedSource::NotApplicable,
+        curator_recorded: record_outcomes.0,
+        rebuild_recorded: record_outcomes.1,
     })
 }
 
@@ -564,6 +572,8 @@ pub(crate) fn print_port_status(
         },
         blocklist,
         capability_report: CapabilityCheck::of(&view.collected),
+        curator_recorded: view.record_outcomes.0,
+        rebuild_recorded: view.record_outcomes.1,
         built_from_pinned_source: if record.is_some() {
             PinnedSource::Recorded
         } else {
@@ -594,6 +604,8 @@ pub(crate) fn prepared_evidence(view: &View) -> Value {
         blocklist: BlocklistCheck::NotListed,
         capability_report: CapabilityCheck::of(&view.collected),
         built_from_pinned_source: PinnedSource::Recorded,
+        curator_recorded: view.record_outcomes.0,
+        rebuild_recorded: view.record_outcomes.1,
     })
 }
 
