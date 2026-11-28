@@ -359,6 +359,7 @@ async fn paced_hub(
     let peers: Vec<Keys> = (0..count).map(|_| Keys::generate()).collect();
     let hub = offline_hub_with(dir, &owner, &peers, Duration::from_secs(2));
     hub.presence_get().await.unwrap();
+    hub.presence.lock().unwrap().start = Some(Arc::new(|| Box::pin(async { Ok(()) })));
     let mut keys: Vec<String> = peers.iter().map(|k| k.public_key().to_hex()).collect();
     keys.sort();
     let slow = Arc::new(AtomicBool::new(false));
@@ -817,12 +818,9 @@ async fn presence_batch_stall_cannot_starve_a_later_recipient() {
     let snapshot = hub.presence_snapshot().await.unwrap();
     let failed = tokio::time::timeout(
         Duration::from_secs(5),
-        hub.send_presence_batch(
-            vec![stalled.clone(), reachable.clone()],
-            &snapshot,
-            PresenceState::Online,
-            None,
-            None,
+        hub.deliver_offline(
+            hub.prepare_offline_locked(vec![stalled.clone(), reachable.clone()], snapshot)
+                .await,
         ),
     )
     .await
@@ -1785,4 +1783,471 @@ async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() 
     // offline, playing, unfollow-offline. Receive-only and repeated off send none.
     assert_eq!(wraps.len(), 8);
     observer.shutdown().await;
+}
+
+// No relay URLs: these tests never open a socket. Only status I/O is injected.
+async fn hublock_hub(
+    dir: &TestDir,
+    count: usize,
+    timeout: Duration,
+    packages: Arc<dyn PackageLookup>,
+) -> (Arc<SocialHub>, Vec<String>) {
+    let owner = Keys::generate();
+    let mut keys: Vec<_> = (0..count)
+        .map(|_| Keys::generate().public_key().to_hex())
+        .collect();
+    keys.sort();
+    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+    stored.contacts_event = Some(
+        EventBuilder::new(Kind::ContactList, "")
+            .tags(
+                keys.iter()
+                    .map(|key| Tag::public_key(nosblox_social::parse_public_key(key).unwrap())),
+            )
+            .finalize(&owner)
+            .unwrap(),
+    );
+    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+        .save(&stored)
+        .unwrap();
+    let mut config = dir.config("unused");
+    config.default_relays.clear();
+    config.timeout = timeout;
+    let hub = SocialHub::from_loaded(config, LoadedIdentity::Local(owner), packages);
+    hub.presence_get().await.unwrap();
+    hub.presence.lock().unwrap().start = Some(Arc::new(|| Box::pin(async { Ok(()) })));
+    hub.presence.lock().unwrap().send = Some(Arc::new(|key, _| {
+        Box::pin(async move { Ok(accepted(&key)) })
+    }));
+    hub.presence_set(true, keys.clone()).await.unwrap();
+    (hub, keys)
+}
+
+#[derive(Default)]
+struct HublockGate {
+    entered: AtomicBool,
+    release: AtomicBool,
+    dropped: AtomicBool,
+    finished: AtomicBool,
+}
+struct HublockDrop(Arc<HublockGate>);
+impl Drop for HublockDrop {
+    fn drop(&mut self) {
+        self.0.dropped.store(true, Ordering::SeqCst);
+    }
+}
+impl HublockGate {
+    async fn wait(self: Arc<Self>) {
+        let _guard = HublockDrop(self.clone());
+        self.entered.store(true, Ordering::SeqCst);
+        while !self.release.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.finished.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A real stop command through a tiny synthetic CLI; it never launches a game.
+fn hublock_ports(dir: &TestDir) -> crate::ports::Ports {
+    let source = dir.0.join("cli.rs");
+    let binary = dir.0.join(if cfg!(windows) { "cli.exe" } else { "cli" });
+    fs::write(
+        &source,
+        r#"fn main() { println!("{{\"package\":\"bo2rust\",\"stopped\":true,\"exits\":[]}}"); }"#,
+    )
+    .unwrap();
+    let output = std::process::Command::new("rustc")
+        .arg(&source)
+        .arg("-o")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    crate::ports::Ports {
+        bridge: crate::bridge::CliBridge {
+            binary,
+            catalog: dir.0.clone(),
+            steam: None,
+            data: Some(dir.0.join("data")),
+        },
+        data: dir.0.join("data"),
+        bounds: crate::ports::Bounds::default(),
+    }
+}
+
+async fn hublock_other_commands(hub: &Arc<SocialHub>, ports: crate::ports::Ports) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        hub.invites_get().await.unwrap();
+        assert_eq!(hub.sync_port_invites().await, 0);
+        crate::ports::stop(
+            hub,
+            &crate::ports::PortRuntime::default(),
+            ports,
+            "bo2rust".into(),
+        )
+        .await
+        .unwrap();
+    })
+    .await
+    .expect("invites, invite watcher and port stop waited for presence I/O");
+}
+
+#[tokio::test]
+async fn hublock_offline_commands_keep_the_snapshot_and_leave_commands_free() {
+    for action in [
+        "disable",
+        "unpick",
+        "unfollow",
+        "unfollow-idle",
+        "unpick-save-failure",
+    ] {
+        let dir = TestDir::new();
+        let ports = hublock_ports(&dir);
+        let (hub, keys) = hublock_hub(
+            &dir,
+            3,
+            Duration::from_secs(10),
+            Arc::new(Packages::default()),
+        )
+        .await;
+        if action == "unfollow-idle" {
+            hub.stop_presence_task();
+        }
+        if action == "unpick-save-failure" {
+            hub.presence.lock().unwrap().fail_save = true;
+        }
+        let gate = Arc::new(HublockGate::default());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (hold, record) = (gate.clone(), sent.clone());
+        hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+            let (hold, record) = (hold.clone(), record.clone());
+            Box::pin(async move {
+                if state == PresenceState::Offline {
+                    hold.wait().await;
+                    record.lock().unwrap().push(key.clone());
+                }
+                Ok(accepted(&key))
+            })
+        }));
+        let task = {
+            let (hub, keys) = (hub.clone(), keys.clone());
+            tokio::spawn(async move {
+                match action {
+                    "disable" => {
+                        hub.presence_set(false, keys).await.unwrap();
+                    }
+                    "unpick" => {
+                        hub.presence_set(true, keys[1..].to_vec()).await.unwrap();
+                    }
+                    "unpick-save-failure" => {
+                        assert!(hub
+                            .presence_set(true, keys[2..].to_vec())
+                            .await
+                            .unwrap_err()
+                            .starts_with("IO:"));
+                    }
+                    _ => {
+                        let _ = hub.social_unfollow(keys[0].clone()).await;
+                    }
+                }
+            })
+        };
+        until("offline send started", || {
+            gate.entered.load(Ordering::SeqCst)
+        })
+        .await;
+        hublock_other_commands(&hub, ports).await;
+        assert!(!gate.finished.load(Ordering::SeqCst));
+        assert!(
+            !hub.presence
+                .lock()
+                .unwrap()
+                .settings
+                .shared
+                .contains(&keys[0])
+                || action == "disable"
+        );
+        gate.release.store(true, Ordering::SeqCst);
+        task.await.unwrap();
+        if action == "unfollow-idle" {
+            assert!(hub.presence.lock().unwrap().task.is_some());
+        }
+        let expected = match action {
+            "disable" => keys.clone(),
+            "unpick-save-failure" => keys[..2].to_vec(),
+            _ => keys[..1].to_vec(),
+        };
+        assert_eq!(*sent.lock().unwrap(), expected, "{action}");
+        hub.presence.lock().unwrap().send = None;
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn hublock_removed_friends_keep_old_admission_but_use_current_relays() {
+    let dir = TestDir::new();
+    let (hub, _) = hublock_hub(
+        &dir,
+        0,
+        Duration::from_millis(200),
+        Arc::new(Packages::default()),
+    )
+    .await;
+    let key = Keys::generate().public_key();
+    let service = hub.running_service().await.unwrap();
+    let mut previous = service.snapshot().await;
+    previous.contacts.push(nosblox_social::Contact {
+        pubkey: key.to_hex(),
+        npub: nosblox_social::npub(&key),
+        petname: None,
+        relay_hint: None,
+        profile: None,
+    });
+    previous.relays = vec![RelayEntry {
+        private: true,
+        plaintext_confirmed: true,
+        ..RelayEntry::public("wss://retired.invalid", true, true)
+    }];
+    hub.presence.lock().unwrap().settings.shared = vec![key.to_hex()];
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let record = sent.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        assert_eq!(state, PresenceState::Offline);
+        record.lock().unwrap().push(key.clone());
+        Box::pin(async move { Ok(accepted(&key)) })
+    }));
+    let batch = {
+        let _lock = hub.identity_mutation.lock().await;
+        hub.supersede_presence().await;
+        hub.refresh_signal(&service, &previous, vec![])
+            .await
+            .unwrap()
+    };
+    assert!(
+        batch.snapshot.relays.is_empty(),
+        "retired private relay survived the social change"
+    );
+    assert_eq!(batch.snapshot.contacts[0].pubkey, key.to_hex());
+    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
+    assert!(hub.deliver_offline(Some(batch)).await.is_empty());
+    assert_eq!(*sent.lock().unwrap(), vec![key.to_hex()]);
+    hub.shutdown().await;
+}
+
+struct HublockPlaying(Arc<HublockGate>);
+impl PackageLookup for HublockPlaying {
+    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
+        Box::pin(async { unreachable!() })
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        Box::pin(async { unreachable!() })
+    }
+    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
+        let gate = self.0.clone();
+        Box::pin(async move {
+            gate.wait().await;
+            Ok(None)
+        })
+    }
+}
+
+#[tokio::test]
+async fn hublock_start_and_playing_lookup_leave_commands_free() {
+    for phase in ["start", "playing"] {
+        let dir = TestDir::new();
+        let ports = hublock_ports(&dir);
+        let gate = Arc::new(HublockGate::default());
+        gate.release.store(true, Ordering::SeqCst);
+        let packages: Arc<dyn PackageLookup> = if phase == "playing" {
+            Arc::new(HublockPlaying(gate.clone()))
+        } else {
+            Arc::new(Packages::default())
+        };
+        let (hub, _) = hublock_hub(&dir, 1, Duration::from_secs(10), packages).await;
+        gate.entered.store(false, Ordering::SeqCst);
+        gate.finished.store(false, Ordering::SeqCst);
+        gate.release.store(false, Ordering::SeqCst);
+        if phase == "start" {
+            let hold = gate.clone();
+            hub.presence.lock().unwrap().start = Some(Arc::new(move || {
+                let hold = hold.clone();
+                Box::pin(async move {
+                    hold.wait().await;
+                    Ok(())
+                })
+            }));
+        }
+        hub.refresh_presence_now().await.unwrap();
+        until("prepare work started", || {
+            gate.entered.load(Ordering::SeqCst)
+        })
+        .await;
+        hublock_other_commands(&hub, ports).await;
+        assert!(
+            !gate.finished.load(Ordering::SeqCst),
+            "{phase} finished before the commands"
+        );
+        gate.release.store(true, Ordering::SeqCst);
+        // Drain before removing the fixture directory.
+        drop(hub.presence_send.lock().await);
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn hublock_social_changes_drop_inflight_work_and_reject_old_batches() {
+    for phase in ["offline", "start", "playing"] {
+        let dir = TestDir::new();
+        let gate = Arc::new(HublockGate::default());
+        gate.release.store(true, Ordering::SeqCst);
+        let packages: Arc<dyn PackageLookup> = if phase == "playing" {
+            Arc::new(HublockPlaying(gate.clone()))
+        } else {
+            Arc::new(Packages::default())
+        };
+        let (hub, keys) = hublock_hub(&dir, 3, Duration::from_secs(10), packages).await;
+        let old = hub
+            .prepare_offline_locked(keys.clone(), hub.presence_snapshot().await.unwrap())
+            .await;
+        gate.entered.store(false, Ordering::SeqCst);
+        gate.finished.store(false, Ordering::SeqCst);
+        gate.dropped.store(false, Ordering::SeqCst);
+        gate.release.store(false, Ordering::SeqCst);
+        let hold = gate.clone();
+        let sends = Arc::new(Mutex::new(Vec::new()));
+        let recorded = sends.clone();
+        if phase == "offline" {
+            hub.presence.lock().unwrap().send = Some(Arc::new(move |key, _| {
+                let (hold, recorded) = (hold.clone(), recorded.clone());
+                Box::pin(async move {
+                    hold.wait().await;
+                    recorded.lock().unwrap().push(key.clone());
+                    Ok(accepted(&key))
+                })
+            }));
+            let (hub, keys) = (hub.clone(), keys.clone());
+            drop(tokio::spawn(async move {
+                hub.presence_set(false, keys).await.unwrap();
+            }));
+        } else {
+            if phase == "start" {
+                hub.presence.lock().unwrap().start = Some(Arc::new(move || {
+                    let hold = hold.clone();
+                    Box::pin(async move {
+                        hold.wait().await;
+                        Ok(())
+                    })
+                }));
+            }
+            hub.refresh_presence_now().await.unwrap();
+        }
+        until("work in flight", || gate.entered.load(Ordering::SeqCst)).await;
+        // All five social commands have the same before_social_change hook.
+        // Invalid profile input ends the social call locally, with no sockets.
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            hub.social_profile_update(ProfileEdit {
+                name: Some("x".repeat(1000)),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("social call waited for stale presence")
+        .unwrap_err();
+        assert!(
+            gate.dropped.load(Ordering::SeqCst),
+            "{phase} network future outlived the cut"
+        );
+        assert!(!gate.finished.load(Ordering::SeqCst));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(300), hub.deliver_offline(old))
+                .await
+                .expect("a stale snapshot waited behind new work"),
+            keys
+        );
+        gate.release.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(sends.lock().unwrap().is_empty(), "a stale wrap was written");
+        hub.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn hublock_exit_waits_for_offline_but_has_one_deadline_and_frees_other_work() {
+    for release in [true, false] {
+        let dir = TestDir::new();
+        let (hub, keys) = hublock_hub(
+            &dir,
+            3,
+            Duration::from_millis(250),
+            Arc::new(Packages::default()),
+        )
+        .await;
+        let gate = Arc::new(HublockGate::default());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (hold, recorded) = (gate.clone(), sent.clone());
+        hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+            assert_eq!(state, PresenceState::Offline);
+            let (hold, recorded) = (hold.clone(), recorded.clone());
+            Box::pin(async move {
+                hold.wait().await;
+                recorded.lock().unwrap().push(key.clone());
+                Ok(accepted(&key))
+            })
+        }));
+        let exited = Arc::new(AtomicBool::new(false));
+        let done = exited.clone();
+        hub.shutdown_for_exit(move || {
+            done.store(true, Ordering::SeqCst);
+        });
+        until("exit offline began", || gate.entered.load(Ordering::SeqCst)).await;
+        assert!(
+            !exited.load(Ordering::SeqCst),
+            "process ended before offline attempt"
+        );
+        let _lock = tokio::time::timeout(Duration::from_millis(50), hub.identity_mutation.lock())
+            .await
+            .expect("exit held the hub lock");
+        assert!(
+            hub.running_service().await.is_none(),
+            "other exit cleanup waited for the batch"
+        );
+        assert!(hub.signal.lock().await.is_none());
+        drop(_lock);
+        if release {
+            gate.release.store(true, Ordering::SeqCst);
+        }
+        tokio::time::timeout(Duration::from_millis(500), async {
+            while !exited.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("offline batch hung exit");
+        assert!(gate.dropped.load(Ordering::SeqCst));
+        assert_eq!(*sent.lock().unwrap(), if release { keys } else { vec![] });
+    }
+    // Exit's total limit also covers a hub lock held by another command.
+    let dir = TestDir::new();
+    let (hub, _) = hublock_hub(
+        &dir,
+        0,
+        Duration::from_millis(40),
+        Arc::new(Packages::default()),
+    )
+    .await;
+    let lock = hub.identity_mutation.lock().await;
+    let exited = Arc::new(AtomicBool::new(false));
+    let done = exited.clone();
+    hub.shutdown_for_exit(move || {
+        done.store(true, Ordering::SeqCst);
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(exited.load(Ordering::SeqCst), "lock acquisition hung exit");
+    drop(lock);
+    hub.shutdown().await;
 }

@@ -1,5 +1,5 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
-use crate::presence::{public_friends, PresenceRuntime};
+use crate::presence::{public_friends, PresenceBatch, PresenceRuntime};
 use crate::signal::{CliPackages, PackageLookup};
 use nosblox_social::{
     remote::{self, AuthUrlSink},
@@ -694,11 +694,12 @@ impl SocialHub {
     /// invite command restarts it or reports why it cannot. A presence save
     /// error never replaces the social result: it stays in settingsError.
     /// The caller called `before_social_change` before its social call.
-    async fn refresh_signal(
+    pub(crate) async fn refresh_signal(
         self: &Arc<Self>,
         service: &SocialService,
         previous: &SocialSnapshot,
-    ) -> Vec<String> {
+        mut unpicked: Vec<String>,
+    ) -> Option<PresenceBatch> {
         let snapshot = service.snapshot().await;
         // S7.2a rule 1: signaling learns the own relays of this moment before
         // any other work of the change, so a relay that just left the player's
@@ -734,30 +735,110 @@ impl SocialHub {
         }
         #[cfg(test)]
         self.step("signal");
-        let offline_undelivered = self
-            .offline_removed_presence_locked(previous, &snapshot)
-            .await;
+        let settings = self.presence.lock().unwrap().settings.clone();
+        if settings.enabled {
+            unpicked.extend(settings.shared.into_iter().filter(|key| {
+                !snapshot
+                    .contacts
+                    .iter()
+                    .any(|contact| &contact.pubkey == key)
+            }));
+        }
+        unpicked.sort();
+        unpicked.dedup();
         let _ = self.prune_presence_locked(&snapshot).await;
-        self.resume_presence_if_idle_locked(service.identity().kind)
-            .await;
-        self.resume_cut_presence_locked().await;
-        offline_undelivered
+        // Keep the old contact admission, but use today's relay roles (S7.2a).
+        let mut admission = previous.clone();
+        admission.relays = snapshot.relays;
+        let batch = self.prepare_offline_locked(unpicked, admission).await;
+        if batch.is_none() {
+            self.resume_presence_if_idle_locked(service.identity().kind)
+                .await;
+            self.resume_cut_presence_locked().await;
+        } else {
+            self.presence_cut
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        batch
     }
 
+    async fn finish_social_presence(self: &Arc<Self>, batch: Option<PresenceBatch>) -> Vec<String> {
+        let failed = self.deliver_offline(batch).await;
+        let _mutation = self.identity_mutation.lock().await;
+        if let Some(service) = self.running_service().await {
+            self.resume_presence_if_idle_locked(service.identity().kind)
+                .await;
+        }
+        self.resume_cut_presence_locked().await;
+        failed
+    }
+
+    /// Lifecycle callers hold the hub lock. Detach here and clean up off it.
     pub(crate) async fn stop_service(self: &Arc<Self>) {
-        self.stop_hub_presence_locked().await;
-        if let Some(signal) = self.signal.lock().await.take() {
-            signal.shutdown().await;
-        }
-        let old = self.service.lock().await.take();
-        if let Some(service) = old {
-            service.shutdown().await;
-        }
+        let batch = self.stop_hub_presence_locked().await;
+        let signal = self.signal.lock().await.take();
+        let service = self.service.lock().await.take();
+        let hub = Arc::clone(self);
+        drop(tauri::async_runtime::spawn(async move {
+            hub.finish_shutdown(batch, signal, service).await;
+        }));
+    }
+
+    async fn finish_shutdown(
+        self: &Arc<Self>,
+        batch: Option<PresenceBatch>,
+        signal: Option<Arc<SignalService>>,
+        service: Option<Arc<SocialService>>,
+    ) {
+        let timeout = self
+            .social_config()
+            .map(|c| c.timeout)
+            .unwrap_or(std::time::Duration::from_secs(8));
+        // Service cleanup proceeds alongside offline delivery. The same limit
+        // bounds the entire exit, even with 64 stalled recipients.
+        let cleanup = tauri::async_runtime::spawn(crate::presence::bounded(timeout, async move {
+            if let Some(signal) = signal {
+                signal.shutdown().await;
+            }
+            if let Some(service) = service {
+                service.shutdown().await;
+            }
+            Ok(())
+        }));
+        let hub = Arc::clone(self);
+        let _ = crate::presence::bounded(timeout, async move {
+            hub.deliver_offline(batch).await;
+            Ok(())
+        })
+        .await;
+        let _ = cleanup.await;
+    }
+
+    /// Exit keeps its event loop running until this callback, with one total
+    /// deadline including lock acquisition. The callback is the only exit call.
+    pub(crate) fn shutdown_for_exit(self: &Arc<Self>, done: impl FnOnce() + Send + 'static) {
+        let hub = Arc::clone(self);
+        let timeout = self
+            .social_config()
+            .map(|c| c.timeout)
+            .unwrap_or(std::time::Duration::from_secs(8));
+        drop(tauri::async_runtime::spawn(async move {
+            let _ = crate::presence::bounded(timeout, async move {
+                hub.shutdown().await;
+                Ok(())
+            })
+            .await;
+            done();
+        }));
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>) {
-        let _mutation = self.identity_mutation.lock().await;
-        self.stop_service().await;
+        let mutation = self.identity_mutation.lock().await;
+        let batch = self.stop_hub_presence_locked().await;
+        let signal = self.signal.lock().await.take();
+        let service = self.service.lock().await.take();
+        drop(mutation);
+        self.finish_shutdown(batch, signal, service).await;
     }
 
     async fn change_identity(
@@ -875,12 +956,14 @@ impl SocialHub {
     }
 
     pub(crate) async fn social_sync(self: &Arc<Self>) -> Result<SyncReport, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
         let result = service.sync().await.map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await;
+        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        drop(mutation);
+        self.finish_social_presence(batch).await;
         result
     }
 
@@ -889,7 +972,7 @@ impl SocialHub {
         target: String,
         petname: Option<String>,
     ) -> Result<PublishReport, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -897,7 +980,9 @@ impl SocialHub {
             .follow(&target, petname)
             .await
             .map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await;
+        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        drop(mutation);
+        self.finish_social_presence(batch).await;
         result
     }
 
@@ -905,16 +990,29 @@ impl SocialHub {
         self: &Arc<Self>,
         pubkey: String,
     ) -> Result<UnfollowReport, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let mutation = self.identity_mutation.lock().await;
         let service = self.service_for_presence_settings_locked().await?;
         let previous = service.snapshot().await;
-        let mut offline_undelivered = self.unpick_presence_locked(&pubkey).await?;
         self.before_social_change().await;
+        let key = nosblox_social::parse_public_key(&pubkey)
+            .map_err(|e| e.to_string())?
+            .to_hex();
+        let mut settings = self.presence.lock().unwrap().settings.clone();
+        let picked = settings.shared.contains(&key);
+        let unpicked = if settings.enabled && picked {
+            vec![key.clone()]
+        } else {
+            vec![]
+        };
+        if picked {
+            settings.shared.retain(|entry| entry != &key);
+            let _ = self.persist_presence(settings).await;
+        }
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
-        // After the unfollow: every key here came from a followed contact.
-        offline_undelivered.extend(
-            public_friends(self.refresh_signal(&service, &previous).await).unwrap_or_default(),
-        );
+        let batch = self.refresh_signal(&service, &previous, unpicked).await;
+        drop(mutation);
+        let offline_undelivered =
+            public_friends(self.finish_social_presence(batch).await).unwrap_or_default();
         result.map(|report| UnfollowReport {
             report,
             offline_undelivered,
@@ -925,7 +1023,7 @@ impl SocialHub {
         self: &Arc<Self>,
         edit: ProfileEdit,
     ) -> Result<PublishReport, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -935,7 +1033,9 @@ impl SocialHub {
             .map_err(|e| e.to_string());
         // The save reads the relays first and can adopt a newer relay list of
         // the owner, like every other social call: signaling follows it too.
-        self.refresh_signal(&service, &previous).await;
+        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        drop(mutation);
+        self.finish_social_presence(batch).await;
         result
     }
 
@@ -943,12 +1043,14 @@ impl SocialHub {
         self: &Arc<Self>,
         relays: Vec<RelayEntry>,
     ) -> Result<PublishReport, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
         let result = service.set_relays(relays).await.map_err(|e| e.to_string());
-        self.refresh_signal(&service, &previous).await;
+        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        drop(mutation);
+        self.finish_social_presence(batch).await;
         result
     }
 }
