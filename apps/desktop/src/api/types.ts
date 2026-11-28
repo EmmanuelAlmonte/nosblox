@@ -282,6 +282,8 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     repair?(id: string, rollback: boolean, confirmed: boolean): AsyncIterable<ProgressStep>;
     /** Real API only: CLI restore/deploy verification summary. */
     verify?(id: string): Promise<string>;
+    /** HX14, read-only: `nosblox updates --json`, each installed entry against the catalog's listed pin. */
+    getUpdates(): Promise<UpdatesReport>;
     listFriends(): Promise<Friend[]>;
     listInvites(): Promise<Invite[]>;
     // Mock-only preview of NWC, phone, caps and routing. The real API keeps stubs; real tips go through `zap`.
@@ -291,10 +293,37 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi {
     getSettings(): Promise<Settings>;
     saveSettings(settings: Settings): Promise<Settings>;
 }
+// ---- Updates (hub-redesign.md 3.3, HX14) ------------------------------------------------
+/** The five statuses of `nosblox updates --json`, in the CLI's precedence order. */
+export const updateStatuses = ['installed-pin-revoked', 'installed-pin-unknown', 'update-available', 'update-pending-review', 'up-to-date'] as const;
+export type UpdateStatus = typeof updateStatuses[number];
+/** One existing CLI command an update runs, as data. The window never runs it; it names the step. */
+export interface UpdateStep { order: number; command: string; args: string[]; what: string; }
+/** One `items[]` record of `nosblox updates --json`, read by `readUpdates`. */
+export interface UpdateItem {
+    entry: string;
+    title: string | null;
+    status: UpdateStatus;
+    /** The CLI's own sentence for this row. */
+    message: string;
+    /** An interrupted transaction: the only step is a repair. */
+    interrupted: boolean;
+    installedVersion: string | null;
+    listedVersion: string | null;
+    /** Newer upstream releases recorded but not reviewed or pinned. */
+    pendingVersions: string[];
+    /** Files of the listed pin whose hashes differ from what is installed. */
+    changedFiles: number;
+    revocationReason: string | null;
+    steps: UpdateStep[];
+}
+export interface UpdatesReport { catalog: boolean; items: UpdateItem[]; }
 export interface ScenarioControl {
     setScenario(scenario: Scenario, review: ReviewState): void;
     /** Mock only: the BO2Rust page's state. */
     setPortScenario?(scenario: PortScenario): void;
+    /** Mock only: a signaling state. */
+    setSignalScenario?(scenario: SignalScenario): void;
 }
 
 // ---- Native ports (docs/design/ports-m4.md, slice 1 and slice 2 "join a friend") ----------
@@ -369,6 +398,8 @@ export interface PortApi {
     /** Forgets a finished action's result once the page has shown it. */
     clearPortTask(id: string): void;
 }
+/** Mock only: signaling states the Play together and Profile pages show (S7.2a rule 4, S7.2b F3). */
+export type SignalScenario = 'normal' | 'clock-behind' | 'relay-auth';
 export type PortScenario = 'missing-files' | 'not-built' | 'building' | 'approval' | 'prepared-missing' | 'ready' | 'running' | 'hosting' | 'joining' | 'join-failed' | 'error';
 
 // ---- Nostr identity and friends (docs/design/social-m2.md) ----------------
@@ -449,7 +480,7 @@ export interface PresenceView {
     contacts: ContactPresence[];
     live: boolean;
     /** Per read relay: whether it carries friends' status and, if not, why (`RELAY_AUTH_REQUIRED: …`, `RELAY_AUTH_REFUSED: …` or a plain reason).
-     *  The back end always sends it (empty while sharing is off). Optional here until the mock and the screens use it. */
+     *  The back end always sends it (empty while sharing is off). The mock sends it too; PresenceSettings lists the relays that are not live. Optional so a view without it still renders. */
     relays?: { url: string; live: boolean; error: string | null }[];
     settingsError: string | null;
 }
@@ -513,6 +544,11 @@ export interface InviteApi {
     markJoined(id: string): Promise<ReceivedInvite>;
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]>;
     checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck>;
+    /**
+     * S7.2b F3: after the player fixed a fast PC clock, lower a saved signaling time that is
+     * ahead of the clock. Call only after the player confirmed. Received messages stay received.
+     */
+    resetSignalClockFloor(confirmed: true): Promise<void>;
 }
 /** NIP-46 remote signer (docs/design/social-m2-signer.md). */
 export interface SignerApi {

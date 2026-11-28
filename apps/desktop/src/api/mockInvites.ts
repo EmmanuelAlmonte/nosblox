@@ -14,7 +14,10 @@ export class MockInvites implements InviteApi {
         private now = () => Math.floor(Date.now() / 1000), private initial?: InviteLists, private portCompat?: () => Compat) {
         this.book = copy(initial ?? inviteFixtures(now()));
     }
-    reset() { this.generation++; this.book = copy(this.initial ?? inviteFixtures(this.now())); }
+    /** Mock only (S7.2b F3): the saved signaling time is far ahead of the PC clock until a confirmed reset. */
+    private clockBehind = false;
+    setClockBehind(behind: boolean) { this.clockBehind = behind; }
+    reset() { this.generation++; this.clockBehind = false; this.book = copy(this.initial ?? inviteFixtures(this.now())); }
     clear() { this.generation++; this.book = { hosted: [], received: [] }; }
     /** Mock only: adds preview invites (the BO2Rust lobby examples) once; ids already present are kept. */
     addPreview(lists: InviteLists) {
@@ -35,6 +38,11 @@ export class MockInvites implements InviteApi {
         if (!identity) return fail('IDENTITY_MISSING', 'Add an identity first.');
         if (action !== 'list' && identity.kind === 'remote') return fail('IDENTITY_REMOTE', 'Invites need a key on this PC for now. Your signer app cannot encrypt them yet.');
         if (action === 'mutate' && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
+        if (action !== 'list' && this.clockBehind) {
+            // EXAMPLE DATA: the backend's wording with made-up times ten minutes apart.
+            const wall = this.now(); const floor = wall + 600;
+            return fail('SIGNAL_CLOCK_BEHIND', `Your PC clock (${wall} seconds since Unix epoch) is more than 5 minutes behind the saved signaling time (${floor} seconds since Unix epoch). Check the clock, then confirm a signaling clock reset, or wait for the clock to catch up. Nothing was sent or synced.`);
+        }
         return identity;
     }
     private expire() {
@@ -142,6 +150,12 @@ export class MockInvites implements InviteApi {
             invite.state = { state: 'joined', descriptor: invite.state.descriptor };
             invite.compat = this.compatibility(invite.state.descriptor); return copy(invite);
         });
+    }
+    async resetSignalClockFloor(confirmed: true): Promise<void> {
+        if (confirmed !== true) return fail('SIGNAL_FLOW', 'Confirm the signaling clock reset first.');
+        await this.identity();
+        // Only the saved time moves; the invite book and the messages already received stay.
+        this.clockBehind = false;
     }
     async joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]> {
         validateAddress('192.168.1.10', port);

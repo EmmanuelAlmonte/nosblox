@@ -7,6 +7,8 @@ import { ComponentFileError, componentError, dropPaths, isSource } from './compo
 import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
 import { PORT_ID, PortTasks } from './ports';
 import { ReadCache, type DataCache } from './cache';
+import { readUpdates } from './updates';
+import { resetSignalClockFloor } from './signal';
 // Real API for the Tauri window only. It talks to the Rust host through the global
 // window.__TAURI__ (app.withGlobalTauri); the host runs the tested nosblox CLI.
 interface ProgressEvent { event: 'start' | 'finished' | 'failed' }
@@ -470,6 +472,13 @@ export class TauriApi implements LauncherApi, DataCache {
     markJoined(id: string): Promise<ReceivedInvite> { return this.invoke('invite_mark_joined', { inviteId: id }); }
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]> { return this.invoke('connect_candidates', { port }); }
     checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck> { return this.invoke('connect_probe', { host, port }); }
+    /** S7.2b F3: host errors arrive as strings; keep them verbatim as Error messages, as `invoke` does. */
+    async resetSignalClockFloor(confirmed: true): Promise<void> {
+        try { await resetSignalClockFloor(confirmed); }
+        catch (error) { throw error instanceof Error ? error : new Error(typeof error === 'string' ? error : JSON.stringify(error)); }
+    }
+    /** HX14: read-only, so nothing is cached or invalidated; each visit reads it fresh. */
+    async getUpdates(): Promise<import('./types').UpdatesReport> { return readUpdates(await this.invoke<unknown>('updates_list')); }
     async listInvites(): Promise<Invite[]> {
         const social = await this.getSocial();
         if (!social) return [];

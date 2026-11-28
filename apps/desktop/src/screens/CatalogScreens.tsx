@@ -2,6 +2,7 @@ import { features } from '../features';
 import { useState } from 'react';
 import type { DeploymentState, LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
 import { primaryAction } from '../api/policy';
+import { updateTexts } from '../api/updates';
 import { gameLookup } from '../api/fixtures';
 import './discover.css';
 import { Cover } from '../components/Cover';
@@ -99,21 +100,23 @@ export function jumpBackIn(catalog: LauncherPackage[]): LauncherPackage | undefi
     return sortPackages(installed.filter(pkg => pkg.lastPlayedAt), 'played')[0] ?? installed[0] ?? catalog.find(pkg => pkg.featured) ?? catalog[0];
 }
 type GamesData = { catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> };
-export function MyGames({ api, revision, open }: ScreenProps) {
+export function MyGames({ api, revision, open, updates }: ScreenProps & { updates?: () => void }) {
     const [load, retry] = useLoad(async () => { const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]); return { catalog, games }; }, revision, { api, memo: 'library' });
-    return <MyGamesContent load={load} retry={retry} open={open}/>;
+    return <MyGamesContent load={load} retry={retry} open={open} updates={updates}/>;
 }
 export function gameState(game: GamesData['games'][number]): { label: string; tone: TileTone } {
     return game.policy === 'mods-off' ? { label: 'Mods off', tone: 'warn' } : game.version === 'account' ? { label: 'Account', tone: 'plain' } : { label: 'Found', tone: 'plain' };
 }
-export function MyGamesContent({ load, retry, open }: Pick<ScreenProps, 'open'> & {
+export function MyGamesContent({ load, retry, open, updates }: Pick<ScreenProps, 'open'> & {
     load: import('../components/shared').LoadState<GamesData>;
     retry: () => void;
+    /** Opens the Updates view (HX14). */
+    updates?: () => void;
 }) {
     const data = load.status === 'ready' ? load.data : null;
     const installed = data?.catalog.filter(isInstalled) ?? [];
     const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg) && primaryAction(pkg).kind !== 'get-game') ?? [];
-    return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span></div><Status state={load} retry={retry}/>{data && <>
+    return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span>{updates && <button className="btn" onClick={updates}>{updateTexts.open}</button>}</div><Status state={load} retry={retry}/>{data && <>
     <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open}/></li>)}</ul>}</section>
     {toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open}/></li>)}</ul></section>}
     <section className="shelf" aria-label="Games on this PC"><div className="shelf-head"><h2>Games on this PC</h2><span className="hint">Found in Steam and the Microsoft Store.</span></div>{data.games.length === 0 ? <div className="state-box">No games found.</div> : <ul className="shelf-row">{data.games.map(game => { const state = gameState(game); return <li key={game.id}><GameTile title={game.title} games={[game.id]} fallback={game.title.slice(0, 2).toUpperCase()} detail={`${game.source} · ${game.version}${game.note ? ` · ${game.note}` : ''}`} state={state.label} tone={state.tone}/></li>; })}</ul>}</section>

@@ -150,3 +150,47 @@ export const defaultSettings: Settings = {
     identity: 'remote', friendsVisibility: 'private', trustPolicy: 'approve-version',
     relays: ['relay-one.example.invalid', 'relay-two.example.invalid', 'relay-three.example.invalid'],
 };
+/**
+ * EXAMPLE DATA (HX14): `nosblox updates --json` as the CLI prints it, one row per status. Versions,
+ * hashes, dates and reasons are made up; only the shape and the step commands follow hub.rs.
+ */
+export function updatesFixture(): unknown {
+    const step = (order: number, command: string, args: string[], what: string) => ({ order, command, args, what });
+    const row = (entry: string, title: string | null, status: string, message: string, extra: Record<string, unknown> = {}) => ({
+        entry, title, installed: { source: 'deployment-ledger', version: null, source_rev: null, sha256: [], ledger_state: 'deployed', pin_state: 'listed', other_builds: [] },
+        status, message, interrupted: false, current_pin: null, changed_artifacts: [], pending_updates: [], revocation: null, steps: [], ...extra,
+    });
+    return {
+        schema: 'nosblox-updates/v1',
+        network: 'none: nosblox never asks an upstream for releases; curators record them in the catalog',
+        catalog: true,
+        items: [
+            row('skycraft', 'SkyCraft', 'update-available', 'Version 0.1.2 is listed; 0.1.1 is installed. Updating removes 0.1.1 (exact restore) and installs 0.1.2 after you agree; new files need your approval.', {
+                installed: { source: 'deployment-ledger', version: '0.1.1', source_rev: null, sha256: ['1a'.repeat(32)], ledger_state: 'deployed', pin_state: 'listed', other_builds: [] },
+                current_pin: { version: '0.1.2', source_rev: null },
+                changed_artifacts: [{ id: 'skycraft', sha256: '2b'.repeat(32), previous_sha256: '1a'.repeat(32) }],
+                steps: [
+                    step(1, 'uninstall', ['skycraft', '--json'], 'Remove the installed pin; the game folder is restored exactly.'),
+                    step(2, 'plan', ['skycraft', '--json'], 'Plan the new pin. The plan\'s digest and its new hashes make the one consent screen.'),
+                    step(3, 'install', ['skycraft', '--expect-plan', '<digest from step 2>', '--json'], 'Install the new pin after the player agrees; each new hash needs new approval (--approve-download, --approve-native).'),
+                ],
+            }),
+            row('bo2rust', 'BO2Rust', 'up-to-date', 'd60deaa7 is the listed pin.', {
+                installed: { source: 'port-runtime', version: null, source_rev: 'd60deaa7', sha256: ['3c'.repeat(32)], ledger_state: null, pin_state: 'listed', other_builds: [] },
+                current_pin: { version: '0.4.0', source_rev: 'd60deaa7' },
+            }),
+            row('openttd', 'OpenTTD', 'update-pending-review', 'A newer upstream release (15.1) exists and has not been reviewed. nosblox does not offer it until it is reviewed and pinned; 15.0 stays as it is.', {
+                installed: { source: 'pinned-release', version: '15.0', source_rev: null, sha256: ['4d'.repeat(32)], ledger_state: null, pin_state: 'listed', other_builds: [] },
+                current_pin: { version: '15.0', source_rev: null },
+                pending_updates: [{ version: '15.1', noted_on: '2026-11-20', noted_by: 'Example curator', upstream_url: null, note: null }],
+            }),
+            row('openrct2', 'OpenRCT2', 'installed-pin-revoked', 'The set-up release 0.4.20 is revoked: Example reason: the archive was replaced upstream. Set-up and Play are blocked; removing it still works.', {
+                installed: { source: 'pinned-release', version: '0.4.20', source_rev: null, sha256: ['5e'.repeat(32)], ledger_state: null, pin_state: 'revoked', other_builds: [] },
+                current_pin: { version: '0.4.21', source_rev: null },
+                revocation: { sha256: null, reason: 'Example reason: the archive was replaced upstream.', on: '2026-11-21', by: 'Example curator' },
+                steps: [step(1, 'release', ['remove', 'openrct2', '--json'], 'Remove the revoked release\'s folder; the player\'s own files and saves written elsewhere stay.')],
+            }),
+            row('example-old-mod', null, 'installed-pin-unknown', 'example-old-mod is not in the nosblox catalog.'),
+        ],
+    };
+}

@@ -485,6 +485,15 @@ pub(crate) async fn uninstall(
 pub(crate) async fn status() -> Result<Response, String> {
     execute(vec!["status".into(), "--json".into()], None).await
 }
+/// `updates --json` (HX14): each installed entry against the catalog's listed pin,
+/// with its steps as data. Read-only: it writes nothing and asks no upstream.
+pub(crate) fn updates_args() -> Vec<OsString> {
+    vec!["updates".into(), "--json".into()]
+}
+#[tauri::command]
+pub(crate) async fn updates_list() -> Result<Response, String> {
+    execute(updates_args(), None).await
+}
 #[tauri::command]
 pub(crate) async fn repair(
     package: String,

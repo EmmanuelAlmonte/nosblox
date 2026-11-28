@@ -353,6 +353,56 @@ fn fixture_launch_json_blocks_drift_without_spawning() {
         .contains("VERSION_MISMATCH"));
     assert!(!f.bridge.data.as_ref().unwrap().join("sessions").exists());
 }
+/// HX14: the Updates view reads `updates --json` only. Its arguments carry no package,
+/// no `--yes` and no approval flag, and the command is registered.
+#[test]
+fn updates_reads_exactly_the_updates_json_and_is_registered() {
+    assert_eq!(
+        updates_args(),
+        vec![OsString::from("updates"), "--json".into()]
+    );
+    assert!(include_str!("main.rs").contains("bridge::updates_list,"));
+}
+/// HX14 through the real CLI: nothing installed lists no items; a deployed fixture
+/// (a version the catalog does not pin) is `installed-pin-unknown` with no steps, and
+/// reading it writes nothing to the game folder.
+#[test]
+#[cfg(windows)]
+fn fixture_updates_lists_installed_entries_through_real_cli() {
+    let f = Fixture::new();
+    let empty = json_value!(f.bridge.run(updates_args()).unwrap());
+    assert_eq!(empty["schema"], "nosblox-updates/v1");
+    assert_eq!(empty["items"].as_array().map(Vec::len), Some(0));
+    f.seed();
+    let before = fs::read(f.game.join("original.ini")).unwrap();
+    let value = json_value!(f.bridge.run(updates_args()).unwrap());
+    let item = &value["items"][0];
+    assert_eq!(item["entry"], "skycraft", "{value}");
+    assert_eq!(item["status"], "installed-pin-unknown", "{item}");
+    assert_eq!(item["current_pin"]["version"], "0.1.2", "{item}");
+    assert_eq!(item["steps"].as_array().map(Vec::len), Some(0), "{item}");
+    assert_eq!(fs::read(f.game.join("original.ini")).unwrap(), before);
+}
+/// HX14 error path: a catalog the CLI cannot read is an error with the CLI's text,
+/// never an empty list.
+#[test]
+#[cfg(windows)]
+fn fixture_updates_reports_an_unreadable_catalog_through_real_cli() {
+    let f = Fixture::new();
+    let catalog = f.root.join("broken-catalog");
+    fs::create_dir_all(catalog.join("registry")).unwrap();
+    fs::write(catalog.join("registry/catalog"), b"not a folder").unwrap();
+    let bridge = CliBridge {
+        catalog,
+        ..f.bridge.clone()
+    };
+    let error = bridge.run(updates_args()).unwrap_err();
+    assert!(
+        error.contains("registry/catalog must be a folder"),
+        "{error}"
+    );
+    assert!(error.contains("(CLI exit "), "{error}");
+}
 #[test]
 fn argument_admission_requires_confirmation_and_only_skycraft() {
     assert!(confirmed_args("install", "skycraft".into(), false).is_err());

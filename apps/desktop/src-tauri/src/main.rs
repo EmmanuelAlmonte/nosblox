@@ -38,6 +38,7 @@ fn main() {
             bridge::launch,
             bridge::uninstall,
             bridge::status,
+            bridge::updates_list,
             bridge::repair,
             bridge::verify,
             ports::port_status,

@@ -9,3 +9,9 @@
 .presence-settings legend { font-weight: 600; margin-bottom: 10px; }
 .presence-picker { display: grid; gap: 10px; max-height: 260px; overflow: auto; }
 .presence-picker .check { overflow-wrap: anywhere; }
+/* S7.2a rule 4: the per-relay presence report. */
+.presence-relays { display: grid; justify-items: start; gap: var(--space-2); margin: var(--space-3) 0; }
+.presence-relays p { margin: 0; }
+.presence-relays ul { list-style: none; margin: var(--space-2) 0 0; padding: 0; display: grid; gap: var(--space-2); }
+.presence-relays li { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.presence-relays summary { cursor: pointer; }

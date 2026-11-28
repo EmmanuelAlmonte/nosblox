@@ -21,6 +21,9 @@ export class MockSocialApi implements SocialApi, SignerApi {
     /** Public-only fixture delivery records, for checking consent transitions. */
     readonly presenceMessages: { recipient: string; state: PresenceState; packageId: string | null; packageTitle: string | null }[] = [];
     protected presenceNow = () => Math.floor(Date.now() / 1000);
+    /** Mock only (S7.2a rule 4): per read relay URL, why it does not carry friends' status. */
+    private presenceRelayErrors = new Map<string, string>();
+    setPresenceRelayErrors(errors: Record<string, string>): void { this.presenceRelayErrors = new Map(Object.entries(errors)); }
     protected presencePlaying(): { id: string; title: string } | null { return null; }
     private sendPresenceTo(recipients: string[], offline = false) {
         const playing = offline ? null : this.presencePlaying();
@@ -54,7 +57,11 @@ export class MockSocialApi implements SocialApi, SignerApi {
         this.prunePresence();
         const enabled = this.presenceEnabled && this.identity?.kind === 'local';
         const now = this.presenceNow();
-        return { enabled, live: enabled, settingsError: null, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
+        const relays = enabled ? this.snapshot.relays.filter(relay => relay.read).map(relay => {
+            const error = this.presenceRelayErrors.get(relay.url) ?? null;
+            return { url: relay.url, live: error === null, error };
+        }) : [];
+        return { enabled, live: enabled, relays, settingsError: null, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
             contacts: enabled ? this.snapshot.contacts.map(contact => {
                 const status = this.receivedPresence.get(contact.npub);
                 return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
