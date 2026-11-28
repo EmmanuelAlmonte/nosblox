@@ -148,6 +148,13 @@ fn a_vanished_game_refuses_repair_and_uninstall_and_writes_nothing() {
     let f = Fixture::new();
     f.deploy();
     f.vanish();
+    // The launch-path check refuses a missing executable with its own code.
+    let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
+    let refused = engine.verify("skycraft", false).unwrap_err().to_string();
+    assert!(
+        refused.starts_with("GAME_MISSING: SkyrimSE.exe is missing"),
+        "{refused}"
+    );
     let tree = f.tree();
     let ledger = ledger_bytes(&f);
     let status = json(&f.run(&["status", "--json"]));
