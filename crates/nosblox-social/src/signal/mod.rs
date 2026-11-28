@@ -41,7 +41,8 @@ pub const REPLAY_CAPACITY: usize = 1024;
 
 pub use service::{
     ContactPresence, ContactPresenceState, InboxReport, MAX_INBOX_EVENTS_PER_SYNC,
-    MAX_PRESENCE_RECIPIENTS, PresenceReport, SendReport, SignalConfig, SignalService,
+    MAX_PRESENCE_RECIPIENTS, PresenceRelay, PresenceReport, SendReport, SignalConfig,
+    SignalService,
 };
 pub use store::{
     MAX_RECEIVED_MESSAGES, MAX_SENT_RECORDS, SIGNAL_STATE_FILE, SentRecord, StoredMessage,

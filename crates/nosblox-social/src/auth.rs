@@ -65,6 +65,28 @@ pub(crate) async fn send_with_sign_in(
     Ok(output)
 }
 
+/// Publishes to one relay and never signs in (S7.2a): the route for a gift wrap
+/// to any relay that is not one of the player's private write relays. A relay
+/// that requires sign-in fails with the sign-in text; no AUTH is begun.
+pub(crate) async fn send_without_sign_in(
+    client: &Client,
+    event: &Event,
+    url: &str,
+    timeout: std::time::Duration,
+) -> std::result::Result<SendEventOutput, String> {
+    let output = client
+        .send_event(event)
+        .to([url])
+        .ok_timeout(timeout)
+        .authentication_timeout(timeout)
+        .await
+        .map_err(|e| e.to_string())?;
+    if output.success.is_empty() && output.failed.values().any(|error| needs_sign_in(error)) {
+        return Err(SIGN_IN_REQUIRED.into());
+    }
+    Ok(output)
+}
+
 /// Per-relay failure texts, in `SocialError`'s `CODE: message` form. REQUIRED means
 /// no sign-in was sent; REFUSED means the player's key was sent (S8.1 wave 2).
 pub(crate) const SIGN_IN_REQUIRED: &str = "RELAY_AUTH_REQUIRED: This relay requires sign-in.";
@@ -106,11 +128,15 @@ pub(crate) struct RelayAuth {
 }
 
 impl RelayAuth {
+    /// `timeout` is the caller's per-relay request timeout. The wait for the
+    /// relay's reply to a sign-in is half of it, so a relay that never replies
+    /// is reported as refusing the sign-in before the request's own timeout
+    /// ends (S8.1 A5); the request then still has time to say so.
     pub(crate) fn new(keys: Option<Keys>, policy: ConnectionPolicy, timeout: Duration) -> Self {
         Self {
             keys,
             policy,
-            timeout,
+            timeout: timeout / 2,
             locks: Arc::default(),
         }
     }
@@ -119,8 +145,28 @@ impl RelayAuth {
         self.keys.is_some()
     }
 
+    /// Whether `sign_in` may write an AUTH to this relay at all now: a local
+    /// key and a relay that is the player's own. No network.
+    pub(crate) fn may_answer(&self, relay: &Relay) -> bool {
+        self.can_answer() && self.policy.is_answerable(relay.url().as_str())
+    }
+
+    /// Records in the relay's report why a request there was not signed in.
+    pub(crate) fn note_not_answered(&self, url: &str, detail: &str) {
+        self.policy
+            .note(&report_key(url), AuthOutcome::NotAnswered, detail);
+    }
+
+    /// The relay's newest live connection, to sign in at most once on each.
+    pub(crate) fn connection(&self, relay: &Relay) -> Option<u64> {
+        self.policy.newest_connection(relay.url().as_str())
+    }
+
     /// Signs in on the relay's current connection if, and only if, the owner
-    /// may answer it now. Err is the per-relay failure text (RELAY_AUTH_REQUIRED).
+    /// may answer it now. Err is the per-relay failure text. `SIGN_IN_REQUIRED`
+    /// is returned only when this call wrote no AUTH; `SIGN_IN_REFUSED` when an
+    /// AUTH is on the connection and was not accepted. Presence relies on that
+    /// difference (S7.2a rule 4): keep it when adding a return.
     pub(crate) async fn sign_in(&self, relay: &Relay) -> std::result::Result<(), &'static str> {
         let url = relay.url();
         let key = report_key(url.as_str());
@@ -163,23 +209,53 @@ impl RelayAuth {
         {
             return Err(SIGN_IN_REQUIRED);
         }
-        let id = event.id;
+        // From here the answer is armed on the connection. The guard withdraws
+        // it however this future ends: a failed write, no reply in time, or the
+        // caller's own timeout dropping the future mid-wait (S8.1 A5).
+        let mut waiting = Waiting {
+            policy: &self.policy,
+            url: url.as_str(),
+            connection,
+            id: event.id,
+            settled: false,
+        };
         if relay
             .send_msg(ClientMessage::Auth(Cow::Owned(event)))
             .await
             .is_err()
         {
-            self.policy.abandon_sign_in(url.as_str(), connection, id);
             return Err(SIGN_IN_REQUIRED);
         }
         match tokio::time::timeout(self.timeout, answered).await {
-            Ok(Ok(AuthReply::Accepted)) => Ok(()),
-            Ok(Ok(AuthReply::Refused)) => Err(SIGN_IN_REFUSED),
-            Ok(Ok(AuthReply::Withdrawn)) => Err(SIGN_IN_REQUIRED),
-            Ok(Err(_)) | Err(_) => {
-                self.policy.abandon_sign_in(url.as_str(), connection, id);
-                Err(SIGN_IN_REFUSED)
+            Ok(Ok(reply)) => {
+                waiting.settled = true;
+                match reply {
+                    AuthReply::Accepted => Ok(()),
+                    AuthReply::Refused => Err(SIGN_IN_REFUSED),
+                    AuthReply::Withdrawn => Err(SIGN_IN_REQUIRED),
+                }
             }
+            Ok(Err(_)) | Err(_) => Err(SIGN_IN_REFUSED),
+        }
+    }
+}
+
+/// An armed sign-in the caller is waiting on. Dropping it before the relay's
+/// reply settled it abandons the answer on its connection, so a cancelled
+/// sign-in cannot stay "awaited" there and decline every later one.
+struct Waiting<'a> {
+    policy: &'a ConnectionPolicy,
+    url: &'a str,
+    connection: u64,
+    id: nostr::event::EventId,
+    settled: bool,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.policy
+                .abandon_sign_in(self.url, self.connection, self.id);
         }
     }
 }

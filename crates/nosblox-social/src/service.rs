@@ -352,7 +352,17 @@ impl SocialService {
                 if self.auth.can_answer() {
                     answerable.extend(new_urls.iter().cloned());
                 }
-                self.policy.extend_answerable(answerable);
+                // One of them may be connected already in another role (a default
+                // or discovery relay): that connection is closed and the relay is
+                // dropped here, so add_urls opens a new one (S7.2a rule 5).
+                for url in self.policy.extend_answerable(answerable) {
+                    if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
+                        self.client
+                            .remove_relay(relay.url())
+                            .await
+                            .map_err(|_| internal())?;
+                    }
+                }
                 self.add_urls(&new_urls).await?;
                 let mut read_urls = self.urls(&state, true, false);
                 read_urls.extend(relays.iter().filter(|r| r.read).map(|r| r.url.clone()));
@@ -601,7 +611,9 @@ impl SocialService {
         let urls = self.urls(state, true, true);
         self.policy.set_allowed(&urls).await;
         // A relay that stopped being the player's had its signed-in connection
-        // closed; drop it from the pool so add_urls reconnects it at once.
+        // closed, and one that became the player's lost the connections of its
+        // other role (S7.2a rule 5); drop both from the pool so add_urls
+        // reconnects them at once.
         for url in self.policy.set_answerable(self.answerable_urls(state)) {
             if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
                 self.client

@@ -11,6 +11,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64},
     sync::{Arc, Mutex as StdMutex, Weak},
 };
 use tauri::async_runtime::Mutex;
@@ -60,6 +61,15 @@ pub(crate) struct SocialHub {
     pub(crate) signal: Mutex<Option<Arc<SignalService>>>,
     pub(crate) packages: Arc<dyn PackageLookup>,
     pub(crate) presence: StdMutex<PresenceRuntime>,
+    /// One status batch at a time, whoever sends it. A refresh sends to the
+    /// chosen friends under this lock and without `identity_mutation`, so the
+    /// other commands do not wait for it (S8.1 hub lock).
+    pub(crate) presence_send: Mutex<()>,
+    /// Raised by every change of consent, identity, relays or contacts. A
+    /// refresh that was read before the change stops before its next friend.
+    pub(crate) presence_epoch: AtomicU64,
+    /// A refresh was stopped that way before it reached every friend.
+    pub(crate) presence_cut: AtomicBool,
     /// The id of the tip session this hub opened last (zap.rs). Only an id: the
     /// session itself lives in the social service.
     pub(crate) zap_session: StdMutex<Option<String>>,
@@ -303,6 +313,9 @@ impl SocialHub {
             signal: Mutex::new(None),
             packages: Arc::new(CliPackages),
             presence: StdMutex::new(PresenceRuntime::default()),
+            presence_send: Mutex::new(()),
+            presence_epoch: AtomicU64::new(0),
+            presence_cut: AtomicBool::new(false),
             zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
@@ -377,6 +390,9 @@ impl SocialHub {
             signal: Mutex::new(None),
             packages,
             presence: StdMutex::new(PresenceRuntime::default()),
+            presence_send: Mutex::new(()),
+            presence_epoch: AtomicU64::new(0),
+            presence_cut: AtomicBool::new(false),
             zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
@@ -448,7 +464,8 @@ impl SocialHub {
         let snapshot = service.snapshot().await;
         // Invites are optional: a signaling failure must not take friends and
         // identity down with it. signal_locked retries and reports the error.
-        let signal = self.start_signal(identity, &snapshot).await.ok();
+        let own = service.own_relays().await;
+        let signal = self.start_signal(identity, &snapshot, own).await.ok();
         *self.signal.lock().await = signal;
         *self.service.lock().await = Some(Arc::clone(&service));
         self.load_presence_locked(service.identity(), &snapshot, resume_presence)
@@ -555,22 +572,28 @@ impl SocialHub {
             .loaded_identity_locked()
             .await?
             .ok_or_else(|| "IDENTITY_MISSING: Create or import an identity first.".to_string())?;
+        let own = service.own_relays().await;
         let signal = self
-            .start_signal(identity, &service.snapshot().await)
+            .start_signal(identity, &service.snapshot().await, own)
             .await?;
         *self.signal.lock().await = Some(Arc::clone(&signal));
         Ok(signal)
     }
 
+    /// The hub's signaling service: invites and received presence. `own` is
+    /// the player's own relay list at this moment (`SocialService::own_relays`);
+    /// only those relays and private ones are signed in to (S7.2a rule 1).
     async fn start_signal(
         &self,
         identity: nosblox_social::LoadedIdentity,
         snapshot: &SocialSnapshot,
+        own: Vec<String>,
     ) -> Result<Arc<SignalService>, String> {
         self.start_signal_at(
             identity,
             snapshot,
             self.ready()?.config.data_dir.join("signal"),
+            own,
         )
         .await
     }
@@ -588,7 +611,9 @@ impl SocialHub {
             .data_dir
             .join("presence-outbound")
             .join(nosblox_social::signal::new_id());
-        self.start_signal_at(identity, snapshot, path).await
+        // A sender only publishes status wraps, and a wrap is signed in only on
+        // a private write relay (S7.2a rule 2): it is told no own relay.
+        self.start_signal_at(identity, snapshot, path, vec![]).await
     }
 
     async fn start_signal_at(
@@ -596,6 +621,7 @@ impl SocialHub {
         identity: nosblox_social::LoadedIdentity,
         snapshot: &SocialSnapshot,
         data_dir: PathBuf,
+        own: Vec<String>,
     ) -> Result<Arc<SignalService>, String> {
         let config = &self.ready()?.config;
         let allowlist = snapshot
@@ -604,7 +630,7 @@ impl SocialHub {
             .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
             .collect::<nosblox_social::Result<_>>()
             .map_err(|e| e.to_string())?;
-        let signal = SignalService::start(
+        let signal = SignalService::start_with_own(
             SignalConfig {
                 data_dir,
                 timeout: config.timeout,
@@ -613,6 +639,7 @@ impl SocialHub {
             },
             identity,
             signal_relays(snapshot.relays.clone()),
+            own,
             allowlist,
         )
         .await
@@ -648,49 +675,72 @@ impl SocialHub {
         Ok(())
     }
 
+    /// The first step of every social call that can change the player's relays,
+    /// their mode or the contacts (sync, follow, unfollow, profile, relay save).
+    /// The caller holds the hub lock, has the running service, and makes the
+    /// social call next, then `refresh_signal`. A status refresh still sending
+    /// in the background was read under the relays and contacts of before the
+    /// call: it stops here, and none starts until the hub lock is free again,
+    /// so no status is sent, and no sender signs in, with a relay list the
+    /// call has replaced. Not earlier in a command: starting the service can
+    /// itself start a refresh.
+    async fn before_social_change(&self) {
+        self.supersede_presence().await;
+    }
+
     /// Brings signaling in line with the social snapshot before a social command
     /// returns. If signaling cannot follow, it is stopped (never left on an older
     /// relay or contact policy) and the social result still stands; the next
     /// invite command restarts it or reports why it cannot. A presence save
     /// error never replaces the social result: it stays in settingsError.
+    /// The caller called `before_social_change` before its social call.
     async fn refresh_signal(
         self: &Arc<Self>,
         service: &SocialService,
         previous: &SocialSnapshot,
     ) -> Vec<String> {
         let snapshot = service.snapshot().await;
+        // S7.2a rule 1: signaling learns the own relays of this moment before
+        // any other work of the change, so a relay that just left the player's
+        // list is not signed in to while the rest runs. Nothing waits ahead of
+        // it: the status refresh was cut before the social call.
+        let current = self.signal.lock().await.clone();
+        if let Some(signal) = current {
+            let allowlist = snapshot
+                .contacts
+                .iter()
+                .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
+                .collect::<nosblox_social::Result<_>>();
+            let applied = match allowlist {
+                Ok(allowlist) => {
+                    let applied = signal
+                        .set_relays_with_own(
+                            signal_relays(snapshot.relays.clone()),
+                            service.own_relays().await,
+                        )
+                        .await
+                        .is_ok();
+                    // The contacts follow at once; this step is local.
+                    signal.set_allowlist(allowlist).await;
+                    applied
+                }
+                Err(_) => false,
+            };
+            if !applied {
+                if let Some(signal) = self.signal.lock().await.take() {
+                    signal.shutdown().await;
+                }
+            }
+        }
+        #[cfg(test)]
+        self.step("signal");
         let offline_undelivered = self
             .offline_removed_presence_locked(previous, &snapshot)
             .await;
         let _ = self.prune_presence_locked(&snapshot).await;
-        let current = self.signal.lock().await.clone();
-        let Some(signal) = current else {
-            self.resume_presence_if_idle_locked(service.identity().kind)
-                .await;
-            return offline_undelivered;
-        };
-        let allowlist = snapshot
-            .contacts
-            .iter()
-            .map(|contact| nosblox_social::parse_public_key(&contact.pubkey))
-            .collect::<nosblox_social::Result<_>>();
-        let applied = match allowlist {
-            Ok(allowlist) => {
-                signal.set_allowlist(allowlist).await;
-                signal
-                    .set_relays(signal_relays(snapshot.relays))
-                    .await
-                    .is_ok()
-            }
-            Err(_) => false,
-        };
-        if !applied {
-            if let Some(signal) = self.signal.lock().await.take() {
-                signal.shutdown().await;
-            }
-        }
         self.resume_presence_if_idle_locked(service.identity().kind)
             .await;
+        self.resume_cut_presence_locked().await;
         offline_undelivered
     }
 
@@ -828,6 +878,7 @@ impl SocialHub {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
+        self.before_social_change().await;
         let result = service.sync().await.map_err(|e| e.to_string());
         self.refresh_signal(&service, &previous).await;
         result
@@ -841,6 +892,7 @@ impl SocialHub {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
+        self.before_social_change().await;
         let result = service
             .follow(&target, petname)
             .await
@@ -857,6 +909,7 @@ impl SocialHub {
         let service = self.service_for_presence_settings_locked().await?;
         let previous = service.snapshot().await;
         let mut offline_undelivered = self.unpick_presence_locked(&pubkey).await?;
+        self.before_social_change().await;
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
         // After the unfollow: every key here came from a followed contact.
         offline_undelivered.extend(
@@ -868,16 +921,22 @@ impl SocialHub {
         })
     }
 
-    async fn social_profile_update(
+    pub(crate) async fn social_profile_update(
         self: &Arc<Self>,
         edit: ProfileEdit,
     ) -> Result<PublishReport, String> {
         let _mutation = self.identity_mutation.lock().await;
-        self.service_locked()
-            .await?
+        let service = self.service_locked().await?;
+        let previous = service.snapshot().await;
+        self.before_social_change().await;
+        let result = service
             .update_profile(edit)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        // The save reads the relays first and can adopt a newer relay list of
+        // the owner, like every other social call: signaling follows it too.
+        self.refresh_signal(&service, &previous).await;
+        result
     }
 
     pub(crate) async fn social_relays_set(
@@ -887,6 +946,7 @@ impl SocialHub {
         let _mutation = self.identity_mutation.lock().await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
+        self.before_social_change().await;
         let result = service.set_relays(relays).await.map_err(|e| e.to_string());
         self.refresh_signal(&service, &previous).await;
         result

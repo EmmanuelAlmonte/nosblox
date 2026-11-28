@@ -322,6 +322,11 @@ impl PolicyState {
     /// write. A relay that stops being answerable loses its armed answers, and
     /// each of its connections that already carried AUTH is closed: no later
     /// use in another role (default, discovery, temporary) shares that identity.
+    ///
+    /// S7.2a: a relay that becomes answerable loses every connection it already
+    /// has. Those were opened in another role, so their earlier requests must
+    /// not be joined to the player by a sign-in; the service opens a new one.
+    /// Returns the relays that lost a connection either way.
     fn replace_answerable(&mut self, answerable: HashSet<Url>) -> Vec<Url> {
         let answerable = if self.closed {
             HashSet::new()
@@ -331,16 +336,23 @@ impl PolicyState {
         let book = &mut self.auth;
         let mut closed = vec![];
         for (url, connections) in self.connections.iter_mut() {
-            if answerable.contains(url) {
-                continue;
-            }
+            let stays = answerable.contains(url);
             let before = connections.len();
             connections.retain(|connection| {
                 {
                     let mut auth = lock(&connection.auth);
-                    auth.withdraw(book);
-                    if !auth.revealed {
-                        return true;
+                    if stays {
+                        // Opened while the relay was the player's own and still
+                        // is: keep. Opened in another role: close, never sign in.
+                        if !auth.other_role() {
+                            return true;
+                        }
+                    } else {
+                        auth.withdraw(book);
+                        auth.mark_other_role();
+                        if !auth.revealed {
+                            return true;
+                        }
                     }
                     auth.close(book);
                 }
@@ -636,8 +648,9 @@ impl ConnectionPolicy {
 
     /// S7.2: exactly the relays the player added, for a local-key identity;
     /// empty otherwise. Connections that carried AUTH for a relay leaving the
-    /// set are closed before this returns; their URLs are returned so the
-    /// service can reconnect them at once, without the identity.
+    /// set are closed before this returns, and so are the connections a relay
+    /// entering the set already had (S7.2a). The URLs of both are returned so
+    /// the service can reconnect them at once.
     pub(crate) fn set_answerable(
         &self,
         urls: impl IntoIterator<Item = impl AsRef<str>>,
@@ -651,11 +664,32 @@ impl ConnectionPolicy {
     }
 
     /// Adds relays the player is saving explicitly; scopes restore the set.
-    pub(crate) fn extend_answerable(&self, urls: impl IntoIterator<Item = impl AsRef<str>>) {
+    /// Like `set_answerable`, returns the relays that lost a connection: one
+    /// that was already connected in another role gets a new connection (S7.2a).
+    pub(crate) fn extend_answerable(
+        &self,
+        urls: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Vec<String> {
         let mut state = lock(&self.shared.state);
-        if !state.closed {
-            state.answerable.extend(parsed_urls(urls));
-        }
+        let mut answerable = state.answerable.clone();
+        answerable.extend(parsed_urls(urls));
+        state
+            .replace_answerable(answerable)
+            .into_iter()
+            .map(|url| report_key(url.as_str()))
+            .collect()
+    }
+
+    /// The newest live connection to `url`, if any. An id is never reused.
+    pub(crate) fn newest_connection(&self, url: &str) -> Option<u64> {
+        let url = Url::parse(url).ok()?;
+        let state = lock(&self.shared.state);
+        state
+            .connections
+            .get(&url)?
+            .iter()
+            .map(|connection| lock(&connection.auth).id)
+            .max()
     }
 
     pub(crate) fn is_answerable(&self, url: &str) -> bool {
@@ -741,9 +775,17 @@ impl ConnectionPolicy {
     /// Inputs have already passed service admission. Parsing uses the same URL
     /// type as service normalization, including scheme/host case and root '/'.
     /// Invalid inputs are excluded, never allowed as unparsed strings.
+    /// Keep this free of await points: callers install the policy with it
+    /// before their first await that can yield (cancel safety).
     pub(crate) async fn set_allowed(&self, urls: impl IntoIterator<Item = impl AsRef<str>>) {
         let allowed = parsed_urls(urls);
         lock(&self.shared.state).replace_allowed(allowed);
+    }
+
+    /// Tests: whether a connection to `url` is admitted now.
+    #[cfg(test)]
+    pub(crate) fn is_allowed(&self, url: &str) -> bool {
+        Url::parse(url).is_ok_and(|url| lock(&self.shared.state).allowed.contains(&url))
     }
 
     /// Called before adding temporary or newly submitted relays. The services
@@ -854,9 +896,12 @@ impl ConnectionPolicy {
         state.next_connection += 1;
         // A new connection starts with no challenge: nothing from an earlier
         // connection to this relay can be answered on it.
+        // S7.2a: a connection opened while the relay is not the player's own
+        // never answers, whatever the relay becomes later.
         let auth = Arc::new(Mutex::new(ConnectionAuth::new(
             state.next_connection,
             report_key(url.as_str()),
+            state.answerable.contains(url),
         )));
         state
             .connections
@@ -1254,7 +1299,7 @@ mod tests {
                 policy,
                 url: url(),
                 half,
-                auth: Arc::new(Mutex::new(ConnectionAuth::new(0, url().to_string()))),
+                auth: Arc::new(Mutex::new(ConnectionAuth::new(0, url().to_string(), false))),
             },
             incoming: Some(IncomingBucket::new(IncomingLimit { rate, burst })),
         }
@@ -1917,8 +1962,17 @@ mod tests {
         assert!(policy.set_answerable(std::iter::empty::<&str>()).is_empty());
         assert!(withdrawn(&mut replied));
         assert!(!socket.write(&event));
-        // Answerable again: exactly the armed answer passes, once.
-        policy.set_answerable([url.as_str()]);
+        // Answerable again: the connection that saw the other role is closed
+        // (S7.2a rule 5) and never wrote an answer. On the new connection
+        // exactly the armed answer passes, once.
+        assert_eq!(
+            policy.set_answerable([url.as_str()]),
+            ["wss://public.example"]
+        );
+        assert_revoked(&mut socket.socket);
+        assert!(lock(&socket.sent.sent).is_empty());
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
         let (event, mut replied) = armed(&policy, &keys, &url, "c1");
         assert!(socket.write(&event));
         assert!(!socket.write(&event));
@@ -2003,6 +2057,172 @@ mod tests {
         ));
         assert!(!socket.write(&answer(&keys, &temporary, "t1")));
         drop(scope);
+        assert!(lock(&socket.sent.sent).is_empty());
+    }
+
+    // ---- S8.1 follow-up (B7): the cap and the write-time role check ----
+
+    /// The record of the only connection to `url`, to arm an answer directly.
+    fn only_connection(policy: &ConnectionPolicy, url: &Url) -> Arc<Mutex<ConnectionAuth>> {
+        let state = lock(&policy.shared.state);
+        let connections = &state.connections[url];
+        assert_eq!(connections.len(), 1);
+        connections[0].auth.clone()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connection_writes_at_most_four_answers_whatever_the_relay_asks() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        for n in 1..=wire::MAX_ANSWERS_PER_CONNECTION {
+            // The relay accepts each answer and then asks again.
+            let challenge = format!("c{n}");
+            socket.relay_says(format!(r#"["AUTH","{challenge}"]"#));
+            let (event, mut replied) = armed(&policy, &keys, &url, &challenge);
+            assert!(socket.write(&event), "answer {n} is within the cap");
+            socket.relay_says(format!(r#"["OK","{}",true,""]"#, event.id));
+            assert!(matches!(replied.try_recv(), Ok(AuthReply::Accepted)));
+        }
+        assert_eq!(lock(&socket.sent.sent).len(), 4);
+        // A fifth challenge starts no answer.
+        socket.relay_says(r#"["AUTH","c5"]"#.into());
+        assert!(matches!(policy.begin_sign_in(url.as_str()), Begin::Refused));
+        // The write gate counts on its own: a fifth answer armed without `begin`
+        // is still not written.
+        let event = answer(&keys, &url, "c5");
+        let (reply, mut replied) = oneshot::channel();
+        {
+            let record = only_connection(&policy, &url);
+            let mut state = lock(&policy.shared.state);
+            assert!(lock(&record).arm(&event, "c5".into(), reply, &mut state.auth));
+        }
+        assert!(!socket.write(&event));
+        assert!(withdrawn(&mut replied));
+        assert_eq!(lock(&socket.sent.sent).len(), 4);
+        let report = &policy.auth_report()[0];
+        assert_eq!((report.sent, report.accepted), (4, 4));
+        // The cap is per connection: a new one has its own count.
+        let mut second = AuthSocket::open(&policy, &url).await;
+        second.relay_says(r#"["AUTH","d1"]"#.into());
+        let (event, _replied) = armed(&policy, &keys, &url, "d1");
+        assert!(second.write(&event));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_write_gate_checks_the_role_itself_when_nothing_withdrew_the_answer() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
+        let (event, mut replied) = armed(&policy, &keys, &url, "c1");
+        // The role goes away behind the policy's back. `set_answerable` would
+        // withdraw the armed answer; here nothing does, so only the gate's own
+        // look at the current role, at write time, can stop the write.
+        lock(&policy.shared.state).answerable.clear();
+        assert!(!socket.write(&event));
+        assert!(withdrawn(&mut replied));
+        assert!(lock(&socket.sent.sent).is_empty());
+        assert!(!lock(&only_connection(&policy, &url)).revealed);
+        // Control: with the role back, the same steps write the answer.
+        lock(&policy.shared.state).answerable.insert(url.clone());
+        let (event, _replied) = armed(&policy, &keys, &url, "c1");
+        assert!(socket.write(&event));
+        assert_eq!(lock(&socket.sent.sent).len(), 1);
+    }
+
+    // ---- S8.1 follow-up (B5, S7.2a rule 5): a relay that becomes the player's ----
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_relay_that_becomes_own_loses_its_old_connection_and_answers_on_a_new_one() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        let other = Url::parse("wss://other.example").unwrap();
+        policy.set_allowed([url.as_str(), other.as_str()]).await;
+        // Connected as a discovery relay: it challenged, nobody answered.
+        let mut old = AuthSocket::open(&policy, &url).await;
+        old.relay_says(r#"["AUTH","c1"]"#.into());
+        let mut bystander = AuthSocket::open(&policy, &other).await;
+        assert!(matches!(
+            policy.begin_sign_in(url.as_str()),
+            Begin::Declined
+        ));
+        // The player adds it: the old connection is closed before this returns
+        // and the relay is reported for an immediate reconnect.
+        assert_eq!(
+            policy.set_answerable([url.as_str()]),
+            ["wss://public.example"]
+        );
+        assert_revoked(&mut old.socket);
+        assert!(lock(&old.sent.sent).is_empty());
+        // Nothing to answer until the new connection has its own challenge.
+        assert!(matches!(
+            policy.begin_sign_in(url.as_str()),
+            Begin::Declined
+        ));
+        let mut fresh = AuthSocket::open(&policy, &url).await;
+        fresh.relay_says(r#"["AUTH","d1"]"#.into());
+        let (event, _replied) = armed(&policy, &keys, &url, "d1");
+        assert!(fresh.write(&event));
+        // Setting the same set again closes nothing, and other relays are untouched.
+        assert!(policy.set_answerable([url.as_str()]).is_empty());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            bystander.socket.0.as_mut().poll_ready(&mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        // `extend_answerable` (a save that adds relays) follows the same rule.
+        assert_eq!(
+            policy.extend_answerable([other.as_str()]),
+            ["wss://other.example"]
+        );
+        assert_revoked(&mut bystander.socket);
+        assert!(policy.is_answerable(url.as_str()) && policy.is_answerable(other.as_str()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connection_from_another_role_never_answers_even_if_it_is_left_open() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        let keys = nostr::key::Keys::generate();
+        let url = url();
+        policy.set_allowed([url.as_str()]).await;
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
+        // The relay becomes answerable behind the policy's back, so nothing
+        // closes the connection. The record itself still refuses: it was
+        // opened in another role.
+        lock(&policy.shared.state).answerable.insert(url.clone());
+        assert!(matches!(
+            policy.begin_sign_in(url.as_str()),
+            Begin::Declined
+        ));
+        let connection = policy.newest_connection(url.as_str()).unwrap();
+        let event = answer(&keys, &url, "c1");
+        let (reply, _replied) = oneshot::channel();
+        assert!(!policy.arm_sign_in(url.as_str(), connection, &event, "c1".into(), reply));
+        assert!(!socket.write(&event));
+        assert!(lock(&socket.sent.sent).is_empty());
+
+        // The same for a connection opened as the player's own that then saw
+        // the relay leave the list and come back, without ever signing in.
+        let policy = ConnectionPolicy::new(Duration::from_secs(1));
+        policy.set_allowed([url.as_str()]).await;
+        policy.set_answerable([url.as_str()]);
+        let mut socket = AuthSocket::open(&policy, &url).await;
+        socket.relay_says(r#"["AUTH","c1"]"#.into());
+        assert!(policy.set_answerable(std::iter::empty::<&str>()).is_empty());
+        assert_eq!(
+            policy.set_answerable([url.as_str()]),
+            ["wss://public.example"]
+        );
+        assert_revoked(&mut socket.socket);
         assert!(lock(&socket.sent.sent).is_empty());
     }
 }

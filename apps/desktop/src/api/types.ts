@@ -448,6 +448,9 @@ export interface PresenceView {
     shared: { pubkey: string; npub: string }[];
     contacts: ContactPresence[];
     live: boolean;
+    /** Per read relay: whether it carries friends' status and, if not, why (`RELAY_AUTH_REQUIRED: …`, `RELAY_AUTH_REFUSED: …` or a plain reason).
+     *  The back end always sends it (empty while sharing is off). Optional here until the mock and the screens use it. */
+    relays?: { url: string; live: boolean; error: string | null }[];
     settingsError: string | null;
 }
 export interface PresenceSetResult {

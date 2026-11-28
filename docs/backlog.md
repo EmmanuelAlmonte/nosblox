@@ -57,20 +57,30 @@ they fail identically on `main` and on every branch (platform, not regressions).
 | P3 | Windows check of title and crash screen | P1 | needs-emma | |
 | P4 | Sidebar (friends, invites) reachable at the window minimum width | S4b | done | styles.css hid `.rail` below 1100 px since 5c94c7d while tauri.conf.json minWidth is 1024; now a 240 px rail at 900–1099 px and hidden only below 900 px; tests/layout-css.test.mjs ties the rule to minWidth; visual check at 1024 px (no horizontal scroll) |
 
-### S8.1 open findings (after wave 2; not fixed)
+### S8.1 findings after wave 2 (goal of 2026-11-19)
 
-Reports in `%LOCALAPPDATA%\codex-bg\reviews\s81-w2-*.md`. None leaks the identity today.
+Reports in `%LOCALAPPDATA%\codex-bg\reviews\s81-w2-*.md`. None leaked the identity.
+S7.2a (multiplayer-m3.md) is the spec for the fixes. Built 2026-11-19, reviewed
+2026-11-28 by an independent Claude reviewer (pass with fixes, no identity leak in the
+crates), one fix round the same day. All mutation checks of the fix round failed their
+tests as intended. Coordinator re-run, 2026-11-28: PC (Windows, Rust 1.99.0) root
+workspace 1201 passed, 0 failed, 13 ignored, clippy and fmt clean; Tauri 159 passed,
+1 ignored, clippy clean; desktop build, lint and 1319 vitest tests pass. Mac (macOS
+26.7.2, Rust 1.95.0): every `nosblox-social` test passes, Tauri clippy and fmt clean;
+the failures there (147 core/CLI tests, core clippy, 3 Tauri real-CLI tests) are the
+same set on `main` before the change (Windows-only suites, see "Mac as the primary
+machine" below). Fixture and socket tests only; no live relay.
 
-| ID | Finding | Why open |
-|---|---|---|
-| A1/B2 | The desktop never names the player's public relays to signaling, so signaling signs in only to private relays; wiring them would also sign in to a friend's inbox relay that is the same URL | needs a per-URL "may sign in" rule first (spec change) |
-| A5 | A cancelled sign-in can block later sign-ins on that connection | needs a drop guard; Plausible, not reproduced |
-| A6/B4 | Presence never signs in; a relay that requires it drops presence without a per-relay report | spec gap: one sign-in and resubscribe |
-| B5 | A relay that becomes the player's keeps its old, not-signed-in connection until it reconnects | fails closed |
-| B7 | No test for the 4-answers-per-connection cap or an independent write-time role check | test gap |
-| F3 | A far-ahead clock floor has no recovery action | design question |
-| P5 | Short-form match can be a false positive (host position only) | narrow |
-| Hub lock | A presence batch holds the hub lock and delays invite sync and port commands | Plausible; no live timing |
+| ID | Finding | Status | Evidence |
+|---|---|---|---|
+| A1/B2 | The desktop never named the player's public relays to signaling | done (fixture-tested) | own-relay rule S7.2a 1-3; hub names own relays at all three call sites (`the_hub_names_the_own_relays_to_signaling_in_all_three_places`); shared URL gets the wrap on a connection that never signed in (`auth_followup.rs`) |
+| A5 | A cancelled sign-in could block later sign-ins | done (fixture-tested) | drop guard in `auth.rs`; `a_cancelled_sign_in_does_not_block_the_next_one_on_that_connection` |
+| A6/B4 | Presence never signed in; no per-relay report | done (fixture-tested); window does not show the report yet | S7.2a 4; exact REQ and AUTH counts in `auth_followup.rs`; `PresenceView.relays` is typed but not shown |
+| B5 | A relay that becomes own kept its old connection | done (fixture-tested) | S7.2a 5; transport unit tests and `a_signaling_relay_that_becomes_own_signs_in_on_a_new_connection_only` |
+| B7 | No test for the 4-answer cap or the write-time role check | done | `a_relay_that_keeps_asking_gets_four_answers_per_connection`, `admit_refuses_an_armed_answer_on_a_connection_from_another_role` |
+| Hub lock | A presence batch held the hub lock | partly done | refresh batches send off the lock and are cut before every social change (`a_social_change_stops_the_status_refresh_first_and_updates_signaling_next`, `a_superseded_status_batch_stops_and_a_cut_batch_resumes_once`); the offline batches (turn off, unpick, unfollow, exit) and `prepare_presence` still hold it |
+| F3 | A far-ahead clock floor has no recovery action | todo | next lane |
+| P5 | Short-form match can be a false positive (host position only) | todo | next lane |
 
 ### Milestone 4: native port execution (`docs/design/ports-m4.md`, approved 2026-10-17)
 

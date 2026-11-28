@@ -190,6 +190,11 @@ pub(crate) struct ConnectionAuth {
     /// An AUTH event has been written on this connection: it carries the identity.
     pub(crate) revealed: bool,
     pub(crate) closed: bool,
+    /// S7.2a: the relay was not the player's own when this connection opened, or
+    /// stopped being it since. Requests made in that other role (discovery, a
+    /// default, one send) are on this connection, so it never carries AUTH, even
+    /// if the relay becomes the player's own later. Never cleared.
+    other_role: bool,
 }
 
 pub(crate) enum Begin {
@@ -200,7 +205,8 @@ pub(crate) enum Begin {
 }
 
 impl ConnectionAuth {
-    pub(crate) fn new(id: u64, key: String) -> Self {
+    /// `own`: the relay is the player's own at the moment the connection opens.
+    pub(crate) fn new(id: u64, key: String, own: bool) -> Self {
         Self {
             id,
             key,
@@ -211,7 +217,17 @@ impl ConnectionAuth {
             awaiting: None,
             revealed: false,
             closed: false,
+            other_role: !own,
         }
+    }
+
+    /// The relay is not the player's own now. Permanent for this connection.
+    pub(crate) fn mark_other_role(&mut self) {
+        self.other_role = true;
+    }
+
+    pub(crate) fn other_role(&self) -> bool {
+        self.other_role
     }
 
     /// Relay-to-client text. Only AUTH challenges and the OK for an awaited
@@ -285,6 +301,7 @@ impl ConnectionAuth {
             (Some(event), Some(armed)) => {
                 !self.closed
                     && answerable
+                    && !self.other_role
                     && self.answers < MAX_ANSWERS_PER_CONNECTION
                     && armed.id == event.id
                     && self.challenge.as_deref() == Some(armed.challenge.as_str())
@@ -312,6 +329,14 @@ impl ConnectionAuth {
 
     pub(crate) fn begin(&self, book: &mut AuthBook) -> Begin {
         if self.closed || self.pending.is_some() || self.awaiting.is_some() {
+            return Begin::Declined;
+        }
+        if self.other_role {
+            book.record(
+                &self.key,
+                AuthOutcome::NotAnswered,
+                Some("This connection was opened before the relay was yours."),
+            );
             return Begin::Declined;
         }
         let Some(challenge) = &self.challenge else {
@@ -350,6 +375,7 @@ impl ConnectionAuth {
         book: &mut AuthBook,
     ) -> bool {
         if self.closed
+            || self.other_role
             || self.pending.is_some()
             || self.awaiting.is_some()
             || self.challenge.as_deref() != Some(challenge.as_str())
@@ -413,8 +439,19 @@ pub(crate) fn message_type(text: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// The report's name for a relay: its URL without the slash of an empty path.
+/// A slash that ends a path stays: `/a` and `/a/` are different relays.
 pub(crate) fn report_key(url: &str) -> String {
-    url.strip_suffix('/').unwrap_or(url).to_owned()
+    match url.strip_suffix('/') {
+        Some(rest)
+            if rest
+                .split_once("://")
+                .is_some_and(|(_, after)| !after.contains('/')) =>
+        {
+            rest.to_owned()
+        }
+        _ => url.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -431,6 +468,21 @@ mod tests {
     }
 
     #[test]
+    fn report_key_drops_only_the_root_slash() {
+        for (url, key) in [
+            ("wss://r.example/", "wss://r.example"),
+            ("wss://r.example", "wss://r.example"),
+            ("ws://127.0.0.1:7/", "ws://127.0.0.1:7"),
+            ("wss://r.example/a", "wss://r.example/a"),
+            // Another relay than `/a`: its report must not be merged into it.
+            ("wss://r.example/a/", "wss://r.example/a/"),
+            ("wss://r.example/a/b/", "wss://r.example/a/b/"),
+        ] {
+            assert_eq!(report_key(url), key);
+        }
+    }
+
+    #[test]
     fn admit_refuses_an_armed_answer_while_the_relay_is_not_answerable() {
         use nostr::event::{FinalizeEvent, IntoEventBuilder};
         let keys = nostr::key::Keys::generate();
@@ -442,7 +494,7 @@ mod tests {
         let text = ClientMessage::Auth(std::borrow::Cow::Borrowed(&event)).as_json();
         for answerable in [false, true] {
             let mut book = AuthBook::default();
-            let mut connection = ConnectionAuth::new(1, "wss://r.example".into());
+            let mut connection = ConnectionAuth::new(1, "wss://r.example".into(), true);
             connection.observe(r#"["AUTH","c1"]"#, &mut book);
             let (reply, mut replied) = oneshot::channel();
             assert!(connection.arm(&event, "c1".into(), reply, &mut book));
@@ -455,6 +507,44 @@ mod tests {
             assert_eq!(
                 matches!(replied.try_recv(), Ok(AuthReply::Withdrawn)),
                 !answerable
+            );
+        }
+    }
+
+    /// S7.2a rule 5, at the write gate itself. An answer was armed while the
+    /// relay was the player's own; the relay then stopped being it, which marks
+    /// the connection for good. Even if the relay is answerable again when the
+    /// AUTH reaches the socket, and nothing withdrew the armed answer, the
+    /// gate refuses it: nothing is written and the connection stays unrevealed.
+    #[test]
+    fn admit_refuses_an_armed_answer_on_a_connection_from_another_role() {
+        use nostr::event::{FinalizeEvent, IntoEventBuilder};
+        let keys = nostr::key::Keys::generate();
+        let relay = "wss://r.example/";
+        let event = nip42::ClientAuthentication::new("c1", RelayUrl::parse(relay).unwrap())
+            .into_event_builder()
+            .finalize(&keys)
+            .unwrap();
+        let text = ClientMessage::Auth(std::borrow::Cow::Borrowed(&event)).as_json();
+        for other_role in [false, true] {
+            let mut book = AuthBook::default();
+            let mut connection = ConnectionAuth::new(1, "wss://r.example".into(), true);
+            connection.observe(r#"["AUTH","c1"]"#, &mut book);
+            let (reply, mut replied) = oneshot::channel();
+            assert!(connection.arm(&event, "c1".into(), reply, &mut book));
+            if other_role {
+                connection.mark_other_role();
+            }
+            assert_eq!(connection.admit(&text, relay, true, &mut book), !other_role);
+            assert_eq!(connection.revealed, !other_role);
+            assert_eq!(
+                matches!(replied.try_recv(), Ok(AuthReply::Withdrawn)),
+                other_role
+            );
+            let report = &book.report(|_| true)[0];
+            assert_eq!(
+                (report.sent, report.withdrawn),
+                if other_role { (0, 1) } else { (1, 0) }
             );
         }
     }
@@ -498,7 +588,7 @@ mod tests {
     #[test]
     fn huge_and_endless_challenges_keep_one_bounded_challenge() {
         let mut book = AuthBook::default();
-        let mut connection = ConnectionAuth::new(1, "wss://r.example".into());
+        let mut connection = ConnectionAuth::new(1, "wss://r.example".into(), true);
         connection.observe(
             &format!(r#"["AUTH","{}"]"#, "x".repeat(MAX_AUTH_CHALLENGE_BYTES + 1)),
             &mut book,

@@ -6,7 +6,10 @@ use super::{
     MAX_PRESENCE_TTL_SECS, NOSBLOX_PRESENCE_KIND, PresenceState, ReceivedInvite, SentRecord,
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
-use crate::auth::{RelayAuth, SIGN_IN_REFUSED, needs_sign_in, send_with_sign_in};
+use crate::auth::{
+    RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, send_with_sign_in,
+    send_without_sign_in,
+};
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
@@ -21,7 +24,7 @@ use nostr::key::{Keys, PublicKey};
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::{Client, ClientBuilder, ReqTarget};
-use nostr_sdk::relay::{RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
+use nostr_sdk::relay::{Relay, RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -108,31 +111,68 @@ pub struct ContactPresence {
     pub expires_at: u64,
 }
 
+/// One read relay's part in receiving friends' presence (S7.2a). A relay that
+/// is not live says why in `error`: `RELAY_AUTH_REQUIRED` (it needs a sign-in
+/// that nosblox does not give it), `RELAY_AUTH_REFUSED` (nosblox signed in and
+/// the relay still refused) or a plain reason. Other relays are not affected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PresenceRelay {
+    pub url: String,
+    pub live: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Default)]
 struct PresenceSubscription {
     enabled: bool,
     id: Option<SubscriptionId>,
     task: Option<JoinHandle<()>>,
     carriers: Arc<Mutex<PresenceCarriers>>,
+    /// S7.2a: the connection on which presence last signed in for each read
+    /// relay, and how that ended. It outlives a subscription, so a relay that
+    /// keeps refusing gets one sign-in per connection, not one per refresh.
+    /// On an own relay an attempt that wrote no AUTH is not kept (see
+    /// `presence_sign_in`).
+    /// At most one entry per read relay in use (stale ones are dropped when
+    /// presence subscribes).
+    sign_ins: PresenceSignIns,
 }
+
+/// Relay to (connection id, the sign-in's error; `None` when it was accepted).
+/// While an attempt runs, its entry holds `SIGN_IN_REQUIRED`.
+type PresenceSignIns = Arc<Mutex<HashMap<RelayUrl, (u64, Option<&'static str>)>>>;
 
 #[derive(Default)]
 struct PresenceCarriers {
     ready: bool,
     active: BTreeSet<RelayUrl>,
+    /// Why a read relay is not carrying presence. At most one entry per read
+    /// relay of this subscription (16).
+    failed: BTreeMap<RelayUrl, String>,
+    /// Relays this subscription signed in to before subscribing again.
+    signed_in: BTreeSet<RelayUrl>,
 }
 
 impl PresenceCarriers {
+    /// Returns true when the relay closed this subscription because it wants
+    /// a sign-in (NIP-42 `auth-required`).
     fn observe(
         &mut self,
         url: &RelayUrl,
         id: &SubscriptionId,
         notification: Option<&RelayNotification>,
-    ) {
-        let closed = matches!(notification,
-            Some(RelayNotification::Message { message })
-                if matches!(message.as_ref(), RelayMessage::Closed { subscription_id, .. }
-                    if subscription_id.as_ref() == id));
+    ) -> bool {
+        let closed = match notification {
+            Some(RelayNotification::Message { message }) => match message.as_ref() {
+                RelayMessage::Closed {
+                    subscription_id,
+                    message,
+                } if subscription_id.as_ref() == id => Some(message.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
         let disconnected = matches!(
             notification,
             Some(RelayNotification::RelayStatus {
@@ -143,9 +183,101 @@ impl PresenceCarriers {
                     | RelayStatus::Shutdown
             }) | None
         );
-        if closed || disconnected {
+        if let Some(reason) = closed {
             self.active.remove(url);
+            let sign_in = needs_sign_in(reason);
+            let error = if !sign_in {
+                "The relay closed the presence subscription."
+            } else if self.signed_in.contains(url) {
+                SIGN_IN_REFUSED
+            } else {
+                SIGN_IN_REQUIRED
+            };
+            self.failed.insert(url.clone(), error.into());
+            return sign_in;
         }
+        if disconnected {
+            self.active.remove(url);
+            self.failed
+                .insert(url.clone(), "The relay disconnected.".into());
+        }
+        false
+    }
+}
+
+/// Forgets a presence sign-in that was cancelled before it ended (a refresh
+/// replaced the subscription) or that ended on an own relay without an AUTH
+/// written, so a later refusal may try that connection once more. The
+/// transport still caps answers per connection.
+struct PresenceAttempt {
+    sign_ins: PresenceSignIns,
+    url: RelayUrl,
+    connection: u64,
+    ended: bool,
+}
+
+impl Drop for PresenceAttempt {
+    fn drop(&mut self) {
+        if !self.ended {
+            let mut sign_ins = lock(&self.sign_ins);
+            if sign_ins
+                .get(&self.url)
+                .is_some_and(|(connection, _)| *connection == self.connection)
+            {
+                sign_ins.remove(&self.url);
+            }
+        }
+    }
+}
+
+/// S7.2a rule 4: sign in (only an own relay answers; `RelayAuth` decides),
+/// then subscribe once more on that relay. Any failure is that relay's alone.
+///
+/// What ends presence's sign-in on this connection: the relay accepted it
+/// (one more subscription follows, never a second); `SIGN_IN_REFUSED` (an
+/// AUTH is on the connection and was not accepted); or a relay that may not
+/// be answered at all (not own, or no local key).
+///
+/// On an own relay `SIGN_IN_REQUIRED` means only that this attempt wrote no
+/// AUTH (no challenge yet, an answer withdrawn for a newer challenge). It is
+/// reported and not kept, so the relay's next refusal on this connection may
+/// sign in. Such an attempt sends the relay nothing, so a relay cannot make
+/// them feed each other; all it can cause is this local check per refusal.
+async fn presence_sign_in(
+    relay: Relay,
+    auth: RelayAuth,
+    filter: Filter,
+    id: SubscriptionId,
+    carriers: Arc<Mutex<PresenceCarriers>>,
+    mut attempt: PresenceAttempt,
+) {
+    let url = relay.url().clone();
+    let result = auth.sign_in(&relay).await;
+    if result == Err(SIGN_IN_REQUIRED) && auth.may_answer(&relay) {
+        lock(&carriers).failed.insert(url, SIGN_IN_REQUIRED.into());
+        // Dropping `attempt` unended forgets it.
+        return;
+    }
+    lock(&attempt.sign_ins).insert(url.clone(), (attempt.connection, result.err()));
+    attempt.ended = true;
+    if let Err(error) = result {
+        lock(&carriers).failed.insert(url, error.into());
+        return;
+    }
+    {
+        // Before the request: its CLOSED, if any, is observed after this.
+        let mut carriers = lock(&carriers);
+        carriers.signed_in.insert(url.clone());
+        carriers.failed.remove(&url);
+        carriers.active.insert(url.clone());
+    }
+    if relay.subscribe(vec![filter]).with_id(id).await.is_err() {
+        let mut carriers = lock(&carriers);
+        carriers.active.remove(&url);
+        carriers.failed.insert(
+            url,
+            "The relay did not take the presence subscription.".into(),
+        );
     }
 }
 
@@ -387,15 +519,34 @@ pub struct SignalService {
     policy: ConnectionPolicy,
     /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
     auth: RelayAuth,
+    /// S7.2a rule 3: a second client for gift wraps to a relay that is also an
+    /// own relay. It has no base relays, its policy has no answerable relay
+    /// and nothing ever asks it to sign in: its connections never carry AUTH.
+    courier: Client,
+    courier_policy: ConnectionPolicy,
     presence_memory: Arc<Mutex<Option<PresenceMemory>>>,
     presence_subscription: Mutex<PresenceSubscription>,
 }
 
 impl SignalService {
+    /// No public relay is named as the player's own: only private relays may
+    /// be signed in to. `start_with_own` names the own list from the start.
     pub async fn start(
+        config: SignalConfig,
+        identity: LoadedIdentity,
+        relays: Vec<RelayEntry>,
+        allowlist: HashSet<PublicKey>,
+    ) -> Result<Self> {
+        Self::start_with_own(config, identity, relays, vec![], allowlist).await
+    }
+
+    /// `own` names the public relays from the player's own list at this
+    /// moment (`SocialService::own_relays`), as in `set_relays_with_own`.
+    pub async fn start_with_own(
         mut config: SignalConfig,
         identity: LoadedIdentity,
         relays: Vec<RelayEntry>,
+        own: Vec<String>,
         allowlist: HashSet<PublicKey>,
     ) -> Result<Self> {
         if !config.data_dir.is_absolute() {
@@ -416,8 +567,10 @@ impl SignalService {
             return Err(relay_list_error());
         }
         config.discovery_relays = discovery.into_iter().collect();
+        let own = own_urls(&own, config.allow_loopback_ws);
         let policy = ConnectionPolicy::new(config.timeout);
         let auth = RelayAuth::new(identity.keys().cloned(), policy.clone(), config.timeout);
+        let courier_policy = ConnectionPolicy::new(config.timeout);
         let service = Self {
             config,
             identity,
@@ -426,7 +579,7 @@ impl SignalService {
             settings: Mutex::new(Settings {
                 relays,
                 allowlist,
-                own: BTreeSet::new(),
+                own,
             }),
             operation: tokio::sync::Mutex::new(()),
             // ClientBuilder applies these limits to every relay before it can
@@ -434,6 +587,8 @@ impl SignalService {
             client: signal_client_builder(policy.clone()).build(),
             policy,
             auth,
+            courier: signal_client_builder(courier_policy.clone()).build(),
+            courier_policy,
             presence_memory: Arc::new(Mutex::new(None)),
             presence_subscription: Mutex::new(PresenceSubscription::default()),
         };
@@ -483,10 +638,7 @@ impl SignalService {
         own: Vec<String>,
     ) -> Result<()> {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
-        let own: BTreeSet<_> = own
-            .iter()
-            .filter_map(|url| validate_relay_url(url, self.config.allow_loopback_ws).ok())
-            .collect();
+        let own = own_urls(&own, self.config.allow_loopback_ws);
         let _operation = self.operation.lock().await;
         self.close_presence_subscription().await;
         let urls = base_urls(&relays, &self.config.discovery_relays);
@@ -499,6 +651,8 @@ impl SignalService {
         };
         // Install the new mode before the drain can yield. A cancelled switch
         // cannot let a later send grow admission using the old public settings.
+        // `remove_relays_except` sets the allowed and answerable relays before
+        // its first await that can yield.
         self.remove_relays_except(&urls).await;
         if let Err(error) = self.add_urls(&urls).await {
             {
@@ -645,6 +799,40 @@ impl SignalService {
             .all(|url| RelayUrl::parse(url).is_ok_and(|url| carriers.active.contains(&url)))
     }
 
+    /// Per read relay: whether it carries the presence subscription now, and
+    /// if not, why (S7.2a rule 4). Local state only; empty while presence is
+    /// off. At most one entry per read relay.
+    pub fn presence_relays(&self) -> Vec<PresenceRelay> {
+        let live = lock(&self.presence_subscription);
+        if !live.enabled {
+            return vec![];
+        }
+        let running = live.task.as_ref().is_some_and(|task| !task.is_finished());
+        let carriers = lock(&live.carriers);
+        self.owner_urls(true)
+            .into_iter()
+            .map(|url| {
+                let parsed = RelayUrl::parse(&url).ok();
+                let is_live = running
+                    && carriers.ready
+                    && parsed
+                        .as_ref()
+                        .is_some_and(|url| carriers.active.contains(url));
+                let error = (!is_live).then(|| {
+                    parsed
+                        .as_ref()
+                        .and_then(|url| carriers.failed.get(url).cloned())
+                        .unwrap_or_else(|| "The presence subscription is not running.".into())
+                });
+                PresenceRelay {
+                    url,
+                    live: is_live,
+                    error,
+                }
+            })
+            .collect()
+    }
+
     pub fn presence(&self, now: u64) -> Vec<ContactPresence> {
         if self.identity.keys().is_none() {
             return vec![];
@@ -713,10 +901,13 @@ impl SignalService {
         // bounded by the configured relay cap, and retain a terminal sentinel.
         let mut streams = Vec::with_capacity(urls.len());
         let mut active = BTreeSet::new();
+        let mut failed = BTreeMap::new();
+        let mut relays = HashMap::with_capacity(urls.len());
         for url in &urls {
             if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
                 let url = relay.url().clone();
                 active.insert(url.clone());
+                relays.insert(url.clone(), relay.clone());
                 streams.push(
                     relay
                         .notifications()
@@ -725,17 +916,73 @@ impl SignalService {
                         .map(move |notification| (url.clone(), notification))
                         .boxed(),
                 );
+            } else if let Ok(url) = RelayUrl::parse(url) {
+                failed.insert(url, "The relay is not connected.".to_owned());
             }
         }
         let carriers = Arc::new(Mutex::new(PresenceCarriers {
             ready: false,
             active,
+            failed,
+            signed_in: BTreeSet::new(),
         }));
         let received_carriers = carriers.clone();
         let mut notifications = futures::stream::select_all(streams);
+        let auth = self.auth.clone();
+        let attempts = lock(&self.presence_subscription).sign_ins.clone();
+        lock(&attempts).retain(|url, _| relays.contains_key(url));
         let task = tokio::spawn(async move {
-            while let Some((relay_url, notification)) = notifications.next().await {
-                lock(&received_carriers).observe(&relay_url, &received_id, notification.as_ref());
+            // S7.2a rule 4. Sign-ins run beside the notification loop, at most
+            // one per read relay at a time (16), so a slow one delays nothing.
+            let mut sign_ins = futures::stream::FuturesUnordered::new();
+            loop {
+                let (relay_url, notification) = tokio::select! {
+                    next = notifications.next() => match next {
+                        Some(next) => next,
+                        None => break,
+                    },
+                    Some(()) = sign_ins.next(), if !sign_ins.is_empty() => continue,
+                };
+                let wants_sign_in = lock(&received_carriers).observe(
+                    &relay_url,
+                    &received_id,
+                    notification.as_ref(),
+                );
+                if wants_sign_in
+                    && let Some(relay) = relays.get(&relay_url)
+                    && let Some(connection) = auth.connection(relay)
+                {
+                    let earlier = lock(&attempts).get(&relay_url).copied();
+                    match earlier {
+                        // Once per connection, whatever the relay asks afterwards:
+                        // report how that sign-in ended instead of repeating it.
+                        // The same while one is running. On an own relay, an
+                        // attempt that wrote no AUTH left no entry and is tried
+                        // again here.
+                        Some((tried, error)) if tried == connection => {
+                            lock(&received_carriers)
+                                .failed
+                                .insert(relay_url.clone(), error.unwrap_or(SIGN_IN_REFUSED).into());
+                        }
+                        _ => {
+                            lock(&attempts)
+                                .insert(relay_url.clone(), (connection, Some(SIGN_IN_REQUIRED)));
+                            sign_ins.push(presence_sign_in(
+                                relay.clone(),
+                                auth.clone(),
+                                received_filter.clone(),
+                                received_id.clone(),
+                                received_carriers.clone(),
+                                PresenceAttempt {
+                                    sign_ins: attempts.clone(),
+                                    url: relay_url.clone(),
+                                    connection,
+                                    ended: false,
+                                },
+                            ));
+                        }
+                    }
+                }
                 // Message includes replays, unlike SDK-deduplicated Event.
                 if let Some(RelayNotification::Message { message }) = notification
                     && let RelayMessage::Event {
@@ -772,6 +1019,14 @@ impl SignalService {
         {
             let mut carriers = lock(&carriers);
             // Never resurrect a relay that sent CLOSED while subscribe awaited.
+            let carriers = &mut *carriers;
+            for url in &carriers.active {
+                if !report.success.contains_key(url) {
+                    carriers.failed.entry(url.clone()).or_insert_with(|| {
+                        "The relay did not take the presence subscription.".into()
+                    });
+                }
+            }
             carriers
                 .active
                 .retain(|url| report.success.contains_key(url));
@@ -845,8 +1100,11 @@ impl SignalService {
             self.with_private_writes(selected.clone())
         };
         let _temporary_policy = self.policy.scope();
+        // Restores the courier to "no relay allowed" if this send is cancelled.
+        let _courier_policy = self.courier_policy.scope();
         let published = async {
             self.add_urls(&urls).await?;
+            self.add_courier_urls(&urls).await?;
             self.publish(wrap, urls, settle.map(|settle| (settle, &selected)))
                 .await
         }
@@ -1107,6 +1365,8 @@ impl SignalService {
         *lock(&self.presence_memory) = None;
         self.policy.shutdown().await;
         self.client.shutdown().await;
+        self.courier_policy.shutdown().await;
+        self.courier.shutdown().await;
     }
 
     fn require_local_encryption(&self) -> Result<()> {
@@ -1191,6 +1451,58 @@ impl SignalService {
         Ok(())
     }
 
+    /// S7.2a: how one relay gets a gift wrap. The settings and the answerable
+    /// set cannot change during a send: both need the operation lock.
+    fn route(&self, url: &str) -> Route {
+        let private_write = lock(&self.settings)
+            .relays
+            .iter()
+            .any(|r| r.private && r.write && r.url == url);
+        if private_write {
+            Route::Private
+        } else if self.policy.is_answerable(url) {
+            Route::Courier
+        } else {
+            Route::Plain
+        }
+    }
+
+    /// Adds the relays of this send that take the second connection. Private-
+    /// only mode has none (S7.1b): every relay there is a private write relay.
+    async fn add_courier_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
+        if private_only(&lock(&self.settings).relays) {
+            return Ok(());
+        }
+        let urls: Vec<&String> = urls
+            .iter()
+            .filter(|url| self.route(url) == Route::Courier)
+            .collect();
+        if urls.is_empty() {
+            return Ok(());
+        }
+        self.courier_policy.extend_allowed(&urls);
+        for url in urls {
+            self.courier
+                .add_relay(url.as_str())
+                .connect_timeout(self.config.timeout)
+                .await
+                .map_err(|_| internal())?;
+        }
+        self.courier.connect().await;
+        Ok(())
+    }
+
+    /// The courier keeps no relay between sends. Its policy is emptied before
+    /// the pool is read, which is the first point that can yield.
+    async fn clear_courier(&self) {
+        self.courier_policy
+            .set_allowed(std::iter::empty::<&str>())
+            .await;
+        for url in self.courier.relays().all().await.keys() {
+            let _ = self.courier.remove_relay(url).force().await;
+        }
+    }
+
     async fn remove_temporary_relays(&self) {
         self.remove_relays_except(&self.base_urls()).await;
     }
@@ -1219,9 +1531,16 @@ impl SignalService {
     }
 
     async fn remove_relays_except(&self, urls: &BTreeSet<String>) {
-        // Every base change passes here: the answerable set follows the settings.
-        // A relay that stopped being the player's lost its signed-in connection;
-        // it is removed below too, so the next add reconnects it at once.
+        // Every base change, and the end of every send, passes here. Both
+        // policy sets are installed before anything here can yield
+        // (`set_answerable` is not async and `set_allowed` has no await point
+        // inside), so a caller dropped at a later await leaves the policy of
+        // the settings in force, never the previous one.
+        //
+        // The answerable set follows the settings. A relay that stopped being
+        // the player's lost its signed-in connection, and one that became the
+        // player's lost the connections it had in its other role (S7.2a rule 5).
+        // Both are removed below too, so the next add reconnects them at once.
         let signed_out: BTreeSet<_> = self
             .policy
             .set_answerable(self.answerable_urls())
@@ -1229,6 +1548,8 @@ impl SignalService {
             .filter_map(|url| RelayUrl::parse(url).ok())
             .collect();
         self.policy.set_allowed(urls).await;
+        // Only now the first await that can yield: the courier's pool.
+        self.clear_courier().await;
         // Compare SDK URL identities, without reapplying the stricter public
         // URL rule to an already-admitted private plaintext LAN relay.
         let keep: BTreeSet<_> = urls
@@ -1395,7 +1716,13 @@ impl SignalService {
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
         for url in urls {
-            let client = self.client.clone();
+            // S7.2a rules 2 and 3: only a private write relay may be signed in
+            // to for a send, and an own relay gets the wrap on the courier.
+            let route = self.route(&url);
+            let client = match route {
+                Route::Courier => self.courier.clone(),
+                Route::Private | Route::Plain => self.client.clone(),
+            };
             let event = event.clone();
             let timeout = self.config.timeout;
             let reported_url = url.clone();
@@ -1413,12 +1740,34 @@ impl SignalService {
                         .timeout(timeout)
                         .await
                         .map_err(|_| None)?;
+                    let sent = match route {
+                        Route::Private => {
+                            send_with_sign_in(&client, &relay, &auth, &event, &url, timeout).await
+                        }
+                        Route::Plain | Route::Courier => {
+                            let sent = send_without_sign_in(&client, &event, &url, timeout).await;
+                            // Only a relay that asked for sign-in gets this note;
+                            // any other send error says nothing about AUTH.
+                            if sent
+                                .as_ref()
+                                .is_err_and(|error| crate::auth::is_sign_in_failure(error))
+                            {
+                                auth.note_not_answered(
+                                    &url,
+                                    if route == Route::Courier {
+                                        "Messages to friends are sent without sign-in."
+                                    } else {
+                                        "Not a relay you added."
+                                    },
+                                );
+                            }
+                            sent
+                        }
+                    };
                     // Only a sign-in failure keeps its own text (S7.2).
-                    let output = send_with_sign_in(&client, &relay, &auth, &event, &url, timeout)
-                        .await
-                        .map_err(|error| {
-                            crate::auth::is_sign_in_failure(&error).then_some(error)
-                        })?;
+                    let output = sent.map_err(|error| {
+                        crate::auth::is_sign_in_failure(&error).then_some(error)
+                    })?;
                     if output.success.is_empty() {
                         Err(None)
                     } else {
@@ -1491,6 +1840,26 @@ impl Drop for SignalService {
             task.abort();
         }
     }
+}
+
+/// S7.2a: the connection a gift wrap takes to one relay.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// One of the player's private write relays: the reading client, which may
+    /// sign in there (D5).
+    Private,
+    /// Not an own relay: the reading client, which never answers AUTH there.
+    Plain,
+    /// An own relay that is not a private write relay: the second client,
+    /// whose connections never carry AUTH.
+    Courier,
+}
+
+/// Normalized own-relay URLs; anything that is not a valid relay URL is dropped.
+fn own_urls(own: &[String], allow_loopback_ws: bool) -> BTreeSet<String> {
+    own.iter()
+        .filter_map(|url| validate_relay_url(url, allow_loopback_ws).ok())
+        .collect()
 }
 
 fn publish_failed() -> SocialError {
@@ -2558,7 +2927,9 @@ mod tests {
             carriers: Arc::new(Mutex::new(PresenceCarriers {
                 ready: true,
                 active: BTreeSet::from([first.clone(), second.clone()]),
+                ..PresenceCarriers::default()
             })),
+            sign_ins: Arc::default(),
         };
         let closed = |id| RelayNotification::Message {
             message: Box::new(RelayMessage::Closed {
@@ -2566,22 +2937,74 @@ mod tests {
                 message: std::borrow::Cow::Borrowed("blocked: closed"),
             }),
         };
-        lock(&live.carriers).observe(&first, &id, Some(&closed(SubscriptionId::new("inbox"))));
+        assert!(!lock(&live.carriers).observe(
+            &first,
+            &id,
+            Some(&closed(SubscriptionId::new("inbox")))
+        ));
         assert!(live.live());
         assert_eq!(lock(&live.carriers).active.len(), 2);
-        lock(&live.carriers).observe(&first, &id, Some(&closed(id.clone())));
+        assert!(lock(&live.carriers).failed.is_empty());
+        // A plain CLOSED asks for no sign-in and is reported for that relay.
+        assert!(!lock(&live.carriers).observe(&first, &id, Some(&closed(id.clone()))));
         assert!(live.live());
         assert_eq!(lock(&live.carriers).active.len(), 1);
-        lock(&live.carriers).observe(
+        assert_eq!(
+            lock(&live.carriers).failed[&first],
+            "The relay closed the presence subscription."
+        );
+        assert!(!lock(&live.carriers).observe(
             &second,
             &id,
             Some(&RelayNotification::RelayStatus {
                 status: RelayStatus::Disconnected,
             }),
-        );
+        ));
         assert!(!live.live());
         assert!(lock(&live.carriers).active.is_empty());
+        assert_eq!(
+            lock(&live.carriers).failed[&second],
+            "The relay disconnected."
+        );
         live.task.unwrap().abort();
+    }
+
+    /// S7.2a rule 4: only `auth-required` on this subscription asks for a
+    /// sign-in, and the per-relay text says whether one was already given.
+    #[test]
+    fn presence_closed_for_sign_in_is_told_apart_and_reported_per_relay() {
+        let relay = RelayUrl::parse("wss://own.example").unwrap();
+        let id = SubscriptionId::new("presence");
+        let closed = |id: &SubscriptionId, reason: &'static str| RelayNotification::Message {
+            message: Box::new(RelayMessage::Closed {
+                subscription_id: std::borrow::Cow::Owned(id.clone()),
+                message: std::borrow::Cow::Borrowed(reason),
+            }),
+        };
+        let mut carriers = PresenceCarriers {
+            ready: true,
+            active: BTreeSet::from([relay.clone()]),
+            ..PresenceCarriers::default()
+        };
+        // Another subscription's refusal is not ours.
+        let other = SubscriptionId::new("inbox");
+        assert!(!carriers.observe(&relay, &id, Some(&closed(&other, "auth-required: x"))));
+        assert!(carriers.active.contains(&relay));
+        // Text that only mentions the words asks for nothing.
+        assert!(!carriers.observe(
+            &relay,
+            &id,
+            Some(&closed(&id, "blocked: auth-required is not a prefix"))
+        ));
+        carriers.active.insert(relay.clone());
+        assert!(carriers.observe(&relay, &id, Some(&closed(&id, "auth-required: sign in"))));
+        assert!(!carriers.active.contains(&relay));
+        assert_eq!(carriers.failed[&relay], SIGN_IN_REQUIRED);
+        // After a sign-in the same refusal means the relay refused it.
+        carriers.signed_in.insert(relay.clone());
+        carriers.active.insert(relay.clone());
+        assert!(carriers.observe(&relay, &id, Some(&closed(&id, "auth-required: sign in"))));
+        assert_eq!(carriers.failed[&relay], SIGN_IN_REFUSED);
     }
 
     #[test]
@@ -3583,6 +4006,73 @@ mod tests {
             );
             assert!(service.client.relays().all().await.is_empty());
         }
+        service.shutdown().await;
+    }
+
+    /// S8.1 follow-up, cancel safety. A relay switch whose future is dropped
+    /// at an await (a cancelled command) must not leave the new settings under
+    /// the old policy: after a switch to private-only, a public relay would
+    /// stay allowed and answerable. The switch is polled once with only `left`
+    /// units of tokio's cooperative budget, so the next tokio lock it awaits
+    /// after those is pending, and it is dropped there. Loopback URLs only;
+    /// nothing listens on them.
+    #[tokio::test]
+    async fn a_relay_switch_dropped_at_an_await_never_keeps_the_old_policy() {
+        use tokio::task::coop::{consume_budget, has_budget_remaining};
+        let dir = FlowTemp::new();
+        let owner = Keys::generate();
+        let service = offline_flow_service(&dir, &owner, Keys::generate().public_key()).await;
+        let (public, private) = ("ws://127.0.0.1:9", "ws://127.0.0.1:10");
+        let private_list = || {
+            vec![RelayEntry {
+                private: true,
+                ..RelayEntry::public(private, true, true)
+            }]
+        };
+        // The size of one poll's budget, measured, not assumed.
+        tokio::task::yield_now().await;
+        let mut budget = 0;
+        while has_budget_remaining() {
+            consume_budget().await;
+            budget += 1;
+            assert!(budget <= 4096, "this test needs tokio's cooperative budget");
+        }
+        assert!(budget > 8);
+        let mut dropped_after_the_change = 0;
+        for left in 0..=8 {
+            service
+                .set_relays_with_own(
+                    vec![RelayEntry::public(public, true, true)],
+                    vec![public.into()],
+                )
+                .await
+                .unwrap();
+            assert!(service.policy.is_allowed(public) && service.policy.is_answerable(public));
+            // A new poll of this test has the whole budget again.
+            tokio::task::yield_now().await;
+            for _ in 0..budget - left {
+                consume_budget().await;
+            }
+            let finished = {
+                let mut switch =
+                    std::pin::pin!(service.set_relays_with_own(private_list(), vec![]));
+                poll_fn(|cx| std::task::Poll::Ready(switch.as_mut().poll(cx).is_ready())).await
+                // The switch is dropped here, wherever it stopped.
+            };
+            if !private_only(&lock(&service.settings).relays) {
+                assert!(!finished, "left {left}");
+                continue;
+            }
+            assert!(!service.policy.is_allowed(public), "left {left}");
+            assert!(!service.policy.is_answerable(public), "left {left}");
+            assert!(service.policy.is_allowed(private), "left {left}");
+            assert!(service.policy.is_answerable(private), "left {left}");
+            dropped_after_the_change += usize::from(!finished);
+        }
+        assert!(
+            dropped_after_the_change > 0,
+            "no drop fell after the settings changed: the test proves nothing"
+        );
         service.shutdown().await;
     }
 

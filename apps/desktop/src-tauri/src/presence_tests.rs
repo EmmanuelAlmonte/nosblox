@@ -1,13 +1,14 @@
 use super::*;
 use crate::signal::{CliPackages, Lookup, PackageLookup};
 use nosblox_social::{
-    signal::InstalledPackage, ContactPresenceState, LoadedIdentity, RelayEntry, SocialConfig,
+    signal::InstalledPackage, ContactPresenceState, LoadedIdentity, ProfileEdit, RelayEntry,
+    SocialConfig,
 };
 use nostr_sdk::{
-    local_relay::LocalRelay,
+    local_relay::{LocalRelay, LocalRelayBuilderNip42},
     prelude::{
-        Event, EventBuilder, FinalizeEvent, Keys, Kind, MachineReadablePrefix, Tag, Timestamp,
-        WritePolicy, WritePolicyResult,
+        Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, MachineReadablePrefix, QueryPolicy,
+        QueryPolicyResult, Tag, Timestamp, WritePolicy, WritePolicyResult,
     },
 };
 use std::{
@@ -215,18 +216,33 @@ async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
         ])],
         contacts: vec![],
         live: true,
+        // S7.2a rule 4: the per-relay report is a URL, a flag and a reason.
+        relays: vec![nosblox_social::PresenceRelay {
+            url: "wss://relay.example".into(),
+            live: false,
+            error: Some("RELAY_AUTH_REQUIRED: This relay requires sign-in.".into()),
+        }],
         settings_error: None,
     };
     let InvokeBody::Json(value) = InvokeBody::Json(view.body().unwrap().deserialize().unwrap())
     else {
         panic!("JSON");
     };
-    assert_eq!(value.as_object().unwrap().len(), 5);
+    assert_eq!(value.as_object().unwrap().len(), 6);
     assert!(value["settingsError"].is_null());
     assert_eq!(value["shared"][0].as_object().unwrap().len(), 2);
+    let relay = value["relays"][0].as_object().unwrap();
+    assert_eq!(relay.len(), 3);
+    assert_eq!(relay["url"], "wss://relay.example");
+    assert_eq!(relay["live"], false);
+    assert!(relay["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("RELAY_AUTH_REQUIRED:"));
     for name in ["secret", "keys", "nsec", "password", "token"] {
         assert!(value.get(name).is_none());
         assert!(value["shared"][0].get(name).is_none());
+        assert!(relay.get(name).is_none());
     }
 }
 
@@ -289,6 +305,15 @@ fn accepted(key: &str) -> nosblox_social::PresenceReport {
 
 /// A hub whose stored follow list holds `contacts`, on an unreachable relay.
 fn offline_hub(dir: &TestDir, owner: &Keys, contacts: &[Keys]) -> Arc<SocialHub> {
+    offline_hub_with(dir, owner, contacts, Duration::from_millis(300))
+}
+
+fn offline_hub_with(
+    dir: &TestDir,
+    owner: &Keys,
+    contacts: &[Keys],
+    timeout: Duration,
+) -> Arc<SocialHub> {
     let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
     stored.contacts_event = Some(
         EventBuilder::new(Kind::ContactList, "")
@@ -300,12 +325,474 @@ fn offline_hub(dir: &TestDir, owner: &Keys, contacts: &[Keys]) -> Arc<SocialHub>
         .save(&stored)
         .unwrap();
     let mut config = dir.config("ws://127.0.0.1:9");
-    config.timeout = Duration::from_millis(300);
+    config.timeout = timeout;
     SocialHub::from_loaded(
         config,
         LoadedIdentity::Local(owner.clone()),
         Arc::new(Packages::default()),
     )
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not reached in time: {what}"));
+}
+
+/// A hub sharing its status with `count` friends through a recorded test send
+/// that takes `pace` per friend once `slow` is set.
+async fn paced_hub(
+    dir: &TestDir,
+    count: usize,
+    pace: Duration,
+) -> (
+    Arc<SocialHub>,
+    Vec<String>,
+    Arc<AtomicBool>,
+    Arc<Mutex<Vec<(String, PresenceState)>>>,
+) {
+    let owner = Keys::generate();
+    let peers: Vec<Keys> = (0..count).map(|_| Keys::generate()).collect();
+    let hub = offline_hub_with(dir, &owner, &peers, Duration::from_secs(2));
+    hub.presence_get().await.unwrap();
+    let mut keys: Vec<String> = peers.iter().map(|k| k.public_key().to_hex()).collect();
+    keys.sort();
+    let slow = Arc::new(AtomicBool::new(false));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let (is_slow, record) = (slow.clone(), sent.clone());
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        let (is_slow, record) = (is_slow.clone(), record.clone());
+        Box::pin(async move {
+            if is_slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(pace).await;
+            }
+            record.lock().unwrap().push((key.clone(), state));
+            Ok(accepted(&key))
+        })
+    }));
+    // No relay takes the subscription here; sharing is on and the task runs.
+    hub.presence_set(true, keys.clone()).await.unwrap();
+    assert_eq!(sent.lock().unwrap().len(), count);
+    sent.lock().unwrap().clear();
+    slow.store(true, Ordering::SeqCst);
+    (hub, keys, slow, sent)
+}
+
+/// S8.1 hub lock. While a status refresh works through the chosen friends, the
+/// commands that need the hub lock (the invite list, the BO2Rust invite
+/// watcher) must not wait for the whole batch. Before the fix the refresh kept
+/// the lock until the last friend was done.
+#[tokio::test]
+async fn presence_refresh_does_not_make_other_commands_wait_for_the_batch() {
+    let dir = TestDir::new();
+    let (hub, keys, _slow, sent) = paced_hub(&dir, 6, Duration::from_millis(300)).await;
+    // The refresh the port commands start; the 4-minute task runs the same steps.
+    let refresh = {
+        let hub = Arc::clone(&hub);
+        tokio::spawn(async move { hub.refresh_presence_now().await })
+    };
+    until("the batch is under way", || {
+        !sent.lock().unwrap().is_empty()
+    })
+    .await;
+    hub.invites_get().await.unwrap();
+    assert_eq!(hub.sync_port_invites().await, 0);
+    let done = sent.lock().unwrap().len();
+    assert!(
+        done < keys.len(),
+        "two commands waited for the whole status batch ({done} of {} sent)",
+        keys.len()
+    );
+    refresh.await.unwrap().unwrap();
+    // The batch still reaches every friend, in order, off the hub lock.
+    until("every friend got the status", || {
+        sent.lock().unwrap().len() == keys.len()
+    })
+    .await;
+    let order: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(order, keys);
+    hub.shutdown().await;
+}
+
+/// S8.1 hub lock helpers. `supersede_presence` stops a refresh that is still
+/// sending: when it returns no send is in flight, and that batch sends nothing
+/// more. A batch read before the change and delivered after it sends nothing
+/// at all. `resume_cut_presence_locked` then sends one new refresh to every
+/// friend, once.
+#[tokio::test]
+async fn a_superseded_status_batch_stops_and_a_cut_batch_resumes_once() {
+    let dir = TestDir::new();
+    let pace = Duration::from_millis(200);
+    let (hub, keys, slow, sent) = paced_hub(&dir, 5, pace).await;
+    let refresh = {
+        let hub = Arc::clone(&hub);
+        tokio::spawn(async move { hub.refresh_presence_now().await })
+    };
+    // One friend is done; the send to the next one is in flight.
+    until("the batch is under way", || {
+        !sent.lock().unwrap().is_empty()
+    })
+    .await;
+    hub.supersede_presence().await;
+    let done = sent.lock().unwrap().len();
+    assert!(
+        done < keys.len(),
+        "the superseded batch went on to every friend"
+    );
+    assert!(hub.presence_cut.load(Ordering::SeqCst));
+    tokio::time::sleep(pace * 3).await;
+    assert_eq!(
+        sent.lock().unwrap().len(),
+        done,
+        "a status was sent after supersede_presence returned"
+    );
+    refresh.await.unwrap().unwrap();
+
+    // A batch read before a change and delivered after it.
+    slow.store(false, Ordering::SeqCst);
+    hub.presence_cut.store(false, Ordering::SeqCst);
+    let batch = {
+        let _hub_lock = hub.identity_mutation.lock().await;
+        let signal = hub.signal_locked().await.unwrap();
+        hub.prepare_presence(signal).await.unwrap().unwrap()
+    };
+    hub.supersede_presence().await;
+    let error = hub.deliver_presence(batch).await.unwrap_err();
+    assert!(error.starts_with("PRESENCE_DELIVERY:"), "{error}");
+    assert_eq!(sent.lock().unwrap().len(), done);
+    assert!(hub.presence_cut.load(Ordering::SeqCst));
+
+    // The cut refresh is sent again, to every friend, in order.
+    sent.lock().unwrap().clear();
+    {
+        let _hub_lock = hub.identity_mutation.lock().await;
+        hub.resume_cut_presence_locked().await;
+    }
+    assert!(!hub.presence_cut.load(Ordering::SeqCst));
+    until("the resumed refresh reached every friend", || {
+        sent.lock().unwrap().len() >= keys.len()
+    })
+    .await;
+    // Once: nothing is cut now, so asking again starts nothing.
+    {
+        let _hub_lock = hub.identity_mutation.lock().await;
+        hub.resume_cut_presence_locked().await;
+    }
+    tokio::time::sleep(pace).await;
+    let order: Vec<String> = sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(order, keys);
+    hub.shutdown().await;
+}
+
+/// What a relay sees of the owner's social calls, written into the same list
+/// as the hub's own steps. With `hold`, a published event is kept waiting, so
+/// a status refresh that was not stopped would go on sending meanwhile.
+#[derive(Debug, Clone)]
+struct SocialGate {
+    owner: nostr_sdk::prelude::PublicKey,
+    steps: Arc<Mutex<Vec<String>>>,
+    record: Arc<AtomicBool>,
+    hold: Arc<AtomicBool>,
+}
+const SOCIAL_KINDS: [Kind; 3] = [Kind::Metadata, Kind::ContactList, Kind::RelayList];
+impl WritePolicy for SocialGate {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if self.record.load(Ordering::SeqCst)
+                && event.pubkey == self.owner
+                && SOCIAL_KINDS.contains(&event.kind)
+            {
+                self.steps.lock().unwrap().push("publish".into());
+                if self.hold.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+impl QueryPolicy for SocialGate {
+    fn admit_query<'a>(
+        &'a self,
+        query: &'a mut Filter,
+        _: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            // The owner's own events only: not a friend's relay-list lookup.
+            let owner = query
+                .authors
+                .as_ref()
+                .is_some_and(|authors| authors.len() == 1 && authors.contains(&self.owner));
+            let social = query
+                .kinds
+                .as_ref()
+                .is_some_and(|kinds| kinds.iter().any(|kind| SOCIAL_KINDS.contains(kind)));
+            if self.record.load(Ordering::SeqCst) && owner && social {
+                self.steps.lock().unwrap().push("fetch".into());
+            }
+            QueryPolicyResult::Accept
+        })
+    }
+}
+
+/// S7.2a rule 1 and S8.1 follow-up A. Every social command that can change
+/// the player's relays, their mode or the contacts takes its steps in this
+/// order: the status refresh still sending is stopped, the social call runs,
+/// signaling is given the relays, and only then anything else happens. From
+/// the stop until signaling has the relays, no status is sent. The steps are
+/// the hub's own (`SocialHub::step`), the relay's view of the social call and
+/// the start of each status send, in one list.
+#[tokio::test]
+async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_next() {
+    let owner = Keys::generate();
+    let steps = Arc::new(Mutex::new(Vec::<String>::new()));
+    let gate = SocialGate {
+        owner: owner.public_key(),
+        steps: steps.clone(),
+        record: Arc::default(),
+        hold: Arc::default(),
+    };
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .write_policy(gate.clone())
+        .query_policy(gate.clone())
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let dir = TestDir::new();
+    let hub = SocialHub::from_loaded(
+        dir.config(&url),
+        LoadedIdentity::Local(owner.clone()),
+        Arc::new(Packages::default()),
+    );
+    let mut keys: Vec<String> = (0..4)
+        .map(|_| Keys::generate().public_key().to_hex())
+        .collect();
+    keys.sort();
+    for key in &keys {
+        hub.social_follow(key.clone(), None).await.unwrap();
+    }
+    hub.presence_get().await.unwrap();
+    let pace = Duration::from_millis(400);
+    let slow = Arc::new(AtomicBool::new(false));
+    let (is_slow, record) = (slow.clone(), steps.clone());
+    let send: TestPresenceSend = Arc::new(move |key, _| {
+        // The start of a send, not its end.
+        record.lock().unwrap().push(format!("send {key}"));
+        let is_slow = is_slow.clone();
+        Box::pin(async move {
+            if is_slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(pace).await;
+            }
+            Ok(accepted(&key))
+        })
+    });
+    hub.presence.lock().unwrap().send = Some(send.clone());
+    let enabled = hub.presence_set(true, keys.clone()).await.unwrap();
+    assert_eq!(enabled.status_error, None);
+    hub.presence.lock().unwrap().steps = Some(steps.clone());
+    let sends = |keys: &[String]| {
+        keys.iter()
+            .map(|key| format!("send {key}"))
+            .collect::<Vec<_>>()
+    };
+    let taken = || std::mem::take(&mut *steps.lock().unwrap());
+    let mut resumed = vec!["refresh".to_owned()];
+    resumed.extend(sends(&keys));
+    // One relay save that stops a refresh, step by step: the refresh and the
+    // sends it had started; the stop; the save itself, which reads the owner's
+    // relay list ("fetch") and publishes, with nothing else in between;
+    // signaling; and only then the whole refresh again. Returns how many
+    // sends the stopped refresh had started.
+    let stopped_and_resumed = |steps: Vec<String>| {
+        let stopped = steps
+            .iter()
+            .position(|step| step == "supersede")
+            .unwrap_or_else(|| panic!("the refresh was never stopped: {steps:?}"));
+        let started = stopped.saturating_sub(1).min(keys.len());
+        let mut expected = vec!["refresh".to_owned()];
+        expected.extend(sends(&keys[..started]));
+        expected.extend(["supersede", "fetch", "publish", "signal"].map(String::from));
+        expected.extend(resumed.iter().cloned());
+        assert_eq!(steps, expected);
+        assert!(started < keys.len(), "the refresh had finished: {steps:?}");
+        started
+    };
+    // Waits for the refresh to be sent again, for a few seconds at most: a
+    // run that never gets there is judged by the steps it did take.
+    let sent_again = || async {
+        let resumed = async {
+            while !steps.lock().unwrap().ends_with(&resumed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(8), resumed).await;
+        tokio::time::sleep(pace).await;
+    };
+
+    // A relay save while a refresh is on its first friend.
+    taken();
+    slow.store(true, Ordering::SeqCst);
+    gate.record.store(true, Ordering::SeqCst);
+    gate.hold.store(true, Ordering::SeqCst);
+    hub.refresh_presence_now().await.unwrap();
+    until("the refresh is on its first friend", || {
+        steps.lock().unwrap().len() >= 2
+    })
+    .await;
+    hub.social_relays_set(vec![RelayEntry::public(&url, true, true)])
+        .await
+        .unwrap();
+    slow.store(false, Ordering::SeqCst);
+    gate.hold.store(false, Ordering::SeqCst);
+    sent_again().await;
+    assert!(stopped_and_resumed(taken()) >= 1);
+
+    // Each of the five commands: stop first, signaling right after the call.
+    let other = Keys::generate().public_key().to_hex();
+    for command in ["sync", "follow", "profile", "unfollow", "relays"] {
+        match command {
+            "sync" => drop(hub.social_sync().await.unwrap()),
+            "follow" => drop(hub.social_follow(other.clone(), None).await.unwrap()),
+            "profile" => drop(
+                hub.social_profile_update(ProfileEdit {
+                    name: Some("Emma".into()),
+                    ..ProfileEdit::default()
+                })
+                .await
+                .unwrap(),
+            ),
+            "unfollow" => drop(hub.social_unfollow(other.clone()).await.unwrap()),
+            _ => drop(
+                hub.social_relays_set(vec![RelayEntry::public(&url, true, true)])
+                    .await
+                    .unwrap(),
+            ),
+        }
+        let steps = taken();
+        assert!(steps.len() >= 3, "{command}: {steps:?}");
+        assert_eq!(steps[0], "supersede", "{command}: {steps:?}");
+        assert_eq!(steps[steps.len() - 1], "signal", "{command}: {steps:?}");
+        assert!(
+            steps[1..steps.len() - 1]
+                .iter()
+                .all(|step| step == "fetch" || step == "publish"),
+            "{command}: {steps:?}"
+        );
+    }
+    hub.shutdown().await;
+
+    // A cold hub: the command itself starts the service, and the service
+    // start sends a refresh for the saved sharing. That refresh is stopped
+    // too: the stop comes after the service start, right before the call.
+    let hub = SocialHub::from_loaded(
+        dir.config(&url),
+        LoadedIdentity::Local(owner),
+        Arc::new(Packages::default()),
+    );
+    {
+        let mut runtime = hub.presence.lock().unwrap();
+        runtime.send = Some(send);
+        runtime.steps = Some(steps.clone());
+    }
+    taken();
+    slow.store(true, Ordering::SeqCst);
+    gate.hold.store(true, Ordering::SeqCst);
+    hub.social_relays_set(vec![RelayEntry::public(&url, true, true)])
+        .await
+        .unwrap();
+    slow.store(false, Ordering::SeqCst);
+    gate.hold.store(false, Ordering::SeqCst);
+    sent_again().await;
+    // The refresh of the service start may not have reached a friend yet.
+    stopped_and_resumed(taken());
+    hub.shutdown().await;
+}
+
+/// S7.2a rule 1, the wiring. The hub names the player's own relays to
+/// signaling in three places: after a social change, when signaling is
+/// started again on demand, and when the service starts. The relay here needs
+/// sign-in to read, so signaling reads its inbox there only if it was told
+/// that the relay is the player's own.
+#[tokio::test]
+async fn the_hub_names_the_own_relays_to_signaling_in_all_three_places() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("presence LocalRelay test needs loopback sockets");
+    let relay = LocalRelay::builder()
+        .port(listener.local_addr().unwrap().port())
+        .nip42(LocalRelayBuilderNip42::read_and_write())
+        .build();
+    drop(listener);
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let owner = Keys::generate();
+    let dir = TestDir::new();
+    async fn inbox(hub: &Arc<SocialHub>) -> nosblox_social::Result<Vec<String>> {
+        let signal = hub.signal.lock().await.clone().expect("signaling runs");
+        signal.sync_inbox().await.map(|report| report.answered)
+    }
+    let own = |answered: nosblox_social::Result<Vec<String>>, place: &str| {
+        let answered = answered.unwrap_or_else(|error| panic!("{place}: {error}"));
+        assert_eq!(answered.len(), 1, "{place}");
+        assert_eq!(answered[0].trim_end_matches('/'), url.trim_end_matches('/'));
+    };
+
+    // The control: as a default relay only, it is not signed in to.
+    let hub = SocialHub::from_loaded(
+        dir.config(&url),
+        LoadedIdentity::Local(owner.clone()),
+        Arc::new(Packages::default()),
+    );
+    hub.social_get().await.unwrap();
+    let refused = inbox(&hub).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::RelayAuthRequired, "{refused}");
+
+    // After a social change: the player saves the relay as their own.
+    hub.social_relays_set(vec![RelayEntry::public(&url, true, true)])
+        .await
+        .unwrap();
+    own(inbox(&hub).await, "after the relay save");
+
+    // Signaling stopped and started again on demand.
+    let stopped = hub.signal.lock().await.take().unwrap();
+    stopped.shutdown().await;
+    {
+        let _hub_lock = hub.identity_mutation.lock().await;
+        hub.signal_locked().await.unwrap();
+    }
+    own(inbox(&hub).await, "after the restart on demand");
+    hub.shutdown().await;
+
+    // The service start of a new hub on the same data folder.
+    let hub = SocialHub::from_loaded(
+        dir.config(&url),
+        LoadedIdentity::Local(owner),
+        Arc::new(Packages::default()),
+    );
+    hub.social_get().await.unwrap();
+    own(inbox(&hub).await, "after the service start");
+    hub.shutdown().await;
 }
 
 #[tokio::test]

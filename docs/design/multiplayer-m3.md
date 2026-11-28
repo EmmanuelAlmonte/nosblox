@@ -262,6 +262,51 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   identities do not answer AUTH for now (every connection would need a signer approval);
   watch-only identities cannot. A relay that requires AUTH and is not answered reports a
   plain "this relay requires sign-in" failure for that relay only.
+- S7.2a Sign-in for signaling and presence (S8.1 follow-up, 2026-11-19; review findings
+  A1/B2, A6/B4, B5). An **own relay** is a relay URL that is in the player's own relay
+  list at that moment: the published or saved list in use plus the private relays
+  (`SocialService::own_relays`). Default and discovery relays are never own. URLs are
+  compared after the normal relay URL parsing only (scheme and host case, default port,
+  root `/`). Another path, path case, trailing slash after a path, port or host spelling
+  (`localhost` for `127.0.0.1`) is another relay and is not own.
+  1. Reading. The signaling client answers AUTH only on an own relay, with a local key,
+     and only after a request there (inbox read, presence subscription) was refused with
+     `auth-required`. The desktop names the own relays to signaling when it starts and
+     after every social change (sync, follow, unfollow, profile update, relay save),
+     before any other work of that change. A status refresh in flight is stopped before
+     the social call starts, so no status send runs under the old list. Accepted gap: the
+     signaling service's own presence task can still sign in on a relay that left the
+     list in the short time between the social commit and the new list reaching
+     signaling; the relay was own until that change.
+  2. Sending. A gift wrap for a friend travels on a connection that carries the player's
+     AUTH only when the relay is one of the player's private write relays (D5, S7.1b).
+     Every other relay gets the wrap without sign-in: the friend's inbox relays, and the
+     player's public write relays when they are the fallback. No relay is signed in to
+     because a friend uses it.
+  3. One URL in both roles. When a relay the wrap goes to is also an own relay (and not a
+     private write relay), the wrap goes over a second connection that never answers AUTH,
+     even while the first one is signed in for reading. If the relay needs sign-in to
+     accept the wrap, it fails alone with `RELAY_AUTH_REQUIRED`. Reason: signing in on the
+     sending connection would prove to that relay who sent the wrap to whom, which the
+     gift wrap hides (D1; review finding A1). The first default, "sign in because the
+     relay already knows the player", was dropped for that reason. The relay can still
+     guess from the IP address, like any relay.
+  4. Presence. A presence subscription that a relay closes with `auth-required` signs in
+     under rule 1, once per connection, and then subscribes again once on that relay. A
+     relay that still refuses, or is not own, is reported for that relay only
+     (`RELAY_AUTH_REFUSED`, `RELAY_AUTH_REQUIRED`); the other relays keep presence live.
+     "Once per connection" counts AUTH written: an attempt that wrote none (the relay
+     refused before sending a challenge) does not use it up, so a later refusal on that
+     connection may still sign in once.
+  5. Role change. A connection opened while its relay was not own never carries AUTH,
+     whatever the relay becomes later. When a relay becomes own, its existing connections
+     are closed and a new one is opened, so sign-in does not join earlier requests (for
+     example discovery lookups) to the player. When a relay stops being own, its signed-in
+     connections are closed as before and no AUTH is written for it again.
+  6. Not changed: the lookup of a friend's relay lists still runs on the reading
+     connection of own read relays and discovery relays. An own relay the app signed in
+     to can therefore see which friends' lists are asked for; the follow list is public
+     (kind 3).
 - S7.3 D5 as decided: `validate_relay_url` keeps its rules; a new entry-level check accepts
   `ws://` exactly for RFC1918/link-local IP literals (no zone ids) when the entry is
   `private: true` and carries `plaintextConfirmed: true`; every boundary address (first/last
