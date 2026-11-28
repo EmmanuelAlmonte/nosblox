@@ -16,6 +16,8 @@ use tauri::Manager;
 compile_error!("The regtest lab build (feature zap-lab) is a debug build only: it must never be built for release.");
 
 fn main() {
+    let exiting = std::sync::atomic::AtomicBool::new(false);
+    let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     tauri::Builder::default()
         .manage(social::SocialHub::from_env())
         .manage(ports::PortRuntime::default())
@@ -90,11 +92,24 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("nosblox could not open its window")
-        .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                tauri::async_runtime::block_on(
-                    app.state::<std::sync::Arc<social::SocialHub>>().shutdown(),
-                );
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if !finished.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+                if !exiting.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    let app = app.clone();
+                    let hub = app
+                        .state::<std::sync::Arc<social::SocialHub>>()
+                        .inner()
+                        .clone();
+                    // Keep the event loop free until the bounded last-status attempt ends.
+                    let finished = finished.clone();
+                    hub.shutdown_for_exit(move || {
+                        finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                        app.exit(0);
+                    });
+                }
             }
         });
 }

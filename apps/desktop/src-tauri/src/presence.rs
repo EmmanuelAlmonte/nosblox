@@ -8,11 +8,12 @@ use nosblox_social::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
-    future::Future,
+    future::{poll_fn, Future},
     io::{Read, Write},
     path::Path,
     sync::atomic::Ordering,
     sync::{mpsc, Arc},
+    task::Poll,
     time::Duration,
 };
 use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
@@ -201,10 +202,13 @@ pub(crate) fn validate_shared(
 #[derive(Default)]
 pub(crate) struct PresenceRuntime {
     owner: Option<String>,
-    settings: PresenceSettings,
+    pub(crate) settings: PresenceSettings,
     error: Option<String>,
     dirty: bool,
     task: Option<PresenceTask>,
+    active: Option<tauri::async_runtime::Sender<()>>,
+    #[cfg(test)]
+    start: Option<TestPresenceStart>,
     #[cfg(test)]
     fail_save: bool,
     #[cfg(test)]
@@ -213,6 +217,9 @@ pub(crate) struct PresenceRuntime {
     #[cfg(test)]
     steps: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 }
+
+#[cfg(test)]
+type TestPresenceStart = Arc<dyn Fn() -> crate::signal::Lookup<'static, ()> + Send + Sync>;
 
 #[cfg(test)]
 type TestPresenceSend = Arc<
@@ -234,35 +241,36 @@ impl Drop for PresenceTask {
 
 // Tauri already supplies the runtime, but does not re-export Tokio timers.
 // A cancellable standard-library timer avoids adding a production dependency.
-struct Deadline {
-    cancel: mpsc::Sender<()>,
-    abort: Box<dyn Fn() + Send>,
-}
+struct Deadline(mpsc::Sender<()>);
 impl Drop for Deadline {
     fn drop(&mut self) {
-        let _ = self.cancel.send(());
-        (self.abort)();
+        let _ = self.0.send(());
     }
 }
 pub(crate) async fn bounded<T: Send + 'static>(
     duration: Duration,
     future: impl Future<Output = Result<T, String>> + Send + 'static,
 ) -> Result<T, String> {
-    let task = tauri::async_runtime::spawn(future);
-    let abort = task.inner().abort_handle();
-    let on_drop = abort.clone();
     let (cancel, wait) = mpsc::channel();
+    let (expired, mut deadline) = tauri::async_runtime::channel(1);
     std::thread::spawn(move || {
-        if wait.recv_timeout(duration).is_err() {
-            abort.abort();
+        if wait.recv_timeout(duration) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let _ = expired.blocking_send(());
         }
     });
-    let _guard = Deadline {
-        cancel,
-        abort: Box::new(move || on_drop.abort()),
-    };
-    task.await
-        .map_err(|_| "RELAY_UNREACHABLE: Online status did not finish in time.".to_string())?
+    let _guard = Deadline(cancel);
+    let mut future = std::pin::pin!(future);
+    // Poll in place: cancelling a batch drops its network future before the
+    // sender lock is released, rather than leaving an aborted child scheduled.
+    poll_fn(|cx| {
+        if deadline.poll_recv(cx).is_ready() {
+            return Poll::Ready(Err(
+                "RELAY_UNREACHABLE: Online status did not finish in time.".into(),
+            ));
+        }
+        future.as_mut().poll(cx)
+    })
+    .await
 }
 
 pub(crate) fn public_friends(shared: Vec<String>) -> Result<Vec<BTreeMap<String, String>>, String> {
@@ -287,8 +295,8 @@ fn presence_delivery(report: nosblox_social::PresenceReport) -> Result<(), Strin
     }
 }
 
-/// One status refresh, read under the hub lock. Sending it to the friends needs
-/// no hub lock (S8.1 hub lock).
+/// One refresh or final offline status, snapshotted under the hub lock and
+/// delivered off it. Removed friends retain their old contact admission.
 pub(crate) struct PresenceBatch {
     identity: Option<LoadedIdentity>,
     snapshot: SocialSnapshot,
@@ -296,8 +304,8 @@ pub(crate) struct PresenceBatch {
     /// `SocialHub::presence_epoch` when the batch was read. Any later change of
     /// consent, identity, relays or contacts stops the batch.
     epoch: u64,
-    /// Whether friends' status can be received; reported after the batch (P2).
-    started: Result<(), String>,
+    /// Refresh subscription; offline batches do not start one.
+    signal: Option<Arc<SignalService>>,
 }
 
 fn superseded() -> String {
@@ -401,13 +409,17 @@ impl SocialHub {
         Ok(())
     }
 
-    async fn persist_presence(&self, settings: PresenceSettings) -> Result<(), String> {
+    pub(crate) async fn persist_presence(&self, settings: PresenceSettings) -> Result<(), String> {
         // Consent changes take effect before I/O. A locked destination must
         // never bring a revoked friend back into the sending set, and a refresh
         // read under the earlier choice stops before its next friend.
-        self.presence_epoch.fetch_add(1, Ordering::SeqCst);
         {
             let mut runtime = self.presence.lock().unwrap();
+            // Retrying the same dirty save is not a new consent change. It
+            // must not cut an offline batch from this already-applied choice.
+            if runtime.settings != settings {
+                self.presence_epoch.fetch_add(1, Ordering::SeqCst);
+            }
             runtime.settings = settings.clone();
             runtime.dirty = true;
         }
@@ -468,14 +480,15 @@ impl SocialHub {
         }
     }
 
-    /// A change made under the hub lock goes first: a refresh that is still
-    /// sending stops before its next friend, and this returns once no status
-    /// send is in flight. The wait is for the step that refresh is in: the
-    /// lookup of the game being played, or the start of a sender, the send to
-    /// one friend and that sender's shutdown. Each is bounded by the configured
-    /// timeout, so the wait is at most three of them.
+    /// Cancel the active startup, lookup or batch and drain its future before
+    /// the social call. No network work survives this barrier; queued snapshots
+    /// fail their epoch check without starting I/O.
     pub(crate) async fn supersede_presence(&self) {
         self.presence_epoch.fetch_add(1, Ordering::SeqCst);
+        if let Some(cancel) = self.presence.lock().unwrap().active.take() {
+            let _ = cancel.try_send(());
+            self.presence_cut.store(true, Ordering::SeqCst);
+        }
         drop(self.presence_send.lock().await);
         #[cfg(test)]
         self.step("supersede");
@@ -545,6 +558,7 @@ impl SocialHub {
                 && runtime.task.is_none()
         };
         if idle {
+            self.presence_cut.store(false, Ordering::SeqCst);
             self.start_presence_task();
             self.refresh_presence_in_background_locked().await;
         }
@@ -579,9 +593,9 @@ impl SocialHub {
         }
     }
 
-    /// The part of a refresh that needs the hub lock, which the caller holds:
-    /// admission, the consent of this moment, the identity and the receiving
-    /// subscription. None while sharing is off.
+    /// Snapshot admission, consent, identity and the receiving service under
+    /// the hub lock. Subscription startup and playing lookup run at delivery.
+    /// None while sharing is off.
     pub(crate) async fn prepare_presence(
         self: &Arc<Self>,
         signal: Arc<SignalService>,
@@ -593,90 +607,145 @@ impl SocialHub {
         if !settings.enabled {
             return Ok(None);
         }
-        let timeout = self.social_config()?.timeout;
-        // Receiving friends' status can fail (no relay takes the subscription)
-        // while sending ours still works, so the batch runs either way and the
-        // failure is reported after it (S8.1 wave 2, P2).
-        let started = bounded(timeout, async move {
-            signal
-                .start_presence()
-                .await
-                .map_err(|error| error.to_string())
-        })
-        .await;
         Ok(Some(PresenceBatch {
             identity: self.loaded_identity_locked().await.ok().flatten(),
             snapshot,
             shared: settings.shared,
-            // Read last: pruning above may itself have raised it.
             epoch: self.presence_epoch.load(Ordering::SeqCst),
-            started,
+            signal: Some(signal),
         }))
     }
 
-    /// The slow part of a refresh: one send per chosen friend. It runs under
-    /// `presence_send` only, never under the hub lock, and stops before its
-    /// next friend once anything it was read under has changed.
+    /// Register and poll a batch off the hub lock. A social change cancels it
+    /// and waits for its future to be dropped before calling the social service.
+    async fn run_presence<T>(
+        &self,
+        epoch: u64,
+        work: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+            self.presence_cut.store(true, Ordering::SeqCst);
+            return Err(superseded());
+        }
+        let _sending = self.presence_send.lock().await;
+        let (cancel, mut cancelled) = tauri::async_runtime::channel(1);
+        {
+            let mut runtime = self.presence.lock().unwrap();
+            if self.presence_epoch.load(Ordering::SeqCst) != epoch {
+                self.presence_cut.store(true, Ordering::SeqCst);
+                return Err(superseded());
+            }
+            runtime.active = Some(cancel);
+        }
+        let result = {
+            let mut work = std::pin::pin!(work);
+            poll_fn(|cx| {
+                if cancelled.poll_recv(cx).is_ready() {
+                    return Poll::Ready(Err(superseded()));
+                }
+                work.as_mut().poll(cx)
+            })
+            .await
+        }; // Drop the network future before releasing presence_send.
+        self.presence.lock().unwrap().active.take();
+        result
+    }
+
     pub(crate) async fn deliver_presence(
         self: &Arc<Self>,
         batch: PresenceBatch,
     ) -> Result<(), String> {
-        let _sending = self.presence_send.lock().await;
-        if self.presence_epoch.load(Ordering::SeqCst) != batch.epoch {
-            self.presence_cut.store(true, Ordering::SeqCst);
-            return Err(superseded());
-        }
-        let packages = Arc::clone(&self.packages);
-        let timeout = self.social_config()?.timeout;
-        // A failed, stalled or unverified lookup shares no game title.
-        let playing = bounded(timeout, async move { packages.playing().await })
-            .await
-            .unwrap_or(None);
-        let (state, id, title) = match playing {
-            Some((id, title)) => (PresenceState::Playing, Some(id), Some(title)),
-            None => (PresenceState::Online, None, None),
-        };
-        let failed = self
-            .send_presence_keys(
-                batch.identity,
-                batch.shared,
-                &batch.snapshot,
-                state,
-                id,
-                title,
-                Some(batch.epoch),
-            )
+        self.run_presence(batch.epoch, async {
+            let timeout = self.social_config()?.timeout;
+            let signal = batch.signal.expect("a refresh has a receiving service");
+            #[cfg(test)]
+            let start = self.presence.lock().unwrap().start.clone();
+            #[cfg(test)]
+            let started = if let Some(start) = start {
+                bounded(timeout, start()).await
+            } else {
+                bounded(timeout, async move {
+                    signal.start_presence().await.map_err(|e| e.to_string())
+                })
+                .await
+            };
+            #[cfg(not(test))]
+            let started = bounded(timeout, async move {
+                signal.start_presence().await.map_err(|e| e.to_string())
+            })
             .await;
-        batch.started?;
-        if failed.is_empty() {
-            Ok(())
-        } else if self.presence_epoch.load(Ordering::SeqCst) != batch.epoch {
-            Err(superseded())
-        } else {
-            Err("PRESENCE_DELIVERY: Your online status could not reach every chosen friend.".into())
-        }
+            let packages = Arc::clone(&self.packages);
+            let playing = bounded(timeout, async move { packages.playing().await })
+                .await
+                .unwrap_or(None);
+            let (state, id, title) = match playing {
+                Some((id, title)) => (PresenceState::Playing, Some(id), Some(title)),
+                None => (PresenceState::Online, None, None),
+            };
+            let failed = self
+                .send_presence_keys(
+                    batch.identity,
+                    batch.shared,
+                    &batch.snapshot,
+                    state,
+                    id,
+                    title,
+                    Some(batch.epoch),
+                )
+                .await;
+            started?;
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(
+                    "PRESENCE_DELIVERY: Your online status could not reach every chosen friend."
+                        .into(),
+                )
+            }
+        })
+        .await
     }
 
-    /// A batch sent by a change made under the hub lock (going offline, an
-    /// unpicked or unfollowed friend). It goes before any refresh: one that is
-    /// still sending stops, and this batch starts when no send is in flight,
-    /// so a friend's last word is this one. Returns the keys not delivered.
-    async fn send_presence_batch(
+    pub(crate) async fn prepare_offline_locked(
         self: &Arc<Self>,
         shared: Vec<String>,
-        snapshot: &SocialSnapshot,
-        state: PresenceState,
-        id: Option<String>,
-        title: Option<String>,
-    ) -> Vec<String> {
+        snapshot: SocialSnapshot,
+    ) -> Option<PresenceBatch> {
         if shared.is_empty() {
-            return vec![];
+            return None;
         }
-        let identity = self.loaded_identity_locked().await.ok().flatten();
-        self.presence_epoch.fetch_add(1, Ordering::SeqCst);
-        let _sending = self.presence_send.lock().await;
-        self.send_presence_keys(identity, shared, snapshot, state, id, title, None)
-            .await
+        Some(PresenceBatch {
+            identity: self.loaded_identity_locked().await.ok().flatten(),
+            snapshot,
+            shared,
+            epoch: self.presence_epoch.load(Ordering::SeqCst),
+            signal: None,
+        })
+    }
+
+    pub(crate) async fn deliver_offline(
+        self: &Arc<Self>,
+        batch: Option<PresenceBatch>,
+    ) -> Vec<String> {
+        let Some(batch) = batch else {
+            return vec![];
+        };
+        let shared = batch.shared.clone();
+        self.run_presence(batch.epoch, async {
+            Ok(self
+                .send_presence_keys(
+                    batch.identity,
+                    batch.shared,
+                    &batch.snapshot,
+                    PresenceState::Offline,
+                    None,
+                    None,
+                    Some(batch.epoch),
+                )
+                .await)
+        })
+        .await
+        .unwrap_or(shared)
     }
 
     /// One sender pool for the whole batch, one recipient at a time, each send
@@ -806,79 +875,28 @@ impl SocialHub {
         failed
     }
 
-    async fn offline_presence(self: &Arc<Self>, shared: Vec<String>) -> Vec<String> {
-        if shared.is_empty() {
-            return vec![];
-        }
-        let snapshot = match self.presence_snapshot().await {
-            Ok(snapshot) => snapshot,
-            Err(_) => return shared,
-        };
-        self.send_presence_batch(shared, &snapshot, PresenceState::Offline, None, None)
-            .await
-    }
-
-    pub(crate) async fn stop_hub_presence_locked(self: &Arc<Self>) {
+    /// Capture exit's last status before stopping services. No network here.
+    pub(crate) async fn stop_hub_presence_locked(self: &Arc<Self>) -> Option<PresenceBatch> {
         self.stop_presence_task();
-        // No refresh still sending in the background outlives the service.
         self.supersede_presence().await;
         let settings = self.presence.lock().unwrap().settings.clone();
-        if settings.enabled {
-            let _ = self.offline_presence(settings.shared).await;
-        }
-        if let Some(signal) = self.signal.lock().await.clone() {
-            signal.stop_presence().await;
-        }
-        *self.presence.lock().unwrap() = PresenceRuntime::default();
-        self.presence_cut.store(false, Ordering::SeqCst);
-    }
-
-    pub(crate) async fn unpick_presence_locked(
-        self: &Arc<Self>,
-        pubkey: &str,
-    ) -> Result<Vec<BTreeMap<String, String>>, String> {
-        let mut settings = self.presence.lock().unwrap().settings.clone();
-        let key = nosblox_social::parse_public_key(pubkey)
-            .map_err(|error| error.to_string())?
-            .to_hex();
-        if !settings.shared.contains(&key) {
-            return Ok(vec![]);
-        }
-        settings.shared.retain(|entry| entry != &key);
-        // A save error stays in settingsError; the unpick already applies.
-        let _ = self.persist_presence(settings.clone()).await;
-        let failed = if settings.enabled {
-            self.offline_presence(vec![key]).await
+        let batch = if settings.enabled {
+            match self.presence_snapshot().await {
+                Ok(snapshot) => self.prepare_offline_locked(settings.shared, snapshot).await,
+                Err(_) => None,
+            }
         } else {
-            vec![]
+            None
         };
-        public_friends(failed)
-    }
-
-    pub(crate) async fn offline_removed_presence_locked(
-        self: &Arc<Self>,
-        previous: &SocialSnapshot,
-        snapshot: &SocialSnapshot,
-    ) -> Vec<String> {
-        let settings = self.presence.lock().unwrap().settings.clone();
-        if !settings.enabled {
-            return vec![];
+        {
+            let mut runtime = self.presence.lock().unwrap();
+            runtime.owner = None;
+            runtime.settings = PresenceSettings::default();
+            runtime.error = None;
+            runtime.dirty = false;
         }
-        let removed = settings
-            .shared
-            .into_iter()
-            .filter(|key| {
-                !snapshot
-                    .contacts
-                    .iter()
-                    .any(|contact| &contact.pubkey == key)
-            })
-            .collect();
-        // Only the prior follow list admits this final offline attempt: its
-        // sender is started from `previous`, whatever the hub's signaling
-        // service was told since. The caller holds identity_mutation.
-        self.send_presence_batch(removed, previous, PresenceState::Offline, None, None)
-            .await
+        self.presence_cut.store(false, Ordering::SeqCst);
+        batch
     }
 
     pub(crate) async fn prune_presence_locked(
@@ -894,7 +912,11 @@ impl SocialHub {
                     .iter()
                     .any(|contact| &contact.pubkey == key)
             });
-            runtime.dirty |= runtime.settings.shared.len() != before;
+            let changed = runtime.settings.shared.len() != before;
+            if changed {
+                self.presence_epoch.fetch_add(1, Ordering::SeqCst);
+            }
+            runtime.dirty |= changed;
             (runtime.settings.clone(), runtime.dirty)
         };
         if dirty {
@@ -988,12 +1010,13 @@ impl SocialHub {
         } else {
             vec![]
         };
-        let offline_undelivered = self.offline_presence(removed).await;
-        if !enabled {
-            if let Some(signal) = self.signal.lock().await.clone() {
-                signal.stop_presence().await;
-            }
-        }
+        self.supersede_presence().await;
+        let stop_epoch = self.presence_epoch.load(Ordering::SeqCst);
+        let stop = if !enabled {
+            self.signal.lock().await.clone()
+        } else {
+            None
+        };
         // Consent already applies in memory, so a failed save still starts sharing
         // (reported as settingsError); the IO error is returned afterwards.
         let batch = if enabled {
@@ -1005,9 +1028,26 @@ impl SocialHub {
         } else {
             Ok(None)
         };
-        // The friends are sent to without the hub lock, so other commands do
-        // not wait for them (S8.1 hub lock). The view is read back under it.
+        // Preparation may retry a dirty settings save and raise the epoch.
+        // Snapshot offline after that too, so this change cannot cut itself.
+        let offline = self.prepare_offline_locked(removed, snapshot).await;
+        // The friends are sent to without the hub lock. Read the view back under it.
         drop(mutation);
+        let offline_undelivered = self.deliver_offline(offline).await;
+        if let Some(signal) = stop {
+            // Serialize subscription teardown with all presence work as well.
+            let epoch = stop_epoch;
+            let timeout = self.social_config()?.timeout;
+            let _ = self
+                .run_presence(
+                    epoch,
+                    bounded(timeout, async move {
+                        signal.stop_presence().await;
+                        Ok(())
+                    }),
+                )
+                .await;
+        }
         let status_error = match batch {
             Ok(Some(batch)) => self.deliver_presence(batch).await.err(),
             Ok(None) => None,
