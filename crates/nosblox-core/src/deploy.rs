@@ -911,9 +911,17 @@ impl Engine {
         }) {
             return Ok(());
         }
+        let message = "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed";
+        let executable = util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)?;
+        if fs::symlink_metadata(&executable).is_ok_and(|meta| meta.is_file()) {
+            return Err(Error::new("INSTALLATION_AUTHORITY", message));
+        }
         Err(Error::new(
             "INSTALLATION_AUTHORITY",
-            "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed",
+            format!(
+                "{message}. {} is missing from the game folder. {GAME_MISSING_REMEDY}",
+                ledger.plan.game_executable
+            ),
         ))
     }
     pub fn lock(&self) -> Result<OperationGuard> {
@@ -979,7 +987,17 @@ impl Engine {
                 "Ready installation owner lacks file identity",
             ));
         }
-        if ledger.plan.game_root.canonicalize()? != ledger.plan.game_root
+        let canonical_root = ledger.plan.game_root.canonicalize().map_err(|_| {
+            Error::new(
+                "GAME_FOLDER_MISSING",
+                format!(
+                    "The game folder recorded for {} is gone: {}. {GAME_MISSING_REMEDY}",
+                    ledger.plan.package_id,
+                    ledger.plan.game_root.display()
+                ),
+            )
+        })?;
+        if canonical_root != ledger.plan.game_root
             || self.data_dir.starts_with(&ledger.plan.game_root)
             || ledger.plan.game_root.starts_with(&self.data_dir)
         {
@@ -2383,6 +2401,12 @@ impl Engine {
         match ledger.state {
             State::Restored => self.verify_restored(&ledger, full),
             State::Deployed => {
+                // RV2: a listing check, no hashing, so the quick check stays cheap on a
+                // large game. Every file recorded before install must still be there.
+                let missing = missing_game_files(&ledger)?;
+                if !missing.is_empty() {
+                    return Err(game_files_missing(&ledger, &missing));
+                }
                 for entry in &ledger.plan.writes {
                     if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
                         != Some(&entry.post_sha256)
@@ -2494,6 +2518,35 @@ impl Engine {
         Ok(())
     }
 }
+/// Files recorded in the pre-install baseline that are no longer files in the game
+/// folder (RV2). Metadata only: nothing is read or hashed.
+pub fn missing_game_files(ledger: &Ledger) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for entry in ledger.plan.baseline.iter().filter(|e| !e.directory) {
+        let path = util::safe_join(&ledger.plan.game_root, &entry.path)?;
+        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+            missing.push(entry.path.clone());
+        }
+    }
+    Ok(missing)
+}
+
+/// The remedy for a game that vanished from under a deployment (RV2).
+pub const GAME_MISSING_REMEDY: &str = "The game may have been uninstalled or moved; nosblox changed nothing. Reinstall the game in the same folder through its store, then remove the package in nosblox to restore the folder exactly.";
+
+fn game_files_missing(ledger: &Ledger, missing: &[String]) -> Error {
+    let total = ledger.plan.baseline.iter().filter(|e| !e.directory).count();
+    let first: Vec<&str> = missing.iter().take(3).map(String::as_str).collect();
+    Error::new(
+        "GAME_FILES_MISSING",
+        format!(
+            "{} of {total} game files recorded before install are missing (first: {}). {GAME_MISSING_REMEDY}",
+            missing.len(),
+            first.join(", ")
+        ),
+    )
+}
+
 fn same_members(a: &[TreeEntry], b: &[TreeEntry]) -> bool {
     if a.len() != b.len() {
         return false;

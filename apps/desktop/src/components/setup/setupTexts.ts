@@ -59,6 +59,8 @@ export const itemTexts = {
         interrupted: 'The last install or remove did not finish. Repair finishes it, or puts every original file back.',
         repair: 'Repair',
         gameMissingTitle: 'Your game is not on this PC',
+        vanishedTitle: (game: string) => `${game} is missing from its folder`,
+        vanished: (game: string, pkg: string) => `nosblox still records ${pkg} as installed there, but ${game}'s own files are gone. nosblox changed nothing. Reinstall ${game} through its store into the same folder, then check again. After that, Remove puts the folder back exactly as it was.`,
         listed: 'A file of this package is on your blocklist, so install and Play are off. Remove still works.',
         noCommand: 'nosblox could not read what Play starts. Open this page again.',
         refused: 'nosblox did not finish this. Nothing else was started.',

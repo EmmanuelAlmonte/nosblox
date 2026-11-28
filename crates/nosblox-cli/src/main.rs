@@ -945,7 +945,22 @@ fn run(cli: Cli) -> Result<()> {
                 let drift = observed
                     .as_ref()
                     .map_or(true, |hash| *hash != ledger.plan.game_sha256);
-                let drift_error = observed.err().map(|e| e.to_string());
+                // RV2: a game executable that is not there at all is a missing game,
+                // not an update; say so in plain words instead of the raw I/O error.
+                let game_missing = observed.is_err()
+                    && util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)
+                        .is_ok_and(|path| !path.exists());
+                let drift_error = observed.err().map(|e| {
+                    if game_missing {
+                        format!(
+                            "GAME_MISSING: {} is missing from the game folder. {}",
+                            ledger.plan.game_executable,
+                            deploy::GAME_MISSING_REMEDY
+                        )
+                    } else {
+                        e.to_string()
+                    }
+                });
                 let mut kept_changed = false;
                 // Per component: kept in place (verified present, not owned) and
                 // whether those kept files still have their verified bytes.
@@ -978,7 +993,7 @@ fn run(cli: Cli) -> Result<()> {
                     kept_changed,
                     lineage.as_ref(),
                 );
-                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
+                let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"game_missing":game_missing,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
                 add_game_additions_report(&mut item, &ledger)?;
                 items.push(item);
             }

@@ -81,7 +81,7 @@ export function itemPrimary(pkg: LauncherPackage, options: { blocked: boolean; c
         case 'blocked':
             if (pkg.interrupted && !pkg.sessionError && options.canRepair) return { kind: 'fix' };
             // A game update (drift): the fix is the guided steps on the page (HX7). Launch stays refused.
-            if (pkg.state === 'drift-blocked' && !pkg.sessionError && !pkg.interrupted && pkg.trust !== 'Blocked') return { kind: 'fix' };
+            if (pkg.state === 'drift-blocked' && !pkg.gameMissing && !pkg.sessionError && !pkg.interrupted && pkg.trust !== 'Blocked') return { kind: 'fix' };
             return { kind: 'blocked', reason: action.reason };
     }
 }
@@ -281,7 +281,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     });
     const extras = pkg ? packageExtras(pkg) : {};
     const canTip = !!pkg && features.zapTips && pkg.tipRecipientCount >= 1 && pkg.tipRecipientCount <= MAX_RECIPIENTS;
-    const canRemove = !!pkg && !portPage && !releasePage && !pkg.sessionError && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
+    // RV2: with the game gone, Remove is refused by the CLI (no detected installation), so it stays off until the game is back.
+    const canRemove = !!pkg && !portPage && !releasePage && !pkg.sessionError && !pkg.gameMissing && ['installed', 'playing', 'drift-blocked', 'recovered'].includes(pkg.state);
     // P4.4: a port with a built runtime or an imported prepared folder; the dialog stays off while it runs.
     const canRemovePort = portPage && !!port.view && (port.view.status.runtime.built || port.view.status.prepared.imported);
     const portRunning = portPage && !!port.view?.status.session.running;
@@ -400,7 +401,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}
       </div>}
       {pkg.keptChanged && pkg.keptChanged.length > 0 && <div className="notice error"><b>{itemTexts.notices.keptTitle}</b><p>{itemTexts.notices.kept}</p><ul className="list">{pkg.keptChanged.map(path => <li key={path}><code>{path}</code></li>)}</ul></div>}
-      {pkg.state === 'drift-blocked' && !pkg.sessionError && !pkg.interrupted && <section className="notice update-fix" ref={updateFix} tabIndex={-1} aria-labelledby="update-fix-title">
+      {pkg.gameMissing && !pkg.sessionError && !pkg.interrupted && <div className="notice error" role="alert"><b>{itemTexts.notices.vanishedTitle(gameNames[0] ?? 'The game')}</b><p>{itemTexts.notices.vanished(gameNames[0] ?? 'the game', pkg.title)}</p><button className="btn" disabled={busy} onClick={() => { refresh(); retry(); }}>{itemTexts.update.checkButton}</button></div>}
+      {pkg.state === 'drift-blocked' && !pkg.gameMissing && !pkg.sessionError && !pkg.interrupted && <section className="notice update-fix" ref={updateFix} tabIndex={-1} aria-labelledby="update-fix-title">
         <h2 id="update-fix-title">{itemTexts.update.title(gameNames[0] ?? pkg.title, pkg.title, componentNames ? itemTexts.update.needs(componentNames) : itemTexts.update.needsFiles)}</h2>
         <p>{pkg.gameVersion && pkg.gameVersion !== 'Unknown' ? itemTexts.update.version(pkg.gameVersion) : itemTexts.update.versionUnknown}</p>
         <ol className="update-steps" aria-label={itemTexts.update.stepsLabel}>
@@ -411,7 +413,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       </section>}
       {pkg.sessionError && <div className="notice error"><b>{itemTexts.notices.sessionTitle}</b><p>{itemTexts.notices.session}</p><details className="disclosure"><summary>{itemTexts.notices.sessionHow}</summary><p>{itemTexts.notices.sessionCommand} <code>nosblox recover-sessions {pkg.id} --confirm-closed</code></p><p>{pkg.sessionError}</p></details></div>}
       {pkg.interrupted && !pkg.sessionError && api.repair && <div className="notice error"><b>{itemTexts.notices.interruptedTitle}</b><p>{itemTexts.notices.interrupted}</p><button className="btn" disabled={busy} onClick={() => { setRollback(false); setRepairOpen(true); }}>{itemTexts.notices.repair}</button></div>}
-      {!pkg.gamePresent && <div className="notice warn-text"><b>{itemTexts.notices.gameMissingTitle}</b><p>{missingGameMessage(pkg)}</p></div>}
+      {!pkg.gamePresent && !pkg.gameMissing && <div className="notice warn-text"><b>{itemTexts.notices.gameMissingTitle}</b><p>{missingGameMessage(pkg)}</p></div>}
       {verification && <p className="toast" role="status">{verification}</p>}
       <div className="item-grid">
         <div className="panel item-about">

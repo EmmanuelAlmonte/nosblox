@@ -16,7 +16,7 @@ export function entryState(pkg: LauncherPackage, action: PrimaryAction = primary
         case 'setup': return { label: ['installed', 'recovered'].includes(pkg.state) ? 'Needs a step' : 'Needs setup', tone: 'plain' };
         case 'get-game': return { label: `Needs ${action.gameName}`, tone: 'warn' };
         case 'playing': return { label: 'Playing', tone: 'ok' };
-        case 'blocked': return { label: pkg.state === 'drift-blocked' ? 'Game updated · review needed' : 'Blocked', tone: 'bad' };
+        case 'blocked': return { label: pkg.gameMissing ? 'Game missing · reinstall it' : pkg.state === 'drift-blocked' ? 'Game updated · review needed' : 'Blocked', tone: 'bad' };
     }
 }
 export function EntryTile({ pkg, open }: { pkg: LauncherPackage; open: (id: string) => void }) {
