@@ -9,6 +9,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The output of a fixture supervisor host, kept so a failure can show why it
+/// stopped (RV7: an elevated run refuses the host before it captures anything).
+#[cfg(windows)]
+fn host_log(root: &std::path::Path) -> std::fs::File {
+    std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("host-output.log"))
+        .unwrap()
+}
+#[cfg(windows)]
+fn read_host_log(root: &std::path::Path) -> String {
+    std::fs::read_to_string(root.join("host-output.log"))
+        .unwrap_or_else(|error| format!("(no host output: {error})"))
+}
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -583,8 +598,8 @@ fn supervisor_exit_leaves_owned_descendants_alive_and_partial_logs_on_disk() {
             "--nocapture",
         ])
         .env("NOSBLOX_SUPERVISOR_FIXTURE_ROOT", &fixture.0)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(host_log(&fixture.0))
+        .stderr(host_log(&fixture.0))
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -603,7 +618,8 @@ fn supervisor_exit_leaves_owned_descendants_alive_and_partial_logs_on_disk() {
         }
         assert!(
             host.try_wait().unwrap().is_none(),
-            "synthetic supervisor exited before capture"
+            "synthetic supervisor exited before capture\n{}",
+            read_host_log(&fixture.0)
         );
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -700,8 +716,8 @@ fn named_job_keeper_survives_cli_exit_and_finishes_logs_without_state_regression
         ])
         .env("NOSBLOX_SUPERVISOR_FIXTURE_ROOT", &fixture.0)
         .env("NOSBLOX_SUPERVISOR_FIXTURE_KEEPER", "1")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdout(host_log(&fixture.0))
+        .stderr(host_log(&fixture.0))
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -720,7 +736,11 @@ fn named_job_keeper_survives_cli_exit_and_finishes_logs_without_state_regression
             Instant::now() < deadline,
             "keeper fixture never captured initial log"
         );
-        assert!(host.try_wait().unwrap().is_none());
+        assert!(
+            host.try_wait().unwrap().is_none(),
+            "{}",
+            read_host_log(&fixture.0)
+        );
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(supervisor::is_game_active(&request.data_dir, &request.game_root).unwrap());
@@ -785,7 +805,10 @@ fn callback_failure_only_terminates_suspended_root_and_records_failed_empty_job(
     assert!(
         error
             .message
-            .contains("terminated only the newly-created suspended loader")
+            .contains("terminated only the newly-created suspended loader"),
+        "{}: {}",
+        error.code,
+        error.message
     );
     assert!(!request.game_root.join("root-started").exists());
     assert!(!request.game_root.join("game-finished").exists());
@@ -817,9 +840,14 @@ fn callback_return_without_keeper_acknowledgement_cannot_run_loader() {
 fn failed_process_creation_retains_failed_state_and_proves_no_active_job() {
     let fixture = Fixture::new();
     let request = fixture.request(); // Approved hash, but intentionally not a PE executable.
-    assert!(supervisor::launch(&request).is_err());
+    let error = supervisor::launch(&request).unwrap_err();
     let session = fs::read_dir(request.data_dir.join("sessions"))
-        .unwrap()
+        .unwrap_or_else(|e| {
+            panic!(
+                "no session folder ({e}); launch said {}: {}",
+                error.code, error.message
+            )
+        })
         .next()
         .unwrap()
         .unwrap()
@@ -873,9 +901,14 @@ fn injected_elevation_refuses_before_any_session_write() {
 fn stale_record(fixture: &Fixture) -> (LaunchRequest, PathBuf, serde_json::Value) {
     let request = fixture.request();
     // Synthetic non-PE bytes: creation fails without ever running a child.
-    assert!(supervisor::launch(&request).is_err());
+    let error = supervisor::launch(&request).unwrap_err();
     let session = fs::read_dir(request.data_dir.join("sessions"))
-        .unwrap()
+        .unwrap_or_else(|e| {
+            panic!(
+                "no session folder ({e}); launch said {}: {}",
+                error.code, error.message
+            )
+        })
         .next()
         .unwrap()
         .unwrap()

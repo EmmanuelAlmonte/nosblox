@@ -4294,7 +4294,11 @@ mod tests {
             }
             Ok(())
         });
-        assert!(restricted);
+        assert!(
+            restricted,
+            "the install stopped before the planned journal: {:?}",
+            result.as_ref().err()
+        );
         assert_eq!(result.unwrap_err().code, "INSTALLATION_NOT_WRITABLE");
         let ledger = engine.load("skycraft").unwrap();
         assert_eq!(ledger.state, State::Planned);
@@ -4467,6 +4471,11 @@ mod tests {
             }
             Ok(())
         });
+        assert!(
+            interrupted,
+            "the install stopped before the injected fault: {:?}",
+            result.as_ref().err()
+        );
         assert!(result.is_err());
         let ledger = engine.load("skycraft").unwrap();
         let backup = engine.transaction_dir(&ledger).unwrap().join("pre-0");
@@ -4491,6 +4500,11 @@ mod tests {
             }
             Ok(())
         });
+        assert!(
+            interrupted,
+            "the install stopped before the injected fault: {:?}",
+            result.as_ref().err()
+        );
         assert!(result.is_err());
         let ledger = engine.load("skycraft").unwrap();
         fs::remove_file(engine.transaction_dir(&ledger).unwrap().join("pre-0")).unwrap();
@@ -4537,7 +4551,11 @@ mod tests {
                 }
                 Ok(())
             });
-            assert!(changed);
+            assert!(
+                changed,
+                "the install stopped before the staged file was changed: {:?}",
+                result.as_ref().err()
+            );
             assert_eq!(result.unwrap_err().code, "OWNERSHIP");
             assert_eq!(
                 fs::read(f.game.join("Data/existing.ini")).unwrap(),

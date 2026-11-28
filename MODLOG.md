@@ -1335,3 +1335,12 @@ Emma: "Yes, port them" (the lab scripts).
   after it. A full `nosblox-core` run then finished: 118 of 131 failure reports name an
   elevation refusal; 13 do not and are not explained yet (they passed unelevated after
   TV6). No unelevated run today.
+
+## 2026-11-28 - RV7: every elevated-run failure names its cause
+
+- Ten Windows tests stopped on a check that hid the real error when the session is
+  elevated; they now print it, and two supervisor hosts keep their output in a log.
+- PC 1 over SSH: the whole `nosblox-core` run finished (534 passed, 131 failure
+  reports). 130 name an elevation refusal. The last is a rights test that sees the SSH
+  token's enabled Backup and Restore privileges through backup-semantics folder opens.
+  Test-only change. Still no unelevated Windows run today.
