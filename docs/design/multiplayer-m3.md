@@ -307,6 +307,16 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
      connection of own read relays and discovery relays. An own relay the app signed in
      to can therefore see which friends' lists are asked for; the follow list is public
      (kind 3).
+- S7.2b Clock floor and mention guard (S8.1 follow-ups F3 and P5, coordinator default on
+  Emma's 2026-11-19 goal). F3: a sync whose wall clock is more than the allowed skew
+  behind the saved signaling floor is refused with `SIGNAL_CLOCK_BEHIND`, naming both
+  times, and changes nothing (before, it silently returned nothing). A confirmed reset
+  (`reset_clock_floor`, desktop command with `confirmed: true`; no button yet) lowers
+  only a floor that is ahead of the clock, refuses while another signaling write runs,
+  and keeps the stored replay entries and terminal invite states, so an event already
+  accepted is still refused. P5: the guard reads 1- to 3-part all-decimal forms
+  (`10.15`, `167772161`) as an address only in host position (after `//` or `@`, or
+  before `:port`), so text such as "macOS 10.15" is no longer taken for a private relay.
 - S7.3 D5 as decided: `validate_relay_url` keeps its rules; a new entry-level check accepts
   `ws://` exactly for RFC1918/link-local IP literals (no zone ids) when the entry is
   `private: true` and carries `plaintextConfirmed: true`; every boundary address (first/last

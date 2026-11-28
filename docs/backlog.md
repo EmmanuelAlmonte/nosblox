@@ -79,8 +79,8 @@ machine" below). Fixture and socket tests only; no live relay.
 | B5 | A relay that becomes own kept its old connection | done (fixture-tested) | S7.2a 5; transport unit tests and `a_signaling_relay_that_becomes_own_signs_in_on_a_new_connection_only` |
 | B7 | No test for the 4-answer cap or the write-time role check | done | `a_relay_that_keeps_asking_gets_four_answers_per_connection`, `admit_refuses_an_armed_answer_on_a_connection_from_another_role` |
 | Hub lock | A presence batch held the hub lock | partly done | refresh batches send off the lock and are cut before every social change (`a_social_change_stops_the_status_refresh_first_and_updates_signaling_next`, `a_superseded_status_batch_stops_and_a_cut_batch_resumes_once`); the offline batches (turn off, unpick, unfollow, exit) and `prepare_presence` still hold it |
-| F3 | A far-ahead clock floor has no recovery action | todo | next lane |
-| P5 | Short-form match can be a false positive (host position only) | todo | next lane |
+| F3 | A far-ahead clock floor has no recovery action | done (fixture-tested); no button in the window yet | spec S7.2b; Codex lane f3p5 on the Mac, merged 2026-11-28; coordinator re-run on Windows: nosblox-social 620 passed, Tauri 160 passed, desktop 1319 vitest, typecheck, lint; Codex mutation checks (7) failed as intended. The reset is a desktop command and API function only |
+| P5 | Short-form match can be a false positive | done (fixture-tested) | spec S7.2b; `relays.rs` host-position rule; `tests/relays.rs` cases ("macOS 10.15" passes, `ws://10.15:7777`, `@10.15`, `10.15:7777`, `//167772175/` still caught) |
 
 ### Milestone 4: native port execution (`docs/design/ports-m4.md`, approved 2026-10-17)
 
