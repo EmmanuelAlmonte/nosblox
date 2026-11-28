@@ -949,7 +949,10 @@ fn run(cli: Cli) -> Result<()> {
                 // not an update; say so in plain words instead of the raw I/O error.
                 let game_missing = observed.is_err()
                     && util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)
-                        .is_ok_and(|path| !path.exists());
+                        .is_ok_and(|path| {
+                            fs::symlink_metadata(path)
+                                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        });
                 let drift_error = observed.err().map(|e| {
                     if game_missing {
                         format!(
@@ -1017,7 +1020,7 @@ fn run(cli: Cli) -> Result<()> {
                     .collect()
             };
             for id in ids {
-                print_json(engine.verify(&id, full)?)?;
+                print_json(engine.verify_command(&id, full)?)?;
             }
             Ok(())
         }

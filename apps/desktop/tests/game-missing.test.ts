@@ -36,7 +36,10 @@ describe('a deployment whose game vanished', () => {
     it('labels the tile "Game missing", not "Game updated", and offers no update fix', async () => {
         const gone = await api([{ ...deployed, game_missing: true }]).getPackage('skycraft');
         expect(entryState(gone).label).toBe('Game missing · reinstall it');
-        expect(itemPrimary(gone, { blocked: false, canRepair: true, mock: false }).kind).toBe('blocked');
+        const primary = itemPrimary(gone, { blocked: false, canRepair: true, mock: false });
+        expect(primary.kind).toBe('blocked');
+        expect(primary.kind === 'blocked' && primary.reason).toBe('The game is missing from its folder. Reinstall it in the same folder through its store, then remove the package here.');
+        expect(JSON.stringify(primary)).not.toMatch(/Uninstall|Version mismatch/);
         const updated: LauncherPackage = { ...gone, gameMissing: undefined, gamePresent: true, missingGameIds: [], ownedGameIds: ['skyrim'] };
         expect(entryState(updated).label).toBe('Game updated · review needed');
         expect(itemPrimary(updated, { blocked: false, canRepair: true, mock: false }).kind).toBe('fix');

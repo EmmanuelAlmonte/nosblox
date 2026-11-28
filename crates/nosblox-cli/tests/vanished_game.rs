@@ -257,20 +257,49 @@ fn one_missing_game_file_fails_the_quick_verify_and_a_gone_folder_names_the_reme
         err.starts_with("GAME_FILES_MISSING: 1 of 3 game files recorded before install are missing (first: Data/Skyrim.esm)"),
         "{err}"
     );
-    // The executable is still there: not a missing game.
+    assert!(
+        err.contains("If you removed them yourself this is expected"),
+        "{err}"
+    );
+    // The executable is still there: not a missing game, and the launch-path check
+    // (no listing) still passes, so a stray deleted file does not block Play.
     let status = json(&f.run(&["status", "--json"]));
     assert_eq!(status[0]["game_missing"], false);
+    let engine = Engine::with_steam_roots(&f.data, vec![f.root.join("steam")]).unwrap();
+    assert!(engine.verify("skycraft", false).is_ok());
+    assert!(engine.verify_command("skycraft", false).is_err());
     fs::remove_dir_all(&f.game).unwrap();
     fs::remove_file(f.root.join("steam/steamapps/appmanifest_489830.acf")).unwrap();
     let out = f.run(&["uninstall", "skycraft", "--yes", "--json"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success());
     assert!(
-        err.starts_with("GAME_FOLDER_MISSING: The game folder recorded for skycraft is gone")
-            && err.contains("Reinstall the game in the same folder"),
+        err.starts_with("GAME_FOLDER_MISSING: The game folder recorded for skycraft is not there")
+            && err.contains("a drive that is not connected, connect it")
+            && err.contains("reinstall it in the same folder"),
         "{err}"
     );
     assert!(!f.game.exists());
+}
+
+#[test]
+fn a_gone_folder_after_removal_gets_no_remove_step() {
+    let f = Fixture::new();
+    f.deploy();
+    assert_eq!(
+        json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]))["state"],
+        "restored"
+    );
+    fs::remove_dir_all(&f.game).unwrap();
+    let out = f.run(&["verify", "skycraft"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        err.starts_with("GAME_FOLDER_MISSING:")
+            && err.contains("The package was already removed")
+            && !err.contains("remove the package"),
+        "{err}"
+    );
 }
 
 #[path = "../../nosblox-core/tests/test_paths.rs"]

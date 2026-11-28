@@ -912,8 +912,7 @@ impl Engine {
             return Ok(());
         }
         let message = "Ledger game root is not a currently detected installation of this package's game; no game or ledger mutation allowed";
-        let executable = util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable)?;
-        if fs::symlink_metadata(&executable).is_ok_and(|meta| meta.is_file()) {
+        if !executable_absent(ledger) {
             return Err(Error::new("INSTALLATION_AUTHORITY", message));
         }
         Err(Error::new(
@@ -987,11 +986,20 @@ impl Engine {
                 "Ready installation owner lacks file identity",
             ));
         }
-        let canonical_root = ledger.plan.game_root.canonicalize().map_err(|_| {
+        let canonical_root = ledger.plan.game_root.canonicalize().map_err(|error| {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Error::from(error);
+            }
+            // RV2: say what is gone and what helps. A restored package is already
+            // removed, so it gets no "remove the package" step.
+            let remedy = match ledger.state {
+                State::Restored => GAME_FOLDER_RESTORED_REMEDY,
+                _ => GAME_FOLDER_REMEDY,
+            };
             Error::new(
                 "GAME_FOLDER_MISSING",
                 format!(
-                    "The game folder recorded for {} is gone: {}. {GAME_MISSING_REMEDY}",
+                    "The game folder recorded for {} is not there: {}. {remedy}",
                     ledger.plan.package_id,
                     ledger.plan.game_root.display()
                 ),
@@ -2396,16 +2404,35 @@ impl Engine {
         self.restore(&mut ledger, remove, &mut |_| Ok(()))?;
         Ok(ledger)
     }
+    /// The `verify` command (RV2): the checks of [`Engine::verify`] after one listing
+    /// of the game folder, so a deployed package whose game files went missing fails
+    /// even the quick check. Launch does not run the listing: a stray file the player
+    /// deleted must not block Play.
+    pub fn verify_command(&self, id: &str, full: bool) -> Result<Verification> {
+        let ledger = self.load(id)?;
+        if ledger.state == State::Deployed {
+            let missing = missing_game_files(&ledger)?;
+            if !missing.is_empty() {
+                return Err(game_files_missing(&ledger, &missing));
+            }
+        }
+        self.verify(id, full)
+    }
     pub fn verify(&self, id: &str, full: bool) -> Result<Verification> {
         let ledger = self.load(id)?;
         match ledger.state {
             State::Restored => self.verify_restored(&ledger, full),
             State::Deployed => {
-                // RV2: a listing check, no hashing, so the quick check stays cheap on a
-                // large game. Every file recorded before install must still be there.
-                let missing = missing_game_files(&ledger)?;
-                if !missing.is_empty() {
-                    return Err(game_files_missing(&ledger, &missing));
+                // RV2: a game executable that is not there at all means the game was
+                // uninstalled or moved, not updated; launch checks this too.
+                if executable_absent(&ledger) {
+                    return Err(Error::new(
+                        "GAME_MISSING",
+                        format!(
+                            "{} is missing from the game folder. {GAME_MISSING_REMEDY}",
+                            ledger.plan.game_executable
+                        ),
+                    ));
                 }
                 for entry in &ledger.plan.writes {
                     if file_hash(&util::safe_join(&ledger.plan.game_root, &entry.path)?)?.as_ref()
@@ -2519,20 +2546,37 @@ impl Engine {
     }
 }
 /// Files recorded in the pre-install baseline that are no longer files in the game
-/// folder (RV2). Metadata only: nothing is read or hashed.
+/// folder (RV2). One listing of the folder, metadata only: nothing is read or hashed.
+/// Paths nosblox wrote are left out; the write-hash check reports those as drift.
 pub fn missing_game_files(ledger: &Ledger) -> Result<Vec<String>> {
-    let mut missing = Vec::new();
-    for entry in ledger.plan.baseline.iter().filter(|e| !e.directory) {
-        let path = util::safe_join(&ledger.plan.game_root, &entry.path)?;
-        if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-            missing.push(entry.path.clone());
-        }
-    }
-    Ok(missing)
+    let present: BTreeSet<String> = restore_snapshot(&ledger.plan.game_root)?
+        .into_iter()
+        .filter(|entry| !entry.directory && !entry.reparse_point)
+        .map(|entry| entry.path)
+        .collect();
+    let written: BTreeSet<&str> = ledger.plan.writes.iter().map(|w| w.path.as_str()).collect();
+    Ok(ledger
+        .plan
+        .baseline
+        .iter()
+        .filter(|e| !e.directory && !written.contains(e.path.as_str()))
+        .filter(|e| !present.contains(&e.path))
+        .map(|e| e.path.clone())
+        .collect())
+}
+
+/// True only when the game executable is certainly not there: any other error (no
+/// permission, a drive not ready) is not reported as a missing game.
+fn executable_absent(ledger: &Ledger) -> bool {
+    util::safe_join(&ledger.plan.game_root, &ledger.plan.game_executable).is_ok_and(|path| {
+        fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 /// The remedy for a game that vanished from under a deployment (RV2).
 pub const GAME_MISSING_REMEDY: &str = "The game may have been uninstalled or moved; nosblox changed nothing. Reinstall the game in the same folder through its store, then remove the package in nosblox to restore the folder exactly.";
+const GAME_FOLDER_REMEDY: &str = "nosblox changed nothing. If the folder is on a drive that is not connected, connect it. If the game was uninstalled, reinstall it in the same folder through its store, then remove the package in nosblox to restore the folder exactly.";
+const GAME_FOLDER_RESTORED_REMEDY: &str = "The package was already removed; nosblox changed nothing. If the folder is on a drive that is not connected, connect it.";
 
 fn game_files_missing(ledger: &Ledger, missing: &[String]) -> Error {
     let total = ledger.plan.baseline.iter().filter(|e| !e.directory).count();
@@ -2540,7 +2584,7 @@ fn game_files_missing(ledger: &Ledger, missing: &[String]) -> Error {
     Error::new(
         "GAME_FILES_MISSING",
         format!(
-            "{} of {total} game files recorded before install are missing (first: {}). {GAME_MISSING_REMEDY}",
+            "{} of {total} game files recorded before install are missing (first: {}). nosblox changed nothing and cannot restore them. If you removed them yourself this is expected; if the game was uninstalled, reinstall it in the same folder through its store, then remove the package in nosblox.",
             missing.len(),
             first.join(", ")
         ),
