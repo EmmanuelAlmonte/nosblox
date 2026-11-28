@@ -1208,8 +1208,12 @@ Coordinator (Claude), docs/playtest-kit.md, backlog MP4 and S8.2.
 
 - Windows tests over SSH are not valid evidence: the PC's SSH session is elevated (High
   Mandatory Level), so the CLI refuses with `ELEVATED_REFUSED` and the desktop with
-  `ELEVATED_PROCESS`, by design. A re-run that way failed 7 CLI and 31 Tauri tests, all
-  with those codes; fmt and clippy were clean. `runas /trustlevel:0x20000` did not start a
+  `ELEVATED_PROCESS`, by design. A re-run that way failed 7 CLI and 31 Tauri tests; fmt
+  and clippy were clean. The refusal codes were seen in the failures read, but not every
+  failure message was checked, so not all 38 are shown to be elevation refusals. A later
+  `--no-fail-fast` workspace run over SSH failed many `deploy` unit tests and hung in
+  `replacement_retry_preserves_intervening_writer_edits` for over 35 minutes; it was
+  stopped before the failure messages printed. `runas /trustlevel:0x20000` did not start a
   process from SSH. The last valid Windows run is the unelevated one after the TV6 merge
   (backlog TV6), on the same code.
 
