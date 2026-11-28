@@ -7,8 +7,8 @@ mod inspect_support;
 
 use inspect_support::*;
 use nosblox_core::inspect::{
-    self, ANALYZER, Analysis, Capability, CapabilityFinding, Format, Limits, Machine, Members,
-    Note, PeKind, Reason, Report, SCHEMA_VERSION, analyze, analyze_with,
+    self, ANALYZER, Analysis, Capability, CapabilityFinding, Format, Limits, Machine, MachoKind,
+    Members, Note, PeKind, Reason, Report, SCHEMA_VERSION, analyze, analyze_with,
 };
 use nosblox_core::util::sha256;
 use std::io::{Cursor, Write};
@@ -74,6 +74,11 @@ fn assert_bounded(report: &Report) {
         assert_eq!(report.format, Format::Pe);
         assert!(pe.imported_dlls <= limits.max_imported_dlls as u64);
         assert!(pe.imported_functions <= limits.max_imported_functions as u64);
+    }
+    if let Some(macho) = &report.macho {
+        assert_eq!(report.format, Format::Macho);
+        assert_ne!(report.analysis, Analysis::None);
+        assert!(!macho.slices.is_empty() && macho.slices.len() <= 44);
     }
     let mut last = None;
     for capability in &report.capabilities {
@@ -1484,6 +1489,8 @@ fn va3_a_class_file_and_a_jar_give_the_expected_capabilities() {
                 total: 2,
                 analysed: 2,
                 pe: 0,
+                macho: 0,
+                elf: 0,
                 class: 1,
                 archives: 0,
                 skipped: 0,
@@ -1784,7 +1791,7 @@ fn va4_the_same_bytes_give_byte_identical_json() {
     assert_eq!(
         first,
         format!(
-            "{{\"schema_version\":1,\"analyzer\":1,\"sha256\":\"{}\",\"size\":{},\
+            "{{\"schema_version\":1,\"analyzer\":2,\"sha256\":\"{}\",\"size\":{},\
              \"format\":\"pe\",\"analysis\":\"full\",\"reason\":null,\
              \"pe\":{{\"machine\":\"x64\",\"kind\":\"exe\",\"imported_dlls\":1,\
              \"imported_functions\":1}},\
@@ -1812,14 +1819,14 @@ fn va4_the_same_bytes_give_byte_identical_json() {
     assert_eq!(
         first,
         format!(
-            "{{\"schema_version\":1,\"analyzer\":1,\"sha256\":\"{}\",\"size\":{},\
+            "{{\"schema_version\":1,\"analyzer\":2,\"sha256\":\"{}\",\"size\":{},\
              \"format\":\"zip\",\"analysis\":\"partial\",\"reason\":\"format-not-analysed\",\
              \"pe\":null,\
              \"capabilities\":[{{\"id\":\"network\",\"count\":2,\
              \"evidence\":[\"a/one.class > java/net/Socket\",\"c/app.dll > ws2_32.dll!connect\"]}},\
              {{\"id\":\"process-start\",\"count\":1,\
              \"evidence\":[\"b/two.class > java/lang/Runtime.exec\"]}}],\"notes\":[],\
-             \"members\":{{\"total\":4,\"analysed\":4,\"pe\":1,\"class\":2,\"archives\":0,\
+             \"members\":{{\"total\":4,\"analysed\":4,\"pe\":1,\"macho\":0,\"elf\":1,\"class\":2,\"archives\":0,\
              \"skipped\":0,\"truncated\":false}}}}",
             sha256(&archive),
             archive.len()
@@ -1939,8 +1946,29 @@ fn va4_the_running_test_program_is_read_as_its_platform_format() {
         assert!(!has(&report, Note::PackerSection));
         assert!(!has(&report, Note::ManagedCodeNotAnalysed));
     } else if cfg!(target_os = "macos") {
+        // A thin program for the architecture the tests were built for, with
+        // a large symbol table ahead of its imports (row TV7).
         assert_eq!(report.format, Format::Macho);
-        assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+        assert_full(&report);
+        let info = report.macho.clone().unwrap();
+        assert!(!info.fat);
+        assert_eq!(info.slices.len(), 1);
+        let slice = &info.slices[0];
+        assert_eq!(slice.kind, MachoKind::Exe);
+        assert_eq!(
+            slice.machine,
+            if cfg!(target_arch = "aarch64") {
+                Machine::Arm64
+            } else if cfg!(target_arch = "x86_64") {
+                Machine::X64
+            } else {
+                Machine::Other
+            }
+        );
+        assert!(slice.linked_libraries >= 1, "{slice:?}");
+        assert!(slice.imported_symbols >= 20, "{slice:?}");
+        assert!(!has(&report, Note::NoImports));
+        assert!(!has(&report, Note::HighEntropySection));
     } else {
         assert_eq!(report.format, Format::Elf);
         assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
@@ -1949,26 +1977,29 @@ fn va4_the_running_test_program_is_read_as_its_platform_format() {
 
 // ---------------------------------------------------------------- VA11
 
+/// Header-only executables are full in all four forms; ELF stays unanalysed.
 #[test]
-fn va11_macho_and_elf_are_recognised_and_not_analysed() {
-    let cases: [(Vec<u8>, Format); 6] = [
-        (macho(false, false), Format::Macho),
-        (macho(false, true), Format::Macho),
-        (macho(true, false), Format::Macho),
-        (macho(true, true), Format::Macho),
-        (fat_macho(2), Format::Macho),
-        (elf(), Format::Elf),
-    ];
-    for (bytes, format) in cases {
+fn va11_macho_headers_are_full_and_elf_is_not_analysed() {
+    for wide in [false, true] {
+        for big in [false, true] {
+            let report = analyze("x", &macho(wide, big));
+            assert_eq!(report.format, Format::Macho);
+            assert_full(&report);
+            assert_eq!(notes(&report), vec!["no-imports"]);
+            assert_eq!(found(&report), vec![]);
+            assert_eq!(report.macho.unwrap().slices.len(), 1);
+        }
+    }
+    for (bytes, format, reason) in [
+        (fat_macho(2), Format::Macho, Reason::Malformed),
+        (elf(), Format::Elf, Reason::FormatNotAnalysed),
+    ] {
         let report = analyze("x", &bytes);
         assert_eq!(report.format, format);
-        assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+        assert_state(&report, Analysis::None, Some(reason));
+        assert_eq!(report.macho, None);
         assert_eq!(found(&report), vec![]);
-        assert_eq!(notes(&report), Vec::<&str>::new());
-        assert_eq!((report.pe.clone(), report.members.clone()), (None, None));
-        assert_bounded(&report);
     }
-    // The magic alone, with nothing after it.
     assert_eq!(
         analyze("x", &[0xcf, 0xfa, 0xed, 0xfe]).format,
         Format::Macho
@@ -1981,7 +2012,8 @@ fn va11_macho_and_elf_are_recognised_and_not_analysed() {
 fn va11_cafebabe_is_macho_below_45_and_class_from_45() {
     let report = analyze("x", &fat_macho(44));
     assert_eq!(report.format, Format::Macho);
-    assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+    // The fixture's architecture table ends early and names no slice.
+    assert_state(&report, Analysis::None, Some(Reason::Malformed));
     // The same eight bytes with 45: a class file of major version 45.
     let report = analyze("x", &fat_macho(45));
     assert_eq!(report.format, Format::Class);
@@ -2000,7 +2032,7 @@ fn va11_cafebabe_is_macho_below_45_and_class_from_45() {
     // A minor version makes the count far above 45 and the major is below 45.
     assert_eq!(
         analyze("x", &[0xca, 0xfe, 0xba, 0xbe, 0, 3, 0, 44]).format,
-        Format::Unknown
+        Format::Macho
     );
     assert_eq!(
         analyze("x", &[0xca, 0xfe, 0xba, 0xbe, 0, 3, 0, 45]).format,
@@ -2009,7 +2041,7 @@ fn va11_cafebabe_is_macho_below_45_and_class_from_45() {
     // Too short to hold either field.
     assert_eq!(
         analyze("x", &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0]).format,
-        Format::Unknown
+        Format::Macho
     );
     // A real class file from the builder.
     let mut modern = ClassFile::new();
@@ -2105,6 +2137,8 @@ fn va11_a_pe_with_a_jar_appended_and_offsets_rewritten_reports_both() {
                 total: 2,
                 analysed: 2,
                 pe: 0,
+                macho: 0,
+                elf: 0,
                 class: 1,
                 archives: 0,
                 skipped: 0,
@@ -2187,6 +2221,8 @@ fn va11_a_7z_with_a_zip_appended_has_the_members_of_both_analysed() {
             total: 3,
             analysed: 3,
             pe: 1,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 0,
@@ -2212,6 +2248,9 @@ fn va11_other_start_formats_with_a_zip_appended_keep_their_format() {
         if format == Format::Class {
             assert_full(&report);
             assert_eq!(ids(&report), vec!["network", "process-start"]);
+        } else if format == Format::Macho {
+            assert_full(&report);
+            assert!(has(&report, Note::NoImports));
         } else {
             // The members were read; the file's own code was not.
             assert_state(&report, Analysis::Partial, Some(Reason::FormatNotAnalysed));
@@ -2257,6 +2296,8 @@ fn va12_a_7z_and_a_zip_holding_the_same_files_give_the_same_findings() {
         total: 5,
         analysed: 5,
         pe: 1,
+        macho: 0,
+        elf: 1,
         class: 1,
         archives: 0,
         skipped: 0,
@@ -2304,6 +2345,8 @@ fn va12_control_a_clean_archive_is_full_with_no_note() {
                 total: 3,
                 analysed: 3,
                 pe: 1,
+                macho: 0,
+                elf: 0,
                 class: 0,
                 archives: 0,
                 skipped: 0,
@@ -2327,6 +2370,8 @@ fn va12_control_a_clean_archive_is_full_with_no_note() {
             total: 3,
             analysed: 3,
             pe: 1,
+            macho: 0,
+            elf: 0,
             class: 0,
             archives: 0,
             skipped: 0,
@@ -2363,6 +2408,8 @@ fn va12_archives_at_layers_1_to_4_are_opened_and_the_fifth_is_not() {
             total: 4,
             analysed: 4,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 3,
             skipped: 0,
@@ -2385,6 +2432,8 @@ fn va12_archives_at_layers_1_to_4_are_opened_and_the_fifth_is_not() {
             total: 4,
             analysed: 3,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 0,
             archives: 3,
             skipped: 1,
@@ -2584,6 +2633,8 @@ fn va12_encrypted_and_unsupported_members_are_skipped_and_the_rest_analysed() {
             total: 4,
             analysed: 2,
             pe: 1,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 2,
@@ -2754,6 +2805,8 @@ fn va12_a_budget_leaves_members_undecoded_and_sets_truncated() {
             total: 2,
             analysed: 1,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 1,
@@ -2819,6 +2872,8 @@ fn va12_a_nested_archive_past_the_budget_is_not_decoded() {
             total: 2,
             analysed: 1,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 0,
             archives: 0,
             skipped: 1,
@@ -2840,6 +2895,8 @@ fn va12_a_nested_archive_past_the_budget_is_not_decoded() {
             total: 3,
             analysed: 2,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 0,
             archives: 1,
             skipped: 1,
@@ -2862,6 +2919,8 @@ fn va12_a_nested_archive_past_the_budget_is_not_decoded() {
             total: 2,
             analysed: 1,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 0,
             archives: 0,
             skipped: 1,
@@ -2970,6 +3029,8 @@ fn va12_an_archive_over_the_entry_limit_is_not_opened() {
                 total: 2,
                 analysed: 1,
                 pe: 0,
+                macho: 0,
+                elf: 0,
                 class: 1,
                 archives: 0,
                 skipped: 1,
@@ -3065,6 +3126,8 @@ fn va12_a_zip64_end_record_is_followed_or_the_archive_is_not_opened() {
             total: 2,
             analysed: 2,
             pe: 1,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 0,
@@ -3265,6 +3328,8 @@ fn va12_a_7z_block_with_an_unsupported_coder_is_abandoned() {
                 total: 4,
                 analysed: 2,
                 pe: 1,
+                macho: 0,
+                elf: 0,
                 class: 1,
                 archives: 0,
                 skipped: 2,
@@ -3557,13 +3622,12 @@ fn va12_members_recognised_as_code_lower_the_container_and_others_do_not() {
         &zip(&[("a.class", &class), ("notes.txt", b"text"), ("z", b"")]),
     );
     assert_full(&report);
-    // A Mach-O or ELF member is recognised and not analysed.
-    for native in [macho(true, false), elf()] {
-        let report = analyze("x", &zip(&[("a.class", &class), ("lib/native", &native)]));
-        assert_state(&report, Analysis::Partial, Some(Reason::FormatNotAnalysed));
-        assert_eq!(ids(&report), vec!["network"]);
-        assert_eq!(notes(&report), Vec::<&str>::new());
-    }
+    // An ELF member is recognised and not analysed.
+    let native = elf();
+    let report = analyze("x", &zip(&[("a.class", &class), ("lib/native", &native)]));
+    assert_state(&report, Analysis::Partial, Some(Reason::FormatNotAnalysed));
+    assert_eq!(ids(&report), vec!["network"]);
+    assert_eq!(notes(&report), Vec::<&str>::new());
     // A member that is itself partial passes its reason up, through any depth.
     let truncated_pe = {
         let image = hostile_base(true).build();
@@ -3615,6 +3679,8 @@ fn va12_a_member_that_is_a_start_format_and_a_zip_counts_under_both() {
             total: 2,
             analysed: 2,
             pe: 1,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 1,
             skipped: 0,
@@ -3637,6 +3703,8 @@ fn va12_a_member_that_is_a_start_format_and_a_zip_counts_under_both() {
             total: 1,
             analysed: 0,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 1,
@@ -4225,6 +4293,8 @@ fn va11_an_archive_with_bytes_after_its_end_record_is_unreadable_not_unknown() {
             total: 2,
             analysed: 1,
             pe: 0,
+            macho: 0,
+            elf: 0,
             class: 1,
             archives: 0,
             skipped: 1,

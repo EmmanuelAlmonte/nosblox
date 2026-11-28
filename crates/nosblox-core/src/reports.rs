@@ -153,6 +153,7 @@ pub fn too_large_report(sha256: &str, size: u64) -> Report {
         analysis: Analysis::None,
         reason: Some(Reason::TooLarge),
         pe: None,
+        macho: None,
         capabilities: Vec::new(),
         notes: Vec::new(),
         members: None,

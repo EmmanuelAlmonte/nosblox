@@ -187,7 +187,7 @@ fn va15_the_state_sentence_comes_before_each_native_approval_line() {
         ),
         change("Data/b.dll", &packed_pe()),
         change("Data/c.dll", &managed_pe("kernel32.dll", &["Sleep"])),
-        change("Data/d.dll", &macho(true, false)),
+        change("Data/d.dll", &elf()),
         change("Data/e.exe", &pe("kernel32.dll", &["Sleep"])),
     ];
     let plan = fx.plan(&changes, None);
@@ -221,7 +221,7 @@ fn va15_the_state_sentence_comes_before_each_native_approval_line() {
         first,
         &line("Data/c.dll"),
         // `none`.
-        "  nosblox cannot read this kind of file yet (macho). No capability list.\n",
+        "  nosblox cannot read this kind of file yet (elf). No capability list.\n",
         first,
         &line("Data/d.dll"),
         "  None of the listed capabilities found in what nosblox read. This is not a safety result.\n",
@@ -575,7 +575,7 @@ fn va6_lineage_is_appended_by_the_install_step_and_the_diff_names_exactly_what_c
         ]
     );
     // A side that cannot be analysed is not compared.
-    let dll4 = macho(true, false);
+    let dll4 = elf();
     let (archive4, changes4) = release(&dll4, &plain, &inner1);
     let plan4 = fx.plan(&changes4, Some(("SkyCraft-4.zip", &archive4)));
     let view = fx.view(&plan4, &changes4);
@@ -585,7 +585,7 @@ fn va6_lineage_is_appended_by_the_install_step_and_the_diff_names_exactly_what_c
     assert_eq!(
         view.lines_for(&util::sha256(&dll4)),
         [
-            "  nosblox cannot read this kind of file yet (macho). No capability list.",
+            "  nosblox cannot read this kind of file yet (elf). No capability list.",
             "  nosblox could not compare this file with the version you approved before."
         ]
     );
@@ -909,7 +909,7 @@ fn va17_no_fixed_cli_text_reads_as_a_verdict() {
     texts.extend(Note::ALL.map(Note::text));
     // 21 report texts with the signature label, then the blocklist, capability
     // and note texts, then the 25 fixed parts of a signature fact (TV12, HX16).
-    assert_eq!(texts.len(), 21 + 9 + 8 + 15 + 25);
+    assert_eq!(texts.len(), 21 + 9 + 9 + 15 + 25);
     for text in &texts {
         assert_eq!(banned(text), None, "{text}");
         assert!(!text.is_empty());
@@ -946,4 +946,16 @@ fn va17_no_fixed_cli_text_reads_as_a_verdict() {
         "Not on your own blocklist; nothing was changed."
     );
     assert_eq!(blocklist::EMPTY, "Your own blocklist is empty.");
+}
+
+#[test]
+fn va23_cli_keychain_text_is_the_fixed_mac_text() {
+    let report = nosblox_core::inspect::analyze(
+        "x",
+        &macho_importing(true, LIB_SYSTEM, &["_SecItemCopyMatching"]),
+    );
+    assert_eq!(
+        reports::state_lines(Some(&report), None),
+        vec!["  can: read saved passwords and keys from the macOS keychain (1)"]
+    );
 }

@@ -7,6 +7,7 @@ pub mod hub;
 pub mod inspect;
 mod inspect_archive;
 mod inspect_jvm;
+mod inspect_macho;
 mod inspect_pe;
 pub mod ports;
 pub mod reports;

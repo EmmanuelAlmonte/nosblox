@@ -1,7 +1,8 @@
 //! Synthetic fixtures for the capability analyser (verification-and-tips.md
 //! 2.1): a PE32 / PE32+ builder with import and delay-load import tables, a
-//! class-file builder, a raw ZIP writer for nested archives and a raw 7z
-//! writer for stored members.
+//! class-file builder, a Mach-O builder (thin and fat, with a symbol table,
+//! bind streams and chained fixups), a raw ZIP writer for nested archives and
+//! a raw 7z writer for stored members.
 //!
 //! Every byte is authored here: no retail file, no compiler output. The file
 //! uses only `std`, so core and CLI tests can include it by path:
@@ -887,7 +888,13 @@ pub fn macho(wide: bool, big_endian: bool) -> Vec<u8> {
     } else {
         magic.to_le_bytes().to_vec()
     };
-    bytes.extend([0u8; 28]);
+    bytes.resize(if wide { 32 } else { 28 }, 0);
+    let kind = if big_endian {
+        2u32.to_be_bytes()
+    } else {
+        2u32.to_le_bytes()
+    };
+    bytes[12..16].copy_from_slice(&kind);
     bytes
 }
 
@@ -903,6 +910,618 @@ pub fn elf() -> Vec<u8> {
     let mut bytes = b"\x7fELF\x02\x01\x01\x00".to_vec();
     bytes.extend([0u8; 56]);
     bytes
+}
+
+// ---------------------------------------------------------------- Mach-O
+
+pub const CPU_X86: u32 = 7;
+pub const CPU_X86_64: u32 = 0x0100_0007;
+pub const CPU_ARM64: u32 = 0x0100_000c;
+pub const CPU_POWERPC: u32 = 18;
+pub const MH_OBJECT: u32 = 1;
+pub const MH_EXECUTE: u32 = 2;
+pub const MH_DYLIB: u32 = 6;
+pub const MH_BUNDLE: u32 = 8;
+pub const MH_DSYM: u32 = 0xa;
+pub const MH_TWOLEVEL: u32 = 0x80;
+pub const LC_SEGMENT: u32 = 0x1;
+pub const LC_SYMTAB: u32 = 0x2;
+pub const LC_LOAD_DYLIB: u32 = 0xc;
+pub const LC_ID_DYLIB: u32 = 0xd;
+pub const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
+pub const LC_SEGMENT_64: u32 = 0x19;
+pub const LC_UUID: u32 = 0x1b;
+pub const LC_CODE_SIGNATURE: u32 = 0x1d;
+pub const LC_REEXPORT_DYLIB: u32 = 0x8000_001f;
+pub const LC_LAZY_LOAD_DYLIB: u32 = 0x20;
+pub const LC_DYLD_INFO: u32 = 0x22;
+pub const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+pub const LC_LOAD_UPWARD_DYLIB: u32 = 0x8000_0023;
+pub const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
+pub const VM_PROT_READ: u32 = 1;
+pub const VM_PROT_EXECUTE: u32 = 4;
+pub const LIB_SYSTEM: &str = "/usr/lib/libSystem.B.dylib";
+
+/// One imported symbol: its name as the file records it (leading underscore
+/// included) and the 1-based ordinal of its library, 0 for none.
+#[derive(Clone, Debug)]
+pub struct MachSymbol {
+    pub name: Vec<u8>,
+    pub ordinal: u16,
+}
+
+pub fn mach_symbol(name: &str, ordinal: u16) -> MachSymbol {
+    MachSymbol {
+        name: name.as_bytes().to_vec(),
+        ordinal,
+    }
+}
+
+/// Symbols bound to library 1.
+pub fn mach_symbols(names: &[&str]) -> Vec<MachSymbol> {
+    names.iter().map(|name| mach_symbol(name, 1)).collect()
+}
+
+/// The flags of a section that holds only instructions (`__text`).
+pub const S_CODE: u32 = 0x8000_0400;
+/// `S_ATTR_SOME_INSTRUCTIONS` alone.
+pub const S_SOME_CODE: u32 = 0x0000_0400;
+
+/// One section of a segment: its flags and its range inside the segment's
+/// file bytes.
+#[derive(Clone, Debug)]
+pub struct MachSection {
+    pub name: Vec<u8>,
+    pub flags: u32,
+    pub start: usize,
+    pub size: usize,
+}
+
+pub fn mach_section(name: &str, flags: u32, start: usize, size: usize) -> MachSection {
+    assert!(name.len() <= 16);
+    MachSection {
+        name: name.as_bytes().to_vec(),
+        flags,
+        start,
+        size,
+    }
+}
+
+/// One segment: its name, its initial protection, its file bytes and its
+/// section headers.
+#[derive(Clone, Debug)]
+pub struct MachSegment {
+    pub name: Vec<u8>,
+    pub protection: u32,
+    pub data: Vec<u8>,
+    pub sections: Vec<MachSection>,
+}
+
+/// A segment with no section header.
+pub fn mach_segment(name: &str, protection: u32, data: Vec<u8>) -> MachSegment {
+    assert!(name.len() <= 16);
+    MachSegment {
+        name: name.as_bytes().to_vec(),
+        protection,
+        data,
+        sections: Vec::new(),
+    }
+}
+
+/// A thin Mach-O file with load commands, a symbol table and binding data.
+#[derive(Clone, Debug)]
+pub struct MachO {
+    /// 64-bit when true.
+    pub wide: bool,
+    /// Big-endian when true.
+    pub big: bool,
+    pub cpu: u32,
+    pub file_type: u32,
+    pub flags: u32,
+    /// Library load commands in order: the command value and the install name.
+    pub libraries: Vec<(u32, Vec<u8>)>,
+    /// Undefined external entries of the symbol table.
+    pub undefined: Vec<MachSymbol>,
+    /// Entries of the symbol table that the file defines: never imports.
+    pub defined: Vec<Vec<u8>>,
+    /// False leaves `LC_SYMTAB` out.
+    pub symtab: bool,
+    /// `LC_DYLD_CHAINED_FIXUPS`: the import format (1, 2 or 3) and the imports.
+    pub chained: Option<(u32, Vec<MachSymbol>)>,
+    /// `LC_DYLD_INFO_ONLY`: the bind, weak bind and lazy bind opcode streams.
+    pub binds: Option<[Vec<u8>; 3]>,
+    /// Adds `LC_CODE_SIGNATURE` and a small block for it.
+    pub signature: bool,
+    pub segments: Vec<MachSegment>,
+    /// Raw load commands placed after the generated ones, already in the
+    /// byte order of the file.
+    pub extra_commands: Vec<Vec<u8>>,
+}
+
+/// Where the builder put things, for tests that then damage them.
+#[derive(Clone, Debug)]
+pub struct MachImage {
+    pub bytes: Vec<u8>,
+    pub big: bool,
+    /// 28 for a 32-bit file, 32 for a 64-bit one.
+    pub header_size: usize,
+    /// File offset of every load command, in order.
+    pub commands: Vec<usize>,
+    /// File offset of each segment command and of each segment's data.
+    pub segment_commands: Vec<usize>,
+    pub segment_data: Vec<usize>,
+    /// File offset of each library load command.
+    pub library_commands: Vec<usize>,
+    /// File offsets of `LC_SYMTAB`, the symbol table and the string table.
+    pub symtab_command: usize,
+    pub symbols: usize,
+    pub strings: usize,
+    pub strings_size: usize,
+    /// Bytes per symbol-table entry: 12 or 16.
+    pub symbol_size: usize,
+    /// File offset of each undefined symbol's name in the string table.
+    pub names: Vec<usize>,
+    /// File offsets of `LC_DYLD_INFO_ONLY` and of its three streams.
+    pub dyld_info_command: usize,
+    pub bind_streams: [usize; 3],
+    /// File offsets of `LC_DYLD_CHAINED_FIXUPS` and of its data.
+    pub chained_command: usize,
+    pub chained: usize,
+    pub chained_size: usize,
+    /// File offset of each chained import's name.
+    pub chained_names: Vec<usize>,
+}
+
+impl MachImage {
+    /// Write a 32-bit value in the byte order of the file.
+    pub fn put32(&mut self, at: usize, value: u32) {
+        let bytes = if self.big {
+            value.to_be_bytes()
+        } else {
+            value.to_le_bytes()
+        };
+        self.bytes[at..at + 4].copy_from_slice(&bytes);
+    }
+}
+
+/// A 32-bit value in the byte order of a file.
+pub fn mach32(value: u32, big: bool) -> [u8; 4] {
+    if big {
+        value.to_be_bytes()
+    } else {
+        value.to_le_bytes()
+    }
+}
+
+/// A raw load command: the value, then `body`, padded to a multiple of 8.
+pub fn mach_command(command: u32, body: &[u8], big: bool) -> Vec<u8> {
+    let size = align(8 + body.len(), 8);
+    let mut out = Vec::with_capacity(size);
+    out.extend(mach32(command, big));
+    out.extend(mach32(size as u32, big));
+    out.extend(body);
+    out.resize(size, 0);
+    out
+}
+
+/// A ULEB128 value.
+pub fn uleb(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return out;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// A bind stream as the linker writes one: per symbol, set the library
+/// ordinal, set the symbol, set the type, set segment and offset, do bind.
+pub fn bind_opcodes(symbols: &[MachSymbol]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        if symbol.ordinal < 16 {
+            out.push(0x10 | symbol.ordinal as u8);
+        } else {
+            out.push(0x20);
+            out.extend(uleb(u64::from(symbol.ordinal)));
+        }
+        out.push(0x40);
+        out.extend(&symbol.name);
+        out.push(0);
+        out.push(0x51);
+        out.push(0x72);
+        out.extend(uleb(8 * index as u64));
+        out.push(0x90);
+    }
+    out.push(0x00);
+    out
+}
+
+/// A lazy bind stream: one entry per symbol, each ended by `DONE`.
+pub fn lazy_bind_opcodes(symbols: &[MachSymbol]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        out.push(0x72);
+        out.extend(uleb(8 * index as u64));
+        out.push(0x10 | (symbol.ordinal as u8 & 0x0f));
+        out.push(0x40);
+        out.extend(&symbol.name);
+        out.push(0);
+        out.push(0x90);
+        out.push(0x00);
+    }
+    out
+}
+
+impl MachO {
+    /// An arm64 executable when `wide`, an x86 one otherwise, little-endian,
+    /// two-level namespace, with an empty symbol table.
+    pub fn new(wide: bool) -> Self {
+        Self {
+            wide,
+            big: false,
+            cpu: if wide { CPU_ARM64 } else { CPU_X86 },
+            file_type: MH_EXECUTE,
+            flags: MH_TWOLEVEL,
+            libraries: Vec::new(),
+            undefined: Vec::new(),
+            defined: Vec::new(),
+            symtab: true,
+            chained: None,
+            binds: None,
+            signature: false,
+            segments: Vec::new(),
+            extra_commands: Vec::new(),
+        }
+    }
+
+    /// Links `libraries` with `LC_LOAD_DYLIB` and imports `symbols` through
+    /// the symbol table.
+    pub fn importing(wide: bool, libraries: &[&str], symbols: Vec<MachSymbol>) -> Self {
+        Self {
+            libraries: libraries
+                .iter()
+                .map(|name| (LC_LOAD_DYLIB, name.as_bytes().to_vec()))
+                .collect(),
+            undefined: symbols,
+            ..Self::new(wide)
+        }
+    }
+
+    pub fn build(&self) -> MachImage {
+        let big = self.big;
+        let w32 = |out: &mut Vec<u8>, value: u32| out.extend(mach32(value, big));
+        let w64 = |out: &mut Vec<u8>, value: u64| {
+            out.extend(if big {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            })
+        };
+        let header_size = if self.wide { 32 } else { 28 };
+        let word = if self.wide { 8 } else { 4 };
+        let segment_size = |segment: &MachSegment| {
+            if self.wide {
+                72 + 80 * segment.sections.len()
+            } else {
+                56 + 68 * segment.sections.len()
+            }
+        };
+        let symbol_size = if self.wide { 16 } else { 12 };
+
+        // Command sizes first, so that every data offset is known.
+        let library_sizes: Vec<usize> = self
+            .libraries
+            .iter()
+            .map(|(_, name)| align(24 + name.len() + 1, word))
+            .collect();
+        let commands_size = self.segments.iter().map(segment_size).sum::<usize>()
+            + if self.binds.is_some() { 48 } else { 0 }
+            + if self.chained.is_some() { 16 } else { 0 }
+            + if self.symtab { 24 } else { 0 }
+            + library_sizes.iter().sum::<usize>()
+            + if self.signature { 16 } else { 0 }
+            + self.extra_commands.iter().map(Vec::len).sum::<usize>();
+        let command_count = self.segments.len()
+            + usize::from(self.binds.is_some())
+            + usize::from(self.chained.is_some())
+            + usize::from(self.symtab)
+            + self.libraries.len()
+            + usize::from(self.signature)
+            + self.extra_commands.len();
+
+        // The data after the commands: segments, symbols, strings, bind
+        // streams, chained fixups, signature block.
+        let mut data: Vec<u8> = Vec::new();
+        let base = align(header_size + commands_size, 8);
+        let pad = |data: &mut Vec<u8>| data.resize(align(data.len(), 8), 0);
+        let mut segment_data = Vec::new();
+        for segment in &self.segments {
+            pad(&mut data);
+            segment_data.push(base + data.len());
+            data.extend(&segment.data);
+        }
+        pad(&mut data);
+        let mut strings = vec![0u8];
+        let mut names = Vec::new();
+        let mut entries = Vec::new();
+        for symbol in &self.undefined {
+            names.push(strings.len());
+            // Undefined and external; the ordinal is the high byte of `n_desc`.
+            entries.push((strings.len() as u32, 0x01u8, 0u8, symbol.ordinal << 8, 0u64));
+            strings.extend(&symbol.name);
+            strings.push(0);
+        }
+        for name in &self.defined {
+            // Defined in section 1 and external.
+            entries.push((strings.len() as u32, 0x0f, 1, 0, 0x1000));
+            strings.extend(name);
+            strings.push(0);
+        }
+        let symbols = base + data.len();
+        for (name, kind, section, description, value) in &entries {
+            w32(&mut data, *name);
+            data.push(*kind);
+            data.push(*section);
+            data.extend(if big {
+                description.to_be_bytes()
+            } else {
+                description.to_le_bytes()
+            });
+            if self.wide {
+                w64(&mut data, *value);
+            } else {
+                w32(&mut data, *value as u32);
+            }
+        }
+        let strings_at = base + data.len();
+        let strings_size = strings.len();
+        let names: Vec<usize> = names.iter().map(|at| strings_at + at).collect();
+        data.extend(&strings);
+        let mut bind_streams = [0usize; 3];
+        if let Some(streams) = &self.binds {
+            for (slot, stream) in bind_streams.iter_mut().zip(streams) {
+                pad(&mut data);
+                *slot = base + data.len();
+                data.extend(stream);
+            }
+        }
+        pad(&mut data);
+        let chained = base + data.len();
+        let mut chained_size = 0;
+        let mut chained_names = Vec::new();
+        if let Some((format, imports)) = &self.chained {
+            let record = match format {
+                2 => 8,
+                3 => 16,
+                _ => 4,
+            };
+            // The header, an empty starts table, the imports, the strings.
+            let imports_at = 32;
+            let pool_at = imports_at + record * imports.len();
+            let mut pool = vec![0u8];
+            let mut blob = Vec::new();
+            // Version, starts offset, imports offset, symbols offset.
+            for value in [0, 28, imports_at as u32, pool_at as u32] {
+                blob.extend(value.to_le_bytes());
+            }
+            blob.extend((imports.len() as u32).to_le_bytes());
+            blob.extend(format.to_le_bytes());
+            // Uncompressed symbols, then a starts table with no segment.
+            blob.extend(0u32.to_le_bytes());
+            blob.extend(0u32.to_le_bytes());
+            for import in imports {
+                let name = pool.len() as u64;
+                chained_names.push(chained + pool_at + pool.len());
+                pool.extend(&import.name);
+                pool.push(0);
+                if record == 16 {
+                    blob.extend((u64::from(import.ordinal) | (name << 32)).to_le_bytes());
+                    blob.extend(0u64.to_le_bytes());
+                } else {
+                    let raw = u32::from(import.ordinal & 0xff) | ((name as u32) << 9);
+                    blob.extend(raw.to_le_bytes());
+                    if record == 8 {
+                        blob.extend(0u32.to_le_bytes());
+                    }
+                }
+            }
+            blob.extend(pool);
+            chained_size = blob.len();
+            data.extend(blob);
+        }
+        pad(&mut data);
+        let signature = base + data.len();
+        if self.signature {
+            data.extend([0u8; 16]);
+        }
+
+        // The header and the commands.
+        let mut bytes = Vec::new();
+        w32(
+            &mut bytes,
+            if self.wide { 0xfeed_facf } else { 0xfeed_face },
+        );
+        w32(&mut bytes, self.cpu);
+        w32(&mut bytes, 0);
+        w32(&mut bytes, self.file_type);
+        w32(&mut bytes, command_count as u32);
+        w32(&mut bytes, commands_size as u32);
+        w32(&mut bytes, self.flags);
+        if self.wide {
+            w32(&mut bytes, 0);
+        }
+        let mut commands = Vec::new();
+        let mut segment_commands = Vec::new();
+        for (segment, offset) in self.segments.iter().zip(&segment_data) {
+            commands.push(bytes.len());
+            segment_commands.push(bytes.len());
+            w32(
+                &mut bytes,
+                if self.wide { LC_SEGMENT_64 } else { LC_SEGMENT },
+            );
+            w32(&mut bytes, segment_size(segment) as u32);
+            let mut name = segment.name.clone();
+            name.resize(16, 0);
+            bytes.extend(&name);
+            let size = segment.data.len() as u64;
+            // vmaddr, vmsize, fileoff, filesize.
+            for value in [0x1_0000, size, *offset as u64, size] {
+                if self.wide {
+                    w64(&mut bytes, value);
+                } else {
+                    w32(&mut bytes, value as u32);
+                }
+            }
+            // maxprot, initprot, nsects, flags.
+            for value in [7, segment.protection, segment.sections.len() as u32, 0] {
+                w32(&mut bytes, value);
+            }
+            for section in &segment.sections {
+                let mut section_name = section.name.clone();
+                section_name.resize(16, 0);
+                bytes.extend(section_name);
+                bytes.extend(&name);
+                // addr, size.
+                for value in [0x1_0000 + section.start as u64, section.size as u64] {
+                    if self.wide {
+                        w64(&mut bytes, value);
+                    } else {
+                        w32(&mut bytes, value as u32);
+                    }
+                }
+                // offset, align, reloff, nreloc, flags, reserved1, reserved2.
+                for value in [
+                    (offset + section.start) as u32,
+                    0,
+                    0,
+                    0,
+                    section.flags,
+                    0,
+                    0,
+                ] {
+                    w32(&mut bytes, value);
+                }
+                if self.wide {
+                    w32(&mut bytes, 0);
+                }
+            }
+        }
+        let dyld_info_command = bytes.len();
+        if let Some(streams) = &self.binds {
+            commands.push(bytes.len());
+            w32(&mut bytes, LC_DYLD_INFO_ONLY);
+            w32(&mut bytes, 48);
+            w32(&mut bytes, 0);
+            w32(&mut bytes, 0);
+            for (offset, stream) in bind_streams.iter().zip(streams) {
+                w32(&mut bytes, *offset as u32);
+                w32(&mut bytes, stream.len() as u32);
+            }
+            w32(&mut bytes, 0);
+            w32(&mut bytes, 0);
+        }
+        let chained_command = bytes.len();
+        if self.chained.is_some() {
+            commands.push(bytes.len());
+            w32(&mut bytes, LC_DYLD_CHAINED_FIXUPS);
+            w32(&mut bytes, 16);
+            w32(&mut bytes, chained as u32);
+            w32(&mut bytes, chained_size as u32);
+        }
+        let symtab_command = bytes.len();
+        if self.symtab {
+            commands.push(bytes.len());
+            w32(&mut bytes, LC_SYMTAB);
+            w32(&mut bytes, 24);
+            w32(&mut bytes, symbols as u32);
+            w32(&mut bytes, entries.len() as u32);
+            w32(&mut bytes, strings_at as u32);
+            w32(&mut bytes, strings_size as u32);
+        }
+        let mut library_commands = Vec::new();
+        for ((command, name), size) in self.libraries.iter().zip(&library_sizes) {
+            commands.push(bytes.len());
+            library_commands.push(bytes.len());
+            let start = bytes.len();
+            w32(&mut bytes, *command);
+            w32(&mut bytes, *size as u32);
+            // Name offset, timestamp, current and compatibility version.
+            for value in [24, 2, 0x1_0000, 0x1_0000] {
+                w32(&mut bytes, value);
+            }
+            bytes.extend(name);
+            bytes.resize(start + size, 0);
+        }
+        if self.signature {
+            commands.push(bytes.len());
+            w32(&mut bytes, LC_CODE_SIGNATURE);
+            w32(&mut bytes, 16);
+            w32(&mut bytes, signature as u32);
+            w32(&mut bytes, 16);
+        }
+        for command in &self.extra_commands {
+            commands.push(bytes.len());
+            bytes.extend(command);
+        }
+        assert_eq!(bytes.len(), header_size + commands_size);
+        bytes.resize(base, 0);
+        bytes.extend(data);
+        MachImage {
+            bytes,
+            big,
+            header_size,
+            commands,
+            segment_commands,
+            segment_data,
+            library_commands,
+            symtab_command,
+            symbols,
+            strings: strings_at,
+            strings_size,
+            symbol_size,
+            names,
+            dyld_info_command,
+            bind_streams,
+            chained_command,
+            chained,
+            chained_size,
+            chained_names,
+        }
+    }
+}
+
+/// A Mach-O executable that links `library` and imports `symbols` from it
+/// through the symbol table.
+pub fn macho_importing(wide: bool, library: &str, symbols: &[&str]) -> Vec<u8> {
+    MachO::importing(wide, &[library], mach_symbols(symbols))
+        .build()
+        .bytes
+}
+
+/// A fat file: the header, one 20-byte entry per slice, then each slice at a
+/// multiple of 16. Returns the bytes and the file offset of each slice.
+pub fn fat_of(slices: &[(u32, &[u8])]) -> (Vec<u8>, Vec<usize>) {
+    let mut data_at = align(8 + 20 * slices.len(), 16);
+    let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+    bytes.extend((slices.len() as u32).to_be_bytes());
+    let mut offsets = Vec::new();
+    for (cpu, slice) in slices {
+        offsets.push(data_at);
+        for value in [*cpu, 0, data_at as u32, slice.len() as u32, 4] {
+            bytes.extend(value.to_be_bytes());
+        }
+        data_at = align(data_at + slice.len(), 16);
+    }
+    for ((_, slice), offset) in slices.iter().zip(&offsets) {
+        bytes.resize(*offset, 0);
+        bytes.extend(*slice);
+    }
+    (bytes, offsets)
 }
 
 /// A small deterministic generator for byte-flip tests (xorshift64*).
