@@ -578,6 +578,7 @@ fn git_environment(source: &Path) -> Result<Vec<(OsString, OsString)>> {
     env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
     env.push(("GIT_OPTIONAL_LOCKS".into(), "0".into()));
+    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
     if let Some(parent) = source.parent() {
         env.push((
             "GIT_CEILING_DIRECTORIES".into(),
@@ -671,30 +672,124 @@ pub fn read_commit_object(
     {
         return Err(refused("Expected a 40-hex rev"));
     }
+    read_git_object(tools_git, source, "commit", rev, work)
+}
+
+fn read_git_object(
+    tools_git: &Path,
+    source: &Path,
+    kind: &str,
+    name: &str,
+    work: &Path,
+) -> Result<Vec<u8>> {
     let mut args: Vec<OsString> = vec![
         "-C".into(),
         util::ordinary_child_path(source)?.into_os_string(),
         "-c".into(),
         "core.autocrlf=false".into(),
     ];
-    args.extend(["cat-file", "commit", rev].map(OsString::from));
-    let mut env = git_environment(source)?;
-    env.push(("GIT_NO_LAZY_FETCH".into(), "1".into()));
+    args.extend(["cat-file", kind, name].map(OsString::from));
     let run = run_tool(
         tools_git,
         &args,
-        &env,
+        &git_environment(source)?,
         work,
         std::time::Duration::from_secs(120),
         crate::signature::MAX_COMMIT_BYTES,
     )?;
     if run.code != 0 {
         return Err(Error::new(
-            "COMMIT_UNREADABLE",
-            format!("git cat-file commit {rev} exited with {}", run.code),
+            if kind == "tag" {
+                "TAG_UNREADABLE"
+            } else {
+                "COMMIT_UNREADABLE"
+            },
+            format!("git cat-file {kind} {name} exited with {}", run.code),
         ));
     }
     Ok(run.stdout)
+}
+
+fn tag_target(tools_git: &Path, source: &Path, name: &str, rev: &str, work: &Path) -> Result<()> {
+    let (code, target) = git(
+        tools_git,
+        source,
+        &["rev-parse", "--verify", "--quiet", &format!("{name}^{{}}")],
+        work,
+    )?;
+    if code != 0 {
+        return Err(Error::new(
+            "TAG_UNREADABLE",
+            "The named tag is not available locally",
+        ));
+    }
+    if target.trim() != rev {
+        return Err(Error::new(
+            "TAG_REV_MISMATCH",
+            "The peeled source tag does not equal the pinned rev",
+        ));
+    }
+    Ok(())
+}
+
+/// Read a named tag locally, with lazy fetching disabled for every lookup.
+/// The peeled object must equal the pinned commit. Lightweight tags return empty
+/// bytes (no tag object, hence no tag signature); missing tags are unreadable.
+pub fn read_tag_object(
+    tools_git: &Path,
+    source: &Path,
+    name: &str,
+    rev: &str,
+    work: &Path,
+) -> Result<Vec<u8>> {
+    crate::catalog::validate_source_tag(name)?;
+    tag_target(tools_git, source, name, rev, work)?;
+    let (code, kind) = git(tools_git, source, &["cat-file", "-t", name], work)?;
+    if code != 0 {
+        return Err(Error::new(
+            "TAG_UNREADABLE",
+            "The named tag could not be read",
+        ));
+    }
+    let object = if kind.trim() == "commit" {
+        Vec::new()
+    } else {
+        let object = read_git_object(tools_git, source, "tag", name, work)?;
+        // Bind the fact to the actual tag bytes too, even if the ref moved
+        // between the first peel and cat-file. Nested annotated tags may peel.
+        let target = object
+            .split(|&b| b == b'\n')
+            .next()
+            .and_then(|line| line.strip_prefix(b"object "))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .filter(|id| id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| Error::new("TAG_UNREADABLE", "Invalid tag object target"))?;
+        tag_target(tools_git, source, target, rev, work)?;
+        object
+    };
+    tag_target(tools_git, source, name, rev, work)?;
+    Ok(object)
+}
+
+/// Source-tag pin enforcement for both prepare paths and direct builds. A
+/// missing/unreadable tag records not-read later; a different target refuses.
+pub fn check_source_tag(
+    tools_git: &Path,
+    source: &Path,
+    package: &Package,
+    work: &Path,
+) -> Result<()> {
+    if let Some(runtime) = package.port.as_ref().map(|port| &port.runtime)
+        && let Some(tag) = &runtime.tag
+    {
+        match read_tag_object(tools_git, source, tag, &runtime.rev, work) {
+            Err(error) if error.code == "TAG_UNREADABLE" => {}
+            result => {
+                result?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Exports exactly `rev` into `dest` with `git archive`, read-only on the checkout.
@@ -828,6 +923,7 @@ pub fn build(
     let runtime = runtime_dir(data_dir, package)?;
     let work = WorkDir::new(data_dir, package)?;
     let source = check_source(&tools.git, source, &recipe.rev, work.path())?;
+    check_source_tag(&tools.git, &source, package, work.path())?;
     // A stale record must never describe new bytes.
     let record_file = runtime.join(RECORD_FILE);
     if fs::symlink_metadata(&record_file).is_ok() {
@@ -1736,5 +1832,22 @@ mod platform {
         _max_stdout: u64,
     ) -> Result<super::ToolRun> {
         Err(unsupported())
+    }
+}
+
+#[cfg(test)]
+mod source_tag_tests {
+    #[test]
+    fn va45_source_lookups_disable_lazy_fetch() {
+        let source = std::env::current_dir().unwrap();
+        let env = super::git_environment(&source).unwrap();
+        for (key, value) in [
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+        ] {
+            assert!(env.iter().any(|(k, v)| k == key && v == value), "{key}");
+        }
     }
 }

@@ -1226,6 +1226,17 @@ fn prepare_port(
     let package = Package::load(&manifest)?;
     let recipe = runtime::recipe(&package)?;
     let runtime_dir = runtime::runtime_dir(data, &package)?;
+    if package
+        .port
+        .as_ref()
+        .is_some_and(|port| port.runtime.tag.is_some())
+    {
+        let work = runtime::WorkDir::new(data, &package)?;
+        let git = runtime::find_on_path(if cfg!(windows) { "git.exe" } else { "git" })?;
+        let checkout = runtime::check_source(&git, source, &recipe.rev, work.path())?;
+        runtime::check_source_tag(&git, &checkout, &package, work.path())?;
+        work.remove()?;
+    }
     let mut progress = |line: &str| eprintln!("prepare: {line}");
     let record = match runtime::verify_record(data, &package) {
         Ok(record) => {
@@ -1282,10 +1293,9 @@ fn prepare_port(
         Err(error) => return Err(error),
     };
     let missing = runtime::missing_approvals(data, &package, &record)?;
-    // HX16: whether the pinned commit carries a signature. After the blocklist
-    // and approval-store read above, so a revoked hash stores nothing. A
-    // warning at most.
-    reports::record_source_signature(data, &package, source, &recipe.rev, &mut io::stderr());
+    // HX16: source signature facts after the blocklist and approval-store read,
+    // so a revoked hash stores nothing. A moved tag remains a pin mismatch.
+    reports::record_source_signature(data, &package, source, &recipe.rev, &mut io::stderr())?;
     // The reports are stored before the consent prompt, also when every hash is
     // already approved. A report problem is a warning only.
     let view = reports::port_view(
