@@ -2081,6 +2081,35 @@ fn display_plan(plan: &Plan) {
         println!("EXTERNAL STATE (preserve): {state}");
     }
 }
+/// The argument vector of a session host child (`__port-host`, `release __host`):
+/// this process's data directory and catalog directory, the hidden host command
+/// and the session folder. The host so binds the same catalog as its parent, and
+/// its blocklist check reads the same bundled revocations. On Windows no verbatim
+/// path crosses the process boundary.
+pub(crate) fn host_args(
+    catalog: &Path,
+    data: &Path,
+    host: &[&str],
+    session_dir: &Path,
+) -> Result<Vec<std::ffi::OsString>> {
+    let session_dir = session_dir.canonicalize()?;
+    #[cfg(windows)]
+    let (catalog, data, session_dir) = (
+        util::ordinary_child_path(catalog)?,
+        util::ordinary_child_path(data)?,
+        util::ordinary_child_path(&session_dir)?,
+    );
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "--data-dir".into(),
+        data.as_os_str().to_owned(),
+        "--catalog-dir".into(),
+        catalog.as_os_str().to_owned(),
+    ];
+    args.extend(host.iter().map(std::ffi::OsString::from));
+    args.push("--session-dir".into());
+    args.push(session_dir.as_os_str().to_owned());
+    Ok(args)
+}
 fn spawn_keeper(data: &Path, session: &Path) -> Result<()> {
     #[cfg(windows)]
     let child = util::spawn_no_handles(
@@ -2234,6 +2263,43 @@ mod tests {
                 eprintln!("Fixture cleanup failed: {}: {error}", self.0.display());
                 assert!(std::thread::panicking(), "Fixture cleanup failed");
             }
+        }
+    }
+    #[test]
+    fn session_hosts_start_with_the_parents_data_and_catalog_directories() {
+        let root = std::env::temp_dir().join(format!("nosblox-host-args-{}", util::unique_id()));
+        let _cleanup = FixtureCleanup(root.clone());
+        for dir in ["data", "catalog", "session"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        // As `run` holds them: canonical (a verbatim path on Windows).
+        let canonical = |dir: &str| root.join(dir).canonicalize().unwrap();
+        let (data, catalog, session) = (
+            canonical("data"),
+            canonical("catalog"),
+            canonical("session"),
+        );
+        for host in [&["__port-host"][..], &["release", "__host"][..]] {
+            let mut argv = vec![std::ffi::OsString::from("nosblox")];
+            argv.extend(host_args(&catalog, &data, host, &session).unwrap());
+            #[cfg(windows)]
+            assert!(
+                argv.iter()
+                    .all(|arg| !arg.to_string_lossy().starts_with(r"\\?\")),
+                "{argv:?}"
+            );
+            // The host's own argument parser reads both directories back.
+            let cli = Cli::try_parse_from(&argv).unwrap();
+            assert_eq!(cli.catalog_dir.unwrap().canonicalize().unwrap(), catalog);
+            assert_eq!(cli.data_dir.unwrap().canonicalize().unwrap(), data);
+            let session_dir = match cli.command {
+                Action::PortHost { session_dir } => session_dir,
+                Action::Release {
+                    command: release::ReleaseAction::Host { session_dir },
+                } => session_dir,
+                _ => panic!("{host:?} did not parse as a session host"),
+            };
+            assert_eq!(session_dir.canonicalize().unwrap(), session);
         }
     }
     #[test]

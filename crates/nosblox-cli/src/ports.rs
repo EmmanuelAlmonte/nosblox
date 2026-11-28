@@ -369,7 +369,7 @@ pub fn launch(
     // The joiner's stdin is the request, so it never answers a prompt.
     let interactive = !json && !matches!(mode, LaunchMode::Join(_));
     confirm_output(yes, &question, interactive)?;
-    let spawn = |session_dir: &Path| spawn_host(data, session_dir);
+    let spawn = |session_dir: &Path| spawn_host(catalog, data, session_dir);
     let report = match &mode {
         LaunchMode::Join(request) => session::start_joiner(&plan, data, request.invite(), spawn)?,
         _ => session::start(&plan, data, spawn)?,
@@ -450,20 +450,16 @@ pub fn host(data: &Path, session_dir: &Path) -> Result<()> {
 }
 
 /// Starts this binary as the session host: no inherited handles, the explicit
-/// environment allowlist, no console window. It outlives this CLI process.
-fn spawn_host(data: &Path, session_dir: &Path) -> Result<HostProbe> {
+/// environment allowlist, no console window. It outlives this CLI process. It
+/// gets this process's catalog directory, so its revocation check reads the same
+/// bundled records (`crate::host_args`).
+fn spawn_host(catalog: &Path, data: &Path, session_dir: &Path) -> Result<HostProbe> {
     #[cfg(windows)]
     {
         use nosblox_core::util;
         let child = util::spawn_no_handles(
             &std::env::current_exe()?,
-            &[
-                "--data-dir".into(),
-                util::ordinary_child_path(data)?.into_os_string(),
-                "__port-host".into(),
-                "--session-dir".into(),
-                util::ordinary_child_path(&session_dir.canonicalize()?)?.into_os_string(),
-            ],
+            &crate::host_args(catalog, data, &["__port-host"], session_dir)?,
             &nosblox_core::supervisor::game_environment()?,
         )?;
         Ok(Box::new(move || match child.try_wait() {
@@ -479,11 +475,12 @@ fn spawn_host(data: &Path, session_dir: &Path) -> Result<HostProbe> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
         let mut child = Command::new(std::env::current_exe()?)
-            .arg("--data-dir")
-            .arg(data)
-            .arg("__port-host")
-            .arg("--session-dir")
-            .arg(session_dir.canonicalize()?)
+            .args(crate::host_args(
+                catalog,
+                data,
+                &["__port-host"],
+                session_dir,
+            )?)
             .env_clear()
             .envs(nosblox_core::supervisor::game_environment()?)
             .stdin(Stdio::null())

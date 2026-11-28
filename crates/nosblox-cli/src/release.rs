@@ -142,7 +142,7 @@ pub fn run(catalog: &Path, data: &Path, action: &ReleaseAction) -> Result<()> {
             json,
         } => approve(&load(catalog, package)?, data, expect_plan, *yes, *json),
         ReleaseAction::Play { package, yes, json } => {
-            play(&load(catalog, package)?, data, *yes, *json)
+            play(catalog, &load(catalog, package)?, data, *yes, *json)
         }
         ReleaseAction::Status { package, json } => {
             let status = release::status(&load(catalog, package)?, data)?;
@@ -400,7 +400,7 @@ fn approve(package: &Package, data: &Path, digest: &str, yes: bool, json: bool) 
     Ok(())
 }
 
-fn play(package: &Package, data: &Path, yes: bool, json: bool) -> Result<()> {
+fn play(catalog: &Path, package: &Package, data: &Path, yes: bool, json: bool) -> Result<()> {
     let plan = release::plan_play(package, data, PlayOptions::default())?;
     if !json {
         for line in plan.describe() {
@@ -408,7 +408,7 @@ fn play(package: &Package, data: &Path, yes: bool, json: bool) -> Result<()> {
         }
     }
     confirm_output(yes, &format!("Start {}?", package.id), !json)?;
-    let report = release::start(&plan, data, |dir| spawn_host(data, dir))?;
+    let report = release::start(&plan, data, |dir| spawn_host(catalog, data, dir))?;
     if json {
         return print_json(&report);
     }
@@ -487,21 +487,20 @@ fn host(data: &Path, session_dir: &Path) -> Result<()> {
 }
 
 /// Starts this binary as the session host: no inherited handles, the explicit
-/// environment allowlist, no console window. It outlives this CLI process.
-fn spawn_host(data: &Path, session_dir: &Path) -> Result<nosblox_core::ports::session::HostProbe> {
+/// environment allowlist, no console window. It outlives this CLI process. It
+/// gets this process's catalog directory, so its revocation check reads the same
+/// bundled records (`crate::host_args`).
+fn spawn_host(
+    catalog: &Path,
+    data: &Path,
+    session_dir: &Path,
+) -> Result<nosblox_core::ports::session::HostProbe> {
     #[cfg(windows)]
     {
         use nosblox_core::util;
         let child = util::spawn_no_handles(
             &std::env::current_exe()?,
-            &[
-                "--data-dir".into(),
-                util::ordinary_child_path(data)?.into_os_string(),
-                "release".into(),
-                "__host".into(),
-                "--session-dir".into(),
-                util::ordinary_child_path(&session_dir.canonicalize()?)?.into_os_string(),
-            ],
+            &crate::host_args(catalog, data, &["release", "__host"], session_dir)?,
             &nosblox_core::supervisor::game_environment()?,
         )?;
         Ok(Box::new(move || match child.try_wait() {
@@ -512,7 +511,7 @@ fn spawn_host(data: &Path, session_dir: &Path) -> Result<nosblox_core::ports::se
     }
     #[cfg(not(windows))]
     {
-        let _ = (data, session_dir);
+        let _ = (catalog, data, session_dir);
         Err(Error::new(
             "UNSUPPORTED_PLATFORM",
             "Running a pinned release is built for Windows only so far",
