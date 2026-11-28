@@ -85,6 +85,117 @@ fn a_second_holder_of_the_installation_lock_is_refused_until_the_first_ends() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn rv5_the_installation_lock_file_is_removed_when_the_lock_ends() {
+    let dir = temp("unix-lock-gone");
+    let path = util::installation_lock_path(&dir).unwrap();
+    let guard = util::installation_lock(&dir).unwrap();
+    assert!(path.exists(), "the held lock has its file");
+    drop(guard);
+    assert!(!path.exists(), "the released lock left {}", path.display());
+    // A refused second taker does not remove the holder's file either.
+    let guard = util::installation_lock(&dir).unwrap();
+    assert!(util::installation_lock(&dir).is_err());
+    assert!(
+        path.exists(),
+        "a refused taker removed the holder's lock file"
+    );
+    drop(guard);
+    assert!(!path.exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rv5_a_file_removed_by_someone_else_is_not_removed_again_from_its_successor() {
+    let dir = temp("unix-lock-successor");
+    let path = util::installation_lock_path(&dir).unwrap();
+    let first = util::installation_lock(&dir).unwrap();
+    // The lock file vanishes under the holder (a temp cleaner); a new taker gets
+    // a fresh file. The first holder's release must leave the new file alone.
+    fs::remove_file(&path).unwrap();
+    let second = util::installation_lock(&dir).unwrap();
+    drop(first);
+    assert!(
+        path.exists(),
+        "the first holder removed its successor's lock file"
+    );
+    assert_eq!(
+        util::installation_lock(&dir).err().unwrap().code,
+        "INSTALLATION_BUSY"
+    );
+    drop(second);
+    assert!(!path.exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rv5_a_link_at_the_lock_path_is_refused_and_left_alone() {
+    let dir = temp("unix-lock-link");
+    let path = util::installation_lock_path(&dir).unwrap();
+    let target = dir.join("elsewhere.lock");
+    fs::write(&target, b"").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let error = util::installation_lock(&dir).err().unwrap();
+    assert_eq!(error.code, "INSTALLATION_BUSY");
+    assert!(error.message.contains("symbolic link"), "{}", error.message);
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(target.exists());
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rv5_racing_takers_never_hold_one_installation_at_once() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = temp("unix-lock-race");
+    let path = util::installation_lock_path(&dir).unwrap();
+    let holders = Arc::new(AtomicUsize::new(0));
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let taken = Arc::new(AtomicUsize::new(0));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let (dir, holders, overlaps, taken) = (
+                dir.clone(),
+                holders.clone(),
+                overlaps.clone(),
+                taken.clone(),
+            );
+            std::thread::spawn(move || {
+                for _ in 0..400 {
+                    if let Ok(guard) = util::installation_lock(&dir) {
+                        if holders.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        taken.fetch_add(1, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        holders.fetch_sub(1, Ordering::SeqCst);
+                        drop(guard);
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(
+        overlaps.load(Ordering::SeqCst),
+        0,
+        "two takers held the lock at once"
+    );
+    assert!(taken.load(Ordering::SeqCst) > 0);
+    assert!(!path.exists(), "the race left {}", path.display());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 fn play(setup: &Setup) -> SessionPlan {
     session::plan_session(
         &setup.package,

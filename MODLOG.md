@@ -1280,3 +1280,15 @@ approvals list).
 - Not done: the lab scripts are PowerShell only, so the lab does not run on the Mac
   yet (macos.md). GitHub sign-in on the Mac is still broken (`gh` cannot log in), so
   the Mac cannot push or pull `origin`; that sign-in is Emma's.
+
+## 2026-11-28 - RV5: installation lock files no longer pile up on the Mac
+
+- Found 11,855 empty `nosblox-installation-<hash>.lock` files in the Mac's temp folder,
+  all from that day's test runs: the unix installation lock never removed its file.
+- Lane `deploy/rv5-lock-files`: the holder removes the file before releasing; a taker
+  re-checks the file after locking and starts over if it was removed; a link at the
+  lock path is refused. Windows unchanged. Four tests and four negative controls.
+- Full Mac run passed (workspace 1339, Tauri 149); passing runs leave nothing in the
+  temp folder. One independent review: nothing blocking. Merged into `main` with Emma's
+  yes ("Yes, merge RV5", 2026-11-28). The old files were removed lock-first; none was
+  held.
