@@ -14,6 +14,7 @@ export const reportTexts = {
         'network': 'use the network',
         'process-start': 'start other programs',
         'process-injection': "read or change another program's memory",
+        'keychain-read': 'read saved passwords and keys from the macOS keychain',
         'credential-store': 'read saved Windows passwords and protected data',
         'service-control': 'install or control Windows services',
         'registry-write': 'change Windows registry settings (one way a program can start with Windows)',

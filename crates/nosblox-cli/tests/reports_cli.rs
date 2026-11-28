@@ -1231,7 +1231,7 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
         "not-applicable"
     );
 
-    // Built from a PE with a capability, a PE without one and a Mach-O file.
+    // Built from two PEs and a header-only Mach-O executable.
     let mach = macho(true, false);
     let named = seed(&setup, &[&network_pe(), &plain_pe(), &mach]);
     let before = tree(&setup.data);
@@ -1247,16 +1247,22 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
     let reports = status["runtime"]["reports"].as_object().unwrap();
     assert_eq!(reports.len(), 3);
     for (_, hash) in &named {
-        assert_eq!(keys(&reports[hash]), REPORT_KEYS);
+        let mut expected = REPORT_KEYS.to_vec();
+        if reports[hash]["format"] == "macho" {
+            expected.push("macho");
+            expected.sort_unstable();
+        }
+        assert_eq!(keys(&reports[hash]), expected);
         assert_eq!(keys(&status["runtime"]["diffs"][hash]), DIFF_KEYS);
         assert_eq!(status["runtime"]["diffs"][hash]["reason"], "no-baseline");
     }
     assert_eq!(reports[&named[0].1]["capabilities"][0]["id"], "network");
     assert_eq!(reports[&named[2].1]["format"], "macho");
-    assert_eq!(reports[&named[2].1]["analysis"], "none");
+    assert_eq!(reports[&named[2].1]["analysis"], "full");
+    assert_eq!(reports[&named[2].1]["notes"], json!(["no-imports"]));
     let evidence = &status["evidence"];
-    // A Mach-O output is recognised and not analysed.
-    assert_eq!(check(evidence, "capability-report"), "not-analysed");
+    // Every output was fully read, including Mach-O.
+    assert_eq!(check(evidence, "capability-report"), "ran");
     assert_eq!(check(evidence, "hash-pin"), "matches");
     assert_eq!(check(evidence, "local-approval"), "missing");
     assert_eq!(check(evidence, "built-from-pinned-source"), "recorded");
@@ -1444,5 +1450,74 @@ fn va5_inspect_stores_reports_of_hash_checked_outputs_only() {
             .as_array()
             .unwrap()
             .contains(&json!({"name": named[1].0, "sha256": named[1].1, "reason": "file-missing"}))
+    );
+}
+
+#[test]
+fn va24_analyzer_one_is_missing_in_status_and_inspect_replaces_it() {
+    assert_eq!(inspect::ANALYZER, 2);
+    let f = Fixture::new();
+    let deployed = release(&f, &network_pe());
+    let plan = f.deploy(
+        &[Change {
+            path: PLUGIN.into(),
+            bytes: deployed.dll.clone(),
+        }],
+        &[],
+    );
+    let slots = nosblox_core::reports::plan_slots(&plan).unwrap();
+    append_lineage(&f.data, "skycraft", &slots).unwrap();
+    let store = ReportStore::new(&f.data).unwrap();
+    let current = inspect::analyze("x", &deployed.dll);
+    store.write(&current).unwrap();
+    // Control: analyzer 2 plus lineage is used by status.
+    let status = ok(&f.run(&["status", "--json"]));
+    assert_eq!(check(&status[0]["evidence"], "capability-report"), "ran");
+    let mut old = serde_json::to_value(&current).unwrap();
+    old["analyzer"] = 1.into();
+    let path = f
+        .data
+        .join("reports")
+        .join(format!("{}.json", current.sha256));
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let before = tree(&f.data);
+    let status = ok(&f.run(&["status", "--json"]));
+    assert_eq!(
+        check(&status[0]["evidence"], "capability-report"),
+        "not-available"
+    );
+    assert_eq!(tree(&f.data), before);
+    let diff = nosblox_core::reports::diff_reports(
+        &inspect::analyze("x", &plain_pe()),
+        &current.sha256,
+        &store.read(&current.sha256),
+    );
+    assert_eq!(
+        diff.reason,
+        Some(nosblox_core::reports::DiffReason::AnalyzerChanged)
+    );
+    assert!(
+        diff.added.is_empty()
+            && diff.removed.is_empty()
+            && diff.notes_added.is_empty()
+            && diff.notes_removed.is_empty()
+    );
+    // Inspect previews a separate undeployed fixture; it computes from bytes,
+    // regardless of the same stale report planted in its own report store.
+    let inspection = Fixture::new();
+    let release = release(&inspection, &network_pe());
+    cache(&inspection, &release.archive);
+    let inspect_store = ReportStore::new(&inspection.data).unwrap();
+    inspect_store.write(&current).unwrap();
+    let path = inspection
+        .data
+        .join("reports")
+        .join(format!("{}.json", current.sha256));
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let result = ok(&inspection.run(&with_catalog(&release, &["inspect", "skycraft", "--json"])));
+    assert_eq!(result["reports"][&current.sha256]["analyzer"], 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["analyzer"],
+        2
     );
 }

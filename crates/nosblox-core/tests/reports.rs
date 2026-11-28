@@ -1133,7 +1133,7 @@ fn va6_each_diff_reason_has_its_case_and_added_survives_a_partial_report() {
     assert!(diff.removed.is_empty() && diff.notes_removed.is_empty());
 
     // A side that was not analysed, on either side.
-    let none = inspect::analyze("macho", &macho(true, false));
+    let none = inspect::analyze("macho", &elf());
     assert_eq!(none.analysis, Analysis::None);
     for (current, baseline) in [(&none, &v1), (&v1, &none)] {
         let diff = diff_reports(current, &base, &stored(baseline.clone()));
@@ -1197,7 +1197,7 @@ fn va6_the_baseline_is_the_last_other_hash_in_the_same_slot_and_never_an_older_o
     );
     assert!(diff.added.is_empty());
     // A report with `analysis: none` and no earlier entry is also `no-baseline`.
-    let mach = macho(true, false);
+    let mach = elf();
     let none = collected_for(vec![slot(name, &mach)], &[&mach]);
     assert_eq!(
         diffs("bo2rust", &none, Some(&lineage), &store)[&sha256(&mach)].reason,
@@ -1331,7 +1331,7 @@ fn va8_no_combination_of_checks_reaches_a_level_above_unverified() {
 #[test]
 fn va8_the_capability_outcome_is_the_worst_over_the_report_set() {
     let pe = network_pe();
-    let mach = macho(true, false);
+    let mach = elf();
     let partial = managed_pe();
     let of = |files: &[&[u8]], reported: &[&[u8]]| {
         let slots = files
@@ -1343,7 +1343,12 @@ fn va8_the_capability_outcome_is_the_worst_over_the_report_set() {
     };
     // Control: a PE that was read in full gives `ran`.
     assert_eq!(of(&[&pe], &[&pe]), CapabilityCheck::Ran);
-    // A Mach-O file is recognised and not analysed.
+    // Mach-O is read in full; ELF is recognised and not analysed.
+    let executable = macho(true, false);
+    assert_eq!(
+        of(&[&pe, &executable], &[&pe, &executable]),
+        CapabilityCheck::Ran
+    );
     assert_eq!(
         of(&[&pe, &mach], &[&pe, &mach]),
         CapabilityCheck::NotAnalysed

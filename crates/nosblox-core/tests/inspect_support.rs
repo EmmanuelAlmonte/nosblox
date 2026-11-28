@@ -888,7 +888,13 @@ pub fn macho(wide: bool, big_endian: bool) -> Vec<u8> {
     } else {
         magic.to_le_bytes().to_vec()
     };
-    bytes.extend([0u8; 28]);
+    bytes.resize(if wide { 32 } else { 28 }, 0);
+    let kind = if big_endian {
+        2u32.to_be_bytes()
+    } else {
+        2u32.to_le_bytes()
+    };
+    bytes[12..16].copy_from_slice(&kind);
     bytes
 }
 
@@ -1389,7 +1395,15 @@ impl MachO {
                     }
                 }
                 // offset, align, reloff, nreloc, flags, reserved1, reserved2.
-                for value in [(offset + section.start) as u32, 0, 0, 0, section.flags, 0, 0] {
+                for value in [
+                    (offset + section.start) as u32,
+                    0,
+                    0,
+                    0,
+                    section.flags,
+                    0,
+                    0,
+                ] {
                     w32(&mut bytes, value);
                 }
                 if self.wide {

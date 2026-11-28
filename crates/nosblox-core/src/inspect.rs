@@ -171,6 +171,7 @@ impl Reason {
 pub enum Capability {
     CredentialStore,
     DynamicCode,
+    KeychainRead,
     NativeLibrary,
     Network,
     ProcessInjection,
@@ -180,9 +181,10 @@ pub enum Capability {
 }
 
 impl Capability {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::CredentialStore,
         Self::DynamicCode,
+        Self::KeychainRead,
         Self::NativeLibrary,
         Self::Network,
         Self::ProcessInjection,
@@ -195,6 +197,7 @@ impl Capability {
         match self {
             Self::CredentialStore => "credential-store",
             Self::DynamicCode => "dynamic-code",
+            Self::KeychainRead => "keychain-read",
             Self::NativeLibrary => "native-library",
             Self::Network => "network",
             Self::ProcessInjection => "process-injection",
@@ -209,6 +212,7 @@ impl Capability {
         match self {
             Self::CredentialStore => "read saved Windows passwords and protected data",
             Self::DynamicCode => "load more code while running",
+            Self::KeychainRead => "read saved passwords and keys from the macOS keychain",
             Self::NativeLibrary => "load native libraries",
             Self::Network => "use the network",
             Self::ProcessInjection => "read or change another program's memory",
@@ -393,6 +397,10 @@ pub struct Members {
     pub analysed: u64,
     /// Decoded members whose format is `pe`.
     pub pe: u64,
+    /// Decoded members whose format is `macho`.
+    pub macho: u64,
+    /// Decoded members whose format is `elf`.
+    pub elf: u64,
     /// Decoded members whose format is `class`.
     pub class: u64,
     /// Decoded members in which an archive was found and opened.
@@ -763,6 +771,8 @@ impl<'a> Walk<'a> {
         match seen.format {
             Format::Pe => self.members.pe += 1,
             Format::Class => self.members.class += 1,
+            Format::Macho => self.members.macho += 1,
+            Format::Elf => self.members.elf += 1,
             _ => {}
         }
         // A member recognised as code that is not `full` lowers the container;
@@ -795,9 +805,7 @@ pub(crate) fn detect(bytes: &[u8], zip_end_record: bool) -> Format {
         if be16(bytes, 6).is_some_and(|major| major >= 45) {
             return Format::Class;
         }
-        if be32(bytes, 4).is_some_and(|architectures| architectures < 45) {
-            return Format::Macho;
-        }
+        return Format::Macho;
     }
     if matches!(
         magic,
@@ -806,6 +814,7 @@ pub(crate) fn detect(bytes: &[u8], zip_end_record: bool) -> Format {
                 | [0xfe, 0xed, 0xfa, 0xcf]
                 | [0xce, 0xfa, 0xed, 0xfe]
                 | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbf]
         )
     ) {
         return Format::Macho;

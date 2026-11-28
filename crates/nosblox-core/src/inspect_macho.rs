@@ -1,5 +1,5 @@
 //! Mach-O import analysis and its mapping tables (verification-and-tips.md
-//! 2.1.1, row TV7).
+//! 2.1.2, row TV7).
 //!
 //! Reads a thin Mach-O file (32-bit or 64-bit, either byte order) or every
 //! slice of a fat one: the library load commands, and the imported symbol
@@ -54,7 +54,7 @@ pub const MACHO_LIBRARIES: &[(&str, Capability)] = &[
 ///   `popen`, `NSTask` and Launch Services.
 /// - `process-injection`: the Mach calls that reach another task's memory or
 ///   threads. `ptrace` is not a row: on macOS it cannot read or write memory.
-/// - `credential-store`: the keychain read calls of Security.framework.
+/// - `keychain-read`: the keychain read calls of Security.framework.
 ///   Linking Security.framework alone is not a row (it also holds TLS and
 ///   random numbers).
 /// - `service-control`, `registry-write`: no counterpart. Their fixed texts
@@ -119,21 +119,15 @@ pub const MACHO_SYMBOLS: &[(&str, Capability)] = &[
     ("vm_write", Capability::ProcessInjection),
     ("thread_create_running", Capability::ProcessInjection),
     ("thread_set_state", Capability::ProcessInjection),
-    ("SecItemCopyMatching", Capability::CredentialStore),
-    (
-        "SecKeychainFindGenericPassword",
-        Capability::CredentialStore,
-    ),
-    (
-        "SecKeychainFindInternetPassword",
-        Capability::CredentialStore,
-    ),
+    ("SecItemCopyMatching", Capability::KeychainRead),
+    ("SecKeychainFindGenericPassword", Capability::KeychainRead),
+    ("SecKeychainFindInternetPassword", Capability::KeychainRead),
     (
         "SecKeychainItemCopyAttributesAndData",
-        Capability::CredentialStore,
+        Capability::KeychainRead,
     ),
-    ("SecKeychainItemCopyContent", Capability::CredentialStore),
-    ("SecKeychainSearchCopyNext", Capability::CredentialStore),
+    ("SecKeychainItemCopyContent", Capability::KeychainRead),
+    ("SecKeychainSearchCopyNext", Capability::KeychainRead),
 ];
 
 /// Importing one of these gives the note `loads-libraries-at-runtime`: the
@@ -193,8 +187,8 @@ const N_UNDF: u8 = 0x0;
 const N_PBUD: u8 = 0xc;
 /// The largest library ordinal of a symbol-table entry (`MAX_LIBRARY_ORDINAL`).
 const MAX_LIBRARY_ORDINAL: u64 = 0xfd;
-/// Slices read from a fat file. Format detection already requires fewer than
-/// 45 architectures (the rule that tells a fat file from a class file).
+/// Maximum slices read from a fat file. Larger architecture counts that are
+/// not class files are recognised but never walked.
 const MAX_FAT_SLICES: u32 = 44;
 
 /// `(big-endian, 64-bit)` for the four thin magics, from the start of the bytes.
@@ -401,6 +395,14 @@ struct Run<'a> {
     /// It starts at the file size, so slices that overlap in a hostile fat
     /// file cannot make the walks cost more than one pass over the file.
     scan_budget: u64,
+    /// Load-command bytes left across both passes and every slice.
+    command_budget: u64,
+    #[cfg(test)]
+    command_bytes: u64,
+    #[cfg(test)]
+    table_bytes: u64,
+    #[cfg(test)]
+    entropy_bytes: u64,
     /// The same for the entropy pass.
     entropy_budget: u64,
     reasons: Reasons,
@@ -409,7 +411,37 @@ struct Run<'a> {
     leaf: Leaf,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(size: u64, limits: &'a Limits) -> Self {
+        Self {
+            limits,
+            libraries: 0,
+            table_imports: 0,
+            bind_imports: 0,
+            scan_budget: size,
+            command_budget: size.saturating_mul(2),
+            entropy_budget: size,
+            #[cfg(test)]
+            command_bytes: 0,
+            #[cfg(test)]
+            table_bytes: 0,
+            #[cfg(test)]
+            entropy_bytes: 0,
+            reasons: Reasons::default(),
+            clean: true,
+            leaf: Leaf::new(Status::Full),
+        }
+    }
+
+    fn command(&mut self, size: u64) -> bool {
+        if size > self.command_budget {
+            self.stop(Reason::Bounds);
+            return false;
+        }
+        self.command_budget -= size;
+        true
+    }
+
     fn stop(&mut self, reason: Reason) {
         self.reasons.add(reason);
         self.clean = false;
@@ -433,6 +465,10 @@ impl Run<'_> {
             self.stop(Reason::Bounds);
         }
         self.scan_budget -= taken * record;
+        #[cfg(test)]
+        {
+            self.table_bytes += taken * record;
+        }
         taken
     }
 
@@ -472,13 +508,20 @@ impl Run<'_> {
             self.stop(Reason::Bounds);
             return;
         }
+        self.libraries += 1;
+        state.linked += 1;
         let image = state.image;
         // The fixed fields take 24 bytes; the name offset is the third.
         let offset = image
             .field(at, 2)
-            .filter(|&offset| size >= 24 && offset < size);
+            .filter(|&offset| size >= 24 && offset >= 24 && offset < size);
         let name = offset
-            .and_then(|offset| image.at(at.checked_add(offset)?, size - offset))
+            .and_then(|offset| {
+                image.at(
+                    at.checked_add(offset)?,
+                    (size - offset).min(self.limits.max_name_scan_bytes as u64),
+                )
+            })
             .and_then(|text| text.get(..text.iter().position(|&byte| byte == 0)?));
         let Some(name) = name else {
             // The command still takes its ordinal.
@@ -486,12 +529,6 @@ impl Run<'_> {
             self.stop(Reason::Malformed);
             return;
         };
-        if offset.is_some_and(|offset| offset < 24) {
-            // The name starts inside the fixed fields of the command.
-            self.stop(Reason::Malformed);
-        }
-        self.libraries += 1;
-        state.linked += 1;
         let shown = escape(name.get(..self.limits.max_name_bytes).unwrap_or(name));
         // The row is matched on the whole name, so a long folder cannot push
         // the stem past the cut.
@@ -589,6 +626,10 @@ impl Run<'_> {
             return;
         }
         self.entropy_budget -= length;
+        #[cfg(test)]
+        {
+            self.entropy_bytes += length;
+        }
         if let Some(data) = image.at(start, length)
             && entropy_bits(data) >= HIGH_ENTROPY_BITS
         {
@@ -733,9 +774,7 @@ impl Run<'_> {
                     0
                 }
                 0x40 => {
-                    let name = stream
-                        .get(at..)
-                        .and_then(|rest| rest.get(..rest.iter().position(|&b| b == 0)?));
+                    let name = self.table_name(stream, at as u64);
                     let Some(name) = name else {
                         self.stop(Reason::Malformed);
                         return;
@@ -921,6 +960,13 @@ impl Run<'_> {
         // symbols. The commands are walked twice and never stored.
         let mut walk = commands();
         for (command, at, size) in walk.by_ref() {
+            if !self.command(size) {
+                break;
+            }
+            #[cfg(test)]
+            {
+                self.command_bytes += size;
+            }
             match command {
                 LC_LOAD_DYLIB | LC_LOAD_WEAK_DYLIB | LC_REEXPORT_DYLIB | LC_LOAD_UPWARD_DYLIB => {
                     self.library(&mut state, at, size)
@@ -941,6 +987,13 @@ impl Run<'_> {
             self.stop(Reason::Malformed);
         }
         for (command, at, size) in commands() {
+            if !self.command(size) {
+                break;
+            }
+            #[cfg(test)]
+            {
+                self.command_bytes += size;
+            }
             match command {
                 LC_SYMTAB => self.symbol_table(&mut state, at, size),
                 LC_DYLD_INFO | LC_DYLD_INFO_ONLY => self.bind_streams(&mut state, at, size),
@@ -974,6 +1027,7 @@ impl Run<'_> {
         }
         if declared > MAX_FAT_SLICES {
             self.reasons.add(Reason::Bounds);
+            return;
         }
         for index in 0..u64::from(declared.min(MAX_FAT_SLICES)) {
             // `offset` and `size` are fields 2 and 3 of the entry.
@@ -1000,19 +1054,12 @@ impl Run<'_> {
 }
 
 /// Analyse a file already recognised as Mach-O by format detection: one of
-/// the four thin magics, or `CAFEBABE` with fewer than 45 architectures.
+/// the four thin magics, `CAFEBABE` that is not a class, or `CAFEBABF`.
 pub(crate) fn analyse(bytes: &[u8], limits: &Limits) -> Leaf {
-    let mut run = Run {
-        limits,
-        libraries: 0,
-        table_imports: 0,
-        bind_imports: 0,
-        scan_budget: bytes.len() as u64,
-        entropy_budget: bytes.len() as u64,
-        reasons: Reasons::default(),
-        clean: true,
-        leaf: Leaf::new(Status::Full),
-    };
+    if bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbf]) {
+        return Leaf::new(Status::None(Reason::FormatNotAnalysed));
+    }
+    let mut run = Run::new(bytes.len() as u64, limits);
     let fat = thin_magic(bytes).is_none();
     let mut slices = Vec::new();
     if fat {
@@ -1133,5 +1180,82 @@ mod tests {
         libraries.sort_unstable();
         libraries.dedup();
         assert_eq!(libraries.len(), count);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    // One thin image repeated by 44 fat entries. The payload has a symbol
+    // table and executable segment; padding makes command work dominate.
+    fn overlapping(padding: usize, records: usize, code: usize) -> Vec<u8> {
+        let command_size = 24 + 72 + padding;
+        let table = 32 + command_size;
+        let text = table + records * 16;
+        let mut thin = vec![0u8; text + code];
+        let put = |bytes: &mut [u8], at: usize, value: u32| {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes())
+        };
+        for (at, value) in [
+            (0, 0xfeed_facf),
+            (12, MH_EXECUTE),
+            (16, if padding == 0 { 2 } else { 3 }),
+            (20, command_size as u32),
+            (32, LC_SYMTAB),
+            (36, 24),
+            (40, table as u32),
+            (44, records as u32),
+            (48, text as u32),
+            (56, LC_SEGMENT_64),
+            (60, 72),
+            (56 + 40, text as u32),
+            (56 + 48, code as u32),
+            (56 + 60, VM_PROT_EXECUTE),
+        ] {
+            put(&mut thin, at, value);
+        }
+        if padding != 0 {
+            put(&mut thin, 128 + 4, padding as u32);
+        }
+        let offset = 8 + 44 * 20;
+        let mut fat = vec![0xca, 0xfe, 0xba, 0xbe];
+        fat.extend(44u32.to_be_bytes());
+        for _ in 0..44 {
+            for value in [CPU_TYPE_ARM64, 0, offset, thin.len() as u32, 0] {
+                fat.extend(value.to_be_bytes());
+            }
+        }
+        fat.extend(thin);
+        fat
+    }
+
+    #[test]
+    fn va22_counters_bound_commands_tables_and_entropy_across_all_44_slices() {
+        let limits = Limits::default();
+        for (padding, records, code) in [(4096, 0, 0), (0, 1024, 0), (0, 0, 4096)] {
+            let bytes = overlapping(padding, records, code);
+            let size = bytes.len() as u64;
+            let mut run = Run::new(size, &limits);
+            let mut slices = Vec::new();
+            run.fat(&bytes, &mut slices);
+            assert_eq!(slices.len(), 44);
+            assert_eq!(run.reasons.status(), Status::Partial(Reason::Bounds));
+            assert!(run.command_bytes <= 2 * size);
+            assert!(run.table_bytes <= size);
+            assert!(run.entropy_bytes <= size);
+            assert_eq!(run.command_bytes + run.command_budget, 2 * size);
+            assert_eq!(run.table_bytes + run.scan_budget, size);
+            assert_eq!(run.entropy_bytes + run.entropy_budget, size);
+            if padding != 0 {
+                assert!(run.command_bytes > 2 * size - padding as u64);
+            }
+            if records != 0 {
+                assert!(run.table_bytes > size - 16);
+            }
+            if code != 0 {
+                assert!(run.entropy_bytes > size - code as u64);
+            }
+        }
     }
 }

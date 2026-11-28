@@ -1,4 +1,4 @@
-//! Mach-O import analysis (verification-and-tips.md 2.1.1, row TV7). Every
+//! Mach-O import analysis (verification-and-tips.md 2.1.2, row TV7). Every
 //! fixture is synthetic bytes built in the test: no real binary is read here
 //! (the running test program is read by `va4_the_running_test_program_...` in
 //! `inspect.rs`). Nothing is written to disk, executed or sent anywhere.
@@ -144,7 +144,7 @@ fn base(wide: bool) -> MachO {
 fn base_found() -> Vec<(&'static str, u64, Vec<&'static str>)> {
     vec![
         (
-            "credential-store",
+            "keychain-read",
             1,
             vec![
                 "/System/Library/Frameworks/Security.framework/Versions/A/Security!_SecItemCopyMatching",
@@ -162,7 +162,7 @@ fn base_found() -> Vec<(&'static str, u64, Vec<&'static str>)> {
 /// The same three findings when no library name could be attached.
 fn bare_found() -> Vec<(&'static str, u64, Vec<&'static str>)> {
     vec![
-        ("credential-store", 1, vec!["_SecItemCopyMatching"]),
+        ("keychain-read", 1, vec!["_SecItemCopyMatching"]),
         ("network", 1, vec!["_connect"]),
         ("process-start", 1, vec!["_posix_spawn"]),
     ]
@@ -221,6 +221,19 @@ fn tv7_a_known_file_gives_the_exact_report_in_every_header_form() {
         assert_eq!(report.size, image.bytes.len() as u64);
         assert_eq!(report.sha256, sha256(&image.bytes));
         assert_bounded(&report);
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "schema_version": 1, "analyzer": 2, "sha256": sha256(&image.bytes), "size": image.bytes.len(),
+                "format": "macho", "analysis": "full", "reason": null, "pe": null, "members": null,
+                "macho": {"fat": false, "slices": [{"machine": "x64", "kind": "exe", "linked_libraries": 2, "imported_symbols": 4}]},
+                "capabilities": [
+                    {"id": "keychain-read", "count": 1, "evidence": ["/System/Library/Frameworks/Security.framework/Versions/A/Security!_SecItemCopyMatching"]},
+                    {"id": "network", "count": 1, "evidence": [SYSTEM_CONNECT]},
+                    {"id": "process-start", "count": 1, "evidence": ["/usr/lib/libSystem.B.dylib!_posix_spawn"]}
+                ], "notes": []
+            })
+        );
     }
 }
 
@@ -251,13 +264,18 @@ fn tv7_the_report_json_gains_one_member_and_other_formats_do_not() {
         pe_importing(true, "ws2_32.dll", &["connect"]),
         class_calling("java/lang/Runtime", "exec"),
         elf(),
-        macho(true, false),
         zip(&[("a", b"b")]),
     ] {
         let report = analyze("x", &other);
         assert_eq!(report.macho, None);
         let json = serde_json::to_string(&report).unwrap();
-        assert!(!json.contains("macho\":"), "{json}");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&json)
+                .unwrap()
+                .get("macho")
+                .is_none(),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<Report>(&json).unwrap(), report);
     }
     // An unknown member inside the block is refused, like anywhere else.
@@ -314,9 +332,10 @@ fn tv7_other_file_types_are_recognised_and_not_analysed() {
             assert_bounded(&report);
         }
     }
-    // The header-only fixture other tests use has file type 0.
+    // A header-only executable is fully read and has no imports.
     let report = analyze("x", &macho(true, false));
-    assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+    assert_full(&report);
+    assert_eq!(notes(&report), vec!["no-imports"]);
     // Control: the same file as a program.
     assert_full(&analyze("x", &base(true).build().bytes));
 }
@@ -501,7 +520,7 @@ fn tv7_a_library_name_that_cannot_be_read_keeps_its_ordinal() {
         let report = analyze("x", &damaged.bytes);
         assert_state(&report, Analysis::Partial, Some(Reason::Malformed));
         assert_eq!(found(&report), expected, "{offset}");
-        assert_eq!(one_slice(&report).linked_libraries, 1);
+        assert_eq!(one_slice(&report).linked_libraries, 2);
         assert_bounded(&report);
     }
     // A name with no terminator before the end of the command.
@@ -514,7 +533,7 @@ fn tv7_a_library_name_that_cannot_be_read_keeps_its_ordinal() {
     let report = analyze("x", &damaged.bytes);
     assert_state(&report, Analysis::Partial, Some(Reason::Malformed));
     assert_eq!(found(&report), expected);
-    // A name that starts inside the fixed fields is read and never `full`.
+    // A name that starts inside the fixed fields is unreadable.
     let mut damaged = image.clone();
     damaged.put32(command + 8, 23);
     let report = analyze("x", &damaged.bytes);
@@ -527,7 +546,7 @@ fn tv7_a_library_name_that_cannot_be_read_keeps_its_ordinal() {
     let report = analyze("x", &file.build().bytes);
     assert_state(&report, Analysis::Partial, Some(Reason::Malformed));
     assert_eq!(found(&report), base_found());
-    assert_eq!(one_slice(&report).linked_libraries, 2);
+    assert_eq!(one_slice(&report).linked_libraries, 3);
 }
 
 // ---------------------------------------------------------------- symbol table
@@ -772,7 +791,15 @@ fn tv7_a_16385th_symbol_is_bounds_and_earlier_imports_are_kept() {
     assert_eq!(one_slice(&report).imported_symbols, 16_384);
     assert_bounded(&report);
     // The same through chained fixups and through a bind stream.
-    for source in [1, 4] {
+    for source in 1..=5 {
+        let control = analyze(
+            "x",
+            &importing_through(source, true, symbols[..16_384].to_vec())
+                .build()
+                .bytes,
+        );
+        assert_full(&control);
+        assert_eq!(one_slice(&control).imported_symbols, 16_384);
         let report = analyze(
             "x",
             &importing_through(source, true, symbols.clone())
@@ -1558,7 +1585,7 @@ fn expected_symbols() -> Vec<(&'static str, Capability)> {
         ],
     );
     add(
-        Capability::CredentialStore,
+        Capability::KeychainRead,
         &[
             "SecItemCopyMatching",
             "SecKeychainFindGenericPassword",
@@ -2218,6 +2245,8 @@ fn tv7_a_mach_o_member_is_analysed_and_its_evidence_is_prefixed() {
             total: 2,
             analysed: 2,
             pe: 0,
+            macho: 1,
+            elf: 0,
             class: 0,
             archives: 0,
             skipped: 0,
@@ -2384,4 +2413,146 @@ fn tv7_the_same_bytes_give_the_same_report_under_any_limits() {
             assert_bounded(&report);
         }
     }
+}
+
+#[test]
+fn va22_unreadable_library_commands_count_toward_the_cap() {
+    for command in [
+        LC_LOAD_DYLIB,
+        LC_LOAD_WEAK_DYLIB,
+        LC_REEXPORT_DYLIB,
+        LC_LOAD_UPWARD_DYLIB,
+        LC_LAZY_LOAD_DYLIB,
+    ] {
+        for count in [512, 513] {
+            let mut file = MachO::importing(true, &[], Vec::new());
+            file.symtab = false;
+            // No name field: every command is unreadable but takes an ordinal.
+            file.extra_commands = vec![mach_command(command, &[], false); count];
+            let report = analyze("x", &file.build().bytes);
+            assert_state(
+                &report,
+                Analysis::Partial,
+                Some(if count == 512 {
+                    Reason::Malformed
+                } else {
+                    Reason::Bounds
+                }),
+            );
+            assert_eq!(one_slice(&report).linked_libraries, 512);
+            assert_bounded(&report);
+        }
+    }
+    // Readable commands exactly at the cap stay full.
+    let names = vec![LIB_SYSTEM; 512];
+    assert_full(&analyze(
+        "x",
+        &MachO::importing(true, &names, Vec::new()).build().bytes,
+    ));
+}
+
+#[test]
+fn va22_fat64_and_large_fat_counts_keep_their_format_and_reason() {
+    for count in [65_536u32, 65_580, 0xffff_0000] {
+        let thin = macho(true, false);
+        let (mut fat, _) = fat_of(&[(CPU_ARM64, &thin)]);
+        fat[4..8].copy_from_slice(&count.to_be_bytes());
+        let report = analyze("x", &fat);
+        assert_eq!(report.format, Format::Macho);
+        assert_state(&report, Analysis::None, Some(Reason::Bounds));
+        assert_eq!(report.macho, None);
+    }
+    // The low u16 is the class version, even with a large high u16.
+    assert_eq!(analyze("x", &fat_macho(65_581)).format, Format::Class);
+    for len in [4, 8, 64] {
+        let mut fat64 = vec![0; len];
+        fat64[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbf]);
+        let report = analyze("x", &fat64);
+        assert_eq!(report.format, Format::Macho);
+        assert_state(&report, Analysis::None, Some(Reason::FormatNotAnalysed));
+        assert_eq!(report.macho, None);
+    }
+}
+
+#[test]
+fn va22_library_and_bind_name_scans_stop_at_the_name_bound() {
+    for length in [4095, 4096] {
+        let library = "a".repeat(length);
+        let bytes = MachO::importing(true, &[&library], Vec::new())
+            .build()
+            .bytes;
+        let report = analyze("x", &bytes);
+        if length == 4095 {
+            assert_full(&report);
+        } else {
+            assert_state(&report, Analysis::Partial, Some(Reason::Malformed));
+        }
+        let symbol = format!("_{}", "a".repeat(length - 1));
+        let bytes = importing_through(4, true, mach_symbols(&[&symbol]))
+            .build()
+            .bytes;
+        let report = analyze("x", &bytes);
+        if length == 4095 {
+            assert_full(&report);
+        } else {
+            assert_state(&report, Analysis::Partial, Some(Reason::Malformed));
+        }
+    }
+    let limits = Limits {
+        max_name_scan_bytes: 8,
+        ..Limits::default()
+    };
+    let bytes = MachO::importing(true, &["12345678"], Vec::new())
+        .build()
+        .bytes;
+    assert_state(
+        &analyze_with("x", &bytes, &limits),
+        Analysis::Partial,
+        Some(Reason::Malformed),
+    );
+}
+
+#[test]
+fn va21_macho_and_elf_members_are_counted_even_when_not_full() {
+    let mut object = MachO::importing(true, &[], Vec::new());
+    object.file_type = MH_OBJECT;
+    let executable = macho(true, false);
+    let object = object.build().bytes;
+    let elf = elf();
+    let nested = zip(&[
+        ("tool", executable.as_slice()),
+        ("a.o", &object),
+        ("lib.so", &elf),
+    ]);
+    let report = analyze("x", &zip(&[("inner.zip", &nested)]));
+    let members = report.members.unwrap();
+    assert_eq!(
+        (
+            members.total,
+            members.analysed,
+            members.macho,
+            members.elf,
+            members.archives,
+            members.skipped
+        ),
+        (4, 4, 2, 1, 1, 0)
+    );
+    assert_eq!((members.pe, members.class), (0, 0));
+    assert_eq!(report.analysis, Analysis::Partial);
+}
+
+#[test]
+fn va23_keychain_reads_are_distinct_from_windows_credentials() {
+    let mac = analyze(
+        "x",
+        &macho_importing(true, SECURITY, &["_SecItemCopyMatching"]),
+    );
+    assert_full(&mac);
+    assert_eq!(ids(&mac), vec!["keychain-read"]);
+    assert_eq!(
+        Capability::KeychainRead.text(),
+        "read saved passwords and keys from the macOS keychain"
+    );
+    let pe = analyze("x", &pe_importing(true, "advapi32.dll", &["CredReadW"]));
+    assert_eq!(ids(&pe), vec!["credential-store"]);
 }

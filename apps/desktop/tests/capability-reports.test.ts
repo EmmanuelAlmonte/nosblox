@@ -19,14 +19,15 @@ import consentSource from '../src/components/setup/ConsentScreen.tsx?raw';
 
 const sha = (pair: string) => pair.repeat(32);
 const A = sha('a1'); const B = sha('b2'); const C = sha('c3');
-const report = (sha256: string, over: Record<string, unknown> = {}) => ({ schema_version: 1, analyzer: 1, sha256, size: 4096, format: 'pe', analysis: 'full', reason: null,
+const report = (sha256: string, over: Record<string, unknown> = {}) => ({ schema_version: 1, analyzer: 2, sha256, size: 4096, format: 'pe', analysis: 'full', reason: null,
     pe: { machine: 'x64', kind: 'dll', imported_dlls: 2, imported_functions: 9 }, capabilities: [], notes: [], members: null, ...over });
 const network = { id: 'network', count: 9, evidence: ['winhttp.dll!WinHttpOpen', 'ws2_32.dll!connect'] };
 const diff = (over: Record<string, unknown> = {}) => ({ baseline_sha256: sha('0f'), reason: null, added: [], removed: [], notes_added: [], notes_removed: [], ...over });
 const file = (sha256: string, name = 'Data/SKSE/Plugins/SkyCraft.dll') => ({ name, sha256 });
 const one = (value: unknown, diffs: unknown = {}, unavailable?: unknown) => reportViews([file(A)], { [A]: value }, diffs, unavailable)[0]!;
 // The synthetic files VA10 names, as their reports.
-const machO = report(A, { format: 'macho', analysis: 'none', reason: 'format-not-analysed', pe: null });
+const machO = report(A, { format: 'macho', pe: null, notes: ['no-imports'], macho: { fat: false, slices: [{ machine: 'arm64', kind: 'exe', linked_libraries: 0, imported_symbols: 0 }] } });
+const elf = report(A, { format: 'elf', analysis: 'none', reason: 'format-not-analysed', pe: null });
 const importFreePe = report(A, { notes: ['no-imports'] });
 const truncatedPe = report(A, { analysis: 'partial', reason: 'malformed', capabilities: [network] });
 const RLO = String.fromCodePoint(0x202E);
@@ -55,9 +56,9 @@ describe('report states: one fixed sentence or a capability list for every file'
         expect(bare.sentence).toBe('Only part of this file could be read (it is over a nosblox limit). The list may be incomplete.');
     });
     it('never draws a file it could not read as an empty capability list', () => {
-        const view = one(machO);
+        const view = one(elf);
         expect(view).toMatchObject({ state: 'none', lead: '', capabilities: [], notes: [] });
-        expect(view.sentence).toBe('nosblox cannot read this kind of file yet (macOS program). No capability list.');
+        expect(view.sentence).toBe('nosblox cannot read this kind of file yet (Linux program). No capability list.');
         expect(one(report(A, { format: 'elf', analysis: 'none', reason: 'format-not-analysed' })).sentence).toContain('(Linux program)');
         expect(one(report(A, { format: 'unknown', analysis: 'none', reason: 'empty' })).sentence).toBe('nosblox could not read this file (it is empty). No capability list.');
         expect(one(report(A, { format: 'zip', analysis: 'none', reason: 'bounds' })).sentence).toBe('nosblox could not read this file (it is over a nosblox limit). No capability list.');
@@ -114,7 +115,8 @@ describe('report states: one fixed sentence or a capability list for every file'
         for (const [id, text] of Object.entries(reportTexts.notes)) expect(one(report(A, { notes: [id] })).notes).toEqual([text]);
         for (const [id, text] of Object.entries(reportTexts.reasons)) expect(one(report(A, { analysis: 'partial', reason: id })).sentence).toContain(`(${text})`);
         for (const [id, text] of Object.entries(reportTexts.formats)) expect(one(report(A, { format: id, analysis: 'none', reason: 'format-not-analysed' })).sentence).toContain(`(${text})`);
-        expect(Object.keys(reportTexts.capabilities)).toEqual(['network', 'process-start', 'process-injection', 'credential-store', 'service-control', 'registry-write', 'dynamic-code', 'native-library']);
+        expect(Object.keys(reportTexts.capabilities)).toEqual(['network', 'process-start', 'process-injection', 'keychain-read', 'credential-store', 'service-control', 'registry-write', 'dynamic-code', 'native-library']);
+        expect(reportTexts.capabilities['keychain-read']).toBe('read saved passwords and keys from the macOS keychain');
         expect(Object.keys(reportTexts.notes)).toHaveLength(15);
         expect(one(report(A, { analysis: 'partial', reason: 'new-reason' })).sentence).toContain('(new-reason)');
         expect(one(report(A, { analysis: 'partial', reason: null })).sentence).toContain('(another reason)');
@@ -175,12 +177,12 @@ describe('report markup', () => {
         expect(page.indexOf('None of the listed capabilities found')).toBeLessThan(page.indexOf('Notes:'));
         expect(page).not.toContain('report-caps'); expect(page).not.toContain('report-lead');
     });
-    it.each([['a synthetic Mach-O header', machO, 'nosblox cannot read this kind of file yet (macOS program). No capability list.'],
+    it.each([['a synthetic Mach-O header', machO, 'None of the listed capabilities found in what nosblox read. This is not a safety result.'],
         ['an import-free PE', importFreePe, 'None of the listed capabilities found in what nosblox read. This is not a safety result.'],
         ['a truncated PE', truncatedPe, 'Only part of this file could be read (its layout is damaged or unexpected). The list may be incomplete.']])('%s shows its fixed sentence', (_name, value, sentence) => {
         const page = html(value);
         expect(page).toContain(`<p class="report-state">${sentence}</p>`);
-        if (value === machO) expect(page).not.toMatch(/report-caps|report-lead|<ul/);
+        if (value === machO) expect(page).toContain('lists no imports, which does not show what it can do');
     });
     it('bounds and escapes names that come from a file: bidi and control characters in a DLL name', () => {
         const dll = `evil${RLO}lld.23_2sw${ESC}[31m!connect`;
@@ -241,7 +243,7 @@ describe('consent screen: per-file reports above native consent', () => {
         expect(html).toContain('Approval is consent, not a safety verdict.');
         expect(html).not.toContain(consentTexts.reportsOff);
     });
-    it.each([['a full report', report(A, { capabilities: [network] })], ['the partial sentence', truncatedPe], ['the none sentence', machO], ['the no-report sentence', undefined]])('lets consent be given once %s is shown', (_name, value) => {
+    it.each([['a full report', report(A, { capabilities: [network] })], ['the partial sentence', truncatedPe], ['the none sentence', elf], ['the no-report sentence', undefined]])('lets consent be given once %s is shown', (_name, value) => {
         const html = render({ ...base, nativeApprovals: [native[0]!], capabilityReports: value ? { [A]: value } : {} });
         expect(html).toContain('class="report"');
         expect(agree(html)![1]).toBeUndefined();
@@ -334,10 +336,10 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
     const folders = { ...examplePortFolders, source: 'C:\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II' };
     // Group 1 holds the disabled attribute of the one Agree click.
     const approve = (html: string) => /<button class="btn btn-play"( disabled="")?>Agree and approve<\/button>/.exec(html);
-    it('shows the Mac outputs as files nosblox cannot read yet, with approval still possible', () => {
-        const mac = { [A]: { ...machO, sha256: A }, [B]: report(B, { format: 'macho', analysis: 'none', reason: 'format-not-analysed' }) };
+    it('shows full Mac output reports, with approval still possible', () => {
+        const mac = { [A]: { ...machO, sha256: A }, [B]: { ...machO, sha256: B } };
         const html = render({ status: status({ reports: mac, diffs: { [A]: diff({ reason: 'no-baseline', baseline_sha256: null }), [B]: diff({ reason: 'not-analysed' }) } }), folders });
-        expect(html.match(/nosblox cannot read this kind of file yet \(macOS program\)\. No capability list\./g)).toHaveLength(2);
+        expect(html.match(/None of the listed capabilities found in what nosblox read\./g)).toHaveLength(2);
         expect(html).toContain('No earlier approved version of this file to compare with.');
         expect(html).toContain('nosblox could not compare this file with the version you approved before.');
         expect(html).not.toContain('report-caps');
