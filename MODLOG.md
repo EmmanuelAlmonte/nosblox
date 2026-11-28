@@ -1199,8 +1199,10 @@ Coordinator (Claude), docs/playtest-kit.md, backlog MP4 and S8.2.
   `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` is gone and `G:\SteamLibrary\steamapps`
   has no `.acf` manifest. `nosblox games` finds no Skyrim; `nosblox status` still says
   SkyCraft `deployed` (transaction 34728-1791360254747088700-0) with a drift error.
-  This contradicts AGENTS.md ("SkyCraft is not installed now"). Cause unknown; no agent
-  wrote there. PC 1 facts for the kit: 10.0.0.197, network "MONT2.4" Private, identity
+  This contradicts AGENTS.md ("SkyCraft is not installed now"). The ledger and
+  transaction folders are unchanged since 2026-10-07 03:04, so no nosblox command wrote
+  there afterwards; the cause of the 2026-11-20 removal is unknown (consistent with a
+  Steam uninstall, not confirmed). PC 1 facts for the kit: 10.0.0.197, network "MONT2.4" Private, identity
   kind `local`, the three archives in the cache with pinned SHA-256; the two component
   archives copied to `Downloads\nosblox-pc2-components` and hash-checked.
 

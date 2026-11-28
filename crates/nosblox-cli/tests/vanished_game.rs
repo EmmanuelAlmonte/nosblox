@@ -1,0 +1,220 @@
+//! A deployment whose game files vanished from under it (seen on PC 1, 2026-11-28:
+//! the store removed the game and left nosblox's additions and ledger), then the
+//! same folder reinstalled with the same or a newer game build. Synthetic fixture
+//! trees only. These pin what already holds; the gaps found with them (a quick
+//! `verify` that passes, a raw I/O drift message, the window's "Game updated") are
+//! recorded in docs/backlog.md row RV1.
+use nosblox_core::{
+    deploy::{self, Change, Engine, PlanRequest},
+    util,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+struct Fixture {
+    root: PathBuf,
+    data: PathBuf,
+    game: PathBuf,
+}
+
+const EXE: &[u8] = b"synthetic executable; never launched";
+
+impl Fixture {
+    fn new() -> Self {
+        let root = test_paths::temp_root().join(format!("nosblox-vanished-{}", util::unique_id()));
+        let data = root.join("data");
+        let game = root.join("steam/steamapps/common/FixtureSkyrim");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(game.join("Data")).unwrap();
+        fs::write(root.join("steam/steamapps/appmanifest_489830.acf"),b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" }").unwrap();
+        fs::write(game.join("SkyrimSE.exe"), EXE).unwrap();
+        fs::write(game.join("original.ini"), b"original settings").unwrap();
+        fs::write(game.join("Data/Skyrim.esm"), b"synthetic master").unwrap();
+        Self { root, data, game }
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            .env("NOSBLOX_DATA_DIR", &self.data)
+            .arg("--steam-root")
+            .arg(self.root.join("steam"))
+            .arg("--data-dir")
+            .arg(&self.data)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn deploy(&self) {
+        let changes = vec![
+            Change {
+                path: "skse64_loader.exe".into(),
+                bytes: b"synthetic loader; never launched".to_vec(),
+            },
+            Change {
+                path: "Data/SKSE/Plugins/nosblox.dll".into(),
+                bytes: b"synthetic package bytes; never executed".to_vec(),
+            },
+        ];
+        let plan = deploy::plan(
+            PlanRequest {
+                package_id: "skycraft",
+                package_version: "fixture",
+                game_id: "skyrim-se",
+                root: &self.game,
+                game_executable: "SkyrimSE.exe",
+                external_state: vec!["external worlds preserved".into()],
+                full_baseline: true,
+            },
+            &changes,
+        )
+        .unwrap();
+        let store = nosblox_core::trust::TrustStore::new(&self.data).unwrap();
+        let collected = nosblox_core::reports::collect_plan(
+            &self.data,
+            &plan,
+            Some(&changes),
+            &nosblox_core::reports::Options::default(),
+        );
+        for required in nosblox_core::approval::set(&plan, &collected.memo).unwrap() {
+            store.approve(&required.artifact, true).unwrap();
+        }
+        Engine::with_steam_roots(&self.data, vec![self.root.join("steam")])
+            .unwrap()
+            .install(plan, &changes)
+            .unwrap();
+    }
+    fn vanish(&self) {
+        fs::remove_file(self.game.join("SkyrimSE.exe")).unwrap();
+        fs::remove_file(self.game.join("original.ini")).unwrap();
+        fs::remove_file(self.game.join("Data/Skyrim.esm")).unwrap();
+        fs::remove_file(self.root.join("steam/steamapps/appmanifest_489830.acf")).unwrap();
+    }
+    fn reinstall(&self, exe: &[u8]) {
+        fs::write(self.root.join("steam/steamapps/appmanifest_489830.acf"),b"\"AppState\" { \"appid\" \"489830\" \"name\" \"Synthetic Skyrim\" \"installdir\" \"FixtureSkyrim\" }").unwrap();
+        fs::write(self.game.join("SkyrimSE.exe"), exe).unwrap();
+        fs::write(self.game.join("original.ini"), b"original settings").unwrap();
+        fs::write(self.game.join("Data/Skyrim.esm"), b"synthetic master").unwrap();
+    }
+    fn tree(&self) -> Vec<String> {
+        fn walk(base: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if path.is_dir() {
+                    out.push(format!("{rel}/"));
+                    walk(base, &path, out);
+                } else {
+                    out.push(rel);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if self.game.exists() {
+            walk(&self.game, &self.game, &mut out);
+        }
+        out.sort();
+        out
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn json(out: &Output) -> serde_json::Value {
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn ledger_bytes(f: &Fixture) -> Vec<u8> {
+    fs::read(f.data.join("ledgers/skycraft.json")).unwrap()
+}
+
+const BASELINE: [&str; 4] = ["Data/", "Data/Skyrim.esm", "SkyrimSE.exe", "original.ini"];
+
+#[test]
+fn a_vanished_game_refuses_repair_and_uninstall_and_writes_nothing() {
+    let f = Fixture::new();
+    f.deploy();
+    f.vanish();
+    let tree = f.tree();
+    let ledger = ledger_bytes(&f);
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(status[0]["state"], "deployed");
+    assert_eq!(status[0]["game_drift"], true);
+    assert!(status[0]["drift_error"].is_string());
+    for args in [
+        &["repair", "skycraft", "--json"][..],
+        &["uninstall", "skycraft", "--yes", "--json"][..],
+    ] {
+        let out = f.run(args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).starts_with("INSTALLATION_AUTHORITY:"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(f.tree(), tree, "{args:?} changed the game folder");
+        assert_eq!(ledger_bytes(&f), ledger, "{args:?} changed the ledger");
+    }
+}
+
+#[test]
+fn a_same_build_reinstall_lets_uninstall_restore_exactly() {
+    let f = Fixture::new();
+    f.deploy();
+    f.vanish();
+    f.reinstall(EXE);
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(
+        (
+            status[0]["state"].as_str(),
+            status[0]["game_drift"].as_bool()
+        ),
+        (Some("deployed"), Some(false))
+    );
+    let restored = json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]));
+    assert_eq!(restored["state"], "restored");
+    assert_eq!(f.tree(), BASELINE);
+    assert_eq!(
+        json(&f.run(&["verify", "skycraft", "--full"]))["state"],
+        "restored"
+    );
+}
+
+#[test]
+fn a_newer_build_reinstall_is_drift_and_uninstall_still_restores_and_keeps_it() {
+    let newer = b"synthetic executable, a newer game build";
+    let f = Fixture::new();
+    f.deploy();
+    f.vanish();
+    f.reinstall(newer);
+    let status = json(&f.run(&["status", "--json"]));
+    assert_eq!(
+        (
+            status[0]["state"].as_str(),
+            status[0]["game_drift"].as_bool()
+        ),
+        (Some("deployed"), Some(true))
+    );
+    let restored = json(&f.run(&["uninstall", "skycraft", "--yes", "--json"]));
+    assert_eq!(restored["state"], "restored");
+    assert_eq!(f.tree(), BASELINE);
+    assert_eq!(fs::read(f.game.join("SkyrimSE.exe")).unwrap(), newer);
+    assert_eq!(json(&f.run(&["verify", "skycraft"]))["state"], "restored");
+}
+
+#[path = "../../nosblox-core/tests/test_paths.rs"]
+mod test_paths;

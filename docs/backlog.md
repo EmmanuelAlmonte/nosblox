@@ -201,6 +201,19 @@ nosblox, and nothing from the NDK. No real package can be tipped yet: `tipRecipi
 is empty in both manifests, and a real key is added only from the creator's official
 source with Emma's approval.
 
+### Reliability: a deployment whose game vanished (coordinator, 2026-11-28)
+
+Next measurable goal after the 2026-11-19 rows, from a real gap: on PC 1 the store
+removed Skyrim and left nosblox's additions and a `deployed` ledger (MODLOG.md
+2026-11-28). In scope under Milestone 1 (deploy, launch, exact restoration, status,
+verify, repair). Deploy is high risk (AGENTS.md): any behaviour change needs spec text,
+a lane off `main`, an independent review and Emma's yes before merge.
+
+| ID | Item | Status | Evidence |
+|---|---|---|---|
+| RV1 | Pin what holds when the game vanishes, and after a same-folder reinstall | done (fixture-tested, Mac) | `crates/nosblox-cli/tests/vanished_game.rs` (3 tests, synthetic trees): with the game files and the store manifest gone, `repair` and `uninstall --yes` refuse with `INSTALLATION_AUTHORITY` and change neither the folder nor the ledger; after a same-build reinstall `uninstall` restores to the baseline and `verify --full` passes; after a newer-build reinstall `status` reports drift, `uninstall` restores, keeps the new executable and `verify` passes. Negative control: ignoring the installation-authority check fails the first test. Not run on Windows (SSH there is elevated) |
+| RV2 | Gaps found by RV1 | todo (fix needs a lane, review and Emma's yes) | (a) Quick `verify` of a `deployed` ledger exits 0 ("deployed") with every game file gone: it checks only nosblox's own writes and verified-present files, not that the baseline members still exist (`deploy.rs` `Engine::verify`); `verify --full` does catch it (FULL_HASH_MISMATCH), but only with a full baseline. (b) `status --json` gives `drift_error: "IO: No such file or directory (os error 2)"` (Windows: "The system cannot find the file specified") instead of naming the missing game executable. (c) The window maps `game_drift` to "Game updated · review needed" and the update guide (`EntryTile.tsx`, `PackageScreen.tsx`), which is wrong advice when the game is gone. (d) The `INSTALLATION_AUTHORITY` refusal names no remedy (reinstall the game in the same folder through its store, then Remove). Proposed: a listing-only membership check in quick `verify` (no hashing, so the ~15 GB rule holds), a `GAME_MISSING` code and plain message in `status`, and a "Game missing" state and remedy in the window |
+
 ### Later: Ready Player One direction (Emma, 2026-10-25)
 
 Saved for later; not started. Each overturns a current rule, so each needs Emma's go-ahead and a spec first.
