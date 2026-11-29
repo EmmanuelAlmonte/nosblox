@@ -1384,3 +1384,56 @@ whether the relay passes ephemeral (kind 21059) presence.
 - Eight desktop test folders were removed only when the test passed. A guard now
   removes each one when the test fails too. A deliberate failure left 0 folders with the
   guard and 2 without it. Tauri 149 passed after the change.
+
+## 2026-11-29 - LX5: invite to join, live on one PC with two real instances
+
+Emma, 2026-11-29: "I clicked Join in NosBlox's Play Together menu, but nothing happened
+in BO2Rust", then "get it running locally first and confirm the invite join feature
+works on two real separate nosblox instances and two bo2 instances but just running on
+this machine". Coordinator (Claude), PC 1 only; the Mac was not touched. Gate 3 for
+BO2Rust on this PC: Emma's 2026-10-25 approval. nosblox `ux/lx3-launch-failures` at
+3fd12e6, BO2Rust 5211c776.
+
+Setup: two `nosblox-desktop.exe` (debug) with their own `NOSBLOX_DATA_DIR` and WebView2
+folders under `%LOCALAPPDATA%\nosblox-dev` (`pc-host`, a new identity; `pc-player`, the
+test identity of 2026-10-26), each with its own approvals, runtime, assets and sessions
+(the BO2Rust data of `pc-player` copied to `pc-host`). Relay: `dev-relay --bind
+10.0.0.197:7777` (nostr-sdk LocalRelay, in memory), the same one for both. Emma's own
+relay refuses the second test key (`RELAY_AUTH_REFUSED`; its allowlist holds her two
+real keys), so the run on it waits for her. Driven through the real windows over the
+WebView2 DevTools ports; the game windows by posted window messages and `PrintWindow`.
+
+Root causes, from a rehearsal on the build before the fix (7cfed25):
+- After Accept the window opens the BO2Rust page, and only the rail's 90 s check
+  fetched the join details: they reached the friend 93 s after Accept, although the
+  host's watcher sent them within seconds. Join existed only in Play together.
+- After a confirmed Join the page still read "In your lobby · friends can join" for
+  about 15 s while SD13 closed the own lobby, then "Connecting to your friend at an
+  unknown address": it looked as if nothing happened. The join itself worked (admitted
+  in about 100 s, both in one match).
+- A fresh invite reached the friend only at the next 90 s check (found on the run of
+  the fixed build; a manual Sync showed it at once).
+
+Fixes (86cd13c, 3fd12e6): the backend looks every 5 s (every 30 s after 2 min) for the
+details of accepted invites on any page, and emits `invites://changed`; the host's sends
+emit it too. The BO2Rust page lists friends' lobbies: "Waiting for <name>'s lobby
+details…", then Join with the SD13 dialog. The page reads "Joining your friend…" while
+a join runs. Invites are checked every 15 s. `port-actions.log` gains `details-sent`,
+`details-received` and `details-check` lines. `port_status` starts the session watcher
+for an app restarted over a running lobby.
+
+Live run on the final build (both pressed Play first, then A invited B):
+- Play: both lobbies open in 48 s (two BO2 windows).
+- Invite: on B's book 13 s after Send, with no Sync; the rail read "1 invite waiting".
+- Accept on B (Play together) opened the BO2Rust page; Join showed there 6 s later
+  (`details-sent` on A, `details-received` on B, 4 s apart).
+- Join: the dialog said B's own lobby closes first; `join error=SESSION_RUNNING`,
+  `stop ok`, `join-closes-own-session ok`, `join ok`. Page: "Joining your friend…"
+  47 s, "Connecting… 10.0.0.197:64936" 16 s, "Joined" 63 s after Join.
+- A's CUSTOM GAMES: "2 Players (2 Max)", Guest and Host; B: "Waiting for host". A:
+  START MATCH, both CHOOSE CLASS, both in one TDM match on Raid (clocks 9:56 and 9:55).
+- An earlier run of the same build (with the 90 s invite check) passed the same way.
+Not tested: Emma's relay with two identities, a kill between players (needs a player),
+the Mac. Checks: npm 1475 passed, typecheck and lint clean; Tauri 182 passed, 1 ignored,
+clippy `-D warnings` and fmt clean. Evidence (screenshots, action logs, status lines) is
+in the coordinator's scratchpad, not in the repository.
