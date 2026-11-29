@@ -1259,6 +1259,17 @@ impl Ports {
         self.data.join("desktop").join(ACTIONS_LOG)
     }
 
+    /// LX5: one `details-sent` line per invite whose join details went out, and the
+    /// window is told so its Sent list reads "Join details sent" at once.
+    pub(crate) fn sent(&self, hub: &SocialHub, invites: Vec<String>) {
+        for invite in &invites {
+            self.record("details-sent", Some(invite), &Ok(String::new()));
+        }
+        if !invites.is_empty() {
+            hub.invites_changed();
+        }
+    }
+
     /// Appends `<unix seconds> <action> [invite=<id>] ok|error=<CODE>`. Only the error
     /// code is kept, never the message, so no path, address or secret is written. Best
     /// effort: a failed write never changes the action's result. Past
@@ -1654,7 +1665,7 @@ pub(crate) async fn host(
     log.record("play", None, &result);
     let result = result?;
     runtime.set_running(true);
-    hub.send_port_sessions().await;
+    log.sent(hub, hub.send_port_sessions().await);
     let _ = hub.refresh_presence_now().await;
     Ok(result)
 }
@@ -1742,6 +1753,8 @@ pub(crate) async fn stop(
 /// refreshes presence, and the tracked joiner's admission marks its invite joined.
 /// A session that ended by itself (its window closed, the host stopped) revokes the
 /// sent BO2Rust invites as Stop does: that lobby is gone (JF7).
+/// The `port_status` command uses [`look`], which also returns the facts.
+#[cfg(test)]
 pub(crate) async fn status(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
@@ -1753,7 +1766,7 @@ pub(crate) async fn status(
         .map(|(view, _)| view)
 }
 
-/// [`status`], with the facts it acted on.
+/// The status view, with the facts it acted on.
 async fn look(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
@@ -1802,12 +1815,16 @@ pub(crate) async fn watch(
             Ok(())
         })
         .await;
-        let looked = match ports() {
-            Ok(ports) => look(hub, runtime, ports, PORT_PACKAGE.into()).await,
-            Err(error) => Err(error),
+        let located = ports();
+        let looked = match &located {
+            Ok(ports) => look(hub, runtime, ports.clone(), PORT_PACKAGE.into()).await,
+            Err(error) => Err(error.clone()),
         };
         if looked.as_ref().is_ok_and(|(_, facts)| facts.hosting) {
-            hub.sync_port_invites().await;
+            let sent = hub.sync_port_invites().await;
+            if let Ok(ports) = &located {
+                ports.sent(hub, sent);
+            }
         }
         failures = if looked.is_ok() { 0 } else { failures + 1 };
     }
@@ -1833,13 +1850,18 @@ fn spawn_watch(app: &tauri::AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn port_status(
+    app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<SocialHub>>,
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
 ) -> Result<Response, String> {
-    status(hub.inner(), runtime.inner(), Ports::locate()?, package)
-        .await
-        .map(Response::new)
+    let (view, facts) = look(hub.inner(), runtime.inner(), Ports::locate()?, package).await?;
+    // LX5: an app started over a running session (a restart) watches it too, so a
+    // friend's accept still gets join details within seconds.
+    if facts.running {
+        spawn_watch(&app);
+    }
+    Ok(Response::new(view))
 }
 #[tauri::command]
 pub(crate) async fn port_folders_get(package: String) -> Result<Response, String> {

@@ -518,6 +518,16 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     revokeInvite(id: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_revoke', { inviteId: id }); }
     markJoined(id: string): Promise<ReceivedInvite> { return this.invoke('invite_mark_joined', { inviteId: id }); }
+    /** The backend's `invites://changed` event (social.rs `invites_changed`); it carries nothing. */
+    onInvitesChanged(listener: () => void): () => void {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        let live = true;
+        let stop: (() => void | Promise<void>) | null = null;
+        void events.listen('invites://changed', () => { if (live) listener(); })
+            .then(unlisten => { if (live) stop = unlisten; else void unlisten(); }, () => { /* No event: pages still re-read on their own timers. */ });
+        return () => { live = false; if (stop) void stop(); };
+    }
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]> { return this.invoke('connect_candidates', { port }); }
     checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck> { return this.invoke('connect_probe', { host, port }); }
     /** S7.2b F3: host errors arrive as strings; keep them verbatim as Error messages, as `invoke` does. */

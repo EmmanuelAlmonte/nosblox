@@ -627,6 +627,11 @@ export interface InviteApi {
      * ahead of the clock. Call only after the player confirmed. Received messages stay received.
      */
     resetSignalClockFloor(confirmed: true): Promise<void>;
+    /**
+     * LX5: calls `listener` when the invite book changed without a window request (join details
+     * arrived, or this host sent them); returns the unsubscribe function. Absent in the mock.
+     */
+    onInvitesChanged?(listener: () => void): () => void;
 }
 /** NIP-46 remote signer (docs/design/social-m2-signer.md). */
 export interface SignerApi {

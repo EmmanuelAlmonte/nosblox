@@ -401,7 +401,7 @@ async fn presence_refresh_does_not_make_other_commands_wait_for_the_batch() {
     })
     .await;
     hub.invites_get().await.unwrap();
-    assert_eq!(hub.sync_port_invites().await, 0);
+    assert!(hub.sync_port_invites().await.is_empty());
     let done = sent.lock().unwrap().len();
     assert!(
         done < keys.len(),
@@ -1847,7 +1847,7 @@ fn hublock_ports(dir: &TestDir) -> crate::ports::Ports {
 async fn hublock_other_commands(hub: &Arc<SocialHub>, ports: crate::ports::Ports) {
     tokio::time::timeout(Duration::from_secs(2), async {
         hub.invites_get().await.unwrap();
-        assert_eq!(hub.sync_port_invites().await, 0);
+        assert!(hub.sync_port_invites().await.is_empty());
         crate::ports::stop(
             hub,
             &crate::ports::PortRuntime::default(),

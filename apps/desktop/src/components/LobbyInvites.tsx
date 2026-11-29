@@ -1,0 +1,107 @@
+import { useEffect, useRef, useState } from 'react';
+import type { LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
+import { contactName, shortNpub } from '../api/socialMapping';
+import { inviteErrorMessage } from '../api/socialErrors';
+import { PORT_ID } from '../api/ports';
+import { PortJoinDialog, compatLabel } from './Invites';
+import type { Notify } from './shared';
+
+/**
+ * A friend's BO2Rust lobby on the BO2Rust page (LX5). Accept opens this page, so the player
+ * waits here: the join details arrive by themselves (the backend looks every 5 s) and Join
+ * appears here, not only in Play together. The Invites list and this panel share the join.
+ */
+
+export const lobbyTexts = {
+    title: "Friends' lobbies",
+    waiting: (name: string) => `Waiting for ${name}'s lobby details…`,
+    waitingHint: (name: string) => `They arrive here by themselves while ${name} hosts. If ${name} has not pressed Play yet, they arrive once ${name} does.`,
+    hosting: (name: string) => `${name} is hosting a lobby`,
+    join: 'Join',
+    setUp: 'Finish the steps on this page to join.',
+};
+
+/** True when BO2Rust runs on this PC, or an action is starting it: a join then closes it first (SD13). */
+export async function portRunningHere(api: LauncherApi): Promise<boolean> {
+    const task = api.portTask(PORT_ID);
+    if (task?.running && ['hosting', 'starting', 'joining', 'stopping'].includes(task.kind)) return true;
+    return api.getPortStatus(PORT_ID).then(status => status.session.running, () => false);
+}
+
+/**
+ * Starts the confirmed join. It runs on; the BO2Rust page shows its progress and outcome. A
+ * refusal that never became the page's task (PORT_BUSY) is said here, not dropped.
+ */
+export function startLobbyJoin(api: LauncherApi, invite: ReceivedInvite, running: boolean, notify: Notify): void {
+    void api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: running }).catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : String(e);
+        if (api.portTask(PORT_ID)?.error !== message) notify(inviteErrorMessage(e), 'error');
+    });
+}
+
+/** A received BO2Rust invite that waits for details or can be joined now. */
+export function lobbyInvite(invite: ReceivedInvite, now = Date.now()): boolean {
+    if (invite.packageId !== PORT_ID) return false;
+    const seconds = now / 1000;
+    if (invite.state.state === 'accepted') return seconds < invite.expiresAt;
+    return invite.state.state === 'joinable' && invite.state.descriptor.join.kind === 'port-lobby' && seconds < invite.state.sessionExpiresAt;
+}
+
+/** How often the panel re-reads the local invite book while one waits (no relay call; the backend fetches). */
+export const LOBBY_READ_MS = 5_000;
+
+export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify }) {
+    const [invites, setInvites] = useState<ReceivedInvite[]>([]);
+    const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
+    const [local, setLocal] = useState(false);
+    const [joining, setJoining] = useState<{ invite: ReceivedInvite; running: boolean } | null>(null);
+    const notifyRef = useRef(notify); notifyRef.current = notify;
+    const live = useRef(true);
+    useEffect(() => {
+        live.current = true;
+        const read = async () => {
+            try {
+                const [identity, lists] = await Promise.all([api.getIdentity(), api.getInvites()]);
+                if (!live.current) return;
+                setLocal(identity?.kind === 'local');
+                setInvites(lists.received.filter(invite => lobbyInvite(invite)));
+            }
+            catch { /* The Invites list reports errors; this panel shows what it last read. */ }
+        };
+        void read();
+        void api.getSocial().then(social => { if (live.current) setSnapshot(social); }, () => undefined);
+        const stop = api.onInvitesChanged?.(() => void read());
+        const timer = setInterval(() => void read(), LOBBY_READ_MS);
+        return () => { live.current = false; stop?.(); clearInterval(timer); };
+    }, [api]);
+    if (!local || !invites.length) return null;
+    const person = (invite: ReceivedInvite) => {
+        const contact = snapshot?.contacts.find(entry => entry.pubkey === invite.host);
+        return contact ? contactName(contact) : shortNpub(invite.hostNpub);
+    };
+    const askJoin = async (invite: ReceivedInvite) => {
+        const running = await portRunningHere(api);
+        if (live.current) setJoining({ invite, running });
+    };
+    return <section className="panel lobby-invites" aria-label={lobbyTexts.title}>
+        <h2>{lobbyTexts.title}</h2>
+        <ul className="invite-list">{invites.map(invite => {
+            const name = person(invite);
+            if (invite.state.state === 'accepted') return <li className="invite-item" key={invite.inviteId}>
+                <p role="status"><span className="loading-dot"/><bdi>{lobbyTexts.waiting(name)}</bdi></p>
+                <p className="hint">{lobbyTexts.waitingHint(name)}</p>
+            </li>;
+            const ready = invite.compat?.status === 'ready';
+            return <li className="invite-item" key={invite.inviteId}>
+                <p><strong><bdi>{lobbyTexts.hosting(name)}</bdi></strong></p>
+                <p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                {ready ? <div className="actions"><button className="btn btn-play" onClick={() => void askJoin(invite)}>{lobbyTexts.join}</button></div>
+                    : <p className="hint">{lobbyTexts.setUp}</p>}
+            </li>;
+        })}</ul>
+        {joining && <PortJoinDialog name={person(joining.invite)} closesOwn={joining.running} cancel={() => setJoining(null)} confirm={() => {
+            const { invite, running } = joining; setJoining(null);
+            startLobbyJoin(api, invite, running, notifyRef.current);
+        }}/>}
+    </section>;
+}

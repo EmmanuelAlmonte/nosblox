@@ -339,6 +339,8 @@ export const portTexts = {
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',
+    /** LX5: from the confirmed Join until the joiner session reports (it closes this PC's own lobby first). */
+    joining: 'Joining your friend… Building the world can take 1–2 minutes, then your game window opens in their lobby.',
 } as const;
 
 /**

@@ -10,7 +10,7 @@ import { consentShown, readEvidence, reportTexts, reportViews } from '../api/rep
 import { CheckPanel } from './checks/CheckBadges';
 import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
-import { consentTexts, failureTexts, itemTexts, stepTexts } from './setup/setupTexts';
+import { consentTexts, failureTexts, itemTexts, portTexts, stepTexts } from './setup/setupTexts';
 import { launchKinds, portDiagnosis, type PortDiagnosis, type PortFixStep } from './portFailure';
 import './ports.css';
 // BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
@@ -103,12 +103,13 @@ export function sessionLabel(session: PortSession): string {
 
 /** One line for a running session, or for the join that ended last. */
 export function sessionText(session: PortSession): string {
-    const address = session.address ?? 'an unknown address';
+    // The joiner's address is unknown until its session reports it: say nothing rather than "an unknown address".
+    const at = session.address ? ` at ${session.address}` : '';
     if (session.kind === 'host') return 'friends can join with an invite.';
     if (session.kind === 'join') {
-        if (session.join?.state === 'admitted') return `Joined your friend's lobby at ${address}.`;
+        if (session.join?.state === 'admitted') return `Joined your friend's lobby${at}.`;
         if (session.join?.state === 'failed') return joinFailureText(session.join.failure);
-        return `Connecting to your friend at ${address}… Building the world can take 1–2 minutes.`;
+        return `Connecting to your friend${at}… Building the world can take 1–2 minutes.`;
     }
     return '1 server and 2 game windows on this PC (Developer mode).';
 }
@@ -201,7 +202,7 @@ export function PortPlayControls({ view, phase, devMode, blocked = false, play, 
     const session = view.status.session;
     const ready = portReady(view);
     const busy = phase !== null;
-    if (session.running) return <div className="actions port-actions"><p role="status"><b>{sessionLabel(session)}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
+    if (session.running) return <div className="actions port-actions"><p role="status">{phase === 'joining' ? portTexts.joining : <><b>{sessionLabel(session)}</b> {sessionText(session)}</>}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
     return <div className="port-play">
         <div className="actions port-actions">
             <button className="btn btn-play" disabled={!ready || busy || blocked} onClick={play}>{phase === 'hosting' ? 'Opening lobby…' : 'Play'}</button>

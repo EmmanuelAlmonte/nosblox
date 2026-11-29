@@ -5,6 +5,7 @@ import { missingGameMessage, primaryAction } from '../api/policy';
 import { features, mockMode } from '../features';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { inviteIdentityNote } from '../components/Invites';
+import { LobbyInvites } from '../components/LobbyInvites';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
@@ -320,7 +321,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const primaryBusy = busy || planning || port.phase !== null;
     const primaryDisabled = primary?.kind === 'blocked' || primary?.kind === 'ready' || primary?.kind === 'playing' || primary?.kind === 'checking';
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
-    const portProgress = portPage && port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
+    // LX5: while a confirmed join closes this PC's own lobby, the page must not read "In your lobby".
+    const portProgress = !portPage ? '' : port.phase === 'joining' ? portTexts.joining
+        : port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
     const componentNames = pkg ? pkg.components.map(component => component.name ?? component.title).join(itemTexts.update.namesJoin) : '';
     const gameNames = pkg ? pkg.games.map(game => Object.hasOwn(gameLookup, game) ? gameLookup[game].name : game) : [];
     const kindLine = pkg ? [itemTexts.kind[pkg.kind], gameNames.length ? itemTexts.kindFor(gameNames.join(itemTexts.gamesJoin)) : '', extras.platforms ?? ''].filter(Boolean).join(' · ') : '';
@@ -411,6 +414,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {portPage && port.problem && <PortFailureNotice text={port.problem.text} failure={port.failure} onFix={portRunning ? undefined : openPortStep}/>}
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
       {portPage && !port.problem && portJoinFailed && port.view && <PortFailureNotice text={sessionText(port.view.status.session)} failure={joinFailure(port.view.status.session)} onFix={openPortStep}/>}
+      {portPage && features.invites && <LobbyInvites api={api} notify={notify}/>}
       {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
         <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{!onMac() && <li>{portTexts.firewallLine}</li>}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}

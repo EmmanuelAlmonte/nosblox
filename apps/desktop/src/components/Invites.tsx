@@ -5,6 +5,7 @@ import { clockBehindTimes, clockResetTexts, inviteErrorMessage, socialErrorCode 
 import { PORT_ID } from '../api/ports';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
+import { portRunningHere, startLobbyJoin } from './LobbyInvites';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -210,6 +211,13 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         })();
         return () => { session.current++; clearInterval(timer); };
     }, [api, revision]);
+    // LX5: join details the backend fetched by itself, or sent as host, show at once.
+    useEffect(() => api.onInvitesChanged?.(() => {
+        const request = session.current; const version = bookRevision.current;
+        void api.getInvites().then(next => {
+            if (request === session.current && version === bookRevision.current && !working.current) setLists(next);
+        }, () => undefined);
+    }), [api]);
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
     useEffect(() => {
         if (!awaitingDetails) return;
@@ -247,9 +255,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     /** SD13: the join dialog says when BO2Rust already runs here (a Play lobby, open or still opening). */
     const askJoin = async (invite: ReceivedInvite) => {
         const request = session.current;
-        const task = api.portTask(PORT_ID);
-        let running = Boolean(task?.running && ['hosting', 'starting', 'joining', 'stopping'].includes(task.kind));
-        if (!running) running = await api.getPortStatus(PORT_ID).then(status => status.session.running, () => false);
+        const running = await portRunningHere(api);
         if (request === session.current) setJoining({ invite, running });
     };
     const clockTimes = clockError === null ? null : clockBehindTimes(clockError);
@@ -310,12 +316,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         </Dialog>}
         {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} closesOwn={joining.running} cancel={() => setJoining(null)} confirm={() => {
             const { invite, running } = joining; setJoining(null);
-            // The join runs on; the BO2Rust page shows its progress and outcome. A refusal that
-            // never became the page's task (PORT_BUSY) is said here, not dropped (Emma, 2026-11-29).
-            void api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: running }).catch((e: unknown) => {
-                const message = e instanceof Error ? e.message : String(e);
-                if (api.portTask(PORT_ID)?.error !== message) notifyRef.current(inviteErrorMessage(e), 'error');
-            });
+            // The join runs on; the BO2Rust page shows its progress and outcome (Emma, 2026-11-29).
+            startLobbyJoin(api, invite, running, notifyRef.current);
             open(invite.packageId);
         }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}

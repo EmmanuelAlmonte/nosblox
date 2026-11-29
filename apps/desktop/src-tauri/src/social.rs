@@ -54,6 +54,9 @@ struct Ready {
     zap_client: Option<nosblox_social::zap_http::ZapClient>,
 }
 
+/// The event `invites_changed` sends; src/api/tauri.ts listens for it.
+pub(crate) const INVITES_CHANGED: &str = "invites://changed";
+
 pub(crate) struct SocialHub {
     init: Result<Ready, String>,
     service: Mutex<Option<Arc<SocialService>>>,
@@ -75,6 +78,8 @@ pub(crate) struct SocialHub {
     pub(crate) zap_session: StdMutex<Option<String>>,
     app: StdMutex<Option<tauri::AppHandle>>,
     auth_url: StdMutex<Option<String>>,
+    /// A join-details watch runs (signal.rs `spawn_details_watch`).
+    pub(crate) details_watch: AtomicBool,
 }
 
 struct HubAuthSink(Weak<SocialHub>);
@@ -319,11 +324,21 @@ impl SocialHub {
             zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
+            details_watch: AtomicBool::new(false),
         })
     }
 
     pub(crate) fn set_app(&self, app: tauri::AppHandle) {
         *self.app.lock().unwrap() = Some(app);
+    }
+
+    /// Tells the window that the invite book changed without a window request (join
+    /// details arrived, or the host sent them), so every page re-reads it at once.
+    pub(crate) fn invites_changed(&self) {
+        let app = self.app.lock().unwrap().clone();
+        if let Some(app) = app {
+            let _ = app.emit(INVITES_CHANGED, ());
+        }
     }
 
     fn auth_sink(self: &Arc<Self>) -> Arc<dyn AuthUrlSink> {
@@ -396,6 +411,7 @@ impl SocialHub {
             zap_session: StdMutex::new(None),
             app: StdMutex::new(None),
             auth_url: StdMutex::new(None),
+            details_watch: AtomicBool::new(false),
         })
     }
 

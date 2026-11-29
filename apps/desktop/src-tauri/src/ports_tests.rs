@@ -1800,7 +1800,7 @@ async fn ja13_host_invite_join_admit_and_stop_through_the_backend() {
         HostedInviteState::SessionSent
     );
     seen.push(("host invites_sync hosting", body(sync)));
-    assert_eq!(a.send_port_sessions().await, 0);
+    assert!(a.send_port_sessions().await.is_empty());
     assert_eq!(sessions_sent(a).await, 1);
     let view = status(
         a,
@@ -2374,6 +2374,86 @@ async fn watch_sends_join_details_soon_after_a_friend_accepts() {
     assert!(
         matches!(state, ReceivedInviteState::Joinable { .. }),
         "{state:?}"
+    );
+    friends.shutdown().await;
+}
+
+/// LX5: after Accept, `details_watch` on the friend's PC fetches the join details by
+/// itself (no Invites panel check, which runs every 90 s while Play together is
+/// closed), writes one diagnostics line, and ends once nothing waits. The host's
+/// look returns the invite it sent, which `Ports::sent` records.
+#[tokio::test]
+async fn details_watch_fetches_join_details_soon_after_accept() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("lx5-host"), Fake::port("lx5-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let runtime = PortRuntime::default();
+    host(
+        a,
+        &runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    let id = a
+        .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id
+        .clone();
+    b.invites_sync().await.unwrap();
+    b.invite_respond(id.clone(), true).await.unwrap();
+    // Nothing reached the friend yet: one look finds the invite still waiting.
+    let look = b.look_for_details().await;
+    assert!(look.waiting && look.arrived.is_empty(), "{look:?}");
+    let sent = a.sync_port_invites().await;
+    assert_eq!(sent, vec![id.clone()]);
+    host_cli.ports.sent(a, sent);
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = Arc::clone(&lines);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::signal::details_watch(
+            b,
+            Duration::from_millis(50),
+            move |action, invite, result| {
+                log.lock().unwrap().push(format!(
+                    "{action} {} {}",
+                    invite.unwrap_or("-"),
+                    result.is_ok()
+                ));
+            },
+        ),
+    )
+    .await
+    .expect("the details watch did not end after the details arrived");
+    assert!(matches!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Joinable { .. }
+    ));
+    assert_eq!(
+        *lines.lock().unwrap(),
+        vec![format!("details-received {id} true")]
+    );
+    assert!(!b.details_watch.load(std::sync::atomic::Ordering::SeqCst));
+    let host_log = std::fs::read_to_string(host_cli.ports.actions_log()).unwrap();
+    assert!(
+        host_log
+            .lines()
+            .any(|line| line.ends_with(&format!(" details-sent invite={id} ok"))),
+        "{host_log}"
+    );
+    // With nothing awaited, a look fetches nothing and a watch ends at once.
+    let look = b.look_for_details().await;
+    assert!(
+        !look.waiting && !look.changed && look.error.is_none(),
+        "{look:?}"
     );
     friends.shutdown().await;
 }
