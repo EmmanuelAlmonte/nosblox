@@ -1431,3 +1431,17 @@ this PC to the invited version first." npub17vnm… is PC 1.
   over SSH failed (`errSecInternalComponent`), so the binary is ad-hoc and the keychain
   will ask again.
 - Not tested: no unit test added; the window flow is Emma's live test.
+
+## 2026-11-28 - BO2Rust page: failed launch names the check and offers its fix
+
+Emma: "Prism → clearer launch failures ... I'd start with BO2Rust's launch errors."
+Built by a Claude subagent (8d83a1d, 353583d); Prism's ordered launch steps taken as an
+idea only (GPL-3; no code or text copied).
+- `components/portFailure.ts` maps CLI and join codes to one of six checks (game files,
+  runtime built, runtime approved, game data, network, game start) and at most one fix step
+  (Locate game files, Build again, Review approval, Re-import game data). Unknown codes keep
+  the old notice. The primary button reads "Checking…" until the first port-status.
+- Coordinator re-ran on PC 1: typecheck and lint clean; vitest 48 files, 1453 passed.
+  Mapping read and accepted. Not tested: a running window (neither app was rebuilt).
+- Not done: backlog row (backlog.md holds the other lane's staged edits); the Legendary-
+  style My Games / Verify files idea (later).
