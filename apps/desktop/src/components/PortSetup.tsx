@@ -10,7 +10,8 @@ import { consentShown, readEvidence, reportTexts, reportViews } from '../api/rep
 import { CheckPanel } from './checks/CheckBadges';
 import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
-import { consentTexts, itemTexts, stepTexts } from './setup/setupTexts';
+import { consentTexts, failureTexts, itemTexts, stepTexts } from './setup/setupTexts';
+import { launchKinds, portDiagnosis, type PortDiagnosis, type PortFixStep } from './portFailure';
 import './ports.css';
 // BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
 // the item page's stepper shows one step at a time, the consent step approves exactly the built
@@ -55,6 +56,40 @@ export function portOutcome(kind: PortTaskKind, failure: string | null): { notic
         return { notice: 'Build finished. Check the files, then approve them.', problem: null };
     if (problem.code && joinCodes.has(problem.code)) return { notice: '', problem: { code: problem.code, text: joinFailureText(problem.code) } };
     return { notice: '', problem };
+}
+
+/** A launch failure the page can name: its check, why, the one fix, and the technical line for Details. */
+export interface PortFailure { diagnosis: PortDiagnosis; detail: string }
+/** The CLI's `CODE: message` without its exit suffix, as the diagnosis reads it. */
+const failureLine = (failure: string): string => failure.trim().replace(/\s*\(CLI exit -?\d+\)$/, '');
+/** A Play, Join or Test that ended with a known code; null for any other action or code. */
+export function portFailure(kind: PortTaskKind, failure: string | null): PortFailure | null {
+    if (!failure || !launchKinds.has(kind)) return null;
+    const line = failureLine(failure);
+    const diagnosis = portDiagnosis(line);
+    return diagnosis ? { diagnosis, detail: line } : null;
+}
+/** The join that ended last, with a failure ID port-status recorded, when that ID is known. */
+export function joinFailure(session: PortSession): PortFailure | null {
+    if (session.running || session.kind !== 'join' || session.join?.state !== 'failed') return null;
+    const diagnosis = portDiagnosis(session.join.failure);
+    return diagnosis ? { diagnosis, detail: session.join.failure } : null;
+}
+
+/**
+ * A failed Play, Join or Test: which check failed, why, and the action that opens its step. A
+ * failure the page cannot name keeps the plain message, exactly as before.
+ */
+export function PortFailureNotice({ text, failure, onFix }: { text: string; failure: PortFailure | null; onFix?: (step: PortFixStep) => void }) {
+    if (!failure) return <div className="notice error" role="alert"><p>{text}</p></div>;
+    const { diagnosis } = failure;
+    const fix = diagnosis.fix;
+    return <div className="notice error port-failure" role="alert">
+        <p><b>{failureTexts.failed(failureTexts.checks[diagnosis.check])}</b></p>
+        <p>{diagnosis.why}</p>
+        {fix && onFix && <div className="actions"><button className="btn" onClick={() => onFix(fix)}>{failureTexts.actions[fix]}</button></div>}
+        <details className="disclosure"><summary>{failureTexts.details}</summary><p><code>{failure.detail}</code></p></details>
+    </div>;
 }
 
 /** The running session's label: a join reads "Joined:" only once the host admitted it. */
@@ -204,8 +239,10 @@ function GameFilesStep({ view, actions }: { view: PortView; actions: Pick<PortAc
 }
 
 /** One step's body. Build, approval and import each keep their own click and say what it does. */
-export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, actions }: {
+export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, actions, redo = false }: {
     step: PortStepKey; view: PortView; phase: PortPhase; devMode: boolean;
+    /** Opened from a failed Play to fix this step: a done build or import still offers its click. */
+    redo?: boolean;
     /** The check facts for the consent step; a blocking fact keeps approval and Play off. */
     facts: readonly CheckFact[];
     onHowChecks: () => void;
@@ -218,19 +255,23 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
         case 'files': return <GameFilesStep view={view} actions={actions}/>;
         case 'built': return <div className="req-text">
             {phase === 'building' ? <p role="status">Building… This can take many minutes. You can keep using nosblox.</p>
-                : done.built ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
+                : done.built && !(redo && folders.source !== null) ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
                     : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder} pick={actions.pickFolder}/></>
                         : <>
                             <p>From <code>{folders.source}</code></p>
                             <p>Build makes BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> from that folder into nosblox’s own data folder. This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
                             <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
-                            <button className="btn btn-play" disabled={busy} onClick={actions.build}>Build</button>
+                            <button className="btn btn-play" disabled={busy} onClick={actions.build}>{done.built ? failureTexts.buildAgain : 'Build'}</button>
                         </>}
         </div>;
         case 'approved': return <PortConsent view={view} phase={phase} facts={facts} onHowChecks={onHowChecks} approve={actions.approve}/>;
         case 'prepared': return <div className="req-text">
             {phase === 'importing' ? <p role="status">Importing and checking against your Black Ops 2 files… This can take a few minutes.</p>
-                : done.prepared ? <>
+                : done.prepared && redo ? <>
+                    <p>{failureTexts.importAgain}</p>
+                    <p className="hint">Import copies the folder you enter into <code>{folders.assetsDir}</code>, then checks it against your Black Ops 2 files. The folder you chose is not changed.</p>
+                    <ImportField busy={busy} chosen={actions.importFolder}/>
+                </> : done.prepared ? <>
                     <p>Imported{status.prepared.seeded ? ' (seeded from your BO2Rust prepared files)' : ''}. It matches your Black Ops 2 files.</p>
                     {status.prepared.dropped.length > 0 && <p className="hint">Off in this folder: {status.prepared.dropped.map(droppedName).join(', ')}.</p>}
                 </> : <>
@@ -296,10 +337,14 @@ export function PortRemoveBody({ running, phase, removeSaves, setRemoveSaves, co
 }
 
 /** The port stepper: numbered steps on the left, the current step's body on the right. */
-export function PortChecklist({ view, phase, problem, notice, devMode = false, selected = null, title = 'BO2Rust', facts = [], onHowChecks = () => {}, actions }: {
+export function PortChecklist({ view, phase, problem, failure = null, notice, devMode = false, selected = null, onOpenStep, title = 'BO2Rust', facts = [], onHowChecks = () => {}, actions }: {
     view: PortView;
     phase: PortPhase;
     problem: PortProblem | null;
+    /** What `problem` means when it ended a Play, Join or Test (`portFailure`). */
+    failure?: PortFailure | null;
+    /** Opens another step (a failure's action); without it the failure shows no action. */
+    onOpenStep?: (step: PortFixStep) => void;
     notice: string;
     devMode?: boolean;
     /** The step to show; by default the first one not done. */
@@ -312,12 +357,15 @@ export function PortChecklist({ view, phase, problem, notice, devMode = false, s
     const steps = portSetupSteps(view);
     const current = currentStep(steps, selected)!;
     const lastJoinFailed = !view.status.session.running && view.status.session.kind === 'join' && view.status.session.join?.state === 'failed';
+    const shown = problem ? failure : lastJoinFailed ? joinFailure(view.status.session) : null;
+    // The step that fixes the failure is the one on screen: no button to open it again.
+    const open = onOpenStep && shown?.diagnosis.fix !== current.id ? onOpenStep : undefined;
     return <div className="port-setup">
         <SetupStepper title={title} steps={steps} current={current.id}>
-            {problem && <div className="notice error" role="alert"><p>{problem.text}</p></div>}
-            {lastJoinFailed && !problem && <div className="notice error" role="alert"><p>{sessionText(view.status.session)}</p></div>}
+            {problem && <PortFailureNotice text={problem.text} failure={shown} onFix={open}/>}
+            {lastJoinFailed && !problem && <PortFailureNotice text={sessionText(view.status.session)} failure={shown} onFix={open}/>}
             {notice && <p className="port-notice" role="status">{notice}</p>}
-            <PortStepBody step={current.id} view={view} phase={phase} devMode={devMode} facts={facts} onHowChecks={onHowChecks} actions={actions}/>
+            <PortStepBody step={current.id} view={view} phase={phase} devMode={devMode} facts={facts} onHowChecks={onHowChecks} actions={actions} redo={!!shown && shown.diagnosis.fix === current.id}/>
         </SetupStepper>
     </div>;
 }
@@ -345,6 +393,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const [revision, setRevision] = useState(0);
     const [phase, setPhase] = useState<PortPhase>(() => { if (!enabled) return null; const task = api.portTask(id); return task?.running ? task.kind : null; });
     const [problem, setProblem] = useState<PortProblem | null>(null);
+    const [failure, setFailure] = useState<PortFailure | null>(null);
     const [notice, setNotice] = useState('');
     const mounted = useRef(true);
     // An action this page waits for, whether it started it or found it running.
@@ -372,11 +421,13 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         setPhase(null);
         setNotice(outcome.notice);
         setProblem(outcome.problem);
+        setFailure(outcome.problem ? portFailure(kind, failure) : null);
         refresh();
     };
     const adopt = (task: PortTask) => {
         waiting.current = true;
         setProblem(null);
+        setFailure(null);
         setNotice('');
         setPhase(task.kind);
         void task.done.then(() => { if (mounted.current) finish(task.kind, task.error); });
@@ -404,6 +455,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const start = (kind: PortTaskKind, work: () => Promise<unknown>) => {
         waiting.current = true;
         setProblem(null);
+        setFailure(null);
         setNotice('');
         setPhase(kind);
         void work().then(() => null, (error: unknown) => messageOf(error)).then(failure => {
@@ -415,7 +467,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         });
     };
     const actions: PortActions = {
-        saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); refresh(); },
+        saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); setFailure(null); refresh(); },
         ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => api.pickPortFolder!(id, kind) } : {}),
         build: () => start('building', () => api.preparePort(id, { confirmed: true })),
         approve: outputs => start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })),
@@ -425,16 +477,16 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         stop: () => start('stopping', () => api.stopPort(id)),
         remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
     };
-    return { view, loadError, phase, problem, notice, devMode, refresh, actions };
+    return { view, loadError, phase, problem, failure, notice, devMode, refresh, actions };
 }
 
 /** The port's setup section: a loading or error box until port-status answers, then the stepper. */
-export function PortSection({ port, title, selected = null, facts = [], onHowChecks }: {
-    port: PortSetupState; title?: string; selected?: PortStepKey | null; facts?: readonly CheckFact[]; onHowChecks?: () => void;
+export function PortSection({ port, title, selected = null, onOpenStep, facts = [], onHowChecks }: {
+    port: PortSetupState; title?: string; selected?: PortStepKey | null; onOpenStep?: (step: PortFixStep) => void; facts?: readonly CheckFact[]; onHowChecks?: () => void;
 }) {
     if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.refresh}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
     return <>
         {port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
-        <PortChecklist view={port.view} phase={port.phase} problem={port.problem} notice={port.notice} devMode={port.devMode} selected={selected} title={title} facts={facts} onHowChecks={onHowChecks} actions={port.actions}/>
+        <PortChecklist view={port.view} phase={port.phase} problem={port.problem} failure={port.failure} notice={port.notice} devMode={port.devMode} selected={selected} onOpenStep={onOpenStep} title={title} facts={facts} onHowChecks={onHowChecks} actions={port.actions}/>
     </>;
 }

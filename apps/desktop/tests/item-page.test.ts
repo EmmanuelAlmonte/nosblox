@@ -14,7 +14,7 @@ import { canDownloadFirst, consentView, installConfirmation } from '../src/compo
 import { installSteps } from '../src/components/setup/steps';
 import { consentTexts, itemTexts, stepTexts } from '../src/components/setup/setupTexts';
 import { packageExtraTexts } from '../src/components/setup/packageConfig';
-import { PortSection } from '../src/components/PortSetup';
+import { PortFailureNotice, PortSection } from '../src/components/PortSetup';
 import { Dialog } from '../src/components/shared';
 import { checkStrings, deriveCheckFacts } from '../src/components/checks/checkFacts';
 import { MockApi } from '../src/api/mock';
@@ -405,7 +405,9 @@ describe('BO2Rust on the item page', () => {
         const html = renderToStaticMarkup(mounted!.tree());
         expect(html).toContain('Windows may ask to allow t6-session through the firewall.');
         expect(html).toContain('role="alert"');
-        expect(text(mounted!.tree())).toContain("Can't reach your friend's PC.");
+        // The failure notice is its own component now: read its rendered markup (React escapes ').
+        expect(html).toContain('Can&#x27;t reach your friend&#x27;s PC.');
+        expect(html).toContain('Failed check: Network');
         const launchPort = vi.spyOn(api, 'launchPort');
         mounted!.click('Test on this PC (2 windows)'); await settle();
         expect(launchPort).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true });
@@ -423,6 +425,57 @@ describe('BO2Rust on the item page', () => {
         await port('missing-files');
         mounted!.click('Locate game files'); mounted!.render();
         expect(mounted!.find<{ selected: unknown }>(PortSection)?.selected).toBe('files');
+    });
+    it('while port-status loads, the primary button reads Checking… and is off; it never reads Set up', async () => {
+        const api = new MockApi(0);
+        api.setPortScenario('ready');
+        vi.spyOn(api, 'getPortStatus').mockReturnValue(new Promise(() => {}));
+        await screen({}, { id: PORT_ID, api });
+        expect(mounted!.button('Set up')).toBeUndefined();
+        expect(mounted!.button('Play')).toBeUndefined();
+        expect(mounted!.button('Checking…')!.props.disabled).toBe(true);
+    });
+    it('a failed status read keeps Set up beside its error, as before', async () => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getPortStatus').mockRejectedValue(new Error('CLI_FAILED: port-status did not answer (CLI exit 1)'));
+        await screen({}, { id: PORT_ID, api });
+        expect(mounted!.button('Checking…')).toBeUndefined();
+        expect(mounted!.button('Set up')!.props.disabled).toBe(false);
+        expect(renderToStaticMarkup(mounted!.tree())).toContain('Port-status did not answer');
+    });
+    it('ready: Play shows no failure and Checking… is gone once status arrives', async () => {
+        await port('ready');
+        expect(mounted!.button('Checking…')).toBeUndefined();
+        expect(mounted!.button('Play')!.props.disabled).toBe(false);
+        expect(renderToStaticMarkup(mounted!.tree())).not.toContain('Failed check');
+    });
+    it.each([
+        ['NATIVE_APPROVAL_REQUIRED: Not approved: release/t6-client.exe (CLI exit 1)', 'Runtime approved', 'Review approval', 'approved'],
+        ['PREPARED_VERIFY_FAILED: mp_raid/scene.json differs from the receipt (CLI exit 1)', 'Game data imported and checked', 'Re-import game data', 'prepared'],
+        ['CONTENT_MISSING: D:\\BO2 is missing zone/all/mp_raid.ff (CLI exit 1)', 'Game files', 'Locate game files', 'files'],
+        ['RUNTIME_CHANGED: release/t6-client.exe changed since it was built (CLI exit 1)', 'Runtime built', 'Build again', 'built'],
+    ])('a failed Play (%s) names %s, and %s opens that step on the page', async (failure, check, action, step) => {
+        const { host } = await port('ready');
+        host.mockRejectedValue(new Error(failure));
+        mounted!.click('Play'); await settle(); mounted!.render();
+        const html = renderToStaticMarkup(mounted!.tree());
+        expect(html).toContain(`Failed check: ${check}`);
+        expect(html).toContain('<summary>Details</summary>');
+        // The action is inside the notice component: call it as its button would.
+        const notice = mounted!.find<{ onFix?: (s: string) => void }>(PortFailureNotice);
+        expect(notice?.onFix).toBeDefined();
+        expect(html).toContain(`>${action}</button>`);
+        notice!.onFix!(step); mounted!.render();
+        expect(mounted!.find<{ selected: unknown }>(PortSection)?.selected).toBe(step);
+        expect(host).toHaveBeenCalledOnce();
+    });
+    it('a failed Play with an unknown code keeps today’s plain notice', async () => {
+        const { host } = await port('ready');
+        host.mockRejectedValue(new Error('SERVER_NOT_READY: the server did not say it was ready (CLI exit 1)'));
+        mounted!.click('Play'); await settle(); mounted!.render();
+        const html = renderToStaticMarkup(mounted!.tree());
+        expect(html).toContain('<div class="notice error" role="alert"><p>The server did not say it was ready</p></div>');
+        expect(html).not.toContain('Failed check');
     });
     it('a blocklisted build keeps Play off', async () => {
         const api = new MockApi(0);

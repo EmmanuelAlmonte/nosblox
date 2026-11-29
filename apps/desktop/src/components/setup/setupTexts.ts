@@ -19,6 +19,8 @@ export const itemTexts = {
         stopping: 'Stopping…',
         opening: 'Opening lobby…',
         ready: 'Ready',
+        /** BO2Rust: until the first port-status arrives. */
+        checking: 'Checking…',
     },
     secondary: { invite: 'Invite', remove: 'Remove' },
     status: {
@@ -337,6 +339,55 @@ export const portTexts = {
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',
+} as const;
+
+/**
+ * A BO2Rust Play, Join or Test that ended early (src/components/portFailure.ts): the check that
+ * failed, one sentence why, and at most one action that opens the step that fixes it.
+ */
+export const failureTexts = {
+    /** The prerequisites, in the order the launch checks them. */
+    checks: {
+        files: 'Game files',
+        built: 'Runtime built',
+        approved: 'Runtime approved',
+        prepared: 'Game data imported and checked',
+        network: 'Network',
+        start: 'Game start',
+    },
+    failed: (check: string) => `Failed check: ${check}`,
+    actions: {
+        files: 'Locate game files',
+        built: 'Build again',
+        approved: 'Review approval',
+        prepared: 'Re-import game data',
+    },
+    /** The Build button when the step is opened to build again. */
+    buildAgain: 'Build again',
+    /** The prepared step, opened to import again. */
+    importAgain: 'Import the prepared folder again. It replaces the one imported before.',
+    details: 'Details',
+    why: {
+        gameMissing: 'nosblox has no Black Ops II folder for BO2Rust.',
+        contentMissing: 'Your Black Ops II folder is missing files BO2Rust needs.',
+        folderMissing: 'The Black Ops II folder you chose is no longer on this PC.',
+        runtimeMissing: 'BO2Rust is not built on this PC yet.',
+        runtimeInvalid: 'The record of your BO2Rust build is damaged.',
+        runtimeChanged: 'The built BO2Rust files changed after the build.',
+        protocolProbe: 'Your BO2Rust build did not report its network version.',
+        approvalRequired: 'You have not approved these built files yet.',
+        approvalMismatch: 'Your approval does not match the built files.',
+        revoked: 'A built file is on your blocklist, so it cannot start.',
+        preparedMissing: 'No prepared game data is imported yet.',
+        preparedInvalid: 'The imported game data is damaged.',
+        preparedChanged: 'The imported game data changed after it was checked.',
+        contractDrift: 'The imported game data was made by another BO2Rust version.',
+        elevated: 'nosblox runs as administrator. Start it normally, then try again.',
+        sessionRunning: 'BO2Rust is already running. Stop it first.',
+        serverExited: 'The BO2Rust server closed while it was starting.',
+        processStart: 'This PC could not start a BO2Rust program.',
+        started: 'The game did not finish starting. The session log has the details.',
+    },
 } as const;
 
 /** The start-up repair prompt (hub redesign 5.9, HX6). */

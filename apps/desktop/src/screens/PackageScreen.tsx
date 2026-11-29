@@ -8,7 +8,8 @@ import { inviteIdentityNote } from '../components/Invites';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
-import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey } from '../components/PortSetup';
+import { PortFailureNotice, PortRemoveBody, PortSection, joinFailure, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey, type PortView } from '../components/PortSetup';
+import type { PortFixStep } from '../components/portFailure';
 import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
 import { releaseApproved } from '../api/release';
 import type { ItemFlow } from '../router';
@@ -61,7 +62,18 @@ export function backgroundResult(title: string, operation: Operation, outcome: {
 }
 
 /** What the primary button does now. One per state; a blocked package offers only Remove. */
-export type ItemPrimary = { kind: 'play' } | { kind: 'setup' } | { kind: 'fix' } | { kind: 'stop' } | { kind: 'playing' } | { kind: 'blocked'; reason: string } | { kind: 'ready'; reason: string };
+export type ItemPrimary = { kind: 'play' } | { kind: 'setup' } | { kind: 'fix' } | { kind: 'stop' } | { kind: 'playing' } | { kind: 'checking' } | { kind: 'blocked'; reason: string } | { kind: 'ready'; reason: string };
+/**
+ * BO2Rust's primary action, from port-status. Until the first status arrives it is a disabled
+ * "Checking…", never Set up; a failed read keeps Set up beside its error, as before.
+ */
+export function portPrimary(port: { view: PortView | null; loadError: string }, blocked: boolean): ItemPrimary {
+    if (blocked) return { kind: 'blocked', reason: itemTexts.notices.listed };
+    if (port.view?.status.session.running) return { kind: 'stop' };
+    if (port.view && portReady(port.view)) return { kind: 'play' };
+    if (!port.view && !port.loadError) return { kind: 'checking' };
+    return { kind: 'setup' };
+}
 /**
  * The primary action of a package with an install plan. `play` only for an unchanged approved
  * hash (primaryAction says play), with the launch command known in the real window and no kept
@@ -205,6 +217,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     };
     const openSetup = () => { setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
     const openPortFiles = () => { openSetup(); setPortSelected('files'); };
+    /** A failed Play's action: opens the setup step that fixes it, on this page. */
+    const openPortStep = (step: PortFixStep) => { openSetup(); setPortSelected(step); };
     const closeSetup = () => { setSetupOpen(false); setSelected(null); setPlan(null); };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
     const launch = () => { setError(''); void run(() => api.launch(id, { confirmed: true }), 'launch'); };
@@ -260,7 +274,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const blocked = checksBlock(facts);
     const canRepair = !!api.repair;
     const primary: ItemPrimary | null = !pkg ? null : portPage
-        ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : port.view?.status.session.running ? { kind: 'stop' } : port.view && portReady(port.view) ? { kind: 'play' } : { kind: 'setup' })
+        ? portPrimary(port, blocked)
         : releasePage ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : release.plan && releaseApproved(release.plan) ? { kind: 'ready', reason: releaseTexts.ready.noPlay } : { kind: 'setup' })
             : itemPrimary({ ...pkg, state: state ?? pkg.state }, { blocked, canRepair, mock: mockMode });
     const onPrimary = () => {
@@ -349,7 +363,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       <ReleaseRemoveFixedBody phase={release.phase} confirm={() => { setFallbackOpen(false); release.actions.remove(); }} cancel={() => setFallbackOpen(false)}/></Dialog>}
     {pkg && setupOpen && <>
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
-        {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} facts={facts} onHowChecks={howChecks}/>
+        {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} onOpenStep={setPortSelected} facts={facts} onHowChecks={howChecks}/>
             : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
             : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
     </>}
@@ -365,9 +379,10 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         <div className="game-action-box">
           <div className="actions">
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
-                disabled={primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
+                disabled={primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || primary.kind === 'checking' || (primaryBusy && primary.kind !== 'stop')}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
-                onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
+                aria-busy={primary.kind === 'checking' || undefined}
+                onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || primary.kind === 'checking' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
             {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}
@@ -397,9 +412,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {!updateRemoved && <p className="hint">{itemTexts.updateFlow.afterRemove}</p>}</li>
         </ol>
       </section>}
-      {portPage && port.problem && <div className="notice error" role="alert"><p>{port.problem.text}</p></div>}
+      {portPage && port.problem && <PortFailureNotice text={port.problem.text} failure={port.failure} onFix={portRunning ? undefined : openPortStep}/>}
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
-      {portPage && !port.problem && portJoinFailed && port.view && <div className="notice error" role="alert"><p>{sessionText(port.view.status.session)}</p></div>}
+      {portPage && !port.problem && portJoinFailed && port.view && <PortFailureNotice text={sessionText(port.view.status.session)} failure={joinFailure(port.view.status.session)} onFix={openPortStep}/>}
       {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
         <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{!onMac() && <li>{portTexts.firewallLine}</li>}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}
