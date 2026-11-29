@@ -1401,3 +1401,17 @@ Emma's request: set up BO2Rust on PC 1 through nosblox. Unelevated local session
   invite; `stop bo2rust` stopped both (client exit 0). Gameplay not looked at (Emma's).
 - Mac: 5211c776 built and approved, digest `1167dc4b…`, no missing files (over SSH).
 - Not tested: a Nostr invite between machines (playtest kit Part C, C12-C27, Emma's).
+
+## 2026-11-28 - Playtest kit rewritten BO2Rust-first; SkyCraft kit parked
+
+Emma asked why SkyCraft blocked BO2Rust testing, then "Yes, rewrite it".
+- Finding: Skyrim blocked only old Part B (S8.2, S6.4: SkyCraft's own join; P3 bundled in).
+  BO2Rust's MP8 depended only on Part A (MP7). The coupling was the kit's layout: BO2Rust
+  labelled "optional", and its friend steps borrowed from the SkyCraft part.
+- docs/playtest-kit.md: Part A (Mac, MP4/MP7), Part B (friends F1-F9, new), Part C (MP8),
+  Part D (P3, was B50-B55, no game), Part E (JF8, PC 2). A and C step numbers kept.
+  PC 1 state updated (5211c776 built and approved, launch checked).
+- docs/playtest-kit-skycraft.md: old Part B verbatim, marked parked and not needed for BO2Rust.
+- Not changed: S8.2 still names SkyCraft (multiplayer-m3.md:329), so S8.3 still waits on it;
+  amending that is Emma's decision. backlog.md not edited: it holds other work staged but not
+  committed on PC 1, which a commit by path would have swept in.

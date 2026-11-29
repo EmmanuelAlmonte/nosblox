@@ -1,19 +1,23 @@
-# nosblox playtest kit: Mac app, two-PC SkyCraft, optional BO2Rust play
+# nosblox playtest kit: BO2Rust on Mac and Windows
 
-Version of 2026-11-28. For Emma. These are the checks only you can do.
+Version of 2026-11-28, rewritten the same day so BO2Rust is the main game (Emma: "Yes, rewrite it"). For Emma. These are the checks only you can do.
 
-- Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus, Prism, SkyCraft chat.
-- The Mac app and CLI are built from `main` at commit **6c1a391** (rebuilt 2026-11-28, 14:36 EST; RV5 merge on top of RV3 932019a and the RV2 and HX16 merges: "Game missing", the HX16 signature lines, no Repair offer while a game is missing; the CLI's installation lock no longer leaves files in the temp folder). Earlier builds today: 0c4c753 at 13:39, 993bb4a at 13:01, e907c0e at 10:43, and before that a stale 68cee59. If the coordinator gives you a newer build number, use that one.
+The goal: launch BO2Rust through nosblox and play a real match between the Mac and PC 1, invited over Nostr.
+
+- **SkyCraft is not part of this kit.** It moved to docs/playtest-kit-skycraft.md, parked. Nothing here needs Skyrim.
+- Order: Part A (Mac alone) → Part B (friends, both machines) → Part C (Mac and PC 1 match). Part D (P3 on PC 1) is optional and needs no game. Part E (PC 2) is for another day.
+- Every label in quotes is copied from the app's source code. Words that are not from our code say so: macOS and Windows prompts, in-game menus.
 - Guide 05 (ai-game-modding-guides) governs live playtest reports. That folder is not on the PC, so this kit uses the report shape of the old kit (2026-10-17).
+- Step numbers A1 to A29 and C1 to C47 are unchanged from the old kit. Part B (F1 to F9) is new; Part D (P1 to P6) was B50 to B55.
 
-Placeholders the coordinator fills in before you start:
 
 | Placeholder | Meaning |
 |---|---|
 | `<MAC_IP>` | the Mac's LAN address: 10.0.0.118 on 2026-11-28 |
 | `<PC1_IP>` | PC 1's LAN address: 10.0.0.197 on 2026-11-28 (`ipconfig`, Ethernet 3) |
 | `<RELAY_URL>` | Emma's own relay: `wss://77.112.95.65` (Netstr; it requires NIP-42 sign-in (AUTH); its Let's Encrypt certificate for the IP address is valid to 2026-12-05, so run the playtests before then; since 2026-11-28; the LAN relay `ws://10.0.0.118:7777` was removed from both machines at Emma's request) |
-| `<USB_FOLDER>` | `C:\Users\emman\Downloads\nosblox-pc2-components` on PC 1: the SKSE 2.3.1 and Address Library v13 archives under their exact pinned names, SHA-256 checked on 2026-11-28 |
+
+---
 
 ---
 
@@ -21,33 +25,24 @@ Placeholders the coordinator fills in before you start:
 
 Recommended default in [brackets].
 
-0. **PC 1 has no Skyrim right now (checked 11:05 EST on 2026-11-28). Part B cannot start on PC 1 until this is fixed.** `G:\SteamLibrary\steamapps\common\Skyrim Special Edition` holds only nosblox's own files from the 2026-10-07 install (`.nosblox-owner.json`, `skse64_1_7_104.dll`, `skse64_loader.exe`, `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` and the rest of the game are gone (folder changed 2026-11-20). `G:\SteamLibrary\steamapps` has no `.acf` manifest for any game, so Steam may not list that library. `nosblox games` finds no Skyrim. nosblox's own record still says SkyCraft is "deployed" there (transaction of 2026-10-07 03:04), although AGENTS.md says SkyCraft is not installed. nosblox's ledger and transaction folders are unchanged since 2026-10-07 03:04, so no nosblox command wrote there afterwards; what removed the game on 2026-11-20 is not known (consistent with a Steam uninstall, not confirmed). [You reinstall Skyrim Special Edition through Steam into the same folder (gate 1, a download). Then the coordinator checks the version before Part B: only 1.7.104.0 is supported, and Steam may give a newer one. If it is not 1.7.104.0, Part B stops on PC 1. Reinstalling under a live deployment record is fixture-tested only (backlog RV1, on the Mac): there, `uninstall` then restored the folder exactly. It was not tried on a real game.]
-   - Because nosblox records SkyCraft as installed on PC 1, Part B's PC 1 steps that assume a fresh setup (B18 to B21, "Agree and set up") will not match: the page will show the installed state instead. The coordinator rewrites those steps once the reinstall is done and `status` is read again.
-1. **The stray BO2Rust server on the Mac (pid 25090) has stopped** (gone at 13:39 EST on 2026-11-28; no agent here stopped it). It had started at 03:00 from a Codex app task in `~/Documents/Codex/2026-11-28/clone-and-launch-bo2rust-on-my` and was not a nosblox session. Nothing to decide unless it comes back.
-2. **Which PC is PC 2?** It needs Windows, Steam and Skyrim Special Edition 1.7.104.0. The two-PC BO2Rust part also needs Black Ops II. [No default. Part B needs it.]
-3. **Who sets up PC 2?** No agent can reach PC 2. [You, at PC 2.]
-4. **Accounts on two PCs at once.** [Steam offline mode on PC 2. This is untested (README.md:41). Two Minecraft accounts, one per PC.]
-5. **PC 1 identity.** Adding PC 2 as a friend publishes your friends list on the public relays. [Keep yours if its badge says "Key on this PC". PC 2 makes a new one. If PC 1 has none, make one there too.]
-6. **Relays for Part B.** S8.2 asks for live relays. [The three public relays every new identity gets.]
-7. **Firewall prompts (gate 4).** [Allow, only for the network type that machine is on now. Change no firewall setting by hand during this kit.]
-   - Mac: the firewall is on. `t6-session` is already allowed. `dev-relay` is no longer needed (the relay is now Emma's own), so a prompt for it can be denied.
-   - PC 1: Java (SkyCraft host) and `t6-session` (BO2Rust host). The app says "Allow it on private networks". PC 1's network "MONT2.4" (Ethernet 3) is Private on 2026-11-28, so that matches (macos.md:28 said Public; that is out of date).
-8. **Mac keychain prompt.** [Click "Always Allow". Every rebuild of the app asks again (ADR 0011).]
-9. **MP4: redo Build, Approve and Import in the Mac window?** The Mac did all three through the command line on 2026-10-26. The page has no button that redoes them (Known gaps 2). [No. Record what the page shows.]
-10. **Part C scope.** [Run "Mac and PC 1" (MP8) only if Part A passes. Do "PC 1 and PC 2" (JF8) another day: PC 2 first needs Black Ops II, BO2Rust's source and crates, and libclang.]
-11. **Uninstall SkyCraft at the end?** [Yes, on both PCs. Leave "Also remove AppData\Local\SkyCraft" unticked.]
+1. **Firewall prompts (gate 4).** [Allow, only for the network type that machine is on now. Change no firewall setting by hand during this kit.]
+   - Mac: the firewall is on. `t6-session` is already allowed. A prompt for `dev-relay` can be denied (the relay is now Emma's own).
+   - PC 1: `t6-session` (BO2Rust host, C30). The app says "Allow it on private networks". PC 1's network "MONT2.4" (Ethernet 3) is Private on 2026-11-28.
+2. **Mac keychain prompt.** [Click "Always Allow". Every rebuild of the app asks again (ADR 0011).]
+3. **MP4: redo Build, Approve and Import in the Mac window?** The Mac did all three through the command line on 2026-10-26. The page has no button that redoes them (Known gaps 2). [No. Record what the page shows.]
+4. **PC 2 (Part E).** [Another day. PC 2 first needs Black Ops II, BO2Rust's source and crates, and libclang.]
+5. **Identities.** [Keep both. The Mac and PC 1 each have a key whose badge should say "Key on this PC". Each machine's npub is already in a text file on the other's desktop.]
 
 ## Gates at a glance
 
 | Gate | Where in this kit |
 |---|---|
-| 1 Download | PC 2: `git clone`, `cargo fetch`, `npm ci`, any tool installer. PC 2: `SkyCraft-0.1.2.zip` (25,111,237 bytes) from `https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip`, on "Download first" or "Agree and set up". Prism's first launch (Minecraft, Fabric, Java). Part C on PC 2: LLVM installer, BO2Rust's crates, BO2Rust source if cloned. |
-| 2 First write to real Skyrim | "Agree and set up" on each PC. Back up the Skyrim folder first. |
-| 3 Game launch | SkyCraft "Play". BO2Rust "Play", "Test on this PC (2 windows)" and "Join". Careful: "Play" on Home's "Jump back in" card also starts the game at once. |
-| 4 Installs, system settings | Tool installs on PC 2. Every firewall prompt. |
+| 1 Download | Part E only: PC 2's tools, BO2Rust's crates, its source if cloned. |
+| 3 Game launch | BO2Rust "Play", "Test on this PC (2 windows)" and "Join". Careful: "Play" on Home's "Jump back in" card also starts the game at once. |
+| 4 Installs, system settings | Every firewall prompt. Part E tool installs. |
 | 5 Real payments | Not in this kit. Do not click "Tip" or "ϟ Tip creators". |
 
-The Mac keychain prompt is yours only. It is not a numbered gate.
+Gate 2 (real Skyrim) is not in this kit. The Mac keychain prompt is yours only. It is not a numbered gate.
 
 ## Before you start: the coordinator does these
 
@@ -61,22 +56,18 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Done: the saved relay reads `wss://77.112.95.65`, private only, and nothing else (read from `relay-privacy.json` on 2026-11-28, 17:00 EST). PC 1 has the same single relay (coordinator).
 - Done: your start script `~/dev/start-nosblox.sh`. The relay script `~/dev/start-relay.sh` is no longer needed.
 - Done: the app was rebuilt from 6c1a391 at 14:36 with the current front end (unchanged since 932019a) (adds "Game missing · reinstall it", the "Signature" lines on the BO2Rust page and no Repair offer while a game is missing). This rebuild makes the keychain ask once (A4). See "Mac app build" below for what was checked.
-- Nothing to do for the stray BO2Rust server: it has stopped (Decide first 1).
 - Nothing to start for the relay: it is Emma's own, not on the Mac. The old LAN relay process (`dev-relay`, pid 32612) still runs on the Mac but is in neither machine's list.
 - To do: recheck that the Mac is still at 10.0.0.118.
 
-**PC 1**
-- Done: `main` e907c0e is pushed to `origin` (PC reflog: "update by push", 10:09:46 EST), so PC 2 can clone it.
-- Not done: the commits after e907c0e are not on `origin`, including the RV2 and HX16 code. Over SSH neither machine can sign in to GitHub (the PC's credential store needs your desktop session; `gh` has no valid token). PC 2 still gets e907c0e, which is enough for B3, but it then lacks RV2's "Game missing" handling that PC 1 has.
-- Done: PC 1's checkout is at b20e538 (the coordinator fast-forwarded it and rebuilt both, 16:50 to 16:51 EST); clean tree. App `apps\desktop\src-tauri\target\debug\nosblox-desktop.exe` SHA-256 837b9a61…, embeds `index-KMnkVnRM.js`; CLI `target\debug\nosblox.exe` 91a41b79… (read over SSH, 2026-11-28, about 17:30 EST). Earlier: 932019a at 13:23 (app a0abfdb1…, CLI d401b815…). The commits since 932019a change Windows behaviour only in tests (RV6, RV7); RV5 is unix-only. With SkyCraft still recorded as installed and the game gone, the window should now say "Game missing · reinstall it" instead of "Game updated" (not seen: no agent can run the window).
-- Done (earlier run): this code passed on PC 1 in an unelevated session after the TV6 merge: root 1437 passed, Tauri 177, vitest 1385, fmt and clippy clean (backlog TV6; the commits since are docs only). That covers the fixture install/uninstall and crash-injection tests gate 2 needs.
-- Not valid over SSH: a re-run on 2026-11-28 over SSH failed 7 CLI and 31 Tauri tests. The failures read showed `ELEVATED_REFUSED`/`ELEVATED_PROCESS`, but not every failure message was checked. A later run hung in one `deploy` test and was stopped. Windows SSH sessions run elevated (High Mandatory Level), and nosblox refuses elevated runs by design. fmt and clippy were clean.
-- To do, at the PC's own desktop: start the app with its DevTools port on, for P3. An agent cannot start it over SSH for the same reason (nosblox refuses to run elevated).
-- Done: `<PC1_IP>` is 10.0.0.197; the network profile is Private (read-only check).
-- Done: your data folder holds a Nostr identity of kind `local`, so its badge should say "Key on this PC" (Decide first 5: keep it).
-- Done: all three archives are in nosblox's cache: SkyCraft 0.1.2 (25,111,237 bytes, 1133ecde…), SKSE 2.3.1 (952,607 bytes, 7bad616e…), Address Library v13 (6,640,552 bytes, be0c7c07…); SHA-256 match `manifests/components.json`.
-- Done: both archives copied into `<USB_FOLDER>` under their exact pinned names; SHA-256 checked after the copy.
-- Part C only (needs an unelevated session at PC 1; an agent's SSH session is elevated and nosblox refuses it): build BO2Rust 5211c776 in your data folder. It still holds the older d60deaa7 build (MODLOG.md:643). The approval click stays yours (C3). Confirm that the imported prepared folder's digest starts `1167dc4b`.
+**PC 1** (checked by the coordinator in an unelevated session at PC 1, 2026-11-28, 19:20 to 20:00 EST)
+- Done: LLVM 23.1.6 installed by Emma (`winget`, official MSI), so `libclang.dll` is in `C:\Program Files\LLVM\bin`.
+- Done: BO2Rust 5211c776 built by `nosblox prepare` in 77 s and approved by Emma ("Yes, approve"): t6-session.exe 11,579,392 bytes `c958ab86…`, t6-client.exe 19,293,184 `ced9928d…`, t6-prepare.exe 2,693,632 `da3ce08d…` (MODLOG.md 2026-11-28). So C1 should show "Play", and C2 and C3 are skipped.
+- Done: Black Ops II found in Steam (`C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops II`), nothing missing. Prepared folder imported, digest `1167dc4b…`, the same as the Mac.
+- Done: `launch bo2rust --host --lan-address 10.0.0.197` started t6-session and one t6-client; `port-invite` returned a protocol-43 invite; `stop bo2rust` stopped both (client exit 0). Gameplay was not looked at.
+- Done: `<PC1_IP>` is 10.0.0.197; the network profile is Private. The relay list holds only `<RELAY_URL>`, private.
+- Done: PC 1's identity is of kind `local` ("Key on this PC"). The Mac's npub is in `Desktop\nosblox-friend-Mac.txt`.
+- Note: the checkout is at `main` 4a590ac with other work staged but not committed (45 files). The app `apps\desktop\src-tauri\target\debug\nosblox-desktop.exe` (built 18:59, SHA-256 07b87179…) and the CLI `target\debug\nosblox.exe` (18:10, 42dcc09c…) were built from that tree. The coordinator records the exact build before the run.
+- Note: an agent's SSH session is elevated and nosblox refuses it. Start the app at PC 1's own desktop.
 
 **Mac app build** (checked by the coordinator over SSH, 2026-11-28)
 - Built from: `main` 6c1a391, clean tree (RV5 merge; the app crate does not link `nosblox-core`, it runs the CLI, so RV5 reaches the app through the CLI). Earlier today: 0c4c753 at 13:39, 993bb4a at 13:01, e907c0e at 10:43; before that the stale 68cee59.
@@ -90,7 +81,7 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Screen crash, in the DevTools console on Home: `Object.fromEntries = () => { throw new Error('P3 screen crash test'); };` then click "Discover". `discoverCounts` calls `Object.fromEntries` while rendering inside the screen boundary (CatalogScreens.tsx; App.tsx).
 - Window crash: `Array.prototype.at = function () { throw new Error('P3 window crash test'); };` then click any rail item. `SignerApprovalProvider` calls `dialogs.at(-1)` while rendering, outside the screen boundary (SignerApprovalBanner.tsx). React or Tauri may also call `.at` and blank the window. If no safe trigger works, the result is "window crash screen not reachable without a test hook".
 
-**Collected by the coordinator, not you:** the commit on the Mac and PC 1, `port-status`, session logs and `codeScan` on the Mac and PC 1, the PC 1 window title from PowerShell, and PC 1's Minecraft log lines.
+**Collected by the coordinator, not you:** the commit on the Mac and PC 1, `port-status`, session logs and `codeScan` on both, and the PC 1 window title from PowerShell.
 
 **PC 2:** nothing. No agent can reach it.
 
@@ -114,7 +105,7 @@ You don't need to do any of this. It is listed so you know what is ready.
 - Keep this Terminal window open. Closing it closes the app.
 - If Terminal says "no such file" or "permission denied", tell the coordinator.
 
-**A3.** If macOS asks (or already asked, before you sat down) whether "dev-relay" may accept incoming network connections, click "Allow" or "Deny" (standard macOS wording; Decide first 7). nosblox no longer uses that relay, so "Deny" loses nothing.
+**A3.** If macOS asks (or already asked, before you sat down) whether "dev-relay" may accept incoming network connections, click "Allow" or "Deny" (standard macOS wording; Decide first 1). nosblox no longer uses that relay, so "Deny" loses nothing.
 - Gates: 4 (system setting).
 - Record this: whether the prompt appeared, and what you clicked.
 
@@ -123,7 +114,7 @@ You don't need to do any of this. It is listed so you know what is ready.
 
 **A5.** Type your Mac login password in the dialog.
 
-**A6.** Click "Always Allow" (Decide first 8).
+**A6.** Click "Always Allow" (Decide first 2).
 - Expect: the dialog closes. The nosblox window shows the rail: "Home", "My games", "Discover", "Play together", "Profile".
 - If you clicked "Deny" by mistake: "Profile" shows "macOS kept your key locked. Your identity is still saved. Allow nosblox when the keychain asks, then try again." Click "Retry".
 - Record this: that the prompt appeared, and which button you clicked.
@@ -222,7 +213,7 @@ These need the rebuilt app (Before you start). If a label is missing, record "no
 - Gates: 3 (game launch).
 - Expect: "Opening lobby…", then "In your lobby · friends can join with an invite." One game window opens.
 
-**A24.** If macOS asks whether "t6-session" may accept incoming connections, click "Allow" or "Deny" (standard macOS wording; Decide first 7). It is already allowed, so this prompt should not appear.
+**A24.** If macOS asks whether "t6-session" may accept incoming connections, click "Allow" or "Deny" (standard macOS wording; Decide first 1). It is already allowed, so this prompt should not appear.
 - Gates: 4.
 - Record this: whether the prompt appeared, and what you clicked.
 
@@ -236,7 +227,7 @@ These need the rebuilt app (Before you start). If a label is missing, record "no
 - Expect: "Stopped." The game window closes.
 - Record this: whether "Stopped." appeared, and any error text.
 
-**A28.** Leave the app open if you go on to Part C. Otherwise quit it with Cmd+Q in the nosblox window.
+**A28.** Leave the app open for Part B. Otherwise quit it with Cmd+Q in the nosblox window.
 
 **A29.** Tell the coordinator "Part A done". It reads the logs over SSH.
 
@@ -246,411 +237,53 @@ A3 relay firewall prompt. A6 keychain prompt and your click. A7 commit line. A8 
 
 ---
 
-## Part B: two Windows PCs (S8.2 with S6.4 and P3)
+## Part B: identity and friends (Mac and PC 1)
 
-92 steps. B47 to B49 and B82 to B84 are optional.
+9 steps. Both machines already have an identity and the other's npub in a desktop file. If F2 shows the friend on both machines, skip to F6.
 
-PC 1 is the main PC. Use a normal PowerShell window, never "Run as administrator": nosblox refuses elevated runs.
+**F1.** Both machines: click "Profile".
+- Expect: under "Nostr identity", the badge "Key on this PC". If it says "Signer app" or "Watch-only", or shows "Create new", stop and tell the coordinator: invites will not work.
+- Record this: the badge on each machine.
 
-### Set up PC 2 (at PC 2)
+**F2.** Both machines: click "Play together". Look at the "Friends" panel.
+- Expect: the other machine is listed. If it is, skip to F6 on that machine.
 
-**B1.** Check which tools PC 2 has.
+**F3.** Click "Add friend".
 
-```powershell
-git --version; rustc --version; node --version
-```
+**F4.** Open the other machine's npub file and copy its line: on the Mac `~/Desktop/nosblox-friend-PC1.txt`, on PC 1 `Desktop\nosblox-friend-Mac.txt`. Paste it into "Add friend (npub/nprofile)".
 
-- Expect: three version lines. PC 1 uses Rust 1.99.0 (the minimum is 1.93) and Node v24.22.2.
-- Also needed: Visual Studio Build Tools with the C++ workload, and the WebView2 runtime (built into Windows 11).
-- If a tool is missing, installing it is yours.
-- Gates: 1 and 4, only if you install something.
-- Record this: the three lines, and what you installed.
+**F5.** Type "Mac" or "PC 1" into "Nickname (optional)", then click "Add".
+- Expect: the friend appears in the list. Invites are accepted only from people you follow, so both machines need the other listed.
 
-**B2.** Clone the private repo. This signs in to GitHub as you.
+**F6.** Both machines: click "Profile", then turn on the "Online status" switch.
 
-```powershell
-git clone https://github.com/EmmanuelAlmonte/nosblox.git "$env:USERPROFILE\nosblox"
-```
+**F7.** Under "Share my status with", tick the other machine's name.
+- Expect: "1 of 64". Above it: "Friends' status reaches you through N of M relays." If a line says "1 relay does not carry it", click it and record the reason shown.
 
-- Gates: 1 (download from your private GitHub repo).
+**F8.** After both machines did F7: click "Play together".
+- Expect: the friend shows "Online".
+- Record this: what the friend line shows, and the F7 relay line.
 
-**B3.** Check the commit.
-
-```powershell
-git -C "$env:USERPROFILE\nosblox" log -1 --oneline
-```
-
-- Then run:
-
-```powershell
-git -C "$env:USERPROFILE\nosblox" merge-base --is-ancestor e907c0e HEAD; if ($?) { "ok" }
-```
-
-- Expect: the first line names e907c0e or a later commit, and the second command prints `ok`. If not, tell the coordinator before you go on.
-- Record this: the line.
-
-**B4.** Download the Rust dependencies. Sizes were not measured.
-
-```powershell
-Set-Location "$env:USERPROFILE\nosblox"
-cargo fetch --locked
-cargo fetch --locked --manifest-path apps\desktop\src-tauri\Cargo.toml
-```
-
-- Gates: 1 (download from crates.io).
-
-**B5.** Download the desktop app's npm dependencies.
-
-```powershell
-Set-Location "$env:USERPROFILE\nosblox\apps\desktop"
-npm ci
-```
-
-- Gates: 1 (download from the npm registry).
-
-**B6.** Build the command-line tool.
-
-```powershell
-Set-Location "$env:USERPROFILE\nosblox"
-cargo build --locked --offline
-```
-
-- Expect: `Finished`. If cargo says a package is missing offline, stop: fetching it is gate 1.
-
-**B7.** Check Skyrim (read-only).
-
-```powershell
-.\target\debug\nosblox.exe games
-```
-
-- Expect: `"game_id": "skyrim-se"`, `"file_version": "1.7.104.0"` and `"supported": true`. Anything else: stop. nosblox refuses other Skyrim builds.
-- Record this: those three values.
-
-**B8.** Start the app. Keep this PowerShell window open: it shows the app's log.
-
-```powershell
-Set-Location "$env:USERPROFILE\nosblox\apps\desktop"
-npm run tauri -- dev
-```
-
-- Expect: the first start compiles for many minutes. Then a window titled "nosblox" opens.
-- If you see `Downloading` or `Updating crates.io index`, that is gate 1. Ctrl+C stops it.
-
-**B9.** On PC 1, copy `<USB_FOLDER>` to a USB stick.
-
-**B10.** On PC 2, copy the two archives from the stick into your Downloads folder.
-- Expect: one `.7z` (SKSE, 952,607 bytes) and one `.zip` (Address Library, 6,640,552 bytes).
-
-### Install SkyCraft (on PC 1, then on PC 2)
-
-Do B11 to B30 on each PC. SkyCraft is not installed on either PC now. Both need it: the host to send an invite, the guest to join.
-
-**B11.** In nosblox, click "My games".
-- Expect: under "Games on this PC", the tile "Skyrim Special Edition". Its line ends with the game's folder path.
-- Record this: the folder path.
-
-**B12.** Back up that whole folder to another drive.
-- Gates: 2 needs this backup first.
-- Record this: "backup done" and where.
-
-**B13.** Start Steam and sign in. On PC 2, use Steam offline mode (Decide first 4).
-- Without Steam running, Skyrim restarts without SKSE (milestone 1 finding).
-
-**B14.** In nosblox, click "Discover".
-
-**B15.** Click the "SkyCraft" tile under "Mods".
-- Expect: the heading "SkyCraft" and the button "Set up".
-
-**B16.** Click "Set up".
-- Expect: the steps "Your game", "Get the files", "Review and agree", "Install", "Play". "Your game" has a tick.
-- The steps are not buttons: the page shows the first step that is not done and moves on by itself.
-- On PC 1, "Get the files" should also have a tick (both files in its cache), so the page opens on "Review and agree".
-
-**B17.** PC 2 only, on "Get the files": wait about 3 seconds.
-- Expect: "Watching your Downloads, Vortex and Mod Organizer 2 download folders. nosblox checks every 3 seconds." Then, for each file: "Found in your Downloads folder and checked." The page moves on to "Review and agree".
-- If nothing is found: drag each file onto the window ("Already downloaded? Drag the .7z or .zip file onto this window.").
-
-**B18.** On "Review and agree", read the "Download" card under "Here’s exactly what will happen".
-- Expect on PC 1: "Nothing to download" (if the ZIP is still in its cache).
-- Expect on PC 2: "SkyCraft-0.1.2.zip", "25,111,237 bytes", "From https://github.com/chasmlol/SkyCraft/releases/download/v0.1.2/SkyCraft-0.1.2.zip".
-
-**B19.** PC 2 only, if the "Download first" button shows: click "Download first".
-- Gates: 1 (download of `SkyCraft-0.1.2.zip`, 25,111,237 bytes, from the GitHub release above).
-- Expect: "Downloading…", then a list of what each file can do under "What this code can do".
-
-**B20.** Read the "Runs on this PC" card and the list under "What this code can do".
-- Expect: "N program files need your approval" and each file's list, for example "This file can:" then "use the network". "Agree and set up" stays off until every list shows.
-- New since TV6 (e907c0e): a file is approved by its content, not by its name. On the real SkyCraft archive the CLI found three approvals: the outer zip, `SkyCraft.dll` and `SkyCraft-Minecraft.zip` (new; VA33, read-only). So this list may name `SkyCraft-Minecraft.zip` even on PC 1, where SkyCraft was approved before. Not checked: `nosblox plan skycraft` cannot run on PC 1 while its Skyrim is missing (Decide first 0), and nobody has seen this in a window yet.
-
-**B21.** Click "Agree and set up". This one click downloads what is listed (if not done yet), approves the listed program files and writes your Skyrim folder.
-- Gates: 2 (first write to real Skyrim). Gate 1 on PC 2 if B19 did not run.
-- Expect: "Installing through the nosblox CLI. Changes roll back if any step fails." Then "Installed and verified. Every change is recorded." Then the "Play" step: "Ready to play."
-- Record this: the last line you saw.
-
-**B22.** Click "← Back to SkyCraft".
-
-**B23.** Click "Details".
-
-**B24.** Read "What Play starts".
-- Expect: the full path of the program Play starts. This is the exact launch command gate 3 asks for.
-- Record this: the path.
-
-**B25.** First launch (needed on PC 2 for the Minecraft sign-in; optional on PC 1): click "Play".
-- Gates: 3 (game launch). Gate 1: on first launch, bundled Prism may download Minecraft, Fabric and Java.
-- Expect: "Launching through the nosblox CLI. This stays active until the game exits." Skyrim starts.
-
-**B26.** Sign in to your Microsoft account in Prism when it asks (Prism's own window). Use a different Minecraft account on each PC (Decide first 4).
-
-**B27.** Wait until SkyCraft has loaded in Skyrim.
-
-**B28.** Quit Skyrim.
-- Expect in nosblox: "Session ended. The CLI collected the available logs."
-
-**B29.** Optional check of the install (read-only). On PC 1 the coordinator runs this.
-
-```powershell
-.\target\debug\nosblox.exe status
-```
-
-- Expect: `skycraft`, version `0.1.2`, `"state": "deployed"`.
-
-**B30.** Note any error text you saw in B11 to B28.
-- Record this: each error, copied exactly, with its step number.
-
-### Identity and friends (both PCs)
-
-**B31.** Click "Profile".
-- Expect on PC 1: under "Nostr identity", the badge "Key on this PC". If it says "Signer app" or "Watch-only", invites will not work: stop and tell the coordinator.
-- Expect on PC 2 (and on PC 1 if it has no identity): five choices, the first "Create new".
-
-**B32.** Only where there is no identity: click "Create new".
-- Expect: the dialog "Back up identity".
-
-**B33.** Type a password of at least 8 characters into "Password".
-
-**B34.** Type it again into "Repeat password".
-
-**B35.** Click "Export backup".
-- Expect: an "Encrypted backup" box and "Anyone with this backup and its password controls your identity. Store it offline."
-
-**B36.** Click "Copy backup", and paste it somewhere offline. For a throwaway test identity you may skip this.
-
-**B37.** Click "Close".
-
-**B38.** Click "Advanced: your public key (npub)".
-
-**B39.** Click "Copy npub".
-- Expect: the button reads "Copied".
-
-**B40.** Paste the npub into a text file on the USB stick, for the other PC.
-
-**B41.** Click "Advanced: relays".
-- Expect: `wss://relay.damus.io`, `wss://nos.lol` and `wss://relay.primal.net`, and no line starting "Private only:". PC 1 may list others; if none of these three is there, tell the coordinator.
-- Record this: the relay list.
-
-**B42.** Click "Play together".
-
-**B43.** In the "Friends" panel, click "Add friend".
-
-**B44.** Paste the other PC's npub into "Add friend (npub/nprofile)".
-
-**B45.** Type "PC 1" or "PC 2" into "Nickname (optional)".
-
-**B46.** Click "Add".
-- Expect: the friend appears in the list, under their profile name or your nickname.
-- Do B31 to B46 on both PCs. Invites are accepted only from people you follow.
-
-Optional now, needed in Part C: B47 to B49.
-
-**B47.** Click "Profile", then turn on the "Online status" switch.
-
-**B48.** Under "Share my status with", tick the other PC's name.
-- Expect: "1 of 64". Above it: "Friends' status reaches you through N of M relays." If a line says "1 relay does not carry it" (or more), click it and record the reason shown.
-
-**B49.** After both PCs did B48: click "Play together".
-- Expect: the friend shows "Online". A miss here does not fail S8.2.
-- Record this: what the friend line shows, and the B48 relay line.
-
-### P3: window title and crash screens (PC 1 only)
-
-No gate: nothing is written and nothing launches. The real app has no crash button, so the coordinator triggers each crash through DevTools while you watch.
-
-**B50.** Look at the title bar of the nosblox window.
-- Expect: exactly "nosblox". No "Mock data" badge in the rail.
-- Record this: the title text.
-
-**B51.** Tell the coordinator "P3 screen crash", and watch the window.
-- Expect: "This screen stopped working", "An unexpected error interrupted it. The rest of nosblox still works.", the buttons "Try again" and "Reload window", and a closed "Technical details". The rail still works.
-- Record this: the heading, and whether the rail still worked.
-
-**B52.** Click "Technical details".
-- Expect: text that contains `P3 screen crash test`.
-- Record this: yes or no.
-
-**B53.** Click "Reload window". ("Try again" shows the same screen again while the trick is active. That is expected.)
-- Expect: the normal app.
-
-**B54.** Tell the coordinator "P3 window crash", and watch the window.
-- Expect: "nosblox ran into a problem", one "Reload window" button and "Technical details".
-- Record this: the heading. If nothing changes, or the window goes blank, record exactly that. A blank window is a finding about the trick, not proof of a product bug.
-
-**B55.** Click "Reload window".
-- Expect: the normal app.
-
-### Invite and join SkyCraft (S6.4 and S8.2)
-
-PC 1 hosts. PC 2 joins. Both on the same home network. Note the clock time at B63 and B65.
-
-**B56.** PC 1: click "Discover", then the "SkyCraft" tile.
-
-**B57.** PC 1: click "Play".
-- Gates: 3. Gate 1 too if this is PC 1's first launch (B25 skipped): Prism may download Minecraft, Fabric and Java.
-- Expect: Skyrim starts. nosblox shows "Launching through the nosblox CLI. This stays active until the game exits."
-
-**B58.** PC 1: in Skyrim, load a save.
-
-**B59.** PC 1: open the Minecraft world to LAN from SkyCraft's chat. This command comes from the old kit and is unverified on Minecraft 26.3. If it is refused, type `/publish` alone and note the port it prints.
-
-```text
-/publish false survival 25565
-```
-
-- Expect: a chat line with the port.
-- Record this: the chat line, exactly.
-
-**B60.** PC 1: if Windows asks about Java, choose per Decide first 7. Standard Windows wording: it says it "has blocked some features of this app", with network-type boxes and "Allow access".
-- Gates: 4.
-- Record this: whether it appeared, which boxes were ticked, and what you clicked.
-
-**B61.** PC 1: switch to nosblox. On the SkyCraft page, click "Invite".
-- Expect: the dialog "Invite friends to SkyCraft" and "Choose who to invite."
-
-**B62.** PC 1: tick PC 2's name.
-
-**B63.** PC 1: click "Send invite".
-- Expect: "Invite sent to <PC 2's name>."
-
-**B64.** PC 1: click "Done".
-
-**B65.** PC 2: click "Play together". In the "Invites" panel, click "Sync".
-- Expect: under "Received": "<PC 1's name> invited you to SkyCraft".
-- If you see "Reset signaling clock" instead: don't click it. Record the text and tell the coordinator.
-- Record this: the minutes between B63 and this line.
-
-**B66.** PC 2: click "Accept".
-- Expect: "Invite from <PC 1's name> accepted." The SkyCraft page opens.
-
-**B67.** PC 1: click "Play together".
-
-**B68.** PC 1: in "Invites", click "Sync".
-- Expect: under "Sent": "SkyCraft · <PC 2's name>" and "<PC 2's name> accepted", with a "Send join details" button.
-
-**B69.** PC 1: click "Send join details".
-- Expect: the dialog "Send join details to <PC 2's name>".
-
-**B70.** Under "Join using", click "Address". (It opens on "Game link".)
-
-**B71.** Click "Find LAN addresses". "Port" should say 25565; if B59 printed another port, type that first.
-- Expect: one or more address buttons, such as `<PC1_IP>`.
-
-**B72.** Click your LAN address.
-- Expect: it fills "IP address".
-
-**B73.** Click "Send join details".
-- Expect: "Join details sent to <PC 2's name>."
-
-**B74.** PC 2: in "Invites", click "Sync".
-- Expect: "SkyCraft · <PC 1's name>", "Ready to join", and the address, such as `<PC1_IP>:25565`.
-- Record this: the "Ready to join" line and the address.
-
-**B75.** PC 2: click "Check connection".
-- Expect: "Reachable (N ms)". "Connection timed out" usually means the host's firewall; "Connection refused" means the world is not open on that port.
-- Record this: the text, exactly.
-
-**B76.** PC 2: click "Open SkyCraft".
-
-**B77.** PC 2: click "Play".
-- Gates: 3.
-
-**B78.** PC 2: in Skyrim, load a save.
-
-**B79.** PC 2: in SkyCraft's chat, join with the address from B74 (old-kit command, unverified):
-
-```text
-/join <PC1_IP>:25565
-```
-
-- Expect (SkyCraft 0.1.2's own messages, unverified): "Joining …", then "Joined <address>. Type /leave to go back to your own world."
-- Record this: the chat lines, exactly.
-
-**B80.** Both: check that you see each other in the host's Minecraft world.
-- Record this: yes or no, and what you saw.
-
-**B81.** PC 2: in nosblox, "Play together", click "Mark as joined".
-- Expect: "Marked SkyCraft as joined." The invite then reads "SkyCraft · <PC 1's name> · Joined".
-- Record this: the line.
-
-Optional revoke check: B82 to B84.
-
-**B82.** PC 1: send one more invite (B61 to B64).
-
-**B83.** PC 1: under "Sent", click "Revoke".
-- Expect: "Invite to <PC 2's name> revoked."
-
-**B84.** PC 2: in "Invites", click "Sync".
-- Expect: "SkyCraft · <PC 1's name> · Revoked".
-- Record this: the B83 and B84 lines.
-
-**B85.** Both: quit Skyrim.
-- Expect in nosblox: "Session ended. The CLI collected the available logs."
-
-**B86.** PC 2: copy the join lines from Minecraft's log. The coordinator does the same on PC 1. The log path comes from the old kit and is unverified.
-
-```powershell
-Select-String -Path "$env:LOCALAPPDATA\SkyCraft\Prism\instances\SkyCraft\.minecraft\logs\latest.log" -Pattern 'SkyCraft: (joining|/join|/leave|disconnected)|Local game hosted'
-```
-
-- Record this: the output. It holds IP addresses: keep it private.
-
-### Uninstall and restore check (both PCs)
-
-**B87.** Check that Skyrim is closed.
-
-**B88.** Open the SkyCraft page ("Discover", then "SkyCraft").
-
-**B89.** Click "Remove".
-- Expect: the dialog "Remove SkyCraft?" with "Remove puts every file back exactly as it was before nosblox set up SkyCraft. Your saves and logs are kept." and an unticked "Also remove AppData\Local\SkyCraft".
-
-**B90.** Click "Yes, remove". Leave "Also remove AppData\Local\SkyCraft" unticked.
-- Expect: "SkyCraft is removed. Every file nosblox changed is back exactly as it was."
-- Record this: the line, per PC.
-
-**B91.** Click "Details".
-
-**B92.** Click "Check the files again".
-- Expect: "Verified restored: N baseline files, M touched paths." Files Skyrim made during play are kept and do not fail this check (MODLOG.md:166-174).
-- Record this: the whole line, per PC.
+**F9.** Leave both apps open for Part C.
 
 ---
 
-## Part C (optional): BO2Rust across machines (MP8, then JF8 and P4.8)
+## Part C: BO2Rust match, Mac and PC 1 (MP8)
 
-47 steps: C1 to C30 for MP8 (C28 and C30 optional), C31 to C47 for JF8.
+30 steps, C28 and C30 optional. MP8 is the first Windows + Mac game through nosblox.
 
 ### What must be true first
 
-- MP8 depends on MP7: run "Mac and PC 1" only if Part A passed.
-- JF8 depends on JF7. JF7's last open item, "one kill each", is meant to close in JF8 or a one-PC rerun (backlog.md JF7).
-- Every machine runs BO2Rust 5211c776, built and approved on that machine, with a prepared folder whose digest starts `1167dc4b`. The coordinator checks PC 1 and the Mac; on PC 2, the page tells you.
-- The relay `<RELAY_URL>` is private on every machine in the run. The Mac and PC 1 already list it, and only it (2026-11-28).
-- Firewall: `t6-session` is already allowed on the Mac. Windows may ask about `t6-session` on a PC host. Gate 4, yours.
-- All machines on the same home network. A Tailscale address (100.64.x.x) is refused by design.
-- PC 2 only: BO2Rust's build runs cargo offline, so PC 2's cargo cache must already hold BO2Rust's crates (C34).
+- Part A passed (MP8 depends on MP7) and Part B is done.
+- Both machines run BO2Rust 5211c776, built and approved on that machine, with a prepared folder whose digest starts `1167dc4b`. The coordinator checked both on 2026-11-28.
+- The relay `<RELAY_URL>` is private on both machines, and is their only relay (2026-11-28).
+- Firewall: `t6-session` is already allowed on the Mac. Windows may ask about `t6-session` when PC 1 hosts (C30). Gate 4, yours.
+- Both machines on the same home network. A Tailscale address (100.64.x.x) is refused by design.
 
-### Mac and PC 1 (MP8): the Mac hosts, PC 1 joins
+### The Mac hosts, PC 1 joins
 
 **C1.** PC 1: click "Discover", then the "Black Ops II · Rust port" tile.
-- Expect: "Play", or "Set up" if the 5211c776 build still needs your approval.
+- Expect: "Play" (approved 2026-11-28). "Set up" would mean the build or approval changed: then do C2 and C3 and tell the coordinator.
 - If it shows "Play", skip to C4.
 
 **C2.** PC 1: click "Set up".
@@ -680,9 +313,9 @@ C4 to C9 check PC 1's relay; it should already be there. If the box from C7 alre
 **C9.** PC 1: click "Save relays".
 - Expect: "Saved to N of M relays." The public relays stay.
 
-**C10.** Friends: if the Mac and PC 1 are not in each other's "Friends" list yet, add each other (B38 to B46). Give each npub to the coordinator; it puts it in a text file on the other machine for you to paste. Already there (coordinator, 2026-11-28): PC 1's npub on the Mac in `~/Desktop/nosblox-friend-PC1.txt`, the Mac's npub on PC 1 in `Desktop\nosblox-friend-Mac.txt`.
+**C10.** Friends: done in Part B (F1 to F5).
 
-**C11.** Both machines: share status with each other (B47 and B48).
+**C11.** Status sharing: done in Part B (F6 to F8).
 
 **C12.** Mac: click "Discover", then the "Black Ops II · Rust port" tile.
 
@@ -749,11 +382,45 @@ C4 to C9 check PC 1's relay; it should already be there. If the box from C7 alre
 **C30.** Optional second run: PC 1 hosts, the Mac joins. Repeat C12 to C29 with the machines swapped. Windows may ask about `t6-session` on PC 1.
 - Gates: 3, and 4 for the Windows firewall prompt.
 
-### PC 1 and PC 2 (JF8, P4.8): PC 1 hosts, PC 2 joins
 
-Do this only with PC 2 ready for BO2Rust (Decide first 10).
+---
 
-**C31.** PC 2: get libclang. The app's own advice: install LLVM for Windows from https://github.com/llvm/llvm-project/releases, or add "C++ Clang Compiler for Windows" in the Visual Studio Installer. Git, Rust and the Visual Studio C++ tools come from B1.
+## Part D (optional): window title and crash screens on PC 1 (P3)
+
+Was B50 to B55. It needs no game: nothing is written and nothing launches. Start the app at PC 1's own desktop with its DevTools port on. The real app has no crash button, so the coordinator triggers each crash through DevTools while you watch (P3 tricks, above).
+
+**P1.** Look at the title bar of the nosblox window.
+- Expect: exactly "nosblox". No "Mock data" badge in the rail.
+- Record this: the title text.
+
+**P2.** Tell the coordinator "P3 screen crash", and watch the window.
+- Expect: "This screen stopped working", "An unexpected error interrupted it. The rest of nosblox still works.", the buttons "Try again" and "Reload window", and a closed "Technical details". The rail still works.
+- Record this: the heading, and whether the rail still worked.
+
+**P3.** Click "Technical details".
+- Expect: text that contains `P3 screen crash test`.
+- Record this: yes or no.
+
+**P4.** Click "Reload window". ("Try again" shows the same screen again while the trick is active. That is expected.)
+- Expect: the normal app.
+
+**P5.** Tell the coordinator "P3 window crash", and watch the window.
+- Expect: "nosblox ran into a problem", one "Reload window" button and "Technical details".
+- Record this: the heading. If nothing changes, or the window goes blank, record exactly that. A blank window is a finding about the trick, not proof of a product bug.
+
+**P6.** Click "Reload window".
+- Expect: the normal app.
+
+
+---
+
+## Part E: PC 1 hosts, PC 2 joins (JF8, P4.8; another day)
+
+JF8 depends on JF7. JF7's last open item, "one kill each", is meant to close here or in a one-PC rerun (backlog.md JF7). PC 2 only: BO2Rust's build runs cargo offline, so PC 2's cargo cache must already hold BO2Rust's crates (C34).
+
+Do this only with PC 2 ready for BO2Rust (Decide first 4).
+
+**C31.** PC 2: get libclang. The app's own advice: install LLVM for Windows from https://github.com/llvm/llvm-project/releases, or add "C++ Clang Compiler for Windows" in the Visual Studio Installer. PC 2 also needs Git, Rust 1.93 or later and the Visual Studio C++ tools (gates 1 and 4).
 - Gates: 1 (the LLVM installer download) and 4 (install).
 - Record this: what you installed, with its version.
 
@@ -797,7 +464,7 @@ cargo fetch --locked --manifest-path "<BO2Rust folder>\Cargo.toml"
 
 **C43.** PC 2: add `<RELAY_URL>` as a private relay (C4 to C9).
 
-**C44.** PC 1 and PC 2: share status with each other (B47 and B48).
+**C44.** PC 1 and PC 2: friends and status sharing as in Part B (F3 to F8).
 
 **C45.** Run C12 to C29 with PC 1 as the host and PC 2 as the joiner. Windows may ask about `t6-session` on PC 1.
 - Gates: 3, and 4 for the Windows firewall prompt.
@@ -814,17 +481,18 @@ Get-ChildItem -Recurse "$env:LOCALAPPDATA\nosblox" -Include *.token,join-invite.
 - Expect: no output.
 - Record this: the output, or "none".
 
+
 ---
 
 ## Report template
 
-One per check: MP4, MP7, P3, S6.4 with S8.2, MP8, JF8. Old-kit shape, because guide 05 is not on the PC.
+One per check: MP4, MP7, MP8, P3, JF8. Old-kit shape, because guide 05 is not on the PC.
 
 ```text
-Check: MP4 / MP7 / P3 / S6.4+S8.2 / MP8 / JF8      Date:
-Machines: Mac (macOS version), PC 1 and PC 2 (Windows version)
+Check: MP4 / MP7 / MP8 / P3 / JF8      Date:
+Machines: Mac (macOS version), PC 1 (Windows version), PC 2 if used
 nosblox commit on each machine:
-Versions: Skyrim SE 1.7.104.0, SKSE 2.3.1, Address Library v13, SkyCraft 0.1.2, BO2Rust 5211c776
+Versions: BO2Rust 5211c776, prepared folder 1167dc4b
 Relays: ...
 Result: PASS / FAIL / NOT RUN
 I did: [step numbers from this kit]
@@ -837,15 +505,11 @@ The coordinator adds the logs it can read (Mac over SSH, PC 1). Logs hold IP add
 
 ## What to send back
 
-- [ ] Decide first 1: stop the stray server, yes or no.
 - [ ] Part A: A3, A6, A7, A8, A9, A10, A16, A21, A22, A24, A26, A27. Optional: A11, A12, A14.
-- [ ] PC 2 setup: B1 tool versions, B3 commit, B7 Skyrim values.
-- [ ] Both PCs: B11 path, B12 backup done, B21 install line, B24 launch path, B30 errors.
-- [ ] Both PCs: B41 relay list; B49 presence and relay lines if run.
-- [ ] P3: B50 title, B51 and B52 screen crash, B54 window crash.
-- [ ] S6.4 and S8.2: B59 chat line, B60 firewall answer, B65 minutes, B74, B75, B79, B80, B81, B84 if run, B86 log lines.
-- [ ] Both PCs: B90 remove line, B92 "Verified restored" line.
-- [ ] Part C if run: C2, C3, C15, C21, C23, C24, C26, C28, C29, C31, C40, C42, C46, C47.
+- [ ] Part B: F1 badges, F8 presence and relay lines.
+- [ ] Part C: C15, C21, C23, C24, C26, C28, C29. If run: C30.
+- [ ] Part D if run: P1 title, P2 and P3 screen crash, P5 window crash.
+- [ ] Part E if run: C31, C40, C42, C46, C47.
 - [ ] Every error text, copied exactly, with its step number.
 
 ## Known gaps
@@ -864,11 +528,9 @@ What this kit cannot cover, and where the source and the specs disagree.
 10. **MP7 scope wording.** macos.md:143 puts "a host window through the Mac app" in MP7; the backlog calls it MP8's first step. The kit does it in A23 to A27.
 11. **Mac Stop exit codes.** Mac windows end with 143 and the server with 1 (macos.md:88-91, BO2Rust GAP-MAC-NATIVE-SIGTERM). Whether the page shows an error for that was not read from the code.
 12. **The Mac app's front end is built on the PC.** The Mac has Node v24.22.2 (Homebrew) but no `node_modules`, and its npm cache lacks the locked packages, so `npm ci` on the Mac would be a download (gate 1). The PC built `dist` at e907c0e and the coordinator copied it to the Mac with matching SHA-256 ("Mac app build" below). The start script lives at `~/dev/start-nosblox.sh` on the Mac only; it is not in the repo.
-13. **The stray BO2Rust server (pid 25090)** has stopped (13:39 EST); it was never tracked by nosblox.
-14. **The clock reset cannot be tested on purpose.** It shows only when the PC clock is behind the saved signaling time. Making that happen means changing the system clock (gate 4). This kit only checks that it does not appear.
-15. **SkyCraft chat commands and log path are unverified.** `/publish false survival 25565`, `/join`, their messages and the `latest.log` path come only from the old kit.
-16. **Steam offline mode and one Minecraft account twice** are untested (README.md:41; old kit).
-17. **PC 2 is out of agent reach.** Its setup, downloads and installs are all yours.
-18. **BO2Rust 5211c776 for PC 2.** Whether that commit is on BO2Rust's GitHub is not recorded in this repo, so C32 copies it by USB.
-19. **S6.5 (WAN matrix) is not in this kit.**
-20. **The Windows consent comparison line (C2) was not seen.** The source maps `analyzer-changed` to "nosblox could not compare this file with the version you approved before." and `no-baseline` to "No earlier approved version of this file to compare with." (api/reports.ts). Which one PC 1 shows was not checked. On the Mac today all three files are `no-baseline`, and the CLI reports t6-session "network" and "process-start", t6-client "network", t6-prepare none.
+13. **The clock reset cannot be tested on purpose.** It shows only when the PC clock is behind the saved signaling time. Making that happen means changing the system clock (gate 4). This kit only checks that it does not appear.
+14. **PC 2 is out of agent reach.** Its setup, downloads and installs are all yours.
+15. **BO2Rust 5211c776 for PC 2.** Whether that commit is on BO2Rust's GitHub is not recorded in this repo, so C32 copies it by USB.
+16. **S6.5 (WAN matrix) is not in this kit.**
+17. **The Windows consent comparison line (C2) was not seen.** The source maps `analyzer-changed` to "nosblox could not compare this file with the version you approved before." and `no-baseline` to "No earlier approved version of this file to compare with." (api/reports.ts). Which one PC 1 shows was not checked. On the Mac today all three files are `no-baseline`, and the CLI reports t6-session "network" and "process-start", t6-client "network", t6-prepare none.
+18. **PC 1 checkout not clean.** Other work is staged but not committed on PC 1 (Before you start). The app there was built from that tree, not from a commit.
