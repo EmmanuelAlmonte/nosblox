@@ -1238,7 +1238,18 @@ pub(crate) async fn invite_respond(
     invite_id: String,
     accept: bool,
 ) -> Result<SentInvite<ReceivedView>, String> {
-    let result = hub.invite_respond(invite_id, accept).await?;
+    let result = hub.invite_respond(invite_id.clone(), accept).await;
+    // LX5: an Accept or Not now lands in port-actions.log with its error code, so a
+    // refusal on another PC can be read without its screen.
+    if let Ok(ports) = Ports::locate() {
+        let logged = result.as_ref().map(|_| String::new()).map_err(Clone::clone);
+        ports.record(
+            if accept { "accept" } else { "decline" },
+            Some(&invite_id),
+            &logged,
+        );
+    }
+    let result = result?;
     // LX5: the join details come by themselves, whatever page the player opens.
     if accept {
         spawn_details_watch(hub.inner());
