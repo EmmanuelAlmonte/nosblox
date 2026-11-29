@@ -8,6 +8,8 @@ export const itemTexts = {
     kindFor: (games: string) => `for ${games}`,
     gamesJoin: ' + ',
     primary: {
+        checking: 'Checking…',
+        retry: 'Retry',
         setUp: 'Set up',
         play: 'Play',
         fix: 'Fix',

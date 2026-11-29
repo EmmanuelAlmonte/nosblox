@@ -341,6 +341,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const [devMode] = useState(readDevMode);
     // A revisit shows the last checklist at once; port-status refreshes it (src/api/cache.ts).
     const [view, setView] = useState<PortView | null>(() => enabled ? recall<PortView>(api, portMemo(id)) ?? null : null);
+    const [checking, setChecking] = useState(enabled);
     const [loadError, setLoadError] = useState('');
     const [revision, setRevision] = useState(0);
     const [phase, setPhase] = useState<PortPhase>(() => { if (!enabled) return null; const task = api.portTask(id); return task?.running ? task.kind : null; });
@@ -349,18 +350,22 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const mounted = useRef(true);
     // An action this page waits for, whether it started it or found it running.
     const waiting = useRef(false);
-    const refresh = () => setRevision(n => n + 1);
+    const refresh = () => { setChecking(true); setRevision(n => n + 1); };
+    const retry = () => { setLoadError(''); refresh(); };
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
         if (!enabled) return;
         let current = true;
+        setChecking(true);
         const generation = dataCache(api)?.dataGeneration() ?? 0;
         void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(([status, folders]) => {
             if (!current) return;
             remember(api, portMemo(id), { status, folders }, generation);
             setView({ status, folders });
             setLoadError('');
-        }, error => { if (current) setLoadError(portError(error).text); });
+        }, error => { if (current) setLoadError(portError(error).text); }).finally(() => {
+            if (current) setChecking(false);
+        });
         return () => { current = false; };
     }, [api, id, revision, enabled]);
     // A background refresh that found different data, or an action that changed it, re-reads.
@@ -425,14 +430,14 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         stop: () => start('stopping', () => api.stopPort(id)),
         remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
     };
-    return { view, loadError, phase, problem, notice, devMode, refresh, actions };
+    return { view, checking, loadError, phase, problem, notice, devMode, retry, actions };
 }
 
 /** The port's setup section: a loading or error box until port-status answers, then the stepper. */
 export function PortSection({ port, title, selected = null, facts = [], onHowChecks }: {
     port: PortSetupState; title?: string; selected?: PortStepKey | null; facts?: readonly CheckFact[]; onHowChecks?: () => void;
 }) {
-    if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.refresh}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
+    if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.retry}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
     return <>
         {port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
         <PortChecklist view={port.view} phase={port.phase} problem={port.problem} notice={port.notice} devMode={port.devMode} selected={selected} title={title} facts={facts} onHowChecks={onHowChecks} actions={port.actions}/>

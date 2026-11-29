@@ -423,8 +423,15 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     // ---- BO2Rust (ports-m4.md slices 1 and 2). The host runs the CLI with the folders saved in its own settings. ----
     private portTasks = new PortTasks();
-    getPortStatus(id: string): Promise<PortStatus> { return this.read('port_status', { package: id }, `port_status:${id}`); }
-    getPortFolders(id: string): Promise<PortFolders> { return this.read('port_folders_get', { package: id }, `port_folders:${id}`); }
+    private readPort<T>(command: string, id: string, key: string): Promise<T> {
+        // Bound the shared read so Retry can start a new request even if IPC never replies.
+        return this.cache.read(key, () => new Promise<T>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Checking BO2Rust took too long.')), 30_000);
+            void this.invoke<T>(command, { package: id }).then(resolve, reject).finally(() => clearTimeout(timer));
+        }), true);
+    }
+    getPortStatus(id: string): Promise<PortStatus> { return this.readPort('port_status', id, `port_status:${id}`); }
+    getPortFolders(id: string): Promise<PortFolders> { return this.readPort('port_folders_get', id, `port_folders:${id}`); }
     setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
         return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' }))();
     }

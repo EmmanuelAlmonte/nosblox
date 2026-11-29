@@ -30,13 +30,17 @@ export class ReadCache implements DataCache {
         this.listeners.add(listener);
         return () => { this.listeners.delete(listener); };
     }
-    /** The cached value at once (refreshed in the background when older than FRESH_MS), else one shared call. */
-    read<T>(key: string, load: () => Promise<T>): Promise<T> {
+    /** Share pending reads. Return stale data during refresh unless the caller needs a fresh result. */
+    read<T>(key: string, load: () => Promise<T>, waitForRefresh = false): Promise<T> {
         let entry = this.entries.get(key);
         if (!entry) { entry = { has: false, value: undefined, json: '', at: 0, inflight: null }; this.entries.set(key, entry); }
         if (!entry.has) return this.load(key, entry, load);
         // A background failure keeps the last good value; the next read tries again.
-        if (this.now() - entry.at >= this.freshMs) this.load(key, entry, load).catch(() => undefined);
+        if (this.now() - entry.at >= this.freshMs) {
+            const refresh = this.load(key, entry, load);
+            if (waitForRefresh) return refresh;
+            refresh.catch(() => undefined);
+        }
         return Promise.resolve(entry.value as T);
     }
     private load<T>(key: string, entry: Entry, load: () => Promise<T>): Promise<T> {

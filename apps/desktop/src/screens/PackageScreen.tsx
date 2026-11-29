@@ -61,7 +61,7 @@ export function backgroundResult(title: string, operation: Operation, outcome: {
 }
 
 /** What the primary button does now. One per state; a blocked package offers only Remove. */
-export type ItemPrimary = { kind: 'play' } | { kind: 'setup' } | { kind: 'fix' } | { kind: 'stop' } | { kind: 'playing' } | { kind: 'blocked'; reason: string } | { kind: 'ready'; reason: string };
+export type ItemPrimary = { kind: 'play' | 'setup' | 'fix' | 'stop' | 'playing' | 'checking' | 'retry' } | { kind: 'blocked'; reason: string } | { kind: 'ready'; reason: string };
 /**
  * The primary action of a package with an install plan. `play` only for an unchanged approved
  * hash (primaryAction says play), with the launch command known in the real window and no kept
@@ -259,8 +259,13 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const facts = pkg ? deriveCheckFacts({ pkg, plan, port: port.view?.status ?? null, records: curatorRecords.records, recordsKnownHashes: curatorRecords.knownHashes, recordsUnreadable: curatorRecords.unreadable || curatorLoad.status === 'error' }) : [];
     const blocked = checksBlock(facts);
     const canRepair = !!api.repair;
+    const portPrimary: ItemPrimary = blocked ? { kind: 'blocked', reason: itemTexts.notices.listed }
+        : port.view?.status.session.running ? { kind: 'stop' }
+            : !port.checking && port.loadError ? { kind: 'retry' }
+                : port.checking || !port.view ? { kind: 'checking' }
+                    : { kind: portReady(port.view) ? 'play' : 'setup' };
     const primary: ItemPrimary | null = !pkg ? null : portPage
-        ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : port.view?.status.session.running ? { kind: 'stop' } : port.view && portReady(port.view) ? { kind: 'play' } : { kind: 'setup' })
+        ? portPrimary
         : releasePage ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : release.plan && releaseApproved(release.plan) ? { kind: 'ready', reason: releaseTexts.ready.noPlay } : { kind: 'setup' })
             : itemPrimary({ ...pkg, state: state ?? pkg.state }, { blocked, canRepair, mock: mockMode });
     const onPrimary = () => {
@@ -268,6 +273,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         if (primary.kind === 'setup') { setReleaseSelected(null); openSetup(); }
         else if (primary.kind === 'play') { if (portPage) port.actions.play(); else launch(); }
         else if (primary.kind === 'stop') port.actions.stop();
+        else if (primary.kind === 'retry') port.retry();
         else if (primary.kind === 'fix' && pkg.state === 'drift-blocked') { updateFix.current?.focus(); updateFix.current?.scrollIntoView?.({ block: 'center' }); }
         else if (primary.kind === 'fix') { setRollback(false); setRepairOpen(true); }
     };
@@ -309,6 +315,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         else if (flow === 'update') setUpdateOpen(true);
     });
     const primaryBusy = busy || planning || port.phase !== null;
+    const primaryDisabled = primary?.kind === 'blocked' || primary?.kind === 'ready' || primary?.kind === 'playing' || primary?.kind === 'checking';
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
     const portProgress = portPage && port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
     const componentNames = pkg ? pkg.components.map(component => component.name ?? component.title).join(itemTexts.update.namesJoin) : '';
@@ -365,9 +372,10 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         <div className="game-action-box">
           <div className="actions">
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
-                disabled={primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' || (primaryBusy && primary.kind !== 'stop')}
+                disabled={primaryDisabled || (primaryBusy && primary.kind !== 'stop')}
+                aria-busy={primary.kind === 'checking' || undefined}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
-                onClick={onPrimary}>{primary.kind === 'blocked' || primary.kind === 'ready' || primary.kind === 'playing' ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
+                onClick={onPrimary}>{primaryDisabled ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
             {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}

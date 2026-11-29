@@ -449,6 +449,27 @@ describe('TauriApi: BO2Rust commands', () => {
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel: class {} } } });
         return { api: new TauriApi(), invoke };
     }
+    it.each(['getPortStatus', 'getPortFolders'] as const)('%s can retry an IPC call that never returned', async method => {
+        vi.useFakeTimers();
+        try {
+            const { api, invoke } = host({});
+            let resolveLate!: (value: unknown) => void;
+            invoke.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+            const first = api[method](PORT_ID);
+            const expired = expect(first).rejects.toThrow('Checking BO2Rust took too long.');
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expired;
+
+            const result = method === 'getPortStatus' ? cliStatus() : folders;
+            invoke.mockResolvedValueOnce(result);
+            await expect(api[method](PORT_ID)).resolves.toEqual(result);
+            resolveLate({});
+            await expect(api[method](PORT_ID)).resolves.toEqual(result);
+            expect(invoke).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it('sends only the package id, the folder kind and path, and explicit consent', async () => {
         const cliImport = { package: 'bo2rust', prepared: cliStatus().prepared };
         const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };

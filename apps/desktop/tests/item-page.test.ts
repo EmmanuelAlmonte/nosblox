@@ -385,6 +385,31 @@ describe('BO2Rust on the item page', () => {
         api.setPortScenario(scenario);
         return screen({}, { id: PORT_ID, api });
     }
+    it('keeps setup and play disabled until the first check succeeds, and offers retry on failure', async () => {
+        const api = new MockApi(0);
+        api.setPortScenario('ready');
+        const ready = await api.getPortStatus(PORT_ID);
+        let fail!: (error: Error) => void;
+        const check = vi.spyOn(api, 'getPortStatus').mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+        const { host } = await screen({}, { id: PORT_ID, api });
+        expect(mounted!.button('Checking…')!.props.disabled).toBe(true);
+        expect(mounted!.button('Set up')).toBeUndefined();
+        expect(mounted!.button('Play')).toBeUndefined();
+
+        fail(new Error('Could not check the port.'));
+        await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain('Could not check the port.');
+        expect(mounted!.button('Set up')).toBeUndefined();
+        expect(host).not.toHaveBeenCalled();
+
+        let complete!: (status: typeof ready) => void;
+        check.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
+        mounted!.click('Retry'); mounted!.render();
+        expect(mounted!.button('Checking…')!.props.disabled).toBe(true);
+        complete(ready);
+        await settle(); mounted!.render();
+        expect(mounted!.button('Play')!.props.disabled).toBe(false);
+    });
     it('ready: Play hosts the lobby with one click and no dialog', async () => {
         const { host } = await port('ready');
         mounted!.click('Play'); await settle(); mounted!.render();
