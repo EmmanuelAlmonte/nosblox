@@ -449,6 +449,29 @@ describe('TauriApi: BO2Rust commands', () => {
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel: class {} } } });
         return { api: new TauriApi(), invoke };
     }
+    it('SD13: a confirmed join stops a Play still opening, waits for it to end, then joins with replace', async () => {
+        const cliJoin = { package: 'bo2rust', sessionId: 's-3', inviteId: '4'.repeat(32) };
+        const { api, invoke } = host({ port_stop: cliStop, port_join: cliJoin });
+        let finishHost!: () => void;
+        invoke.mockImplementationOnce(() => new Promise<never>((_, reject) => { finishHost = () => reject('CANCELLED: the session was stopped (CLI exit 1)'); }));
+        const hosting = api.hostPort(PORT_ID, { confirmed: true }).catch(() => 'ended');
+        const joined = api.joinPort('4'.repeat(32), { confirmed: true, replaceRunning: true });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        const names = () => invoke.mock.calls.map(call => call[0]);
+        // The lobby is still opening: Stop runs at once, the join waits.
+        expect(names()).toEqual(['port_host', 'port_stop']);
+        finishHost();
+        expect(await hosting).toBe('ended');
+        expect(await joined).toEqual(cliJoin);
+        expect(names()).toEqual(['port_host', 'port_stop', 'port_join']);
+        expect(invoke.mock.calls[2]).toEqual(['port_join', { inviteId: '4'.repeat(32), confirmed: true, replace: true }]);
+        // Without the confirmation nothing is stopped and a running action keeps the join out.
+        const { api: other, invoke: otherInvoke } = host({ port_stop: cliStop, port_join: cliJoin });
+        otherInvoke.mockImplementationOnce(() => new Promise<never>(() => {}));
+        void other.hostPort(PORT_ID, { confirmed: true });
+        await expect(other.joinPort('4'.repeat(32), { confirmed: true })).rejects.toThrow(/^PORT_BUSY/);
+        expect(otherInvoke.mock.calls.map(call => call[0])).toEqual(['port_host']);
+    });
     it.each(['getPortStatus', 'getPortFolders'] as const)('%s can retry an IPC call that never returned', async method => {
         vi.useFakeTimers();
         try {
@@ -504,7 +527,7 @@ describe('TauriApi: BO2Rust commands', () => {
             ['port_assets_import', { package: 'bo2rust', path: 'E:\\Prepared', confirmed: true }],
             ['port_host', { package: 'bo2rust', confirmed: true }],
             // Only the invite id leaves the window for a join.
-            ['port_join', { inviteId: '4'.repeat(32), confirmed: true }],
+            ['port_join', { inviteId: '4'.repeat(32), confirmed: true, replace: false }],
         ]);
     });
     it('keeps CLI errors verbatim and remembers a failed build for the page', async () => {

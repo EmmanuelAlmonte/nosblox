@@ -39,6 +39,9 @@ pub(crate) const PORT_PACKAGES: [&str; 1] = ["bo2rust"];
 /// The one runnable port (ports-m4.md); its invites get automatic join details.
 pub(crate) const PORT_PACKAGE: &str = "bo2rust";
 const SETTINGS_FILE: &str = "port-folders.json";
+const ACTIONS_LOG: &str = "port-actions.log";
+/// About 2,000 lines; the previous ones stay in `port-actions.log.old`.
+const ACTIONS_LOG_LIMIT: u64 = 128 * 1024;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 /// One output the player checked: (path, size, sha256), as `port-status` lists it.
 pub(crate) type Output = (String, u64, String);
@@ -1249,6 +1252,51 @@ impl Ports {
     fn settings_path(&self) -> PathBuf {
         self.data.join("desktop").join(SETTINGS_FILE)
     }
+
+    /// `D/desktop/port-actions.log`: one line per Play, Test, Join and Stop the window
+    /// asked for, so a failure the window showed (or a player missed) can be read later.
+    pub(crate) fn actions_log(&self) -> PathBuf {
+        self.data.join("desktop").join(ACTIONS_LOG)
+    }
+
+    /// Appends `<unix seconds> <action> [invite=<id>] ok|error=<CODE>`. Only the error
+    /// code is kept, never the message, so no path, address or secret is written. Best
+    /// effort: a failed write never changes the action's result. Past
+    /// [`ACTIONS_LOG_LIMIT`] bytes the log moves to `.old` (one generation).
+    pub(crate) fn record(
+        &self,
+        action: &str,
+        invite: Option<&str>,
+        result: &Result<String, String>,
+    ) {
+        let outcome = match result {
+            Ok(_) => "ok".to_string(),
+            Err(error) => {
+                let code: String = error_code(error)
+                    .chars()
+                    .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+                    .take(64)
+                    .collect();
+                format!("error={}", if code.is_empty() { "OTHER" } else { &code })
+            }
+        };
+        let invite = invite
+            .filter(|id| id.len() <= 64 && id.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(|id| format!(" invite={id}"))
+            .unwrap_or_default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let path = self.actions_log();
+        let _ = (|| -> std::io::Result<()> {
+            fs::create_dir_all(path.parent().unwrap_or(&self.data))?;
+            if fs::metadata(&path).is_ok_and(|m| m.len() > ACTIONS_LOG_LIMIT) {
+                fs::rename(&path, path.with_extension("log.old"))?;
+            }
+            let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+            writeln!(file, "{now} {action}{invite} {outcome}")
+        })();
+    }
     fn saved(&self) -> Result<Folders, String> {
         Folders::load(&self.settings_path())
     }
@@ -1601,28 +1649,63 @@ pub(crate) async fn host(
         return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
     }
     let lan = lan_address(&candidates)?;
-    let result = off_runtime(move || ports.host(&package, lan, confirmed)).await?;
+    let log = ports.clone();
+    let result = off_runtime(move || ports.host(&package, lan, confirmed)).await;
+    log.record("play", None, &result);
+    let result = result?;
     runtime.set_running(true);
     hub.send_port_sessions().await;
     let _ = hub.refresh_presence_now().await;
     Ok(result)
 }
 
+/// What `port_join` adds when it closed this PC's own session before a join that then
+/// failed: the player must know their lobby is gone (ports-m4.md SD13).
+pub(crate) const CLOSED_FIRST: &str = " Your own BO2Rust session was closed first.";
+
 /// `port_join` (P4.6): only a current, joinable BO2Rust lobby invite whose port
 /// check passes; every refusal comes before any CLI call. The request is built from
 /// the stored descriptor and reaches the CLI on stdin only.
+///
+/// Session transition (ports-m4.md SD13, Emma 2026-11-29): BO2Rust runs one session
+/// per PC and its window cannot change servers, so Play's own lobby (or any other
+/// running session) blocks a join with `SESSION_RUNNING`. With `replace` (the join
+/// dialog told the player their own session closes), that session is stopped the way
+/// Stop does (its sent invites revoked, presence updated) and the join runs once more.
+/// The invite and the port check pass before anything is stopped.
 pub(crate) async fn join(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
     ports: Ports,
     invite_id: String,
     confirmed: bool,
+    replace: bool,
 ) -> Result<String, String> {
     if !confirmed {
         return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
     }
-    let request = hub.port_join_request(&invite_id).await?;
-    let output = off_runtime(move || ports.join(&request, confirmed)).await?;
+    let request = Arc::new(hub.port_join_request(&invite_id).await?);
+    let attempt = |ports: Ports, request: Arc<JoinRequest>| {
+        off_runtime(move || ports.join(&request, confirmed))
+    };
+    let first = attempt(ports.clone(), request.clone()).await;
+    let output = match first {
+        Err(error) if replace && error_code(&error) == "SESSION_RUNNING" => {
+            ports.record("join", Some(&invite_id), &Err(error));
+            let stopped = stop(hub, runtime, ports.clone(), PORT_PACKAGE.into()).await;
+            ports.record("join-closes-own-session", Some(&invite_id), &stopped);
+            stopped?;
+            let second = attempt(ports.clone(), request)
+                .await
+                .map_err(|error| format!("{error}{CLOSED_FIRST}"));
+            ports.record("join", Some(&invite_id), &second);
+            second?
+        }
+        first => {
+            ports.record("join", Some(&invite_id), &first);
+            first?
+        }
+    };
     let (view, session) = join_view(&output, &invite_id)?;
     runtime.track_join(session, invite_id);
     runtime.set_running(true);
@@ -1640,7 +1723,9 @@ pub(crate) async fn stop(
     package: String,
 ) -> Result<String, String> {
     port_package(&package)?;
+    let log = ports.clone();
     let result = off_runtime(move || ports.stop(&package)).await;
+    log.record("stop", None, &result);
     let ended = match &result {
         Ok(_) => true,
         Err(error) => error_code(error) == "SESSION_NOT_RUNNING",
@@ -1894,7 +1979,10 @@ pub(crate) async fn port_launch(
 ) -> Result<Response, String> {
     let result = off_runtime(move || {
         let _busy = Busy::take()?;
-        Ports::locate()?.launch(&package, confirmed)
+        let ports = Ports::locate()?;
+        let result = ports.launch(&package, confirmed);
+        ports.record("test", None, &result);
+        result
     })
     .await?;
     // Play is a running session too: "Playing BO2Rust" (S5.3).
@@ -1955,6 +2043,7 @@ pub(crate) async fn port_join(
     runtime: tauri::State<'_, PortRuntime>,
     invite_id: String,
     confirmed: bool,
+    replace: Option<bool>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
     let result = join(
@@ -1963,6 +2052,7 @@ pub(crate) async fn port_join(
         Ports::locate()?,
         invite_id,
         confirmed,
+        replace.unwrap_or(false),
     )
     .await?;
     spawn_watch(&app);

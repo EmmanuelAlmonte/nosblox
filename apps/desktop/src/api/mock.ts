@@ -9,8 +9,8 @@ import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
 import type { SignalScenario } from './types';
-import type { ActionConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
+import type { ActionConfirmation, PortJoinConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
+import { PORT_ID, PortTasks, closeForJoin, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -242,7 +242,9 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         });
     }
     /** Joins a joinable BO2Rust invite from the preview book. The example join is admitted shortly after. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
+    async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
+        const replace = confirmation?.confirmed === true && confirmation.replaceRunning === true;
+        if (replace) await closeForJoin(this.portTasks, () => this.stopPort(PORT_ID));
         return this.portTasks.run(PORT_ID, 'joining', async () => {
             if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first');
             await this.read();
@@ -250,6 +252,11 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             if (!invite || invite.state.state !== 'joinable' || invite.state.descriptor.join.kind !== 'port-lobby')
                 throw new Error('SIGNAL_FLOW: this invite cannot be joined');
             if (invite.compat?.status !== 'ready') throw new Error('PREPARED_MISMATCH: this invite needs a matching BO2Rust (CLI exit 1)');
+            // As the backend (SD13): one session per PC; a confirmed join closes this PC's own first.
+            if (this.port.session.running) {
+                if (!replace) throw new Error('SESSION_RUNNING: Session example-session-2 is still running; stop it with `nosblox stop bo2rust` (CLI exit 1)');
+                this.port.session = idleSession();
+            }
             this.checkPrepared();
             const join = invite.state.descriptor.join;
             const session = { ...idleSession(), running: true, id: 'example-session-3', kind: 'join' as const, address: `${join.host}:${join.port}`, join: { state: 'joining' } as PortStatus['session']['join'] };

@@ -1,11 +1,11 @@
 import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SignerAuthRequest, SocialSnapshot, SyncReport } from './types';
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
-import type { ActionConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
+import type { ActionConfirmation, PortJoinConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
 import { evidenceTrust, unavailableFiles } from './reports';
 import { readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
 import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks } from './ports';
+import { PORT_ID, PortTasks, closeForJoin } from './ports';
 import { ReadCache, type DataCache } from './cache';
 import { readUpdates } from './updates';
 import { readPortRemove, readReleaseApprove, readReleasePlan, readReleaseRemove, readReleaseSetup, releasePackage } from './release';
@@ -465,9 +465,12 @@ export class TauriApi implements LauncherApi, DataCache {
         return this.portTasks.run(id, 'hosting', this.afterPort(id, () => this.invoke<PortHostResult>('port_host', { package: id, confirmed: true })));
     }
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
-        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the join first.'));
-        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
+    async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
+        if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');
+        const replace = confirmation.replaceRunning === true;
+        // SD13: a Play still opening holds BO2Rust; the confirmed join stops it and waits for it to end.
+        if (replace) await closeForJoin(this.portTasks, () => this.stopPort(PORT_ID));
+        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true, replace })));
     }
     stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', { package: id }))); }
     /** P4.4: the host runs exactly `remove <id> --yes [--remove-saves] --json`. */

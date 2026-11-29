@@ -120,6 +120,8 @@ fn main() {
             std::io::stdin().read_to_end(&mut input).unwrap();
             std::fs::write(root.join("stdin.json"), &input).unwrap();
             let text = String::from_utf8_lossy(&input).into_owned();
+            // As the real CLI: one session per PC (session.rs start_session).
+            if on("hosting") || on("joining") { fail("SESSION_RUNNING: Session host-session is still running; stop it with `nosblox stop bo2rust`") }
             if on("echo") { fail(&format!("INVITE_INVALID: refused {text}")) }
             if on("host-gone") { fail("HOST_NOT_RUNNING: the host is not running") }
             let address = text.split(r#""address":""#).nth(1).and_then(|rest| rest.split('"').next()).unwrap().to_string();
@@ -1835,9 +1837,16 @@ async fn ja13_host_invite_join_admit_and_stop_through_the_backend() {
     seen.push(("guest invites_get", body(b.invites_get().await.unwrap())));
 
     // Join: the request reaches the CLI on stdin only.
-    let joined = join(b, &guest_runtime, guest_cli.ports.clone(), id.clone(), true)
-        .await
-        .unwrap();
+    let joined = join(
+        b,
+        &guest_runtime,
+        guest_cli.ports.clone(),
+        id.clone(),
+        true,
+        false,
+    )
+    .await
+    .unwrap();
     let joined = seen.scan("port_join", joined);
     same_json(
         &joined,
@@ -1963,7 +1972,16 @@ async fn ja13_port_join_refuses_a_revoked_invite_before_the_cli() {
             .filter(|call| call.first().map(String::as_str) == Some("launch"))
             .count()
     };
-    let run = || join(b, guest_runtime, guest_cli.ports.clone(), id.clone(), true);
+    let run = || {
+        join(
+            b,
+            guest_runtime,
+            guest_cli.ports.clone(),
+            id.clone(),
+            true,
+            false,
+        )
+    };
 
     // Negative control: the same invite before the revoke reaches the CLI. A CLI
     // error without the code passes verbatim, so the window can read its code.
@@ -2032,18 +2050,198 @@ async fn ja13_port_join_refuses_a_revoked_invite_before_the_cli() {
         guest_runtime,
         guest_cli.ports.clone(),
         "f".repeat(32),
-        true
+        true,
+        false
     )
     .await
     .unwrap_err()
     .starts_with("SIGNAL_FLOW:"));
-    assert!(
-        join(b, guest_runtime, guest_cli.ports.clone(), id.clone(), false)
-            .await
-            .unwrap_err()
-            .starts_with("CONFIRMATION_REQUIRED")
-    );
+    assert!(join(
+        b,
+        guest_runtime,
+        guest_cli.ports.clone(),
+        id.clone(),
+        false,
+        false
+    )
+    .await
+    .unwrap_err()
+    .starts_with("CONFIRMATION_REQUIRED"));
     assert_eq!(guest_cli.calls().len(), calls);
+    friends.shutdown().await;
+}
+
+/// SD13 (Emma, 2026-11-29): both players pressed Play, so both host. B's Join of A's
+/// lobby needs B's own lobby closed first: refused without `replace`; with it, B's lobby
+/// stops as Stop does (B's own sent invite revoked) and the join reaches the CLI. Every
+/// step lands in `desktop/port-actions.log` by code only.
+#[tokio::test]
+async fn sd13_join_closes_the_players_own_lobby_only_when_confirmed() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("sd13-host"), Fake::port("sd13-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let (host_runtime, guest_runtime) = (PortRuntime::default(), PortRuntime::default());
+    // Both press Play before anyone invites.
+    for (hub, runtime, cli, lan) in [
+        (a, &host_runtime, &host_cli, "10.0.0.197"),
+        (b, &guest_runtime, &guest_cli, "10.0.0.118"),
+    ] {
+        host(
+            hub,
+            runtime,
+            cli.ports.clone(),
+            PORT_PACKAGE.into(),
+            true,
+            vec![routed(lan)],
+        )
+        .await
+        .unwrap();
+    }
+    // B invited A too, and A accepted: B's lobby sent A its join details.
+    let back = b
+        .invite_send(friends.a_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id;
+    a.invites_sync().await.unwrap();
+    a.invite_respond(back.clone(), true).await.unwrap();
+    b.invites_sync().await.unwrap();
+    assert_eq!(sessions_sent(b).await, 1);
+    // A invites B; B accepts; A's lobby sends the join details.
+    let id = friends.accepted_invite().await;
+    a.invites_sync().await.unwrap();
+    let sync = b.invites_sync().await.unwrap();
+    let mine = sync
+        .invites
+        .received
+        .iter()
+        .find(|entry| entry.invite.invite_id == id)
+        .unwrap();
+    assert_eq!(mine.compat, Some(Compat::Ready));
+    let launches = || {
+        guest_cli
+            .calls()
+            .iter()
+            .filter(|call| call.first().map(String::as_str) == Some("launch"))
+            .count()
+    };
+    let stops = || {
+        guest_cli
+            .calls()
+            .iter()
+            .filter(|call| call.first().map(String::as_str) == Some("stop"))
+            .count()
+    };
+
+    // Not confirmed: the CLI refuses, and B's own lobby keeps running.
+    let before = (launches(), stops());
+    let error = join(
+        b,
+        &guest_runtime,
+        guest_cli.ports.clone(),
+        id.clone(),
+        true,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.starts_with("SESSION_RUNNING:"), "{error}");
+    assert_eq!((launches(), stops()), (before.0 + 1, before.1));
+    assert!(guest_cli.root.join("hosting").exists());
+
+    // Confirmed: B's lobby stops first, then the join reaches the CLI once more.
+    let joined = join(
+        b,
+        &guest_runtime,
+        guest_cli.ports.clone(),
+        id.clone(),
+        true,
+        true,
+    )
+    .await
+    .unwrap();
+    same_json(
+        &joined,
+        &format!(r#"{{"package":"bo2rust","sessionId":"join-session","inviteId":"{id}"}}"#),
+    );
+    assert_eq!((launches(), stops()), (before.0 + 3, before.1 + 1));
+    assert!(!guest_cli.root.join("hosting").exists());
+    assert_eq!(
+        fs::read_to_string(guest_cli.root.join("joining")).unwrap(),
+        "10.0.0.197:4567"
+    );
+    // B's lobby is gone, so the invite it sent A is revoked (SD10), as with Stop.
+    a.invites_sync().await.unwrap();
+    let revoked = a
+        .invites_get()
+        .await
+        .unwrap()
+        .received
+        .into_iter()
+        .find(|entry| entry.invite.invite_id == back)
+        .unwrap();
+    assert_eq!(revoked.invite.state, ReceivedInviteState::Revoked);
+
+    // The action log: codes only, never the join code or an address.
+    let log = fs::read_to_string(guest_cli.ports.actions_log()).unwrap();
+    let lines: Vec<&str> = log
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "play ok".to_string(),
+            format!("join invite={id} error=SESSION_RUNNING"),
+            format!("join invite={id} error=SESSION_RUNNING"),
+            "stop ok".to_string(),
+            format!("join-closes-own-session invite={id} ok"),
+            format!("join invite={id} ok"),
+        ]
+    );
+    assert_no_code(&log, "the action log");
+    assert!(!log.contains("10.0.0."), "{log}");
+    friends.shutdown().await;
+}
+
+/// SD13: a join that fails after B's own session was closed says so.
+#[tokio::test]
+async fn sd13_a_failed_join_after_closing_says_the_lobby_closed() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("sd13f-host"), Fake::port("sd13f-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let (host_runtime, guest_runtime) = (PortRuntime::default(), PortRuntime::default());
+    for (hub, runtime, cli, lan) in [
+        (a, &host_runtime, &host_cli, "10.0.0.197"),
+        (b, &guest_runtime, &guest_cli, "10.0.0.118"),
+    ] {
+        host(
+            hub,
+            runtime,
+            cli.ports.clone(),
+            PORT_PACKAGE.into(),
+            true,
+            vec![routed(lan)],
+        )
+        .await
+        .unwrap();
+    }
+    let id = friends.accepted_invite().await;
+    a.invites_sync().await.unwrap();
+    b.invites_sync().await.unwrap();
+    guest_cli.set("host-gone");
+    let error = join(b, &guest_runtime, guest_cli.ports.clone(), id, true, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        format!("HOST_NOT_RUNNING: the host is not running (CLI exit 1){CLOSED_FIRST}")
+    );
+    assert!(!guest_cli.root.join("hosting").exists());
     friends.shutdown().await;
 }
 

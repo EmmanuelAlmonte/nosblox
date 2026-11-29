@@ -59,6 +59,22 @@ export class PortTasks {
     }
 }
 
+/** The actions a confirmed join closes first: this PC's own Play, Test or join (ports-m4.md SD13). */
+const replaceable: ReadonlySet<PortTaskKind> = new Set<PortTaskKind>(['hosting', 'starting', 'joining', 'stopping']);
+
+/**
+ * SD13: before a join that the player confirmed may close their own BO2Rust session, an
+ * action of this PC that still opens a session (a Play whose lobby is still opening) is
+ * stopped, and the join waits until both the stop and that action have ended. A build,
+ * import or removal is never cancelled: the join then reports PORT_BUSY as before.
+ */
+export async function closeForJoin(tasks: PortTasks, stop: () => Promise<unknown>): Promise<void> {
+    const current = tasks.current(PORT_ID);
+    if (!current?.running || !replaceable.has(current.kind)) return;
+    const stopped = current.kind === 'stopping' ? Promise.resolve() : stop();
+    await Promise.allSettled([stopped, current.done]);
+}
+
 // EXAMPLE DATA for mock mode only: the pinned rev is real (manifests/bo2rust.json), the
 // sizes, hashes, folders and session ids are made up.
 export const exampleRev = '5211c776e89616b8694ce2e3301f390d29bb899d';

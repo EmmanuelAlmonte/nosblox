@@ -385,7 +385,7 @@ export const failureTexts = {
         preparedChanged: 'The imported game data changed after it was checked.',
         contractDrift: 'The imported game data was made by another BO2Rust version.',
         elevated: 'nosblox runs as administrator. Start it normally, then try again.',
-        sessionRunning: 'BO2Rust is already running. Stop it first.',
+        sessionRunning: 'BO2Rust is already running on this PC. Stop it, or Join again from Invites: joining then closes it first.',
         serverExited: 'The BO2Rust server closed while it was starting.',
         processStart: 'This PC could not start a BO2Rust program.',
         started: 'The game did not finish starting. The session log has the details.',

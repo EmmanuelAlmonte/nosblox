@@ -183,6 +183,8 @@ export interface DownloadResult { package: string; state: string; cached: { file
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; expectApprovals?: string; approveDownload: boolean; approveNative: boolean; }
 export interface ActionConfirmation { confirmed: boolean; }
+/** A join's confirmation. `replaceRunning`: the dialog told the player that BO2Rust running on this PC closes first (ports-m4.md SD13). */
+export interface PortJoinConfirmation extends ActionConfirmation { replaceRunning?: boolean; }
 export interface ProgressStep {
     state: DeploymentState;
     message: string;
@@ -456,8 +458,11 @@ export interface PortApi {
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult>;
     /** Hosts a lobby on this PC's home-network address; accepted invites get join details automatically. */
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult>;
-    /** Joins the host of a joinable BO2Rust invite. The join code never reaches this window. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult>;
+    /**
+     * Joins the host of a joinable BO2Rust invite. The join code never reaches this window.
+     * With `replaceRunning`, this PC's own BO2Rust session (a Play lobby, still opening or open) closes first (SD13).
+     */
+    joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult>;
     stopPort(id: string): Promise<PortStopResult>;
     /**
      * Deletes the built runtime and the prepared folder (ports-m4.md P4.4). Saves stay unless

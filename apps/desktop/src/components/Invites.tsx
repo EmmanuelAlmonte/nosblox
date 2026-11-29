@@ -117,10 +117,16 @@ export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }
     </Dialog>;
 }
 
+/** SD13: BO2Rust runs one session per PC, so a join first closes the one running here. */
+export const portJoinTexts = {
+    closesOwn: 'BO2Rust is already running on this PC. Joining closes it first: your own lobby ends, and anyone in it is disconnected.',
+} as const;
+
 /** Joining a friend's BO2Rust lobby: what happens before any window opens (P4.6). */
-export function PortJoinDialog({ name, confirm, cancel }: { name: string; confirm: () => void; cancel: () => void }) {
+export function PortJoinDialog({ name, confirm, cancel, closesOwn = false }: { name: string; confirm: () => void; cancel: () => void; closesOwn?: boolean }) {
     return <Dialog title={`Join ${name}'s BO2Rust lobby?`} onClose={cancel}>
         <ul className="list">
+            {closesOwn && <li className="warn-text">{portJoinTexts.closesOwn}</li>}
             <li>nosblox checks your prepared folder against your Black Ops 2 files and your BO2Rust version against your friend's.</li>
             <li>It builds the world on this PC (about 1–2 minutes), then opens 1 game window that joins the lobby. You don't type an address or code.</li>
         </ul>
@@ -145,7 +151,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [partial, setPartial] = useState(false);
     const [checks, setChecks] = useState<Record<string, string>>({});
     const [details, setDetails] = useState<HostedInvite | null>(null);
-    const [joining, setJoining] = useState<ReceivedInvite | null>(null);
+    /** The lobby invite whose join dialog is open, and whether BO2Rust was running here when it opened (SD13). */
+    const [joining, setJoining] = useState<{ invite: ReceivedInvite; running: boolean } | null>(null);
     /** The last SIGNAL_CLOCK_BEHIND refusal; it offers the confirmed clock reset (S7.2b F3). */
     const [clockError, setClockError] = useState<string | null>(null);
     const [confirmReset, setConfirmReset] = useState(false);
@@ -237,6 +244,14 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         setClockError(null); setError(''); notifyRef.current(clockResetTexts.done, 'success');
         await syncRef.current();
     };
+    /** SD13: the join dialog says when BO2Rust already runs here (a Play lobby, open or still opening). */
+    const askJoin = async (invite: ReceivedInvite) => {
+        const request = session.current;
+        const task = api.portTask(PORT_ID);
+        let running = Boolean(task?.running && ['hosting', 'starting', 'joining', 'stopping'].includes(task.kind));
+        if (!running) running = await api.getPortStatus(PORT_ID).then(status => status.session.running, () => false);
+        if (request === session.current) setJoining({ invite, running });
+    };
     const clockTimes = clockError === null ? null : clockBehindTimes(clockError);
     const canAct = identity?.kind === 'local';
     const note = inviteIdentityNote(identity);
@@ -258,7 +273,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                     {state.state === 'accepted' && <p>Waiting for <bdi>{name}</bdi> to send join details</p>}
                     {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Lobby address">{joinText(state.descriptor.join)}</code>
-                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} onClick={() => setJoining(invite)}>Join</button>
+                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} onClick={() => void askJoin(invite)}>Join</button>
                             : <button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Set up {pkg}</button>}</div>}
                     </>}
                     {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
@@ -293,10 +308,14 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             <p className="hint">{clockResetTexts.kept}</p>
             <div className="actions"><button className="btn btn-play" onClick={() => void resetClock()}>{clockResetTexts.confirm}</button><button className="btn" onClick={() => setConfirmReset(false)}>{clockResetTexts.cancel}</button></div>
         </Dialog>}
-        {joining && canAct && <PortJoinDialog name={person(joining.host, joining.hostNpub)} cancel={() => setJoining(null)} confirm={() => {
-            const invite = joining; setJoining(null);
-            // The join runs on; the BO2Rust page shows its progress and outcome.
-            void api.joinPort(invite.inviteId, { confirmed: true }).catch(() => undefined);
+        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} closesOwn={joining.running} cancel={() => setJoining(null)} confirm={() => {
+            const { invite, running } = joining; setJoining(null);
+            // The join runs on; the BO2Rust page shows its progress and outcome. A refusal that
+            // never became the page's task (PORT_BUSY) is said here, not dropped (Emma, 2026-11-29).
+            void api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: running }).catch((e: unknown) => {
+                const message = e instanceof Error ? e.message : String(e);
+                if (api.portTask(PORT_ID)?.error !== message) notifyRef.current(inviteErrorMessage(e), 'error');
+            });
             open(invite.packageId);
         }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}

@@ -504,13 +504,15 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         // No manual address tools and no self-reported join for a lobby nosblox joins itself.
         expect(mounted!.button('Check connection')).toBeUndefined(); expect(mounted!.button('Mark as joined')).toBeUndefined();
         const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
-        mounted!.click('Join'); mounted!.render();
+        mounted!.click('Join'); await settle(); mounted!.render();
         expect(dialog()).toBeDefined(); expect(joinPort).not.toHaveBeenCalled();
+        // Nothing runs on this PC, so the dialog does not speak of closing anything.
+        expect(dialog()!.props.closesOwn).toBe(false);
         (dialog()!.props.cancel as () => void)(); mounted!.render(); expect(dialog()).toBeUndefined(); expect(joinPort).not.toHaveBeenCalled();
-        mounted!.click('Join'); mounted!.render();
+        mounted!.click('Join'); await settle(); mounted!.render();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
         expect(dialog()).toBeUndefined();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, replaceRunning: false });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
     });
     it('an open BO2Rust page follows a join started from Invites (JF7: it stayed on Play)', async () => {
@@ -527,6 +529,55 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         await joined; await settle(); mounted.render(); await settle(); mounted.render();
         expect(page().phase).toBeNull();
         expect(page().view.status.session).toMatchObject({ running: true, kind: 'join' });
+    });
+    it('SD13: with this PC hosting its own lobby, the dialog says it closes first and confirms the replacement', async () => {
+        const { api, open, notify } = await panel(lobbyBook({ status: 'ready' }));
+        api.setPortScenario('ready');
+        await api.hostPort(PORT_ID, { confirmed: true });
+        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', inviteId: '3'.repeat(32) });
+        const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
+        mounted!.click('Join'); await settle(); mounted!.render();
+        expect(dialog()!.props.closesOwn).toBe(true);
+        expect(renderToStaticMarkup(dialog()!)).toContain('Joining closes it first: your own lobby ends');
+        (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, replaceRunning: true });
+        expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust');
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
+    });
+    it('SD13: both pressed Play: a join is refused without the confirmation and replaces the lobby with it', async () => {
+        const api = new MockApi(0, { now: () => 1_000_000 });
+        api.setPortScenario('ready');
+        const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
+        await api.hostPort(PORT_ID, { confirmed: true });
+        await expect(api.joinPort(invite.inviteId, { confirmed: true })).rejects.toThrow(/^SESSION_RUNNING/);
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host' });
+        await expect(api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: true })).resolves.toMatchObject({ inviteId: invite.inviteId });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'join' });
+    });
+    it('SD13: a Join while the Play of this PC is still opening stops it, waits for it, then joins', async () => {
+        const api = new MockApi(0, { now: () => 1_000_000 });
+        api.setPortScenario('ready');
+        const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
+        let release!: () => void;
+        const opening = new Promise<void>(resolve => { release = resolve; });
+        const wait = vi.spyOn(api as unknown as { wait: () => Promise<void> }, 'wait').mockImplementationOnce(() => opening);
+        const hosting = api.hostPort(PORT_ID, { confirmed: true }).catch((e: unknown) => e);
+        expect(api.portTask(PORT_ID)).toMatchObject({ kind: 'hosting', running: true });
+        const stop = vi.spyOn(api, 'stopPort');
+        const joined = api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: true });
+        await settle();
+        expect(stop).toHaveBeenCalledExactlyOnceWith(PORT_ID);
+        release(); await hosting;
+        await expect(joined).resolves.toMatchObject({ package: 'bo2rust', inviteId: invite.inviteId });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'join' });
+        wait.mockRestore();
+    });
+    it('a join refusal that never reached the BO2Rust page is shown, not dropped (PORT_BUSY)', async () => {
+        const { api, notify } = await panel(lobbyBook({ status: 'ready' }));
+        vi.spyOn(api, 'joinPort').mockRejectedValue(new Error('PORT_BUSY: BO2Rust is still busy. Wait for it to finish.'));
+        mounted!.click('Join'); await settle(); mounted!.render();
+        (elements(mounted!.tree()).find(el => el.type === PortJoinDialog)!.props.confirm as () => void)(); await settle();
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('BO2Rust is still busy'), 'error');
     });
     it('a lobby this PC cannot join yet offers setup, never Join', async () => {
         const { api, open } = await panel(lobbyBook({ status: 'installRequired' }));
@@ -550,6 +601,9 @@ describe('PortJoinDialog', () => {
         expect(html).toContain('Join Alex&#x27;s BO2Rust lobby?');
         expect(html).toContain('builds the world on this PC (about 1–2 minutes)');
         expect(html).toContain('You don&#x27;t type an address or code.');
+        expect(html).not.toContain('Joining closes it first');
+        const closing = renderToStaticMarkup(React.createElement(PortJoinDialog, { name: 'Alex', confirm: () => {}, cancel: () => {}, closesOwn: true }));
+        expect(closing).toContain('BO2Rust is already running on this PC. Joining closes it first: your own lobby ends, and anyone in it is disconnected.');
     });
 });
 // S7.2b F3: SIGNAL_CLOCK_BEHIND offers a confirmed signaling clock reset, then a fresh sync.
