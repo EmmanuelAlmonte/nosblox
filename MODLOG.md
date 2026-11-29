@@ -1446,3 +1446,15 @@ after 2 minutes. Not fixed: the host still skips without a word an accepted invi
 whose BO2Rust version differs from its own (`send_port_sessions_with`). Checks: npm 1475 passed, typecheck and lint clean; Tauri 182 passed, 1 ignored,
 clippy `-D warnings` and fmt clean. Evidence (screenshots, action logs, status lines) is
 in the coordinator's scratchpad, not in the repository.
+
+Same day, on Emma's own relay (she added test player B's key to its allowlist, "Key
+added"): host = PC 1's real identity (default data folder), joiner = test player B
+(`pc-player`), both `wss://77.112.95.65` only; B followed PC 1. Both pressed Play (both
+lobbies open in 110 s); PC 1 invited B; the invite was on B's book 13 s after Send with no
+Sync; B accepted in Play together; Join showed on B's BO2Rust page 11 s later; B pressed
+Join (the dialog said B's own lobby closes first); "Joined" 85 s later. PC 1's CUSTOM
+GAMES read "2 Players (2 Max)"; START MATCH put both in one TDM match on Raid; PC 1's
+server log: roster `[1,2]`, countdown, `match`. Found: PC 1 sent the details from its
+15 s window check, which wrote no `details-sent` line; that path now logs too (built and
+tested by fixtures: Tauri 182 passed after one timing-flaky presence test passed on rerun;
+not yet in the running app).

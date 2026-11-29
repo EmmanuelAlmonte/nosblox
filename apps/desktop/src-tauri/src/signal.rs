@@ -612,24 +612,37 @@ impl SocialHub {
             .map_err(|e| e.to_string())
     }
 
+    /// Tests call this; the command uses [`Self::invites_sync_sent`].
+    #[cfg(test)]
     pub(crate) async fn invites_sync(self: &Arc<Self>) -> Result<InviteSyncReport, String> {
+        self.invites_sync_sent().await.map(|(report, _)| report)
+    }
+
+    /// [`Self::invites_sync`], with the BO2Rust invites whose join details it sent.
+    pub(crate) async fn invites_sync_sent(
+        self: &Arc<Self>,
+    ) -> Result<(InviteSyncReport, Vec<String>), String> {
         let _operation = self.identity_mutation.lock().await;
         let kind = self.invite_identity_locked().await?;
         let signal = self.signal_locked().await?;
         // Watch identities cannot decrypt. Listing/sync still work without pretending
         // a relay answered, or claiming receipt of any encrypted message.
+        let mut sent = vec![];
         let inbox = if kind == IdentityKind::ReadOnly {
             None
         } else {
             let inbox = signal.sync_inbox().await.map_err(|e| e.to_string())?;
             // SD10: an accept that just arrived meets a running lobby host.
-            self.send_port_sessions_with(&signal).await;
+            sent = self.send_port_sessions_with(&signal).await;
             Some(inbox)
         };
-        Ok(InviteSyncReport {
-            inbox,
-            invites: self.invite_lists(signal.invites()).await,
-        })
+        Ok((
+            InviteSyncReport {
+                inbox,
+                invites: self.invite_lists(signal.invites()).await,
+            },
+            sent,
+        ))
     }
 
     pub(crate) async fn invite_send(
@@ -1193,7 +1206,14 @@ pub(crate) async fn signal_reset_clock_floor(
 pub(crate) async fn invites_sync(
     hub: tauri::State<'_, Arc<SocialHub>>,
 ) -> Result<InviteSyncReport, String> {
-    hub.invites_sync().await
+    let (report, sent) = hub.invites_sync_sent().await?;
+    // LX5: the window's check sends join details too; port-actions.log says so.
+    if !sent.is_empty() {
+        if let Ok(ports) = Ports::locate() {
+            ports.sent(hub.inner(), sent);
+        }
+    }
+    Ok(report)
 }
 #[tauri::command]
 pub(crate) async fn invite_send(
