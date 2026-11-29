@@ -1433,7 +1433,16 @@ Live run on the final build (both pressed Play first, then A invited B):
 - A's CUSTOM GAMES: "2 Players (2 Max)", Guest and Host; B: "Waiting for host". A:
   START MATCH, both CHOOSE CLASS, both in one TDM match on Raid (clocks 9:56 and 9:55).
 - An earlier run of the same build (with the 90 s invite check) passed the same way.
+- Run 4, Emma's own click: B never pressed Play; A invited before hosting. The invite
+  reached B in 6 s; after Accept B's page read "Waiting for Player A's lobby details…"
+  until A pressed Play; B's invite was joinable 4 s after A's lobby opened. B pressed
+  Join in Play together: the BO2Rust page opened reading "Joining your friend…" at once
+  (Play greyed out), "Joined" after 69 s; roster 2; both in one match.
+- Host server logs (runs 2 to 4): `LOBBY_STATE` roster `[1,2]`, phase lobby, countdown
+  3 to 0, then `match`.
 Not tested: Emma's relay with two identities, a kill between players (needs a player),
-the Mac. Checks: npm 1475 passed, typecheck and lint clean; Tauri 182 passed, 1 ignored,
+the Mac, the watcher started by `port_status` after an app restart, and the 30 s pace
+after 2 minutes. Not fixed: the host still skips without a word an accepted invite
+whose BO2Rust version differs from its own (`send_port_sessions_with`). Checks: npm 1475 passed, typecheck and lint clean; Tauri 182 passed, 1 ignored,
 clippy `-D warnings` and fmt clean. Evidence (screenshots, action logs, status lines) is
 in the coordinator's scratchpad, not in the repository.
