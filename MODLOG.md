@@ -1384,3 +1384,20 @@ whether the relay passes ephemeral (kind 21059) presence.
 - Eight desktop test folders were removed only when the test passed. A guard now
   removes each one when the test fails too. A deliberate failure left 0 folders with the
   guard and 2 without it. Tauri 149 passed after the change.
+
+## 2026-11-28 - PC 1: BO2Rust 5211c776 built, approved and launched
+
+Emma's request: set up BO2Rust on PC 1 through nosblox. Unelevated local session.
+- libclang: none on PC 1 (`LIBCLANG_MISSING`). Emma installed LLVM 23.1.6 herself
+  (`winget install --id LLVM.LLVM --version 23.1.6 -e`, the official 610 MB MSI).
+- Build: `nosblox prepare bo2rust --source <BO2Rust checkout> --yes`, exit after 77 s,
+  `LIBCLANG_PATH` found at `C:\Program Files\LLVM\bin`. Approved by Emma ("Yes, approve"),
+  then `--approve-native` (no rebuild): t6-session.exe 11,579,392 bytes `c958ab86…`,
+  t6-client.exe 19,293,184 `ced9928d…`, t6-prepare.exe 2,693,632 `da3ce08d…`.
+- Black Ops II: found in Steam (`C:\Program Files (x86)\Steam\...\Call of Duty Black Ops II`),
+  missing none. Prepared folder already imported, digest `1167dc4b…`, matching the Mac.
+- Launch (gate 3, Emma 2026-10-25 for this PC): `launch bo2rust --host --lan-address
+  10.0.0.197 --yes` started t6-session and t6-client; `port-invite` returned a protocol-43
+  invite; `stop bo2rust` stopped both (client exit 0). Gameplay not looked at (Emma's).
+- Mac: 5211c776 built and approved, digest `1167dc4b…`, no missing files (over SSH).
+- Not tested: a Nostr invite between machines (playtest kit Part C, C12-C27, Emma's).
