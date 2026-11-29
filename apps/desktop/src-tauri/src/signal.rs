@@ -953,8 +953,16 @@ impl SocialHub {
     ) -> Result<JoinRequest, String> {
         let _operation = self.identity_mutation.lock().await;
         self.writable_locked().await?;
-        let book = self.signal_locked().await?.invites();
-        let descriptor = port_join_target(book, invite_id, nosblox_social::util::unix_now())?;
+        let signal = self.signal_locked().await?;
+        // LX5: a revoke can still be on the relay (an app just started, its saved list
+        // still joinable): fetch it first, so Join never opens a lobby that is gone.
+        // Without an answer the saved state stands, as before.
+        let _ = signal.sync_inbox().await;
+        let descriptor = port_join_target(
+            signal.invites(),
+            invite_id,
+            nosblox_social::util::unix_now(),
+        )?;
         let install = self.packages.port_install().await?;
         port_check(&descriptor, install.as_ref()).ready()?;
         ports::join_request(&descriptor.join)

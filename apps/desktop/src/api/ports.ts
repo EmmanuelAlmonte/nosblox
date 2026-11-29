@@ -126,7 +126,7 @@ const joinFailures: Record<string, string> = {
     PREPARED_VERIFY_FAILED: "Your prepared folder doesn't match your Black Ops 2 files. Import it again or check the Black Ops 2 folder.",
     PREPARED_INCOMPLETE: 'Your prepared folder is incomplete. Import a complete one.',
     HOST_NOT_RUNNING: "Your friend's game isn't running any more.",
-    HOST_UNREACHABLE: "Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall.",
+    HOST_UNREACHABLE: "Can't reach your friend's lobby. It may have closed: ask your friend for a new invite. Otherwise, use the same network; the host may need to allow BO2Rust in Windows Firewall.",
     BAD_CODE: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
     LOCKED_OUT: 'Too many failed joins from this PC. Your friend must host again.',
     FULL: 'The lobby is full (2 players).',

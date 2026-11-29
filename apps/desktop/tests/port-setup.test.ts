@@ -176,7 +176,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         view.status.session.join = { state: 'admitted' };
         expect(render(view)).toContain(html("<b>Joined:</b> Joined your friend's lobby at 192.168.1.20:52144."));
         const failed = render(await mockView('join-failed'));
-        expect(failed).toContain(html("Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall."));
+        expect(failed).toContain(html("Can't reach your friend's lobby. It may have closed: ask your friend for a new invite. Otherwise, use the same network; the host may need to allow BO2Rust in Windows Firewall."));
         expect(failed).toContain('role="alert"');
         expect(button(failed, 'Play')).toEqual({ disabled: false });
     });

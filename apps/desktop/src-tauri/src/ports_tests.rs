@@ -2458,6 +2458,56 @@ async fn details_watch_fetches_join_details_soon_after_accept() {
     friends.shutdown().await;
 }
 
+/// LX5, the Mac on 2026-11-29: an app that just started still read an old invite as
+/// joinable, because the host's revoke (its Stop) was on the relay but not yet fetched.
+/// Join now fetches first: it is refused as cancelled and the CLI never starts.
+#[tokio::test]
+async fn join_fetches_a_revoke_before_joining_a_lobby_that_is_gone() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("lx5-stale-host"), Fake::port("lx5-stale-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let (host_runtime, guest_runtime) = (PortRuntime::default(), PortRuntime::default());
+    host(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    let id = friends.accepted_invite().await;
+    a.invites_sync().await.unwrap();
+    b.invites_sync().await.unwrap();
+    assert!(matches!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Joinable { .. }
+    ));
+    // The host stops: the invite is revoked on the relay; B has not looked since.
+    stop(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    let error = join(b, &guest_runtime, guest_cli.ports.clone(), id, true, false)
+        .await
+        .unwrap_err();
+    assert!(error.contains("cancelled this invite"), "{error}");
+    assert!(
+        !guest_cli
+            .calls()
+            .iter()
+            .any(|call| call.first().map(String::as_str) == Some("launch")),
+        "the CLI was started for a revoked invite"
+    );
+    friends.shutdown().await;
+}
+
 /// JF7: a lobby that ends by itself (the stand-in stops reporting it, as when the
 /// host window closes) is noticed by `watch` with no page asking: the sent invite is
 /// revoked and presence returns to Online. Failed looks end the watcher.

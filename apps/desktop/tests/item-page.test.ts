@@ -431,7 +431,7 @@ describe('BO2Rust on the item page', () => {
         expect(html).toContain('Windows may ask to allow t6-session through the firewall.');
         expect(html).toContain('role="alert"');
         // The failure notice is its own component now: read its rendered markup (React escapes ').
-        expect(html).toContain('Can&#x27;t reach your friend&#x27;s PC.');
+        expect(html).toContain('Can&#x27;t reach your friend&#x27;s lobby.');
         expect(html).toContain('Failed check: Network');
         const launchPort = vi.spyOn(api, 'launchPort');
         mounted!.click('Test on this PC (2 windows)'); await settle();
