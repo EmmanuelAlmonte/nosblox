@@ -8,7 +8,8 @@ import { inviteIdentityNote } from '../components/Invites';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
-import { PortRemoveBody, PortSection, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey } from '../components/PortSetup';
+import { PortFailureNotice, PortRemoveBody, PortSection, joinFailure, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey } from '../components/PortSetup';
+import type { PortFixStep } from '../components/portFailure';
 import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
 import { releaseApproved } from '../api/release';
 import type { ItemFlow } from '../router';
@@ -205,6 +206,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     };
     const openSetup = () => { setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
     const openPortFiles = () => { openSetup(); setPortSelected('files'); };
+    /** A failed Play's action: opens the setup step that fixes it, on this page. */
+    const openPortStep = (step: PortFixStep) => { openSetup(); setPortSelected(step); };
     const closeSetup = () => { setSetupOpen(false); setSelected(null); setPlan(null); };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
     const launch = () => { setError(''); void run(() => api.launch(id, { confirmed: true }), 'launch'); };
@@ -356,7 +359,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       <ReleaseRemoveFixedBody phase={release.phase} confirm={() => { setFallbackOpen(false); release.actions.remove(); }} cancel={() => setFallbackOpen(false)}/></Dialog>}
     {pkg && setupOpen && <>
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
-        {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} facts={facts} onHowChecks={howChecks}/>
+        {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} onOpenStep={setPortSelected} facts={facts} onHowChecks={howChecks}/>
             : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
             : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
     </>}
@@ -405,9 +408,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {!updateRemoved && <p className="hint">{itemTexts.updateFlow.afterRemove}</p>}</li>
         </ol>
       </section>}
-      {portPage && port.problem && <div className="notice error" role="alert"><p>{port.problem.text}</p></div>}
+      {portPage && port.problem && <PortFailureNotice text={port.problem.text} failure={port.failure} onFix={portRunning ? undefined : openPortStep}/>}
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
-      {portPage && !port.problem && portJoinFailed && port.view && <div className="notice error" role="alert"><p>{sessionText(port.view.status.session)}</p></div>}
+      {portPage && !port.problem && portJoinFailed && port.view && <PortFailureNotice text={sessionText(port.view.status.session)} failure={joinFailure(port.view.status.session)} onFix={openPortStep}/>}
       {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
         <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{!onMac() && <li>{portTexts.firewallLine}</li>}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}
