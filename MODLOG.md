@@ -1415,3 +1415,19 @@ Emma asked why SkyCraft blocked BO2Rust testing, then "Yes, rewrite it".
 - Not changed: S8.2 still names SkyCraft (multiplayer-m3.md:329), so S8.3 still waits on it;
   amending that is Emma's decision. backlog.md not edited: it holds other work staged but not
   committed on PC 1, which a commit by path would have swept in.
+
+## 2026-11-28 - Mac invites refused with INSTALL_REQUIRED: fixed in the working tree
+
+Emma's first Mac ↔ PC 1 test showed "npub17vnm…nu48: Install or update this game on
+this PC to the invited version first." npub17vnm… is PC 1.
+- Cause: `cli_available()` in `apps/desktop/src-tauri/src/signal.rs` was
+  `cfg!(windows) && …` (since slice 2, 3eb7c89, 2026-10-25). Off Windows every
+  installed/port lookup for invites returned "not installed", so a Mac can neither send
+  a BO2Rust invite nor check one. The Mac's CLI itself reports 5211c776 built, approved,
+  imported, complete (`port-status`, 21:40 EST).
+- Fix: `cfg!(any(windows, target_os = "macos"))`. Applied to the Mac's tree and PC 1's
+  tree, not committed: both trees hold another lane's uncommitted edits to `signal.rs`.
+  Mac app rebuilt (3 s, offline) and restarted from `~/dev/start-nosblox.sh`; signing
+  over SSH failed (`errSecInternalComponent`), so the binary is ad-hoc and the keychain
+  will ask again.
+- Not tested: no unit test added; the window flow is Emma's live test.
