@@ -43,10 +43,10 @@ describe('code → check → action', () => {
         ['GAME_MISSING', 'files', 'files'], ['CONTENT_MISSING', 'files', 'files'], ['FOLDER_MISSING', 'files', 'files'],
         ['RUNTIME_MISSING', 'built', 'built'], ['RUNTIME_INVALID', 'built', 'built'], ['RUNTIME_CHANGED', 'built', 'built'],
         ['REV_MISMATCH', 'built', null], ['PROTOCOL_PROBE_FAILED', 'built', null], ['DIFFERENT_BUILD:protocol host=3 local=4', 'built', null],
-        ['NATIVE_APPROVAL_REQUIRED', 'approved', 'approved'], ['APPROVAL_MISMATCH', 'approved', 'approved'], ['REVOKED_HASH', 'approved', null],
+        ['NATIVE_APPROVAL_REQUIRED', 'approved', 'approved'], ['APPROVAL_MISMATCH', 'approved', null], ['REVOKED_HASH', 'approved', null],
         ['PREPARED_MISSING', 'prepared', 'prepared'], ['PREPARED_INCOMPLETE', 'prepared', 'prepared'], ['PREPARED_INVALID', 'prepared', 'prepared'],
         ['PREPARED_CHANGED', 'prepared', 'prepared'], ['PREPARED_VERIFY_FAILED', 'prepared', 'prepared'], ['PREPARED_MISMATCH', 'prepared', 'prepared'],
-        ['PORT_CONTRACT_DRIFT', 'prepared', 'prepared'], ['DIFFERENT_BUILD:mp_raid.ff', 'prepared', 'prepared'],
+        ['PORT_CONTRACT_DRIFT', 'prepared', 'prepared'], ['DIFFERENT_BUILD:mp_raid.ff', 'prepared', null],
         ['NO_LAN_ADDRESS', 'network', null], ['INVITE_INVALID', 'network', null], ['HOST_NOT_RUNNING', 'network', null], ['HOST_UNREACHABLE', 'network', null],
         ['BAD_CODE', 'network', null], ['LOCKED_OUT', 'network', null], ['FULL', 'network', null], ['HOST_LEFT', 'network', null],
         ['ELEVATED_LAUNCH', 'start', null], ['SESSION_RUNNING', 'start', null], ['SERVER_EXITED', 'start', null], ['PROCESS_START', 'start', null],
@@ -77,6 +77,10 @@ describe('code → check → action', () => {
         expect(joinFailure(session)).toEqual({ diagnosis: expect.objectContaining({ check: 'network', fix: null }), detail: 'HOST_UNREACHABLE' });
         expect(joinFailure({ ...session, running: true })).toBeNull();
         expect(joinFailure({ ...session, join: { state: 'failed', failure: 'NOT_A_REAL_ID' } })).toBeNull();
+        // The argument is the other PC's text: Details shows the ID alone.
+        const remote = joinFailure({ ...session, join: { state: 'failed', failure: 'DIFFERENT_BUILD:' + 'x'.repeat(120) + '<b>' } });
+        expect(remote?.detail).toBe('DIFFERENT_BUILD');
+        expect(remote?.diagnosis.why).not.toContain('<b>');
     });
     it('lists the checks in launch order, each with a plain name, and no verdict word', () => {
         expect(portChecks.map(check => failureTexts.checks[check])).toEqual(['Game files', 'Runtime built', 'Runtime approved', 'Game data imported and checked', 'Network', 'Game start']);

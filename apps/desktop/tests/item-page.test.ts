@@ -461,11 +461,12 @@ describe('BO2Rust on the item page', () => {
         const html = renderToStaticMarkup(mounted!.tree());
         expect(html).toContain(`Failed check: ${check}`);
         expect(html).toContain('<summary>Details</summary>');
-        // The action is inside the notice component: call it as its button would.
-        const notice = mounted!.find<{ onFix?: (s: string) => void }>(PortFailureNotice);
+        // The action is inside the notice component: render it and click its own button.
+        const notice = mounted!.find<Parameters<typeof PortFailureNotice>[0]>(PortFailureNotice);
         expect(notice?.onFix).toBeDefined();
-        expect(html).toContain(`>${action}</button>`);
-        notice!.onFix!(step); mounted!.render();
+        const actionButton = elements(PortFailureNotice(notice!)).find(el => el.type === 'button' && text(el) === action);
+        expect(actionButton, action).toBeDefined();
+        (actionButton!.props.onClick as () => void)(); mounted!.render();
         expect(mounted!.find<{ selected: unknown }>(PortSection)?.selected).toBe(step);
         expect(host).toHaveBeenCalledOnce();
     });

@@ -366,6 +366,8 @@ export const failureTexts = {
     buildAgain: 'Build again',
     /** The prepared step, opened to import again. */
     importAgain: 'Import the prepared folder again. It replaces the one imported before.',
+    /** Followed by the folder it copies into. */
+    importHint: 'Import checks the folder you enter against your Black Ops 2 files and leaves it unchanged. It copies it into',
     details: 'Details',
     why: {
         gameMissing: 'nosblox has no Black Ops II folder for BO2Rust.',
