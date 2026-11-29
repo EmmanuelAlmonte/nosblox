@@ -42,7 +42,7 @@ const entries: Record<string, Entry> = {
     PROTOCOL_PROBE_FAILED: { check: 'built', fix: null, why: w.protocolProbe },
     // Runtime approved (check_approved; the blocklist).
     NATIVE_APPROVAL_REQUIRED: { check: 'approved', fix: 'approved', why: w.approvalRequired },
-    APPROVAL_MISMATCH: { check: 'approved', fix: 'approved', why: w.approvalMismatch },
+    APPROVAL_MISMATCH: { check: 'approved', fix: null, why: w.approvalMismatch },
     REVOKED_HASH: { check: 'approved', fix: null, why: w.revoked },
     // Game data imported and checked (read_imported, prepare-verify, the receipt cross-check, the join's digest lock).
     PREPARED_MISSING: { check: 'prepared', fix: 'prepared', why: w.preparedMissing },
@@ -85,7 +85,7 @@ export function portDiagnosis(failure: string | null): PortDiagnosis | null {
     const arg = colon < 0 ? '' : failure.slice(colon + 1).trim();
     if (id === 'DIFFERENT_BUILD') return arg.startsWith('protocol')
         ? { check: 'built', fix: null, why: joinFailureText(failure) }
-        : { check: 'prepared', fix: 'prepared', why: joinFailureText(failure) };
+        : { check: 'prepared', fix: null, why: joinFailureText(failure) };
     if (readiness.test(id)) return { check: 'start', fix: null, why: w.started };
     // Codes come from the CLI or another PC's game; never let one name an Object.prototype member.
     if (!Object.hasOwn(entries, id)) return null;

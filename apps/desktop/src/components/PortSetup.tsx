@@ -73,7 +73,9 @@ export function portFailure(kind: PortTaskKind, failure: string | null): PortFai
 export function joinFailure(session: PortSession): PortFailure | null {
     if (session.running || session.kind !== 'join' || session.join?.state !== 'failed') return null;
     const diagnosis = portDiagnosis(session.join.failure);
-    return diagnosis ? { diagnosis, detail: session.join.failure } : null;
+    // The argument comes from the other PC's game: Details shows the ID alone.
+    const colon = session.join.failure.indexOf(':');
+    return diagnosis ? { diagnosis, detail: colon < 0 ? session.join.failure : session.join.failure.slice(0, colon) } : null;
 }
 
 /**
@@ -269,7 +271,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
             {phase === 'importing' ? <p role="status">Importing and checking against your Black Ops 2 files… This can take a few minutes.</p>
                 : done.prepared && redo ? <>
                     <p>{failureTexts.importAgain}</p>
-                    <p className="hint">Import copies the folder you enter into <code>{folders.assetsDir}</code>, then checks it against your Black Ops 2 files. The folder you chose is not changed.</p>
+                    <p className="hint">{failureTexts.importHint} <code>{folders.assetsDir}</code></p>
                     <ImportField busy={busy} chosen={actions.importFolder}/>
                 </> : done.prepared ? <>
                     <p>Imported{status.prepared.seeded ? ' (seeded from your BO2Rust prepared files)' : ''}. It matches your Black Ops 2 files.</p>
