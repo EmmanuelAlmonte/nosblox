@@ -135,8 +135,11 @@ export function PortJoinDialog({ name, confirm, cancel, closesOwn = false }: { n
     </Dialog>;
 }
 
-/** How often an open Invites panel checks the relays. */
-export const INVITE_POLL_MS = 90_000;
+/**
+ * How often the app checks the relays for new invites (the Invites panel while open, the rail
+ * otherwise). LX5: at 90 s a fresh invite took up to 90 s to show on the one-PC run of 2026-11-29.
+ */
+export const INVITE_POLL_MS = 15_000;
 /** Faster while an accepted invite waits for its join details (JF7: they took 90 s to show). */
 export const DETAILS_POLL_MS = 5_000;
 

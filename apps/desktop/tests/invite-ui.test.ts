@@ -114,13 +114,13 @@ async function panel(book: InviteLists, identity: Identity | null = local, priva
 }
 
 describe('received invite states', () => {
-    it('checks every 5 s while an accepted invite waits for join details, and every 90 s otherwise', async () => {
+    it('checks every 5 s while an accepted invite waits for join details, and every 15 s otherwise', async () => {
         vi.useFakeTimers();
         const { sync } = await panel(receivedBook({ state: 'accepted' }));
         const first = sync.mock.calls.length;
         expect(first).toBe(1);
-        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS * 3); await settle();
-        expect(sync.mock.calls.length).toBe(first + 3);
+        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS * 2); await settle();
+        expect(sync.mock.calls.length).toBe(first + 2);
         mounted!.unmount(); reset();
         const pending = await panel(receivedBook({ state: 'pending' }));
         await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); await settle();
@@ -214,11 +214,11 @@ describe('hosted invite states', () => {
 });
 
 describe('sync, identity and failures', () => {
-    it('loads cached data before syncing, starts the 90 s timer and clears it on unmount', async () => {
+    it('loads cached data before syncing, starts the 15 s timer and clears it on unmount', async () => {
         vi.useFakeTimers(); const { cached, sync } = await panel(receivedBook({ state: 'pending' }));
         expect(cached.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
         expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(1);
-        await vi.advanceTimersByTimeAsync(89_999); expect(sync).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); expect(sync).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1); mounted!.render(); expect(sync).toHaveBeenCalledTimes(2);
         mounted!.click('Sync'); await settle(); mounted!.render(); expect(sync).toHaveBeenCalledTimes(3);
         mounted!.unmount(); mounted = undefined; expect(vi.getTimerCount()).toBe(0);
@@ -257,7 +257,7 @@ describe('sync, identity and failures', () => {
         const dialog = elements(mounted!.tree()).find(el => el.type === JoinDetailsDialog)!;
         let resolve: (value: InviteSyncReport) => void = () => {};
         sync.mockImplementation(() => new Promise(done => { resolve = done; }));
-        await vi.advanceTimersByTimeAsync(90_000); expect(sync).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); expect(sync).toHaveBeenCalledTimes(2);
         (dialog.props.sent as (invite: InviteLists['hosted'][number]) => void)({ ...book.hosted[0]!, state: 'sessionSent' });
         (dialog.props.onClose as () => void)(); resolve(report(book)); await settle(); mounted!.render();
         expect(text(mounted!.tree())).toContain('Join details sent'); expect(mounted!.button('Send join details')).toBeUndefined();

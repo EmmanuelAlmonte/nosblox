@@ -28,7 +28,7 @@ const SUMMARY_POLL_MS = 30_000;
 /**
  * Reads the summary on start, on every revision and every 30 s. Invites used to be fetched on
  * every page by the rail; to keep new invites arriving while Play together is closed, the summary
- * syncs them on the same 90 s period, and leaves that to the Invites list while it is on screen.
+ * syncs them on the same period (INVITE_POLL_MS, 15 s), and leaves that to the Invites list while it is on screen.
  * A failed read shows nothing rather than a count nobody measured.
  */
 export function useSocialSummary(api: LauncherApi, revision: number, invitesOnScreen: boolean): SocialSummary {
