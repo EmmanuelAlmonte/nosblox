@@ -1445,3 +1445,19 @@ idea only (GPL-3; no code or text copied).
   Mapping read and accepted. Not tested: a running window (neither app was rebuilt).
 - Not done: backlog row (backlog.md holds the other lane's staged edits); the Legendary-
   style My Games / Verify files idea (later).
+
+## 2026-11-28 - Launch-failure UI merged with the Mac's readiness fix; both apps rebuilt
+
+- The Mac had f7d394a ("Fix and speed up BO2Rust readiness checks", another session at
+  Emma's request): its own "Checking…" state plus Retry, a shared read cache, and
+  opt-level for `sha2`/`nosblox-core` in dev builds. It conflicted with 8d83a1d.
+- Resolved in worktree `../nosblox-lx3`, branch `ux/lx3-launch-failures` from mac/main:
+  kept f7d394a's loading/Retry logic, added the failure diagnosis on top (a4276af,
+  f55e394). One test of ours expected "Set up" after a failed status read; it now expects
+  f7d394a's "Retry". typecheck and lint clean; vitest 48 files, 1464 passed.
+- Mac: `main` fast-forwarded to f55e394 (its uncommitted lane work and the `signal.rs`
+  invite fix stay in its working tree). App and CLI rebuilt offline; app restarted.
+- PC 1: app and CLI built from the worktree branch (PC 1 `main` still holds another lane's
+  staged work, so it was not merged). The slowness Emma saw was the old debug CLI:
+  `port-status bo2rust` now 0.94 s on PC 1 (was 4.4 s) and 0.37 s on the Mac.
+- Not tested: either window after the rebuild.
