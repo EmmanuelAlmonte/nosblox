@@ -13,7 +13,8 @@ function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: 
 import { PORT_ID } from '../src/api/ports';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
-import { clockResetTexts, socialErrorMessage } from '../src/api/socialErrors';
+import { clockResetTexts, relayRestrictedText, socialErrorMessage } from '../src/api/socialErrors';
+import { CopyMyKey } from '../src/components/CopyMyKey';
 const clockResetMessage = socialErrorMessage('SIGNAL_CLOCK_BEHIND: x');
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
 import type { Compat, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ReceivedInvite } from '../src/api/types';
@@ -280,6 +281,28 @@ describe('sync, identity and failures', () => {
         sync.mockRejectedValue('RELAY_UNREACHABLE: backend detail'); mounted!.click('Sync'); await settle(); mounted!.render();
         expect(text(mounted!.tree())).toContain("Couldn't reach any relay."); expect(mounted!.button('Accept')).toBeDefined();
         expect(notify).toHaveBeenCalledWith("Couldn't reach any relay.", 'error');
+    });
+    // Emma's Mac, 2026-11-30: every 5 s and 15 s poll added another "Couldn't reach any relay." toast.
+    it('a background poll that fails shows the error inline only; the Sync button still toasts', async () => {
+        vi.useFakeTimers(); const { sync, notify } = await panel(receivedBook({ state: 'pending' }));
+        sync.mockRejectedValue('RELAY_UNREACHABLE: backend detail');
+        for (let poll = 0; poll < 3; poll++) { await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); await settle(); }
+        mounted!.render(); expect(sync).toHaveBeenCalledTimes(4);
+        expect(text(mounted!.tree())).toContain("Couldn't reach any relay.");
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
+        mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(notify).toHaveBeenCalledTimes(1); expect(notify).toHaveBeenCalledWith("Couldn't reach any relay.", 'error');
+        sync.mockResolvedValue(report(receivedBook({ state: 'pending' })));
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toContain("Couldn't reach any relay.");
+    });
+    it('a relay that refuses this account says so and offers Copy my key', async () => {
+        const { sync } = await panel(receivedBook({ state: 'pending' }));
+        sync.mockRejectedValue('RELAY_RESTRICTED: A relay answered but does not accept this account.'); mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain("Your relay doesn't accept this account yet. Ask the relay's owner to add your key.");
+        expect(text(mounted!.tree())).not.toContain("Couldn't reach any relay.");
+        const copy = elements(mounted!.tree()).find(el => el.type === CopyMyKey);
+        expect(copy?.props).toEqual({ message: relayRestrictedText, npub: local.npub });
     });
     it('does not call a partial scan complete', async () => {
         const book = receivedBook({ state: 'pending' }); const { sync } = await panel(book);

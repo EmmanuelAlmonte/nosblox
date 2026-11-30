@@ -22,8 +22,9 @@ describe('mock runtime boundary', () => {
       const inspected = file.endsWith('mockSocial.ts')
         ? text.replace("const exampleSignerAuthUrl = 'https://signer.example.test/approve';", '') : text;
       expect(inspected, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
-      // Copy lives in the identity settings and in the tip dialog (Copy invoice) only.
-      if (!/(SocialSettings|ZapDialog)\.tsx$/.test(file)) expect(text, file).not.toMatch(/navigator\.clipboard/);
+      // Copy lives in the identity settings, the tip dialog (Copy invoice) and Copy my key (the
+      // public npub only, under a RELAY_RESTRICTED error).
+      if (!/(SocialSettings|ZapDialog|CopyMyKey)\.tsx$/.test(file)) expect(text, file).not.toMatch(/navigator\.clipboard/);
     }
   });
   it('keeps social secrets out of logs, URLs and browser storage', () => {

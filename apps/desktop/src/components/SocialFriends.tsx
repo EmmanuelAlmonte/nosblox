@@ -3,6 +3,7 @@ import type { Contact, Identity, PublishReport, SocialApi, SocialSnapshot, SyncR
 import { contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
+import { CopyMyKey } from './CopyMyKey';
 import './social.css';
 import './social-friends.css';
 import './zap.css';
@@ -152,7 +153,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                 </li>;
             })}</ul>}
         </> : !error && <><p>Add a Nostr identity to see your friends.</p><button className="btn" onClick={settings}>Open Settings</button></>}
-        {error && !removing && <p className="error-text" role="alert">{error}</p>}
+        {error && !removing && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {presenceError && <p className="error-text" role="alert">{presenceError}</p>}
         {offlineWarnings.map(friend => <p className="error-text" role="alert" key={friend.pubkey}>Couldn't tell {friend.name} you went offline. Their app will show you as away until it expires.</p>)}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>

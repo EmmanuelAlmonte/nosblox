@@ -26,6 +26,7 @@ const messages: Record<SocialErrorCode, string> = {
     SIGNAL_CLOCK_BEHIND: 'Your PC clock is behind the time nosblox last saw, so nothing was sent or synced. Fix the clock, then reset the signaling clock in Play together.',
     RELAY_AUTH_REQUIRED: 'This relay requires sign-in, which nosblox does not give it.',
     RELAY_AUTH_REFUSED: 'nosblox signed in to this relay with your identity, and the relay refused it.',
+    RELAY_RESTRICTED: "Your relay doesn't accept this account yet. Ask the relay's owner to add your key.",
     INSTALL_REQUIRED: 'Install or update this game on this PC to the invited version first.',
     SIGNAL_NOT_CONTACT: 'Only people on your current friends list can exchange invites with you.',
     SIGNAL_INVALID: 'Check the invite text or join details. They contain an invalid value.',
@@ -39,6 +40,8 @@ const messages: Record<SocialErrorCode, string> = {
     IDENTITY_REMOTE: 'Your key lives in your signer app. Back it up there.',
     LAB_ENV_REQUIRED: 'This lab build was started without its own data folder and local relays. Close it and start it with the lab script.',
 };
+/** A relay answered but refuses this account (a whitelist, NIP-01 restricted/blocked). Shown with Copy my key. */
+export const relayRestrictedText = messages.RELAY_RESTRICTED;
 function errorText(e: unknown): string { return typeof e === 'string' ? e : e instanceof Error ? e.message : ''; }
 export function socialErrorCode(e: unknown): SocialErrorCode | null {
     const code = errorText(e).match(/^([A-Z_]+):/)?.[1];

@@ -5,6 +5,7 @@ import { clockBehindTimes, clockResetTexts, inviteErrorMessage, socialErrorCode 
 import { PORT_ID } from '../api/ports';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
+import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
 import './invites.css';
 
@@ -164,7 +165,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const session = useRef(0);
     const bookRevision = useRef(0);
     const working = useRef(false);
-    const syncRef = useRef<() => Promise<void>>(async () => {});
+    /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
+    const syncRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
     useEffect(() => {
         const request = ++session.current;
@@ -174,10 +176,12 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
         setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
         setClockError(null); setConfirmReset(false); setResetError('');
-        const fail = (e: unknown) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); notifyRef.current(message, 'error'); } };
-        const sync = async () => {
+        // A background poll's error is shown inline only: it repeats every few seconds.
+        const fail = (e: unknown, manual: boolean) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
+        const sync = async (manual = false) => {
             if (!current() || working.current) return;
-            working.current = true; setBusy(true); setError('');
+            // A poll keeps the shown error until it succeeds, so the alert does not flicker.
+            working.current = true; setBusy(true); if (manual) setError('');
             const version = bookRevision.current;
             try {
                 const report = await api.syncInvites();
@@ -188,11 +192,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
-                    setSnapshot(social); setClockError(null);
+                    setSnapshot(social); setClockError(null); setError('');
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
                     setPartial(syncIncomplete(report.summary));
                 }
-            } catch (e) { fail(e); }
+            } catch (e) { fail(e, manual); }
             finally { if (current()) { working.current = false; setBusy(false); } }
         };
         syncRef.current = sync;
@@ -208,7 +212,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 if (!current()) return;
                 setLists(cached); setSnapshot(social); setIdentity(owner);
                 setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
-            } catch (e) { fail(e); }
+            } catch (e) { fail(e, true); } // Once per opening, about the saved invites on this PC.
             finally { if (current()) { setLoading(false); working.current = false; setBusy(false); } }
             if (current() && localIdentity) await sync();
         })();
@@ -253,7 +257,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         finally { if (request === session.current) { working.current = false; setBusy(false); } }
         if (!reset || request !== session.current) return;
         setClockError(null); setError(''); notifyRef.current(clockResetTexts.done, 'success');
-        await syncRef.current();
+        await syncRef.current(true);
     };
     /** SD13: the join dialog says whether BO2Rust already runs here (its window then moves). */
     const askJoin = async (invite: ReceivedInvite) => {
@@ -265,7 +269,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const canAct = identity?.kind === 'local';
     const note = inviteIdentityNote(identity);
     return <section className="panel invites-panel" aria-label="Invites">
-        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current()}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current(true)}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
             <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}
@@ -306,7 +310,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                     {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
                 </li>;
             })}</ul></>}
-        </>}{error && <p className="error-text" role="alert">{error}</p>}
+        </>}{error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {clockError !== null && canAct && <div className="clock-reset">
             {clockTimes && <p className="hint">{clockResetTexts.times(localTime(clockTimes.wall), localTime(clockTimes.floor))}</p>}
             <button className="small-btn" disabled={busy} onClick={() => { setResetError(''); setConfirmReset(true); }}>{clockResetTexts.action}</button>

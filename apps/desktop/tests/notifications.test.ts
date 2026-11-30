@@ -1,7 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Toast, pushToast, type ToastItem } from '../src/App';
+import { MAX_TOASTS, Toast, pushToast, type ToastItem } from '../src/App';
 import { backgroundResult } from '../src/screens/PackageScreen';
 
 const toast = (tone: 'success' | 'info' | 'error') => renderToStaticMarkup(React.createElement(Toast, { message: 'Example', tone, dismiss: () => {} }));
@@ -12,6 +12,11 @@ describe('window notifications', () => {
         expect(html).toContain(`role="${role}"`);
         expect(html).toContain(`<span class="toast-icon" aria-hidden="true">${icon}</span>`);
         expect(html).toContain('aria-label="Dismiss notification"');
+    });
+    it('shows a repeat count only for a repeated message', () => {
+        const counted = renderToStaticMarkup(React.createElement(Toast, { message: 'Example', tone: 'error', dismiss: () => {}, count: 4 }));
+        expect(counted).toContain('<span class="toast-count" aria-label="4 times">×4</span>');
+        expect(toast('error')).not.toContain('toast-count');
     });
 });
 describe('operations that finish after their package screen closed', () => {
@@ -41,17 +46,33 @@ describe('operations that finish after their package screen closed', () => {
 });
 
 describe('toast queue', () => {
-    const item = (id: number, tone: ToastItem['tone']): ToastItem => ({ id, message: `m${id}`, tone });
-    it('keeps an undismissed error when a later success arrives', () => {
+    const item = (id: number, tone: ToastItem['tone'], message = `m${id}`): ToastItem => ({ id, message, tone });
+    it('keeps a shown error when a later success arrives', () => {
         expect(pushToast([item(1, 'error')], item(2, 'success')).map(t => t.id)).toEqual([1, 2]);
     });
     it('replaces the previous info or success toast', () => {
         expect(pushToast([item(1, 'success')], item(2, 'info')).map(t => t.id)).toEqual([2]);
     });
-    it('never drops an undismissed error, however many arrive', () => {
-        let list: ToastItem[] = [item(1, 'success')];
-        for (let id = 2; id <= 12; id++) list = pushToast(list, item(id, 'error'));
-        expect(list.filter(t => t.tone === 'error').map(t => t.id)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-        expect(list.filter(t => t.tone !== 'error').map(t => t.id)).toEqual([1]);
+    // Emma's Mac, 2026-11-30: "Couldn't reach any relay." stacked five times and never went away.
+    it('does not stack an identical message: it counts it and restarts its timer', () => {
+        let list: ToastItem[] = [];
+        for (let id = 1; id <= 6; id++) list = pushToast(list, item(id, 'error', "Couldn't reach any relay."));
+        expect(list).toHaveLength(1);
+        expect(list[0]).toMatchObject({ id: 1, count: 6, stamp: 6 });
+    });
+    it('moves a repeated message to the newest place', () => {
+        let list = [item(1, 'error', 'a'), item(2, 'error', 'b')].reduce<ToastItem[]>(pushToast, []);
+        list = pushToast(list, item(3, 'error', 'a'));
+        expect(list.map(t => [t.message, t.count])).toEqual([['b', 1], ['a', 2]]);
+    });
+    it('tells the same text apart by tone', () => {
+        const list = [item(1, 'error', 'x'), item(2, 'info', 'x')].reduce<ToastItem[]>(pushToast, []);
+        expect(list.map(t => t.tone)).toEqual(['error', 'info']);
+    });
+    it(`shows at most ${MAX_TOASTS}; the oldest drop`, () => {
+        let list: ToastItem[] = [];
+        for (let id = 1; id <= 12; id++) list = pushToast(list, item(id, 'error'));
+        expect(list.map(t => t.id)).toEqual([10, 11, 12]);
+        expect(MAX_TOASTS).toBe(3);
     });
 });

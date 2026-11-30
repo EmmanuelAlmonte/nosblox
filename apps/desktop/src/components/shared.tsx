@@ -13,7 +13,11 @@ export type LoadState<T> = {
     refreshing?: boolean;
 };
 export type ToastTone = 'success' | 'info' | 'error';
-/** Window-level notification. Errors stay until dismissed; other tones time out. */
+/**
+ * Window-level notification for an action the player started. Toasts time out (errors 8 s, others
+ * 5 s), an identical one is not stacked, and at most three show. Background polls and retries
+ * never toast: their errors stay inline on the page.
+ */
 export type Notify = (message: string, tone?: ToastTone) => void;
 export const messageOf = (error: unknown): string => error instanceof Error ? error.message : 'The action could not finish. Try again.';
 /**
