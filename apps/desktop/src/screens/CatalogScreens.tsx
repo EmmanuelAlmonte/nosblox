@@ -1,6 +1,6 @@
 import { features } from '../features';
 import { useState } from 'react';
-import type { DeploymentState, LauncherApi, LauncherPackage, PrimaryAction } from '../api/types';
+import type { DeploymentState, LauncherApi, LauncherPackage, PortStatus, PrimaryAction } from '../api/types';
 import { primaryAction } from '../api/policy';
 import { updateTexts } from '../api/updates';
 import { gameLookup } from '../api/fixtures';
@@ -9,6 +9,7 @@ import { Cover } from '../components/Cover';
 import { EntryTile, GameTile, type PortTileStatus, type TileTone } from '../components/EntryTile';
 import { Badge, Status, useLoad } from '../components/shared';
 import { hasPortPage, PORT_ID } from '../api/ports';
+import { portReady } from '../components/PortSetup';
 type ScreenProps = {
     api: LauncherApi;
     revision: number;
@@ -57,9 +58,23 @@ export function heroLabel(action: PrimaryAction): string {
         case 'playing': return 'Playing';
     }
 }
-/** The "Jump back in" card: one primary button (Play or Set up) and Details. Play opens the item page, which launches at once (D10). */
-export function DiscoverHero({ pkg, open, eyebrow }: { pkg: LauncherPackage; open: ScreenProps['open']; eyebrow?: string }) {
+/** BO2Rust's port-status when the screen has it (not still loading, not failed); else null. */
+const portKnown = (pkg: LauncherPackage, port?: PortTileStatus): PortStatus | null => hasPortPage(pkg.id) && typeof port === 'object' ? port : null;
+/**
+ * The primary action as the screen knows it. BO2Rust's catalog card is always `fresh` (its setup lives
+ * in port-status), so with its port status: running reads Playing, every step done reads Play, as
+ * its tile does (tileState). A policy block or a missing game still comes first.
+ */
+export function shownAction(pkg: LauncherPackage, port?: PortTileStatus): PrimaryAction {
     const action = primaryAction(pkg);
+    const status = portKnown(pkg, port);
+    if (!status || (action.kind !== 'setup' && action.kind !== 'play')) return action;
+    if (status.session.running) return { kind: 'playing' };
+    return portReady({ status }) ? { kind: 'play' } : action;
+}
+/** The "Jump back in" card: one primary button (Play or Set up) and Details. Play opens the item page, which launches at once (D10; BO2Rust's page never does). */
+export function DiscoverHero({ pkg, open, eyebrow, port }: { pkg: LauncherPackage; open: ScreenProps['open']; eyebrow?: string; port?: PortTileStatus }) {
+    const action = shownAction(pkg, port);
     return <article className="feature hero-card"><Cover games={pkg.games} port={pkg.kind === 'port'} lazy={false}/><div className="feature-body hero-body">
         {eyebrow && <span className="eyebrow eyebrow-accent">{eyebrow}</span>}
         <div className="row"><Badge kind={pkg.kind === 'port' ? 'port' : 'mashup'}>{pkg.kind === 'port' ? 'Native port' : 'Mashup'}</Badge>{pkg.multiplayer && <Badge>Multiplayer</Badge>}<Badge>Free</Badge>{pkg.maturity && <Badge>{pkg.maturity}</Badge>}</div>
@@ -110,11 +125,18 @@ export function DiscoverContent({ open, load, retry, howChecks, port }: Pick<Scr
   </section>;
 }
 const installedStates: DeploymentState[] = ['installed', 'playing', 'drift-blocked', 'recovered', 'starting'];
-export const isInstalled = (pkg: LauncherPackage): boolean => installedStates.includes(pkg.state);
-/** The most recent entry to come back to: last played and installed, then installed, then featured. */
-export function jumpBackIn(catalog: LauncherPackage[]): LauncherPackage | undefined {
-    const installed = catalog.filter(isInstalled);
-    return sortPackages(installed.filter(pkg => pkg.lastPlayedAt), 'played')[0] ?? installed[0] ?? catalog.find(pkg => pkg.featured) ?? catalog[0];
+/**
+ * Installed, from the ledger; BO2Rust (no ledger: always `fresh` in the catalog) once its port-status
+ * says it runs or every setup step is done (My games, 2026-11-30). `port` omitted: the catalog alone.
+ */
+export const isInstalled = (pkg: LauncherPackage, port?: PortTileStatus): boolean => {
+    const status = portKnown(pkg, port);
+    return installedStates.includes(pkg.state) || (status !== null && (status.session.running || portReady({ status })));
+};
+/** The most recent entry to come back to: a running BO2Rust, then last played and installed, then installed, then featured. */
+export function jumpBackIn(catalog: LauncherPackage[], port?: PortTileStatus): LauncherPackage | undefined {
+    const installed = catalog.filter(pkg => isInstalled(pkg, port));
+    return installed.find(pkg => portKnown(pkg, port)?.session.running) ?? sortPackages(installed.filter(pkg => pkg.lastPlayedAt), 'played')[0] ?? installed[0] ?? catalog.find(pkg => pkg.featured) ?? catalog[0];
 }
 type GamesData = { catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> };
 export function MyGames({ api, revision, open, updates }: ScreenProps & { updates?: () => void }) {
@@ -135,8 +157,9 @@ export function MyGamesContent({ load, retry, open, updates, port }: Pick<Screen
     port?: PortTileStatus;
 }) {
     const data = load.status === 'ready' ? load.data : null;
-    const installed = data?.catalog.filter(isInstalled) ?? [];
-    const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg) && primaryAction(pkg).kind !== 'get-game') ?? [];
+    // BO2Rust's heading follows its port-status, like its tile (isInstalled with `port`).
+    const installed = data?.catalog.filter(pkg => isInstalled(pkg, port)) ?? [];
+    const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg, port) && primaryAction(pkg).kind !== 'get-game') ?? [];
     return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span>{updates && <button className="btn" onClick={updates}>{updateTexts.open}</button>}</div><Status state={load} retry={retry}/>{data && <>
     <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul>}</section>
     {toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul></section>}
