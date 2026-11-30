@@ -1567,3 +1567,53 @@ ask for a new firewall rule (runtime folder is per rev); the 24 GB Mac showed
 "Couldn't reach any relay" toasts during the session (PC 1 once too) although invites
 and join details arrived; it also lacks PC 1's profile name. No kill in either LX7 match (players spawn far apart; not attempted).
 Not pushed.
+
+## 2026-11-30 - LX7 (part 2): join a friend's lobby without restarting the game; stable firewall path; relay budget
+
+Emma (2026-11-30): "players are being required to close and relaunch their game to join
+another player's lobby. That should not be necessary." Then: fix the firewall prompt on every
+rebuild permanently, and the piling-up error toasts.
+
+Root causes:
+- Restart to join: BO2Rust's window got its server once at launch (client-launch.json) and
+  had no runtime channel; nosblox therefore stopped the session and launched a joiner (SD13 of
+  2026-11-29). Fixed on both sides: BO2Rust 6daa291f/7cbe7024 (`bo2rust-client-control/v1`: a
+  running `--frontend` client obeys `<session>/control/`, derived from its `--connected` path,
+  so launch arguments and prepared folder 1167dc4b are unchanged; each target gets its own
+  join code; the host token goes only to its own server; a remote lobby that ends sends the
+  player home instead of exiting) and nosblox e8837d9/a66f18e/1fbc523/bcc822b (`port-switch
+  --join|--home|--leave`; Join moves the running game; Back to my lobby; SD13 amended).
+- Host crash when a guest left mid-match: PC 1's lobby server hit "authority cannot keep up
+  with fixed tick" after one 370 ms batch (CPU starvation while agents built on PC 1) and
+  exited, ending the host's game. BO2Rust b0096086/a99fe320: lobby servers resync after an
+  isolated overrun and still fail on sustained stalls.
+- Firewall prompt per build: Windows Firewall app rules match the path, and each rev ran from
+  `runtime/<rev>`. nosblox 99b98dd/e880f1f: sessions run hash-verified copies from
+  `ports/bo2rust/active/` (P4.3 amended); one Allow covers every later rev.
+- Random "Couldn't reach any relay" on every machine: Netstr rate-limits REQs to 60/min per
+  client IP (FilterMessageHandlerBase.cs), shared by all apps behind the home NAT; each app
+  polled every 5-15 s (about 8-56 REQ/min). nosblox 64e14c8..f570cd0: one live kind-1059
+  subscription wakes scans (about 2 REQ/min per app), RELAY_RATE_LIMITED with back-off and
+  retries; f013323/6cd4e12: RELAY_RESTRICTED, toasts dedupe/auto-dismiss/cap 3. The 24 GB
+  Mac's extra failures were its VPN (relay unreachable through it; Emma turned it off).
+
+Live results (all three on nosblox f570cd0 + BO2Rust a99fe320, launched from `active/`):
+- Tested, PC 1 + 8 GB Mac on 7cbe7024: PC 1's running game joined the Mac's lobby by CLI
+  (7 switches home/join/leave, same pid 17804, each about 1 s) and by the app (Join, same pid
+  21228, "Playing in Mac 8GB's lobby"); match; match end returned both to the lobby; second
+  match, both alive; Back to my lobby (switch-home, same pid). Reverse: the Mac's running game
+  (pid 39389) joined PC 1's lobby, match, both alive, Back to my lobby mid-match.
+- Failed then fixed: PC 1's server exit after that mid-match leave (above).
+- Tested, final build: all three launched their own game first (PC 1 3100, 8 GB 69559,
+  24 GB 97476). The 8 GB Mac invited both; the 24 GB Mac's running game joined (details in
+  6 s), then PC 1's; lobby "3 Players (8 Max)"; START MATCH; roster [1,2,3]; the 8 GB host
+  (player 3) and the 24 GB Mac (player 1) spawned HP=100. PC 1 sat at CHOOSE CLASS behind the
+  one-time Windows Firewall prompt for the new `active` path (Emma's click).
+- Checks (agents, re-run in part by the coordinator): BO2Rust t6-session 389 pass, t6-client
+  control 16/16, runtime_switch 1/1; nosblox core+cli+social 1470 pass (1 known va45 failure),
+  Tauri 183 pass, vitest 1495 pass, tsc, clippy, fmt clean.
+
+Open: player names all read "Host" in a friend's lobby (each window's userinfo is the lobby
+host's); an old invite's lobby lingers as "Update required"; the 24 GB Mac's app sometimes
+stops exposing accessibility (automation only); BO2Rust commits are local (not on origin);
+nothing pushed.
