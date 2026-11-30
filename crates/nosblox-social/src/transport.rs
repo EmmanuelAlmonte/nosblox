@@ -3,6 +3,8 @@
 // Copyright (c) 2022-2023 Yuki Kishimoto; (c) 2023-2025 Rust Nostr Developers.
 // Source provenance and the full permission notice are in ADR 0009.
 
+#[path = "diag_wire.rs"]
+pub(crate) mod diag_wire;
 #[path = "tag_order.rs"]
 mod tag_order;
 #[path = "auth_wire.rs"]
@@ -213,6 +215,8 @@ struct PolicyState {
     auth: AuthBook,
     next_connection: u64,
     closed: bool,
+    /// The client this policy serves, for diagnostics (`social`, `signal`, …).
+    label: &'static str,
 }
 
 /// One established connection: its NIP-42 record and both socket halves.
@@ -391,6 +395,7 @@ struct Registration {
 
 struct SocketRegistration {
     policy: ConnectionPolicy,
+    label: &'static str,
     url: Url,
     half: Arc<dyn RevocableSocket>,
     auth: Arc<Mutex<ConnectionAuth>>,
@@ -448,6 +453,14 @@ impl Sink<Message> for PolicySink {
     }
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Error> {
+        if let Message::Text(text) = &item {
+            // No lock is held here: REQ and EVENT bookkeeping for diagnostics.
+            diag_wire::outgoing(
+                self._registration.label,
+                self._registration.url.as_str(),
+                text,
+            );
+        }
         if let Message::Text(text) = &item
             && message_type(text) == Some("AUTH")
         {
@@ -645,6 +658,23 @@ impl ConnectionPolicy {
                 state: Mutex::new(PolicyState::default()),
                 timeout,
             }),
+        }
+    }
+
+    /// Names the client this policy serves in diagnostics records.
+    pub(crate) fn labelled(self, label: &'static str) -> Self {
+        {
+            let mut state = lock(&self.shared.state);
+            state.label = label;
+            state.auth.label = label;
+        }
+        self
+    }
+
+    fn label(&self) -> &'static str {
+        match lock(&self.shared.state).label {
+            "" => "relay",
+            label => label,
         }
     }
 
@@ -910,6 +940,10 @@ impl ConnectionPolicy {
         // connection to this relay can be answered on it.
         // S7.2a: a connection opened while the relay is not the player's own
         // never answers, whatever the relay becomes later.
+        let label = match state.label {
+            "" => "relay",
+            label => label,
+        };
         let auth = Arc::new(Mutex::new(ConnectionAuth::new(
             state.next_connection,
             report_key(url.as_str()),
@@ -928,6 +962,7 @@ impl ConnectionPolicy {
                 half: sink.clone(),
                 _registration: SocketRegistration {
                     policy: self.clone(),
+                    label,
                     url: url.clone(),
                     half: sink,
                     auth: auth.clone(),
@@ -938,6 +973,7 @@ impl ConnectionPolicy {
                 incoming: incoming.map(IncomingBucket::new),
                 _registration: SocketRegistration {
                     policy: self.clone(),
+                    label,
                     url: url.clone(),
                     half: stream,
                     auth,
@@ -1003,15 +1039,24 @@ impl WebSocketTransport for PolicyTransport {
         proxy: Option<SocketAddr>,
     ) -> Pin<Box<dyn Future<Output = Result<(WebSocketSink, WebSocketStream), Error>> + Send + 'a>>
     {
-        Box::pin(self.policy.connect_with(
-            url,
-            move || {
-                let url = url.clone();
-                let limits = self.limits;
-                Box::pin(async move { bounded_connect(&url, proxy, limits).await })
-            },
-            |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
-        ))
+        Box::pin(async move {
+            let started = std::time::Instant::now();
+            let result = self
+                .policy
+                .connect_with(
+                    url,
+                    move || {
+                        let url = url.clone();
+                        let limits = self.limits;
+                        Box::pin(async move { bounded_connect(&url, proxy, limits).await })
+                    },
+                    |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
+                )
+                .await;
+            let error = result.as_ref().err().map(ToString::to_string);
+            diag_wire::connected(self.policy.label(), url.as_str(), started, error.as_deref());
+            result
+        })
     }
 }
 
@@ -1309,6 +1354,7 @@ mod tests {
             half: half.clone(),
             _registration: SocketRegistration {
                 policy,
+                label: "test",
                 url: url(),
                 half,
                 auth: Arc::new(Mutex::new(ConnectionAuth::new(0, url().to_string(), false))),
