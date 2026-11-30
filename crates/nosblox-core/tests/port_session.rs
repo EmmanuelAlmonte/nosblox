@@ -370,7 +370,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
     );
     assert_eq!(
         value["session"],
-        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null})
+        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null, "connection": null})
     );
     assert!(value.get("assets").is_none());
     assert!(!setup.data.join("ports").exists());
@@ -709,7 +709,7 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(status.session.id.as_deref(), Some(plan.session_id.as_str()));
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null, "connection": null})
     );
     assert_eq!(
         code(start(&setup, &plan)),
@@ -1327,7 +1327,7 @@ fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
     let status = session::port_status(&setup.package, &setup.data, None).unwrap();
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "host", "address": report.server, "host": {"lobbyOpen": true}, "join": null, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "host", "address": report.server, "host": {"lobbyOpen": true}, "join": null, "codeScan": null, "connection": null})
     );
     // The code is nowhere but the three secret files: not in the plan, state, logs,
     // launch file, describe() or the launch report.

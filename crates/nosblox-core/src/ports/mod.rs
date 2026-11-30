@@ -5,6 +5,7 @@
 //! `remove` deletes the runtime and the prepared folder but keeps saves (P4.4).
 //! `release` runs `execution: pinned-release` entries (ports-m4.md amendment HX11).
 
+pub mod control;
 pub mod join;
 pub mod prepared;
 pub mod release;

@@ -918,7 +918,7 @@ fn a_marker_admits_and_stop_ends_the_joiner_at_once() {
     let status = session::port_status(&setup.package, &setup.data, None).unwrap();
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "join", "address": "127.0.0.1:9", "host": null, "join": {"state": "admitted"}, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "join", "address": "127.0.0.1:9", "host": null, "join": {"state": "admitted"}, "codeScan": null, "connection": null})
     );
     // What the window was given: the invite address, its own baseline, Guest, and
     // the code only by file.

@@ -125,6 +125,21 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Moves the running lobby host's game window to a friend's lobby (`--join`, the
+    /// `nosblox-port-join/v1` request on stdin, at most 4 KiB), back to its own lobby
+    /// (`--home`) or to the menu (`--leave`), without restarting anything
+    /// (`bo2rust-client-control/v1`, ports-m4.md SD13).
+    PortSwitch {
+        package: String,
+        #[arg(long)]
+        join: bool,
+        #[arg(long)]
+        home: bool,
+        #[arg(long)]
+        leave: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Orderly stop of a running port session (`stop bo2rust`).
     Stop {
         package: String,
@@ -1133,6 +1148,17 @@ fn run(cli: Cli) -> Result<()> {
         },
         Action::Updates { json } => hub::updates(&catalog, &engine, json),
         Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
+        Action::PortSwitch {
+            package,
+            join,
+            home,
+            leave,
+            json,
+        } => {
+            // The friend's request is read and checked before anything else.
+            let request = ports::switch_mode(join, home, leave)?;
+            ports::switch(&catalog, &engine.data_dir, &package, request, json)
+        }
         Action::PortInvite { package, json } => {
             ports::invite(&catalog, &engine.data_dir, &package, json)
         }

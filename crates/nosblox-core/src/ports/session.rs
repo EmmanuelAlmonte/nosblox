@@ -38,6 +38,7 @@ use crate::{
     Error, Result,
     catalog::{self, GeneratedFile, Package, Port, Role},
     ports::{
+        control::{self, Connection},
         join::{self, JoinInvite, JoinOutcome, JoinRequest},
         prepared, secret,
     },
@@ -455,6 +456,10 @@ pub struct SessionPresence {
     pub join: Option<JoinOutcome>,
     /// Lobby host and joiner, once the session ended: `clean` or `found: <files>`.
     pub code_scan: Option<String>,
+    /// A running lobby host: where its window is connected (`control/current.json`,
+    /// `bo2rust-client-control/v1`): its own lobby, a friend's, or the menu. Null
+    /// until the window first reports it.
+    pub connection: Option<Connection>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -539,6 +544,9 @@ fn presence(layout: &Layout) -> Result<SessionPresence> {
     let running = !state.as_ref().is_some_and(SessionState::terminal)
         && active_processes(&plan, &dir)?.unwrap_or(0) > 0;
     let state = state.unwrap_or_else(|| SessionState::starting(&plan));
+    let connection = (running && plan.kind == SessionKind::LobbyHost)
+        .then(|| control::read_current(&dir))
+        .flatten();
     Ok(SessionPresence {
         running,
         id: Some(id),
@@ -549,6 +557,7 @@ fn presence(layout: &Layout) -> Result<SessionPresence> {
         }),
         join: state.join,
         code_scan: state.code_scan,
+        connection,
     })
 }
 
@@ -2189,10 +2198,10 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
 }
 
 /// A session whose Job still has running processes.
-struct Running {
-    id: String,
-    plan: SessionPlan,
-    state: Option<SessionState>,
+pub(crate) struct Running {
+    pub(crate) id: String,
+    pub(crate) plan: SessionPlan,
+    pub(crate) state: Option<SessionState>,
 }
 
 fn running(layout: &Layout) -> Result<Option<Running>> {
@@ -2210,6 +2219,11 @@ fn running(layout: &Layout) -> Result<Option<Running>> {
         return Ok(None);
     }
     Ok(Some(Running { id, plan, state }))
+}
+
+/// The latest session while its Job still has running processes (`control`).
+pub(crate) fn running_now(layout: &Layout) -> Result<Option<Running>> {
+    running(layout)
 }
 
 /// The id of a session whose Job still has running processes.
@@ -2240,11 +2254,7 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
         let Ok(dir) = layout.existing(&format!("sessions/{id}")) else {
             continue;
         };
-        if !dir.is_dir()
-            || !secret::SECRET_FILES
-                .iter()
-                .any(|file| fs::symlink_metadata(dir.join(file)).is_ok())
-        {
+        if !dir.is_dir() || !secret::has_secrets(&dir) {
             continue;
         }
         let Ok(Some(state)) = read_state(&dir) else {
@@ -2723,20 +2733,23 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
     if running.plan.kind != SessionKind::LobbyHost || state.phase != Phase::Ready || !server_runs {
         return Err(refuse());
     }
-    let invite = read_bounded(
-        &lobby.invite_file,
-        join::MAX_INVITE_BYTES as u64,
-        "SESSION_RECORD",
-    )
-    .ok()
-    .and_then(|bytes| JoinInvite::parse(&bytes).ok())
-    .filter(|invite| state.server.as_deref() == Some(invite.address().to_string().as_str()))
-    .ok_or_else(|| {
-        Error::new(
-            "SESSION_RECORD",
-            "The lobby host's invite file is missing or does not match its server",
-        )
-    })?;
+    let invite = read_own_invite(lobby)
+        .ok()
+        .filter(|invite| state.server.as_deref() == Some(invite.address().to_string().as_str()))
+        .ok_or_else(|| {
+            Error::new(
+                "SESSION_RECORD",
+                "The lobby host's invite file is missing or does not match its server",
+            )
+        })?;
+    // The window plays in a friend's lobby: no one is sent into this empty one until
+    // it is back (`bo2rust-client-control/v1`). Sent invites stay valid.
+    if control::away(&running.plan.session_dir) {
+        return Err(Error::new(
+            "LOBBY_AWAY",
+            "This PC's game window is in a friend's lobby; its own lobby's join details wait until it is back",
+        ));
+    }
     Ok(PortInvite {
         schema: join::PORT_INVITE_SCHEMA.into(),
         session_id: running.id,
@@ -2744,6 +2757,17 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
         prepared: running.plan.prepared_digest.clone(),
         invite,
     })
+}
+
+/// The lobby host's own `join-invite.json` (its address, code and probed protocol).
+pub(crate) fn read_own_invite(lobby: &LobbyPlan) -> Result<JoinInvite> {
+    let bytes = read_bounded(
+        &lobby.invite_file,
+        join::MAX_INVITE_BYTES as u64,
+        "SESSION_RECORD",
+    )?;
+    JoinInvite::parse(&bytes)
+        .map_err(|_| Error::new("SESSION_RECORD", "The lobby host's invite file is invalid"))
 }
 
 /// Session host entry point: owns the Job until it is empty.
@@ -4124,6 +4148,15 @@ mod host {
                 return;
             };
             let server = server.parse::<SocketAddr>().ok();
+            // The window reported its own lobby through the control folder.
+            if control::read_current(&self.plan.session_dir).is_some_and(|current| {
+                current.state == control::ConnectionState::Own
+                    && current.server.and_then(|text| text.parse().ok()) == server
+            }) {
+                self.state.lobby_open = true;
+                self.save();
+                return;
+            }
             match read_connected(&lobby.connected_file) {
                 Ok(Some(marker)) if Some(marker.server) == server => {
                     self.state.lobby_open = true;
@@ -4270,12 +4303,18 @@ mod host {
                 .code
                 .clone()
                 .or_else(|| file.and_then(|file| secret::read_join_code(&file).ok()));
-            if let Some(code) = code {
-                self.state.code_scan =
-                    Some(match secret::scan_for_code(&self.plan.session_dir, &code) {
+            // A friend's code still in the control folder (a switch that never
+            // finished) is looked for too.
+            let mut codes: Vec<String> = code.into_iter().collect();
+            codes.extend(secret::control_codes(&self.plan.session_dir));
+            if !codes.is_empty() {
+                let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+                self.state.code_scan = Some(
+                    match secret::scan_for_codes(&self.plan.session_dir, &codes) {
                         Ok(scan) => scan.to_string(),
                         Err(error) => format!("not scanned: {}", error.message),
-                    });
+                    },
+                );
             }
             if let Err(error) = secret::remove_secrets(&self.plan.session_dir) {
                 self.note(error.message);

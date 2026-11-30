@@ -11,7 +11,10 @@
 //!   TCP), reports the bound address and admits a presented code that equals its
 //!   `--join-token-file` (`OK <player>`, else `BAD <attempts left>`);
 //! - `--identity-only true` writes `fixture-identity.json` and exits;
-//! - the lobby host window reads both secret files and writes its connected marker;
+//! - the lobby host window reads both secret files and writes its connected marker,
+//!   then obeys `bo2rust-client-control/v1` commands in `<session>/control/` (join a
+//!   friend's fixture lobby over TCP with the command's code file, home, leave),
+//!   writing `status-<seq>.json` and `current.json` (`.tmp` + rename);
 //! - the joiner window presents its code file's code to the launch file's server
 //!   and prints `CLIENT_JOIN FAILED <ID>[:<arg>]` or writes its connected marker,
 //!   or follows `fixture-join-script.txt`.
@@ -285,10 +288,96 @@ fn lobby_window(args: &[String], text: &str, assets: &Path, session: &Path) {
     }
     marker(&arg(args, "--connected").unwrap(), 0, &server);
     if behaves(assets, "host-window-close") { thread::sleep(Duration::from_millis(300)); std::process::exit(0); }
+    let control = session.join("control");
+    let mut last = 0u32;
     loop {
         if session.join("server-stopped").exists() { server_stopped(); }
+        if !behaves(assets, "control-ignore") { last = obey(&control, &server, assets, session, last); }
         sleep();
     }
+}
+fn opt(text: &str, key: &str) -> Option<String> {
+    let start = text.find(&format!("\"{key}\""))? + key.len() + 2;
+    let rest = text[start..].trim_start().strip_prefix(':')?.trim_start();
+    if let Some(quoted) = rest.strip_prefix('"') { return Some(quoted[..quoted.find('"')?].to_owned()); }
+    Some(rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect())
+}
+fn js(value: Option<&str>) -> String { value.map_or("null".to_owned(), |v| format!("\"{v}\"")) }
+fn put(path: &Path, text: &str) {
+    let temp = PathBuf::from(format!("{}.tmp", path.display()));
+    fs::write(&temp, text).unwrap();
+    fs::rename(&temp, path).unwrap();
+}
+fn status(control: &Path, seq: u32, state: &str, server: Option<&str>, own: Option<bool>, player: Option<u32>, error: Option<&str>) {
+    let own = own.map_or("null".to_owned(), |own| own.to_string());
+    let player = player.map_or("null".to_owned(), |player| player.to_string());
+    put(&control.join(format!("status-{seq}.json")), &format!("{{\"schema\":\"bo2rust-client-control-status/v1\",\"seq\":{seq},\"state\":\"{state}\",\"server\":{},\"own\":{own},\"player\":{player},\"error\":{}}}", js(server), js(error)));
+}
+fn current(control: &Path, state: &str, server: Option<&str>, player: Option<u32>, seq: u32) {
+    let player = player.map_or("null".to_owned(), |player| player.to_string());
+    put(&control.join("current.json"), &format!("{{\"schema\":\"bo2rust-client-control-current/v1\",\"state\":\"{state}\",\"server\":{},\"player\":{player},\"last_seq\":{seq}}}", js(server)));
+}
+/// One look at the control folder: only the highest new command runs, the skipped
+/// ones read `superseded`. Writes `fixture-control-pid.txt` with this window's pid.
+fn obey(control: &Path, own: &str, assets: &Path, session: &Path, last: u32) -> u32 {
+    let Ok(entries) = fs::read_dir(control) else { return last };
+    let mut pending: Vec<u32> = entries.flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.strip_prefix("cmd-")?.strip_suffix(".json")?.parse().ok()
+    }).filter(|seq| *seq > last).collect();
+    pending.sort();
+    let Some(&seq) = pending.last() else { return last };
+    for skipped in &pending[..pending.len() - 1] { status(control, *skipped, "superseded", None, None, None, None); }
+    fs::write(session.join("fixture-control-pid.txt"), std::process::id().to_string()).unwrap();
+    let text = fs::read_to_string(control.join(format!("cmd-{seq}.json"))).unwrap_or_default();
+    if !text.contains("\"schema\":\"bo2rust-client-control/v1\"") || opt(&text, "seq").as_deref() != Some(seq.to_string().as_str()) {
+        status(control, seq, "failed", None, None, None, Some("BAD_COMMAND: unknown schema"));
+        return seq;
+    }
+    match opt(&text, "op").as_deref() {
+        Some("join") => {
+            let server = opt(&text, "server").unwrap_or_default();
+            status(control, seq, "connecting", Some(&server), Some(false), None, None);
+            if behaves(assets, "control-slow") { thread::sleep(Duration::from_millis(400)); }
+            let name = opt(&text, "code_file").unwrap_or_default();
+            if name.contains('/') || name.contains('\\') || !name.starts_with("join-") {
+                status(control, seq, "failed", Some(&server), Some(false), None, Some("BAD_COMMAND: code_file"));
+                return seq;
+            }
+            let code = match fs::read_to_string(control.join(&name)) {
+                Ok(code) if canonical_code(code.trim()) => code.trim().to_owned(),
+                _ => { status(control, seq, "failed", Some(&server), Some(false), None, Some("CODE_FILE_UNREADABLE: gone")); return seq; }
+            };
+            if behaves(assets, "control-leak-code") { fs::write(session.join("client-leak.txt"), format!("dialed with {code}")).unwrap(); }
+            let address: SocketAddr = match server.parse() { Ok(address) => address, Err(_) => { status(control, seq, "failed", None, Some(false), None, Some("BAD_COMMAND: server")); return seq; } };
+            let stream = match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
+                Ok(stream) => stream,
+                Err(_) => { status(control, seq, "failed", Some(&server), Some(false), None, Some(&format!("HOST_UNREACHABLE: {code} no answer"))); return seq; }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut writer = stream.try_clone().unwrap();
+            writeln!(writer, "{code}").unwrap();
+            let mut reply = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut reply);
+            match reply.trim().strip_prefix("OK ").and_then(|player| player.parse::<u32>().ok()) {
+                Some(player) => {
+                    current(control, "remote", Some(&server), Some(player), seq);
+                    status(control, seq, "admitted", Some(&server), Some(false), Some(player), None);
+                }
+                None => status(control, seq, "failed", Some(&server), Some(false), None, Some("JOIN_CODE_REJECTED: refused")),
+            }
+        }
+        Some("home") => {
+            current(control, "own", Some(own), Some(0), seq);
+            status(control, seq, "admitted", Some(own), Some(true), Some(0), None);
+        }
+        Some("leave") => {
+            current(control, "menu", None, None, seq);
+            status(control, seq, "left", None, None, None, None);
+        }
+        _ => status(control, seq, "failed", None, None, None, Some("BAD_COMMAND: op")),
+    }
+    seq
 }
 /// A real top-level window with a message loop (user32 through raw FFI; std only).
 #[cfg(windows)]

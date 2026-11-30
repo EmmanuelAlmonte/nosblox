@@ -1,11 +1,13 @@
-//! `launch`, `stop`, `port-status`, `port-assets`, `port-invite`, `plan` and `remove`
-//! for local-dev ports (ports-m4.md P4.4, P4.6, slice 1 and slice 2, JF1-JF3).
+//! `launch`, `stop`, `port-status`, `port-assets`, `port-invite`, `port-switch`, `plan`
+//! and `remove` for local-dev ports (ports-m4.md P4.4, P4.6, slice 1 and slice 2,
+//! JF1-JF3, SD13).
 
 use crate::{confirm_output, print_json};
 use nosblox_core::{
     Error, Result,
     catalog::Package,
     ports::{
+        control::{self, ConnectionState, SwitchRequest},
         join::{self, JoinRequest},
         prepared, remove,
         session::{self, HostProbe, Layout, SessionKind, SessionRequest, Timeouts},
@@ -93,6 +95,14 @@ pub fn status(
     }
     if let Some(host) = &session.host {
         println!("  lobby open: {}", yes_no(host.lobby_open));
+    }
+    if let Some(connection) = &session.connection {
+        let server = connection.server.as_deref().unwrap_or("?");
+        match connection.state {
+            ConnectionState::Own => println!("  window: in its own lobby"),
+            ConnectionState::Remote => println!("  window: joined the lobby at {server}"),
+            ConnectionState::Menu => println!("  window: on the menu, in no lobby"),
+        }
     }
     if let Some(outcome) = &session.join {
         println!("  join: {}", serde_json::json!(outcome));
@@ -310,25 +320,85 @@ pub fn launch_mode(host: bool, lan_address: Option<&str>, join_stdin: bool) -> R
             "LAN_ADDRESS",
             "--host needs --lan-address <this PC's private IPv4>",
         )),
-        (false, None, true) => {
-            let mut bytes = Vec::with_capacity(join::MAX_REQUEST_BYTES + 1);
-            std::io::stdin()
-                .lock()
-                .take(join::MAX_REQUEST_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| {
-                    Error::new(
-                        "INVITE_INVALID",
-                        "The join request could not be read from stdin",
-                    )
-                })?;
-            Ok(LaunchMode::Join(Box::new(JoinRequest::parse(&bytes)?)))
-        }
+        (false, None, true) => Ok(LaunchMode::Join(Box::new(read_join_stdin()?))),
         _ => Err(Error::new(
             "UNSUPPORTED_OPTION",
             "Use --host with --lan-address, or --join-stdin, or neither (Play)",
         )),
     }
+}
+
+/// The friend's `nosblox-port-join/v1` from stdin: at most 4 KiB, checked strictly.
+/// Its code stays in memory; no refusal quotes it.
+fn read_join_stdin() -> Result<JoinRequest> {
+    let mut bytes = Vec::with_capacity(join::MAX_REQUEST_BYTES + 1);
+    std::io::stdin()
+        .lock()
+        .take(join::MAX_REQUEST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| {
+            Error::new(
+                "INVITE_INVALID",
+                "The join request could not be read from stdin",
+            )
+        })?;
+    JoinRequest::parse(&bytes)
+}
+
+/// What `port-switch` asks the window to do.
+pub enum SwitchMode {
+    /// The friend's request from stdin; its code stays in memory.
+    Join(Box<JoinRequest>),
+    Home,
+    Leave,
+}
+
+/// Exactly one of `--join`, `--home` and `--leave`; `--join` reads its request first.
+pub fn switch_mode(join: bool, home: bool, leave: bool) -> Result<SwitchMode> {
+    match (join, home, leave) {
+        (true, false, false) => Ok(SwitchMode::Join(Box::new(read_join_stdin()?))),
+        (false, true, false) => Ok(SwitchMode::Home),
+        (false, false, true) => Ok(SwitchMode::Leave),
+        _ => Err(Error::new(
+            "UNSUPPORTED_OPTION",
+            "Use exactly one of --join (request on stdin), --home or --leave",
+        )),
+    }
+}
+
+/// `port-switch <package> --join|--home|--leave [--json]` (SD13): the running lobby
+/// host's window changes lobbies; its own lobby server keeps running. Nothing here
+/// prints the friend's code (SD8): the report holds addresses, seq and state only.
+pub fn switch(
+    catalog: &Path,
+    data: &Path,
+    package: &str,
+    mode: SwitchMode,
+    json: bool,
+) -> Result<()> {
+    let package = load(catalog, package)?;
+    let request = match &mode {
+        SwitchMode::Join(request) => SwitchRequest::Join(request),
+        SwitchMode::Home => SwitchRequest::Home,
+        SwitchMode::Leave => SwitchRequest::Leave,
+    };
+    let report = control::switch(&package, data, request)?;
+    if json {
+        return print_json(&report);
+    }
+    let server = report.server.as_deref().unwrap_or("?");
+    match mode {
+        SwitchMode::Join(_) => println!(
+            "Joined the lobby at {server} (player {}).",
+            report.player.map_or("?".to_string(), |p| p.to_string())
+        ),
+        SwitchMode::Home => println!("Back in your own lobby at {server}."),
+        SwitchMode::Leave => println!("Left to the menu; your own lobby keeps running."),
+    }
+    if let Some(scan) = &report.code_scan {
+        println!("codeScan: {scan}");
+    }
+    Ok(())
 }
 
 pub fn launch(
