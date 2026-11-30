@@ -3,7 +3,8 @@
 //! Windows Firewall keeps a program's inbound permission by its exact path, never by
 //! its bytes. Each new path asks the player again. The firewall log of 2026-11-28 to
 //! 2026-11-30 shows six such prompts for `t6-session.exe`, one per path:
-//! - one per rev (`runtime/<rev>/`), fixed by the launch folder (`active.rs`);
+//! - three for rev folders (`runtime/<rev>/`), fixed by the launch folder
+//!   (`active.rs`), which itself needed the one prompt it is meant to need;
 //! - one for a test data folder (`NOSBLOX_DATA_DIR` under `%TEMP%`);
 //! - one for a folder created by a process inside another app's file sandbox: Windows
 //!   redirected the new `%LOCALAPPDATA%\nosblox-dev` folder to

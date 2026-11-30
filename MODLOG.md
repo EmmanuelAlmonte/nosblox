@@ -1617,3 +1617,36 @@ Open: player names all read "Host" in a friend's lobby (each window's userinfo i
 host's); an old invite's lobby lingers as "Update required"; the 24 GB Mac's app sometimes
 stops exposing accessibility (automation only); BO2Rust commits are local (not on origin);
 nothing pushed.
+
+## 2026-11-30 - One firewall path per port (Emma: stop the repeated firewall prompts)
+
+- Cause, from the firewall's own log (2026-11-28 to 2026-11-30): six prompts for
+  `t6-session.exe`, each for a different path, none repeated. Three rev folders
+  (`runtime/5211c776`, `a0388aae`, `7cbe7024`), one test data folder under `%TEMP%\nosblox-setup-…` and one dev
+  folder redirected into `Packages\Claude_…\LocalCache\Local\nosblox-dev\pc-host`
+  (a new top-level `%LOCALAPPDATA%` folder created from a sandboxed tool shell; the
+  shell reports no package identity, but `canonicalize` shows the real path).
+  The launch folder `active/` had one prompt (05:03 Block, Emma's Allow 10:35).
+- Fix (0d189c5): a reachable lobby starts only when its server resolves to
+  `%LOCALAPPDATA%\nosblox\ports\<package>\active\…`, else `FIREWALL_PATH` before any
+  process starts (start and session host); plans rooted in `runtime/<rev>` never
+  start again; `apps/desktop/scripts/firewall-path-check.ps1`; AGENTS.md rule;
+  ports-m4.md P4.3 "One firewall path per port". Tests: port_firewall 6/6,
+  port_active 9/9.
+- Demonstration on PC 1, baseline 10:48:59, rules TCP {6E955C9B…} and UDP
+  {E10E8759…} (Emma's Allow of 10:35):
+  - Cycle 1, new build: BO2Rust aa954d3c (a99fe320 + a reachable bind logs its exe
+    path; branch nosblox/runtime-switch, local only), pinned in the working tree only,
+    `prepare --approve-native` built and approved it, launch file SHA-256
+    e1491989… -> c7b5656c…, Play in the app, server logged
+    `LISTEN 10.0.0.197:0 from \?\C:\Users\emman\AppData\Local\Nosblox\ports\bo2rust\active\release\t6-session.exe`;
+    both Macs opened TCP 10.0.0.197:61191.
+  - Cycle 2, redeploy: pin back to a99fe320 (committed pin, unchanged), Play synced
+    c7b5656c… -> e1491989…; process image the same path; both Macs opened TCP
+    10.0.0.197:61878.
+  - After each cycle `firewall-path-check.ps1 -Since 10:48:59`: 0 rule changes for
+    any nosblox/BO2Rust program, same two rule IDs, exit 0. No prompt window.
+- Not covered: a live refusal (only the fixture test runs `FIREWALL_PATH`), a first
+  run on a PC that never allowed the path (Windows asks once there), the Macs
+  (their firewall follows the signed app, docs/design/macos.md). Stale rules for old
+  paths stay; removing them needs elevation and is Emma's.
