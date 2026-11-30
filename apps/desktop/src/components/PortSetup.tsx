@@ -392,10 +392,16 @@ export function PortChecklist({ view, phase, problem, failure = null, notice, de
     </div>;
 }
 
-/** How often the page re-reads port-status while a session runs, to notice when it ends. */
-export const RUNNING_POLL_MS = 10_000;
+/**
+ * How often the page re-reads port-status while a session runs, to notice when it ends. The
+ * backend shares one CLI call between this page, its session watcher, the invite lists and
+ * presence (ports_share.rs, Polling 2026-11-30), so a read here also serves the watcher's next look.
+ */
+export const RUNNING_POLL_MS = 5_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
+/** With nothing running the page still notices a change made elsewhere, slowly. */
+export const IDLE_POLL_MS = 30_000;
 
 /**
  * The friend whose lobby the running window is in (SD13): the received BO2Rust invite whose join
@@ -442,7 +448,20 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const mounted = useRef(true);
     // An action this page waits for, whether it started it or found it running.
     const waiting = useRef(false);
-    const refresh = () => { setChecking(true); setRevision(n => n + 1); };
+    // Polling (2026-11-30): one read at a time. A request while one runs waits for it and then
+    // reads once more (several requests make one read). A poll is quiet: it never shows
+    // "Checking…" or disables Play; an action's refresh does until its fresh status arrives.
+    const inflight = useRef<object | null>(null);
+    const queued = useRef<'quiet' | 'visible' | null>(null);
+    const quietNext = useRef(false);
+    const request = (visible: boolean) => {
+        if (visible) setChecking(true);
+        if (inflight.current) { queued.current = visible || queued.current === 'visible' ? 'visible' : 'quiet'; return; }
+        quietNext.current = !visible;
+        setRevision(n => n + 1);
+    };
+    const refresh = () => request(true);
+    const poll = () => request(false);
     const retry = () => { setLoadError(''); refresh(); };
     // The view came from port-status in this page's life, not from the remembered checklist.
     const fresh = useRef(false);
@@ -450,7 +469,12 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     useEffect(() => {
         if (!enabled) return;
         let current = true;
-        setChecking(true);
+        const token = {};
+        inflight.current = token;
+        queued.current = null;
+        const quiet = quietNext.current;
+        quietNext.current = false;
+        if (!quiet) setChecking(true);
         const generation = dataCache(api)?.dataGeneration() ?? 0;
         void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(async ([status, folders]) => {
             const lobbyHost = await lobbyHostName(api, status.session);
@@ -460,12 +484,31 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
             setView({ status, folders, lobbyHost });
             setLoadError('');
         }, error => { if (current) setLoadError(portError(error).text); }).finally(() => {
-            if (current) setChecking(false);
+            if (inflight.current !== token) return;
+            inflight.current = null;
+            if (!current) return;
+            const next = queued.current;
+            queued.current = null;
+            if (next) { quietNext.current = next === 'quiet'; setRevision(n => n + 1); }
+            else setChecking(false);
         });
-        return () => { current = false; };
+        return () => { current = false; if (inflight.current === token) inflight.current = null; };
     }, [api, id, revision, enabled]);
-    // A background refresh that found different data, or an action that changed it, re-reads.
-    useEffect(() => enabled ? dataCache(api)?.onDataChange(refresh) : undefined, [api, enabled]);
+    // An action elsewhere that changed data (the API's data generation moved on) re-reads. Other
+    // screens' background refreshes do not: port-status reads always wait for fresh data, so
+    // they never change it in the background, and re-reading on every one of them made
+    // port-status run several times a second (Polling, 2026-11-30).
+    useEffect(() => {
+        const cache = enabled ? dataCache(api) : null;
+        if (!cache) return;
+        let seen = cache.dataGeneration();
+        return cache.onDataChange(() => {
+            const generation = cache.dataGeneration();
+            if (generation === seen) return;
+            seen = generation;
+            refresh();
+        });
+    }, [api, enabled]);
     const finish = (kind: PortTaskKind, failure: string | null) => {
         waiting.current = false;
         api.clearPortTask(id);
@@ -500,8 +543,8 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const running = session?.running ?? false;
     const joining = running && session?.kind === 'join' && session.join?.state === 'joining';
     useEffect(() => {
-        if (!enabled || !running) return;
-        const timer = setInterval(refresh, joining ? JOINING_POLL_MS : RUNNING_POLL_MS);
+        if (!enabled) return;
+        const timer = setInterval(poll, joining ? JOINING_POLL_MS : running ? RUNNING_POLL_MS : IDLE_POLL_MS);
         return () => clearInterval(timer);
     }, [enabled, running, joining]);
     // ui.state (debug): the page's phase and the status line it shows. Port fields only from a

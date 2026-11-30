@@ -915,3 +915,76 @@ describe('invite buttons as diagnostics records', () => {
         resetDiag();
     });
 });
+
+// PC 1, 2026-11-30: with the BO2Rust page open, `port-status bo2rust --json` ran 2-4 times a second,
+// often two at once. The page now reads one at a time, polls on a steady clock, and re-reads only
+// after a change (an action, or the API's data generation moving on).
+import { IDLE_POLL_MS, JOINING_POLL_MS, RUNNING_POLL_MS } from '../src/components/PortSetup';
+describe('Polling: port-status on the BO2Rust page', () => {
+    type PortHook = ReturnType<typeof usePortSetup>;
+    const probe: { port: PortHook | null } = { port: null };
+    function Probe({ api }: { api: LauncherApi }) { probe.port = usePortSetup(api, PORT_ID, vi.fn(), true); return React.createElement('div'); }
+    /** A MockApi whose port-status reads the test answers by hand, with a data cache it controls. */
+    function setup() {
+        const api = new MockApi(0);
+        const answers: ((status: Awaited<ReturnType<LauncherApi['getPortStatus']>>) => void)[] = [];
+        let status: Awaited<ReturnType<LauncherApi['getPortStatus']>> | null = null;
+        const read = vi.spyOn(api, 'getPortStatus').mockImplementation(async () => new Promise(resolve => answers.push(resolve)));
+        const listeners: (() => void)[] = [];
+        let generation = 0;
+        Object.assign(api, { dataGeneration: () => generation, onDataChange: (listener: () => void) => { listeners.push(listener); return () => undefined; } });
+        const answer = async (running = false, joining = false) => {
+            status ??= await new MockApi(0).getPortStatus(PORT_ID);
+            const session = running ? { ...status.session, running: true, kind: joining ? 'join' : 'host', join: joining ? { state: 'joining' } : null } : status.session;
+            answers.shift()!({ ...status, session } as never);
+            await settle(); mounted!.render(); await settle(); mounted!.render();
+        };
+        return { api, read, answer, emit: (bump: boolean) => { if (bump) generation += 1; listeners.forEach(listener => listener()); }, pending: () => answers.length };
+    }
+    it('reads one at a time: requests while one runs make a single read after it', async () => {
+        const { api, read, answer, pending } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        // Retry, Retry, Retry while the first read runs: no second CLI read at once.
+        probe.port!.retry(); probe.port!.retry(); probe.port!.retry(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(pending()).toBe(1);
+        await answer();
+        expect(read).toHaveBeenCalledTimes(2);
+        await answer();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(probe.port!.checking).toBe(false);
+    });
+    it('polls quietly every 30 s when idle, 5 s while a session runs and 3 s while joining', async () => {
+        vi.useFakeTimers();
+        const { api, read, answer } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        expect([IDLE_POLL_MS, RUNNING_POLL_MS, JOINING_POLL_MS]).toEqual([30_000, 5_000, 3_000]);
+        await vi.advanceTimersByTimeAsync(RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(IDLE_POLL_MS - RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+        // A poll never shows "Checking…": Play stays usable while it reads.
+        expect(probe.port!.checking).toBe(false);
+        await answer(true);
+        await vi.advanceTimersByTimeAsync(RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(3);
+        await answer(true, true);
+        await vi.advanceTimersByTimeAsync(JOINING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(4);
+    });
+    it('re-reads after a change elsewhere, not after other screens\' background refreshes', async () => {
+        const { api, read, answer, emit } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        emit(false); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        emit(true); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+        // An action's re-read shows "Checking…" until its fresh status arrives.
+        expect(probe.port!.checking).toBe(true);
+        await answer();
+        expect(probe.port!.checking).toBe(false);
+    });
+});

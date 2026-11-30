@@ -62,6 +62,11 @@ pub(crate) struct Bounds {
     pub remove: Bound,
     /// `release setup|approve|remove`: obtain (60 s fetch), unpack or hash up to 512 MiB.
     pub release: Bound,
+    /// How old a shared `port-status` result may be and still be reused (`ports_share`).
+    /// Zero shares only the call in flight.
+    pub status_reuse: Duration,
+    /// The same for `catalog <id>`: the manifest changes only with the catalog itself.
+    pub manifest_reuse: Duration,
 }
 impl Default for Bounds {
     fn default() -> Self {
@@ -85,9 +90,28 @@ impl Default for Bounds {
             // Nothing these start may outlive them.
             remove: bound(30, true),
             release: bound(30, true),
+            // Fixture tests change the fake CLI's state between reads and count its
+            // calls: they share only the call in flight unless a test sets a window.
+            status_reuse: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                STATUS_REUSE
+            },
+            manifest_reuse: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                MANIFEST_REUSE
+            },
         }
     }
 }
+
+/// A `port-status` result this young serves every caller (the page, the invite lists'
+/// port check, presence, the join path); the window's own read cache keeps 2 s too.
+/// The session watcher accepts one as old as its own period ([`watch`]).
+pub(crate) const STATUS_REUSE: Duration = Duration::from_secs(2);
+/// `catalog bo2rust` (presence title, package version for the port check).
+pub(crate) const MANIFEST_REUSE: Duration = Duration::from_secs(60);
 
 pub(crate) fn port_package(package: &str) -> Result<&'static str, String> {
     PORT_PACKAGES
@@ -1484,7 +1508,7 @@ impl Ports {
                 )
             }
         }
-        folders.save(&self.settings_path())?;
+        self.changing(|| folders.save(&self.settings_path()))?;
         self.folders(package)
     }
 
@@ -1497,9 +1521,42 @@ impl Ports {
             .filter(|dir| existing_dir(dir).is_ok()))
     }
 
+    /// `port-status`, shared with every other caller (`ports_share`): at most one CLI
+    /// call at a time, and a result younger than `bounds.status_reuse` is reused.
     pub(crate) fn status(&self, package: &str) -> Result<String, String> {
+        self.status_within(package, self.bounds.status_reuse)
+    }
+
+    /// `port-status` no older than `max_age` (zero: a new call, or the one in flight).
+    pub(crate) fn status_within(&self, package: &str, max_age: Duration) -> Result<String, String> {
         let args = status_args(package, self.game_dir()?.as_deref())?;
-        self.bridge.run_bounded(args, Some(self.bounds.status))
+        self.shared_read(args, max_age, self.bounds.status)
+    }
+
+    /// One read through the process-wide [`share::shared`] reads, keyed by this CLI,
+    /// its catalog, Steam and data folders and the arguments.
+    fn shared_read(
+        &self,
+        args: Vec<OsString>,
+        max_age: Duration,
+        bound: Bound,
+    ) -> Result<String, String> {
+        let mut key: Vec<OsString> = vec![
+            self.bridge.binary.clone().into(),
+            self.bridge.catalog.clone().into(),
+            self.bridge.steam.clone().unwrap_or_default().into(),
+            self.data.clone().into(),
+        ];
+        key.extend(args.iter().cloned());
+        share::shared().read(key, max_age, || self.bridge.run_bounded(args, Some(bound)))
+    }
+
+    /// Runs one port mutation, then forgets every shared read (`ports_share`): the next
+    /// `port-status` after Play, Join, Stop, a build or a folder change asks the CLI.
+    fn changing<T>(&self, run: impl FnOnce() -> T) -> T {
+        let result = run();
+        share::shared().invalidate();
+        result
     }
 
     /// Builds (first call) or approves (second call, with the checked outputs).
@@ -1519,7 +1576,7 @@ impl Ports {
             // The approval is for the files the player saw: refuse if the CLI now
             // reports any other outputs (the contract has no expected-hash flag).
             let checked = approved_outputs(approved)?;
-            let status = self.status(package)?;
+            let status = self.status_within(package, Duration::ZERO)?;
             if outputs_at(&status, "/runtime/outputs")? != checked {
                 return Err(approval_changed());
             }
@@ -1527,7 +1584,7 @@ impl Ports {
         } else {
             None
         };
-        let result = self.bridge.run_bounded(args, Some(self.bounds.prepare))?;
+        let result = self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.prepare)))?;
         if let Some(checked) = checked {
             if outputs_at(&result, "/outputs")? != checked {
                 return Err(approval_changed());
@@ -1540,15 +1597,12 @@ impl Ports {
         port_package(package)?;
         let game_dir = self.saved()?.game_dir;
         let args = launch_args(package, game_dir.as_deref(), confirmed)?;
-        self.bridge.run_bounded(args, Some(self.bounds.launch))
+        self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.launch)))
     }
 
     pub(crate) fn stop(&self, package: &str) -> Result<String, String> {
-        stop_view(
-            &self
-                .bridge
-                .run_bounded(stop_args(package)?, Some(self.bounds.stop))?,
-        )
+        let args = stop_args(package)?;
+        stop_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.stop)))?)
     }
 
     /// Copies and verifies a prepared folder the player chose (JF1). The path is
@@ -1566,7 +1620,7 @@ impl Ports {
         let source = port_folder(raw)?;
         let game_dir = self.saved()?.game_dir;
         let args = import_args(package, &source, game_dir.as_deref(), confirmed)?;
-        import_view(&self.bridge.run_bounded(args, Some(self.bounds.import))?)
+        import_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.import)))?)
     }
 
     /// Starts the lobby host on `lan` (JF2); returns `PortHostResult`.
@@ -1579,19 +1633,18 @@ impl Ports {
         port_package(package)?;
         let game_dir = self.saved()?.game_dir;
         let args = host_args(package, lan, game_dir.as_deref(), confirmed)?;
-        host_view(&self.bridge.run_bounded(args, Some(self.bounds.launch))?)
+        host_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.launch)))?)
     }
 
     /// Moves the running lobby host's window into the friend's lobby with the request
     /// on stdin (SD13); returns the CLI's JSON. Its errors never hold the join code.
     pub(crate) fn switch_join(&self, request: &JoinRequest) -> Result<String, String> {
-        self.bridge
-            .run_with_input(
-                switch_args("join")?,
-                Some(self.bounds.switch),
-                Some(request.payload()),
-            )
-            .map_err(|error| scrub(&error, request.code()))
+        let args = switch_args("join")?;
+        self.changing(|| {
+            self.bridge
+                .run_with_input(args, Some(self.bounds.switch), Some(request.payload()))
+        })
+        .map_err(|error| scrub(&error, request.code()))
     }
 
     /// The window back to its own lobby (`home`) or to the menu (`leave`).
@@ -1599,8 +1652,8 @@ impl Ports {
         if op == "join" {
             return Err("UNKNOWN_SWITCH: a join needs the friend's invite".into());
         }
-        self.bridge
-            .run_bounded(switch_args(op)?, Some(self.bounds.switch))
+        let args = switch_args(op)?;
+        self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.switch)))
     }
 
     /// Deletes the runtime and the prepared folder (P4.4); saves only with `remove_saves`.
@@ -1611,7 +1664,7 @@ impl Ports {
         remove_saves: bool,
     ) -> Result<String, String> {
         let args = remove_args(package, confirmed, remove_saves)?;
-        remove_view(&self.bridge.run_bounded(args, Some(self.bounds.remove))?)
+        remove_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.remove)))?)
     }
 
     /// `release plan`: everything the release consent screen shows.
@@ -1641,7 +1694,9 @@ impl Ports {
         if setup_replaces(&plan)? != seen {
             return Err(plan_changed());
         }
-        release_setup_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
+        release_setup_view(
+            &self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.release)))?,
+        )
     }
 
     /// `release approve --expect-plan <digest>`: exactly the plan the player saw.
@@ -1652,19 +1707,23 @@ impl Ports {
         confirmed: bool,
     ) -> Result<String, String> {
         let args = release_approve_args(package, expect_plan, confirmed)?;
-        release_approve_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
+        release_approve_view(
+            &self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.release)))?,
+        )
     }
 
     /// `release remove`: nosblox's own release folder only.
     pub(crate) fn release_remove(&self, package: &str, confirmed: bool) -> Result<String, String> {
         let args = release_remove_args(package, confirmed)?;
-        release_remove_view(&self.bridge.run_bounded(args, Some(self.bounds.release))?)
+        release_remove_view(
+            &self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.release)))?,
+        )
     }
 
     /// `catalog <package>`: the manifest JSON.
     pub(crate) fn manifest(&self, package: &str) -> Result<String, String> {
-        self.bridge
-            .run_bounded(catalog_args(package)?, Some(self.bounds.status))
+        let args = catalog_args(package)?;
+        self.shared_read(args, self.bounds.manifest_reuse, self.bounds.status)
     }
 
     /// The running lobby host's `port-lobby` join, or None while none runs or while
@@ -2050,7 +2109,13 @@ pub(crate) async fn watch(
             Ok(())
         })
         .await;
-        let located = ports();
+        // A page read younger than this period serves the look (`ports_share`).
+        let located = ports().map(|mut ports| {
+            if !ports.bounds.status_reuse.is_zero() {
+                ports.bounds.status_reuse = ports.bounds.status_reuse.max(every);
+            }
+            ports
+        });
         let looked = match &located {
             Ok(ports) => look(hub, runtime, ports.clone(), PORT_PACKAGE.into()).await,
             Err(error) => Err(error.clone()),
@@ -2465,3 +2530,6 @@ pub(crate) async fn release_remove(package: String, confirmed: bool) -> Result<R
 #[cfg(test)]
 #[path = "ports_tests.rs"]
 pub(crate) mod tests;
+
+#[path = "ports_share.rs"]
+pub(crate) mod share;
