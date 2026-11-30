@@ -468,7 +468,8 @@ export class TauriApi implements LauncherApi, DataCache {
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
         if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');
         // SD13: a Play still opening is waited for; then its window moves into the friend's lobby.
-        await afterOpening(this.portTasks);
+        const opening = afterOpening(this.portTasks);
+        if (opening) await opening;
         return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
     }
     switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult> {

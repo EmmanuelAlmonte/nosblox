@@ -67,9 +67,10 @@ const opening: ReadonlySet<PortTaskKind> = new Set<PortTaskKind>(['hosting', 'sw
  * lobby. A Play whose lobby is still opening is waited for, then the join moves its window. A
  * build, import, removal or Stop is never waited for: the join then reports PORT_BUSY as before.
  */
-export async function afterOpening(tasks: PortTasks): Promise<void> {
+export function afterOpening(tasks: PortTasks): Promise<void> | null {
     const current = tasks.current(PORT_ID);
-    if (current?.running && opening.has(current.kind)) await current.done;
+    // Null when nothing opens: the join then starts at once (the page sees it at once).
+    return current?.running && opening.has(current.kind) ? current.done : null;
 }
 
 // EXAMPLE DATA for mock mode only: the pinned rev is real (manifests/bo2rust.json), the

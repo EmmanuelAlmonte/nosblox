@@ -1788,7 +1788,19 @@ pub(crate) async fn join(
     let switching = ports.clone();
     let result = off_runtime(move || switching.switch_join(&request)).await;
     ports.record("switch-join", Some(&invite_id), &result);
-    let view = switch_view(&result?, Some(&invite_id))?;
+    let output = result?;
+    // The CLI scanned this PC's session folder for the friend's code before deleting
+    // its file; anything but `clean` is kept, by code only (never a file name).
+    let clean =
+        matches!(parse(output.clone()), Ok(InvokeBody::Json(cli)) if cli["codeScan"] == "clean");
+    if !clean {
+        ports.record(
+            "switch-code-scan",
+            Some(&invite_id),
+            &Err("CODE_FOUND: not clean".into()),
+        );
+    }
+    let view = switch_view(&output, Some(&invite_id))?;
     // The CLI returns once the friend's lobby admitted the window.
     match hub.invite_mark_joined(invite_id.clone()).await {
         Ok(_) => {}

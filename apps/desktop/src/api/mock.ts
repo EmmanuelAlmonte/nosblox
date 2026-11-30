@@ -247,7 +247,8 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
      * opens first. A Test session cannot move. The invite reads joined at once.
      */
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
-        await afterOpening(this.portTasks);
+        const opening = afterOpening(this.portTasks);
+        if (opening) await opening;
         return this.portTasks.run(PORT_ID, 'joining', async () => {
             if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first');
             await this.read();

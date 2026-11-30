@@ -156,7 +156,8 @@ fn main() {
                 let _ = std::fs::remove_file(root.join("remote"));
                 ("leave", "left", "null".to_string(), "null", "null")
             };
-            println!(r#"{{"package":"bo2rust","sessionId":"host-session","op":"{op}","seq":1,"state":"{state}","server":{server},"own":{mine},"player":{player},"codeScan":null{leak}}}"#);
+            let scan = if op != "join" { "null" } else if on("scan-found") { r#""found: client-a.log""# } else { r#""clean""# };
+            println!(r#"{{"package":"bo2rust","sessionId":"host-session","op":"{op}","seq":1,"state":"{state}","server":{server},"own":{mine},"player":{player},"codeScan":{scan}{leak}}}"#);
         }
         Some("port-invite") => match read("hosting") {
             Some(address) => println!(r#"{{"schema":"nosblox-port-invite/v1","sessionId":"host-session","rev":"{rev}","prepared":"{digest}","invite":{{"schema":"t6-join-invite/v1","address":"{address}","code":"{CODE}","protocol":7}}}}"#),
@@ -2356,6 +2357,8 @@ async fn sd13_a_failed_join_keeps_the_players_own_lobby() {
     guest_cli.set("playing");
     let error = run().await.unwrap_err();
     assert!(error.starts_with("SWITCH_UNSUPPORTED:"), "{error}");
+    guest_cli.unset("playing");
+
     assert!(!guest_cli
         .calls()
         .iter()
@@ -2367,6 +2370,18 @@ async fn sd13_a_failed_join_keeps_the_players_own_lobby() {
         ))),
         "{log}"
     );
+    // A switch whose code scan found the friend's code is admitted, and the action log
+    // says so by code only.
+    guest_cli.set("scan-found");
+    run().await.unwrap();
+    guest_cli.unset("scan-found");
+    let log = fs::read_to_string(guest_cli.ports.actions_log()).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.ends_with(&format!(" switch-code-scan invite={id} error=CODE_FOUND"))),
+        "{log}"
+    );
+    assert!(!log.contains("client-a.log"), "{log}");
     friends.shutdown().await;
 }
 
