@@ -1723,6 +1723,23 @@ nothing pushed.
   diagnostics, Play/Join/Stop responsiveness). Host presence is not used to close a
   lobby: received invites carry no time for their details, so a fresh status could not
   be ordered against them.
+- Evidence (mac8gb diagnostics, read-only): the 24 GB Mac's 04:06 invite got join details
+  at 09:09Z (rev 7cbe7024) and its revoke only at 19:39:15Z, at that host's next Stop:
+  the lobby was gone for 10.5 h meanwhile.
+- Follow-up: a port change clears only its own CLI's shared reads (a fixture test now
+  checks that status x3, install and playing make one `port-status` and one `catalog`
+  call, and that Stop forces a new one); no idle poll while a build, import or removal
+  runs. Desktop crate 202 passed, 1 ignored; vitest 1521 passed; clippy, fmt,
+  typecheck, lint clean; dist rebuilt.
+- Gate slip: at 15:14 a check command ran plain `npx tsc`, `npx eslint` and `npx vitest`
+  in this worktree, which had no `node_modules` then. npx fetched vitest 5.1.2 (30
+  packages, about 43 MB), the unrelated `tsc` 2.0.4 package (24 KB) and eslint 10.16.0
+  (64 packages, about 15 MB) from registry.npmjs.org into `%LOCALAPPDATA%\npm-cache\_npx`
+  (folders 69c381f8ad94b576, 1d6e82a4126006c4, 515228b7c8d004a2, kept for the
+  coordinator). None ran a check. Checks then ran with `npx --no-install` through a
+  temporary junction to the main checkout's `node_modules`, removed afterwards.
+- Notes: a reused read writes no `cli.call` line (diagnostics.md owner). The Join refusal
+  for a replaced lobby shows the generic SIGNAL_FLOW text; the page offers no Join for it.
 
 ## 2026-11-30 - Names: in-game names and friends' names
 

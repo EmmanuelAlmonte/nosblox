@@ -8,8 +8,9 @@
 //!   result, errors included;
 //! - a successful result younger than the caller's `max_age` is reused without a call;
 //! - every port mutation (`Ports` host, join, switch, stop, prepare, import, remove,
-//!   release, folder change) calls [`SharedReads::invalidate`]: the next read runs the CLI
-//!   again, and a read that started before the change is never reused after it.
+//!   release, folder change) calls [`SharedReads::invalidate`] for its CLI and data
+//!   folder: the next read runs the CLI again, and a read that started before the change
+//!   is never reused after it.
 //!
 //! Errors are never kept beyond their own call.
 use std::{
@@ -53,7 +54,6 @@ struct Entry {
 
 #[derive(Default)]
 struct State {
-    generation: u64,
     entries: HashMap<Vec<OsString>, Entry>,
 }
 
@@ -64,7 +64,6 @@ pub(crate) struct SharedReads(Mutex<State>);
 struct Leader<'a> {
     reads: &'a SharedReads,
     key: &'a [OsString],
-    generation: u64,
     call: Arc<Call>,
     outcome: Option<Outcome>,
 }
@@ -76,18 +75,17 @@ impl Drop for Leader<'_> {
             .unwrap_or_else(|| Err("CLI_TASK: the CLI read stopped".into()));
         {
             let mut state = self.reads.lock();
-            // After an invalidation the map no longer holds this call: leave it alone.
-            if state.generation == self.generation {
-                if let Some(entry) = state.entries.get_mut(self.key) {
-                    if entry
-                        .inflight
-                        .as_ref()
-                        .is_some_and(|call| Arc::ptr_eq(call, &self.call))
-                    {
-                        entry.inflight = None;
-                        if let Ok(value) = &outcome {
-                            entry.value = Some((Instant::now(), value.clone()));
-                        }
+            // After an invalidation the map no longer holds this call (the entry is gone or
+            // holds a newer call): leave it alone, so the old result is never kept.
+            if let Some(entry) = state.entries.get_mut(self.key) {
+                if entry
+                    .inflight
+                    .as_ref()
+                    .is_some_and(|call| Arc::ptr_eq(call, &self.call))
+                {
+                    entry.inflight = None;
+                    if let Ok(value) = &outcome {
+                        entry.value = Some((Instant::now(), value.clone()));
                     }
                 }
             }
@@ -109,9 +107,8 @@ impl SharedReads {
         max_age: Duration,
         load: impl FnOnce() -> Outcome,
     ) -> Outcome {
-        let (call, generation) = {
+        let call = {
             let mut state = self.lock();
-            let generation = state.generation;
             let entry = state.entries.entry(key.clone()).or_default();
             if let Some((at, value)) = &entry.value {
                 if at.elapsed() <= max_age {
@@ -125,12 +122,11 @@ impl SharedReads {
             }
             let call = Arc::new(Call::default());
             entry.inflight = Some(Arc::clone(&call));
-            (call, generation)
+            call
         };
         let mut leader = Leader {
             reads: self,
             key: &key,
-            generation,
             call,
             outcome: None,
         };
@@ -140,11 +136,10 @@ impl SharedReads {
         outcome
     }
 
-    /// Something changed on this PC: forget every kept result and every call in flight.
-    pub(crate) fn invalidate(&self) {
-        let mut state = self.lock();
-        state.generation = state.generation.wrapping_add(1);
-        state.entries.clear();
+    /// Something changed for the reads whose key starts with `scope` (one CLI and data
+    /// folder): forget their kept results and calls in flight. Other CLIs keep theirs.
+    pub(crate) fn invalidate(&self, scope: &[OsString]) {
+        self.lock().entries.retain(|key, _| !key.starts_with(scope));
     }
 }
 
@@ -238,8 +233,10 @@ mod tests {
         );
         // A caller that needs it fresh gets a new call (max age zero).
         assert_eq!(read(Duration::ZERO), Ok("call 2".into()));
-        // Play, Stop, a build: the next read asks the CLI whatever its age.
-        reads.invalidate();
+        // Another CLI's change keeps it; Play, Stop or a build here make the next read ask.
+        reads.invalidate(&[OsString::from("other cli")]);
+        assert_eq!(read(Duration::from_secs(5)), Ok("call 2".into()));
+        reads.invalidate(&key("status")[..1]);
         assert_eq!(read(Duration::from_secs(5)), Ok("call 3".into()));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
@@ -249,7 +246,7 @@ mod tests {
         let reads = SharedReads::default();
         let old = reads.read(key("status"), Duration::from_secs(5), || {
             // Stop ran while this read was in flight.
-            reads.invalidate();
+            reads.invalidate(&key("status")[..1]);
             Ok("running".into())
         });
         assert_eq!(old, Ok("running".into()));

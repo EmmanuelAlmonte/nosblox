@@ -3660,3 +3660,27 @@ async fn a_lobby_that_ended_without_stop_is_revoked_on_the_next_look_or_play() {
     assert_eq!(hosted_state(a, &second).await, HostedInviteState::Revoked);
     friends.shutdown().await;
 }
+
+// Polling, PC 1 2026-11-30: `port-status` ran 2-4 times a second, each caller its own CLI.
+#[test]
+fn port_status_and_the_manifest_are_shared_until_a_port_change() {
+    let mut f = Fake::port("shared-reads");
+    f.ports.bounds.status_reuse = Duration::from_secs(60);
+    f.ports.bounds.manifest_reuse = Duration::from_secs(60);
+    f.set("hosting");
+    let count = |command: &str| f.calls().iter().filter(|call| call[0] == command).count();
+    // The page, the invite lists' port check and presence: one port-status, one catalog.
+    for _ in 0..3 {
+        f.ports.status(PORT_PACKAGE).unwrap();
+    }
+    assert!(f.ports.install().unwrap().is_some());
+    assert!(f.ports.playing().unwrap().is_some());
+    assert_eq!((count("port-status"), count("catalog")), (1, 1));
+    // A caller that needs it fresh, and any read after a port change (Stop), ask the CLI.
+    f.ports.status_within(PORT_PACKAGE, Duration::ZERO).unwrap();
+    assert_eq!(count("port-status"), 2);
+    f.ports.stop(PORT_PACKAGE).unwrap();
+    f.ports.status(PORT_PACKAGE).unwrap();
+    f.ports.install().unwrap();
+    assert_eq!((count("port-status"), count("catalog")), (3, 2));
+}

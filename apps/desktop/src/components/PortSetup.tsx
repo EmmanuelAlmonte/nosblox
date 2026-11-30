@@ -542,11 +542,13 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const session = view?.status.session;
     const running = session?.running ?? false;
     const joining = running && session?.kind === 'join' && session.join?.state === 'joining';
+    // No idle poll while an action runs (a build can take hours): its end re-reads anyway.
+    const acting = phase !== null;
     useEffect(() => {
-        if (!enabled) return;
+        if (!enabled || (!running && acting)) return;
         const timer = setInterval(poll, joining ? JOINING_POLL_MS : running ? RUNNING_POLL_MS : IDLE_POLL_MS);
         return () => clearInterval(timer);
-    }, [enabled, running, joining]);
+    }, [enabled, running, joining, acting]);
     // ui.state (debug): the page's phase and the status line it shows. Port fields only from a
     // fresh port-status, so the backend can compare them with its own look (state.discrepancy).
     const statusLine = session?.running ? `${sessionLabel(session, view?.lobbyHost)} ${sessionText(session)}` : problem?.text ?? (notice || (loadError ? `error: ${loadError}` : ''));

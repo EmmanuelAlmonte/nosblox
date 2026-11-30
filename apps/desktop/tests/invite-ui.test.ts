@@ -1021,6 +1021,20 @@ describe('Polling: port-status on the BO2Rust page', () => {
         await vi.advanceTimersByTimeAsync(JOINING_POLL_MS); mounted.render(); await settle();
         expect(read).toHaveBeenCalledTimes(4);
     });
+    it('does not poll while an action runs; its end re-reads', async () => {
+        vi.useFakeTimers();
+        const { api, read, answer } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        let built: () => void = () => undefined;
+        vi.spyOn(api, 'preparePort').mockImplementation(() => new Promise(resolve => { built = () => resolve({} as never); }));
+        probe.port!.actions.build(); mounted.render(); await settle(); mounted.render();
+        expect(probe.port!.phase).toBe('building');
+        await vi.advanceTimersByTimeAsync(2 * IDLE_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        built(); await settle(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+    });
     it('re-reads after a change elsewhere, not after other screens\' background refreshes', async () => {
         const { api, read, answer, emit } = setup();
         mounted = mount(() => React.createElement(Probe, { api })); await settle();

@@ -1562,21 +1562,26 @@ impl Ports {
         max_age: Duration,
         bound: Bound,
     ) -> Result<String, String> {
-        let mut key: Vec<OsString> = vec![
-            self.bridge.binary.clone().into(),
-            self.bridge.catalog.clone().into(),
-            self.bridge.steam.clone().unwrap_or_default().into(),
-            self.data.clone().into(),
-        ];
+        let mut key = self.read_scope();
         key.extend(args.iter().cloned());
         share::shared().read(key, max_age, || self.bridge.run_bounded(args, Some(bound)))
     }
 
-    /// Runs one port mutation, then forgets every shared read (`ports_share`): the next
-    /// `port-status` after Play, Join, Stop, a build or a folder change asks the CLI.
+    /// The start of every shared read key of this CLI, catalog, Steam and data folder.
+    fn read_scope(&self) -> Vec<OsString> {
+        vec![
+            self.bridge.binary.clone().into(),
+            self.bridge.catalog.clone().into(),
+            self.bridge.steam.clone().unwrap_or_default().into(),
+            self.data.clone().into(),
+        ]
+    }
+
+    /// Runs one port mutation, then forgets this CLI's shared reads (`ports_share`): the
+    /// next `port-status` after Play, Join, Stop, a build or a folder change asks the CLI.
     fn changing<T>(&self, run: impl FnOnce() -> T) -> T {
         let result = run();
-        share::shared().invalidate();
+        share::shared().invalidate(&self.read_scope());
         result
     }
 
