@@ -3,6 +3,7 @@ import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession,
 import { joinFailureText, plainPath, portError } from '../api/ports';
 import { contactName, shortNpub } from '../api/socialMapping';
 import { messageOf, type Notify } from './shared';
+import { joinedLobby } from './inviteTimes';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
 import { hasFolderPicker, onMac, pathPlaceholder } from '../platform';
@@ -406,23 +407,30 @@ export const IDLE_POLL_MS = 30_000;
 
 /**
  * The friend whose lobby the running window is in (SD13): the received BO2Rust invite whose join
- * address is the window's server, named as the friends list names them. Null when none matches.
+ * address is the window's server (joinedLobby, replaced invites included), named as the friends
+ * list names them. Null when none matches or the invite list cannot be read.
  */
 export async function lobbyHostName(api: LauncherApi, session: PortSession): Promise<string | null> {
     const connection = session.connection;
     if (!session.running || session.kind !== 'host' || connection?.state !== 'remote' || !connection.server) return null;
     try {
         const [lists, social] = await Promise.all([api.getInvites(), api.getSocial().catch(() => null)]);
-        const invite = lists.received.find(entry => {
-            const state = entry.state;
-            if (state.state !== 'joinable' && state.state !== 'joined') return false;
-            const join = state.descriptor.join;
-            return join.kind === 'port-lobby' && `${join.host}:${join.port}` === connection.server;
-        });
+        const invite = joinedLobby(lists.received, session)?.invite;
         if (!invite) return null;
         const contact = social?.contacts.find(entry => entry.pubkey === invite.host);
         return contact ? contactName(contact) : shortNpub(invite.hostNpub);
     } catch { return null; }
+}
+/**
+ * Status (2026-11-30, 24 GB Mac): the name stays while the window stays in that lobby. A lookup that
+ * finds nobody (the invite list unreadable, or its invite expired) keeps the name already shown for
+ * the same session and server, so the line never falls back to "a friend's lobby" mid-game.
+ */
+export function keptLobbyHost(found: string | null, session: PortSession, previous: PortView | null | undefined): string | null {
+    if (found) return found;
+    const before = previous?.status.session;
+    const server = session.connection?.state === 'remote' ? session.connection.server : null;
+    return server && before?.running && before.id === session.id && before.connection?.state === 'remote' && before.connection.server === server ? previous?.lobbyHost ?? null : null;
 }
 
 /** Where the port state remembers its last checklist for a package. */
@@ -439,6 +447,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const [devMode] = useState(readDevMode);
     // A revisit shows the last checklist at once; port-status refreshes it (src/api/cache.ts).
     const [view, setView] = useState<PortView | null>(() => enabled ? recall<PortView>(api, portMemo(id)) ?? null : null);
+    const viewRef = useRef(view); viewRef.current = view;
     const [checking, setChecking] = useState(enabled);
     const [loadError, setLoadError] = useState('');
     const [revision, setRevision] = useState(0);
@@ -478,9 +487,11 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         if (!quiet) setChecking(true);
         const generation = dataCache(api)?.dataGeneration() ?? 0;
         void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(async ([status, folders]) => {
-            const lobbyHost = await lobbyHostName(api, status.session);
+            const found = await lobbyHostName(api, status.session);
             if (!current) return;
-            remember(api, portMemo(id), { status, folders }, generation);
+            const lobbyHost = keptLobbyHost(found, status.session, viewRef.current);
+            // The name is remembered with the checklist: a revisit shows it at once (Status, 2026-11-30).
+            remember(api, portMemo(id), { status, folders, lobbyHost } satisfies PortView, generation);
             fresh.current = true;
             setView({ status, folders, lobbyHost });
             setLoadError('');

@@ -1056,6 +1056,8 @@ describe('Polling: port-status on the BO2Rust page', () => {
 // and the BO2Rust page later read "Playing in a friend's lobby" instead of the host's name.
 import { inLobbyText } from '../src/components/Invites';
 import { inThisLobby, joinedLobby, mayBeInLobby } from '../src/components/inviteTimes';
+import { keptLobbyHost, lobbyHostName, portMemo } from '../src/components/PortSetup';
+import { recall } from '../src/api/cache';
 import type { PortSession } from '../src/api/types';
 describe('Three-machine test: an invite from the host whose lobby this PC is in', () => {
     const lobbyJoin: Join = { kind: 'port-lobby', host: '192.168.1.20', port: 52144 };
@@ -1145,5 +1147,39 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         render(home); await settle(); mounted!.render();
         expect(text(mounted!.tree())).not.toMatch(/You're in /);
         expect(text(mounted!.tree())).toContain('lobby details…');
+    });
+
+    // Status: the 20:48:14 line without the name came from the remembered checklist, which kept no name.
+    it('the host name is remembered with the checklist and survives a lookup that finds nobody', async () => {
+        const api = new MockApi(0);
+        const social = (await api.getSocial())!; social.contacts[0]!.profile!.displayName = 'Mac 8GB';
+        vi.spyOn(api, 'getSocial').mockResolvedValue(social);
+        const invites = vi.spyOn(api, 'getInvites').mockResolvedValue({ hosted: [], received: [joined(), lobbyInvite('b', 60, { state: 'pending' })] });
+        vi.spyOn(api, 'getPortStatus').mockImplementation(async () => ({ ...(await new MockApi(0).getPortStatus(PORT_ID)), session: away() }));
+        expect(await lobbyHostName(api, away())).toBe('Mac 8GB');
+        const probe: { port: ReturnType<typeof usePortSetup> | null } = { port: null };
+        function Probe() { probe.port = usePortSetup(api, PORT_ID, vi.fn(), true); return React.createElement('div'); }
+        mounted = mount(() => React.createElement(Probe)); await settle(); mounted.render(); await settle(); mounted.render();
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+        expect(recall<PortView>(api, portMemo(PORT_ID))?.lobbyHost).toBe('Mac 8GB');
+        // A revisit shows the name from its first render, before port-status answers.
+        mounted.unmount(); reset();
+        mounted = mount(() => React.createElement(Probe));
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+        await settle(); mounted.render();
+        // The invite list cannot be read on the next look: the name stays for the same session and server.
+        invites.mockRejectedValue(new Error('SIGNAL_FLOW: busy'));
+        probe.port!.retry(); mounted.render(); await settle(); mounted.render(); await settle(); mounted.render();
+        expect(invites.mock.calls.length).toBeGreaterThanOrEqual(3);
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+    });
+    it('keeps a name only for the same session and server', () => {
+        const view = (session: PortSession): PortView => ({ status: { session } as PortView['status'], folders: {} as PortView['folders'], lobbyHost: 'Mac 8GB' });
+        expect(keptLobbyHost('PC 1', away(), view(away()))).toBe('PC 1');
+        expect(keptLobbyHost(null, away(), view(away()))).toBe('Mac 8GB');
+        expect(keptLobbyHost(null, away('192.168.1.99:1'), view(away()))).toBeNull();
+        expect(keptLobbyHost(null, { ...away(), id: 's-other' }, view(away()))).toBeNull();
+        expect(keptLobbyHost(null, home, view(away()))).toBeNull();
+        expect(keptLobbyHost(null, away(), null)).toBeNull();
     });
 });
