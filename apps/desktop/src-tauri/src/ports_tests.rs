@@ -230,6 +230,7 @@ impl Fake {
             catalog: root.clone(),
             steam: None,
             data: Some(data.clone()),
+            op: None,
         };
         Self {
             ports: Ports {
@@ -265,6 +266,15 @@ impl Drop for Fake {
         }
         panic!("Fake CLI cleanup failed: {}", self.root.display());
     }
+}
+
+/// Entries the CLI wrote in a data folder, besides its own diagnostics
+/// (`diagnostics/cli.jsonl`, written by every run; docs/design/diagnostics.md).
+pub(crate) fn written(data: &Path) -> usize {
+    fs::read_dir(data)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name() != "diagnostics")
+        .count()
 }
 
 fn os(values: &[&str]) -> Vec<OsString> {
@@ -683,7 +693,10 @@ use nosblox_social::signal::{
     new_id, Compat, HostedInviteState, ReceivedInviteState, SignalMessage, SIGNAL_STATE_FILE,
 };
 use nosblox_social::{ContactPresenceState, LoadedIdentity, RelayEntry, SocialConfig};
-use nostr_sdk::{local_relay::LocalRelay, prelude::Keys};
+use nostr_sdk::{
+    local_relay::LocalRelay,
+    prelude::{Keys, ToBech32},
+};
 use std::net::SocketAddr;
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -737,6 +750,13 @@ fn port_lobby() -> Join {
 fn expected_request() -> String {
     format!(
         r#"{{"schema":"nosblox-port-join/v1","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}}}}"#
+    )
+}
+/// The request a join sends: as [`expected_request`] plus the invite (`"inviteId"`,
+/// diagnostics.md section 3).
+fn expected_request_for(invite: &str) -> String {
+    format!(
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}},"inviteId":"{invite}"}}"#
     )
 }
 
@@ -861,6 +881,20 @@ fn hosting_binds_only_the_routed_rfc1918_ipv4_candidate() {
 
 #[test]
 fn the_join_request_is_exact_bounded_and_never_shown() {
+    // With the invite it answers; an ID outside `[A-Za-z0-9._:-]{1,96}` is left out.
+    let invite = "8b".repeat(16);
+    let named = join_request_for(&port_lobby(), Some(&invite)).unwrap();
+    assert_eq!(
+        String::from_utf8(named.payload().to_vec()).unwrap(),
+        expected_request_for(&invite)
+    );
+    for bad in ["has space", "q\"uote", ""] {
+        let request = join_request_for(&port_lobby(), Some(bad)).unwrap();
+        assert_eq!(
+            String::from_utf8(request.payload().to_vec()).unwrap(),
+            expected_request()
+        );
+    }
     let request = join_request(&port_lobby()).unwrap();
     assert_eq!(
         String::from_utf8(request.payload().to_vec()).unwrap(),
@@ -1400,6 +1434,7 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
             catalog: repository,
             steam: Some(steam.clone()),
             data: Some(data.clone()),
+            op: None,
         },
         data: data.clone(),
         bounds: Bounds::default(),
@@ -1450,13 +1485,18 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
     // The lobby host's members still stay in the CLI.
     assert!(sent["session"].get("codeScan").is_some());
     assert!(value["session"].get("codeScan").is_none());
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "port-status wrote");
+    assert_eq!(written(&data), 0, "port-status wrote");
     assert_eq!(
         fs::read_dir(&steam).unwrap().count(),
         0,
         "port-status wrote"
     );
-    // Not recursive: each removal fails if anything was left behind.
+    // The CLI's own diagnostics go first; then, not recursive: each removal fails if
+    // anything else was left behind.
+    let diagnostics = data.join("diagnostics");
+    if diagnostics.exists() {
+        fs::remove_dir_all(&diagnostics).unwrap();
+    }
     for dir in [&data, &steam, &root] {
         fs::remove_dir(dir).unwrap();
     }
@@ -1689,12 +1729,21 @@ struct Friends {
     b_pk: String,
     b_dir: SocialDir,
     _a_dir: SocialDir,
+    /// Both players' private keys, hex and nsec, for the diagnostics privacy scan.
+    secrets: Vec<String>,
 }
 impl Friends {
     async fn new(url: &str, host_cli: &Fake, guest_cli: &Fake) -> Self {
         let (a_dir, b_dir) = (SocialDir::new(), SocialDir::new());
         let (a_keys, b_keys) = (Keys::generate(), Keys::generate());
         let (a_pk, b_pk) = (a_keys.public_key().to_hex(), b_keys.public_key().to_hex());
+        let secrets = [&a_keys, &b_keys]
+            .iter()
+            .flat_map(|keys| {
+                let secret = keys.secret_key();
+                [secret.to_secret_hex(), secret.to_bech32().unwrap()]
+            })
+            .collect();
         let a = SocialHub::from_loaded(
             a_dir.config(url),
             LoadedIdentity::Local(a_keys),
@@ -1714,6 +1763,7 @@ impl Friends {
             b_pk,
             b_dir,
             _a_dir: a_dir,
+            secrets,
         }
     }
     /// A invites B to BO2Rust and B accepts; returns the invite id.
@@ -1918,7 +1968,7 @@ async fn ja13_host_invite_join_admit_and_stop_through_the_backend() {
         ),
     );
     let stdin = fs::read_to_string(guest_cli.root.join("stdin.json")).unwrap();
-    assert_eq!(stdin, expected_request());
+    assert_eq!(stdin, expected_request_for(&id));
     let calls = guest_cli.calls();
     let opened = calls
         .iter()
@@ -3134,6 +3184,7 @@ fn real_ports(label: &str, catalog: Option<&Path>) -> (Ports, PathBuf) {
             catalog: catalog.map_or(repository, Path::to_path_buf),
             steam: Some(steam),
             data: Some(data.clone()),
+            op: None,
         },
         data,
         bounds: Bounds::default(),
@@ -3148,7 +3199,7 @@ fn real_cli_port_remove_deletes_runtime_and_prepared_folder_and_keeps_saves() {
     // Nothing set up: nothing removed, nothing created.
     let empty = json_of!(ports.remove(PORT_PACKAGE, true, false).unwrap());
     assert_eq!(empty["removed"].as_array().unwrap().len(), 0);
-    assert_eq!(fs::read_dir(&ports.data).unwrap().count(), 0);
+    assert_eq!(written(&ports.data), 0);
     // Synthetic folders in the port's own data folder.
     let port = ports.data.join("ports").join(PORT_PACKAGE);
     for (folder, file) in [
@@ -3255,4 +3306,214 @@ fn real_cli_release_plan_setup_approve_and_remove_answer_the_window() {
         fs::remove_dir_all(dir).unwrap();
     }
     fs::remove_dir_all(&catalog).unwrap();
+}
+
+/// docs/design/diagnostics.md section 6: a full host / invite / accept / details / failed
+/// join / join / switch / stop journey with diagnostics at `trace` writes the records the
+/// spec names, and none of the files holds the join code (any form), either player's
+/// private key (hex or nsec) or a lobby-host token. The stand-in CLIs leak the code
+/// into every result and echo the join request (code included) on stderr when told to.
+/// This is the only test that starts the process-wide sink; it turns it off again.
+#[tokio::test]
+async fn diag_files_never_hold_secrets_through_a_full_journey() {
+    let root = std::env::temp_dir().join(nosblox_diag::new_id("nosblox-desktop-diag"));
+    let data = root.join("data");
+    fs::create_dir_all(data.join("diagnostics")).unwrap();
+    let config = data.join("diagnostics").join("config.json");
+    fs::write(&config, r#"{"level":"trace","host":"diag-test"}"#).unwrap();
+    let dir = nosblox_diag::init("desktop", &data).expect("diagnostics on for this test");
+    assert!(
+        dir.starts_with(&root),
+        "NOSBLOX_DIAG_DIR redirects the test's records: {}",
+        dir.display()
+    );
+
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("diag-host"), Fake::port("diag-guest"));
+    host_cli.set("leak");
+    guest_cli.set("leak");
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let secrets = friends.secrets.clone();
+    assert_eq!(secrets.len(), 4);
+    let (a, b) = (&friends.a, &friends.b);
+    let (host_runtime, guest_runtime) = (PortRuntime::default(), PortRuntime::default());
+    let id = friends.accepted_invite().await;
+    let guest_op = "ui-diag-test-guest";
+    let guest_ports = guest_cli.ports.clone().with_op(Some(guest_op));
+    // Nothing reached the friend yet: one look finds the invite still waiting.
+    let look = b.look_for_details().await;
+    assert!(look.waiting && look.arrived.is_empty(), "{look:?}");
+
+    // The host reads the accept, then its lobby opens and sends join details
+    // (details.generate / details.send).
+    a.invites_sync().await.unwrap();
+    host(
+        a,
+        &host_runtime,
+        host_cli.ports.clone().with_op(Some("ui-diag-test-host")),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    // The guest's watch look sees them arrive (details.received, details.watch).
+    assert_eq!(sessions_sent(a).await, 1);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::signal::details_watch(b, Duration::from_millis(50), |_, _, _| {}),
+    )
+    .await
+    .expect("the details watch did not end after the details arrived");
+    assert!(matches!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Joinable { .. }
+    ));
+    status(b, &guest_runtime, guest_ports.clone(), PORT_PACKAGE.into())
+        .await
+        .unwrap();
+    // A join whose window move fails and echoes the request (code included) on stderr.
+    guest_cli.set("echo");
+    let error = join(
+        b,
+        &guest_runtime,
+        guest_ports.clone(),
+        id.clone(),
+        true,
+        vec![routed("10.0.0.118")],
+    )
+    .await
+    .unwrap_err();
+    assert_no_code(&error, "the failed join's error");
+    guest_cli.unset("echo");
+    // Then the join that works (in the window op's social context, as port_join runs
+    // it), back home, and stop on both sides.
+    crate::diag::scoped(
+        Some(guest_op),
+        join(
+            b,
+            &guest_runtime,
+            guest_ports.clone(),
+            id.clone(),
+            true,
+            vec![routed("10.0.0.118")],
+        ),
+    )
+    .await
+    .unwrap();
+    switch(b, guest_ports.clone(), PORT_PACKAGE.into(), "home".into())
+        .await
+        .unwrap();
+    stop(b, &guest_runtime, guest_ports, PORT_PACKAGE.into())
+        .await
+        .unwrap();
+    stop(
+        a,
+        &host_runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    // The window's own records, with secrets where a careless caller might put them.
+    let ui = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let pasted = format!("pasted {} and {}", secrets[0], secrets[1]);
+    let admitted = crate::diag::ui_records(vec![
+        ui(&[
+            ("ev", "ui.action"),
+            ("op", guest_op),
+            ("corr", &id),
+            ("name", "Join"),
+        ]),
+        ui(&[
+            ("ev", "ui.toast"),
+            ("kind", "error"),
+            ("code", FAKE_CODE),
+            ("text", &pasted),
+            ("token", "lobby-host-token-value"),
+        ]),
+        ui(&[
+            ("ev", "ui.state"),
+            ("phase", "playing"),
+            ("port_running", "true"),
+        ]),
+        ui(&[("ev", "secret.event"), ("x", FAKE_CODE)]),
+    ]);
+    assert_eq!(admitted, 3);
+    friends.shutdown().await;
+    // Off again before the folder is read and deleted.
+    fs::write(&config, r#"{"level":"off"}"#).unwrap();
+    assert_eq!(nosblox_diag::init("desktop", &data), None);
+
+    let mut text = String::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "jsonl") {
+            text.push_str(&fs::read_to_string(&path).unwrap());
+        }
+    }
+    // Every line is one JSON record with the envelope.
+    let mut events = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let InvokeBody::Json(record) = parse(line.to_owned()).unwrap() else {
+            panic!("JSON line expected: {line}")
+        };
+        assert_eq!(record["host"], "diag-test", "{line}");
+        events.insert(record["ev"].as_str().unwrap().to_owned());
+    }
+    // Positive controls: the journey wrote what the spec names, so the scan is not vacuous.
+    for event in [
+        "cli.call",
+        "port.action",
+        "port.status",
+        "port.join",
+        "details.generate",
+        "details.send",
+        "details.received",
+        "details.watch",
+        "ui.action",
+        "ui.toast",
+        "ui.state",
+    ] {
+        assert!(events.contains(event), "{event} missing: {events:?}");
+    }
+    assert!(
+        text.contains(&format!(r#""op":"{guest_op}""#)),
+        "the window op"
+    );
+    // nosblox-social's records land in the same file, and the join's inbox fetch
+    // carries the window's op and its purpose.
+    assert!(
+        text.lines()
+            .any(|line| line.contains(r#""ev":"signal.sync.start""#)
+                && line.contains(&format!(r#""op":"{guest_op}""#))
+                && line.contains("before-join")),
+        "the join's sync with the window op"
+    );
+    assert!(
+        text.contains(&format!(r#""corr":"{id}""#)),
+        "the invite as corr"
+    );
+    assert!(
+        text.contains(r#""stdin_bytes":"#),
+        "the stdin run's byte count"
+    );
+    // The secrets.
+    assert_no_code(&text, "the diagnostics files");
+    for secret in &secrets {
+        assert!(
+            !text.contains(secret.as_str()),
+            "a private key in the files"
+        );
+    }
+    assert!(!text.contains("lobby-host-token-value"));
+    assert!(!text.contains("secret.event"));
+    // The failed stdin run kept only its error code.
+    assert!(text.contains(r#""stderr_head":"INVITE_INVALID""#), "{text}");
+    fs::remove_dir_all(&root).unwrap();
 }

@@ -472,7 +472,19 @@ impl JoinRequest {
 
 /// `{"schema":"nosblox-port-join/v1","rev","prepared","invite":{t6-join-invite/v1}}`,
 /// at most 4 KiB. Refusals never quote the descriptor.
+/// Without an invite ID (tests; every join names its invite through [`join_request_for`]).
+#[cfg(test)]
 pub(crate) fn join_request(join: &Join) -> Result<JoinRequest, String> {
+    join_request_for(join, None)
+}
+
+/// [`join_request`] naming the Nostr invite it answers (`"inviteId"`, diagnostics.md
+/// section 3): the CLI, its session host and BO2Rust's control `trace` then log the
+/// invite as `corr`. An ID that does not fit `[A-Za-z0-9._:-]{1,96}` is left out.
+pub(crate) fn join_request_for(
+    join: &Join,
+    invite_id: Option<&str>,
+) -> Result<JoinRequest, String> {
     let damaged = || "INVITE_INVALID: This invite's join details are damaged".to_string();
     join.validate().map_err(|_| damaged())?;
     let Join::PortLobby {
@@ -487,9 +499,14 @@ pub(crate) fn join_request(join: &Join) -> Result<JoinRequest, String> {
         return Err(damaged());
     };
     // `validate` admits only a dotted-quad IPv4 host, Crockford code characters and
-    // lowercase hex, so no value needs JSON escaping.
+    // lowercase hex, and the invite ID is checked to `[A-Za-z0-9._:-]`, so no value
+    // needs JSON escaping.
+    let invite_id = invite_id
+        .filter(|id| crate::diag::valid_op(id))
+        .map(|id| format!(r#","inviteId":"{id}""#))
+        .unwrap_or_default();
     let payload = format!(
-        r#"{{"schema":"nosblox-port-join/v1","rev":"{rev}","prepared":"{prepared}","invite":{{"schema":"t6-join-invite/v1","address":"{host}:{port}","code":"{code}","protocol":{protocol}}}}}"#
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{rev}","prepared":"{prepared}","invite":{{"schema":"t6-join-invite/v1","address":"{host}:{port}","code":"{code}","protocol":{protocol}}}{invite_id}}}"#
     )
     .into_bytes();
     if payload.len() > spawn::MAX_STDIN_BYTES {
@@ -865,6 +882,38 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
         away: view["session"]["connection"]["state"] == "remote",
     };
     Ok((text_of(view)?, facts))
+}
+
+/// The status view as `port.status` shows it: no join code or token is in the view.
+pub(crate) fn port_seen(view: &str) -> crate::diag::PortSeen {
+    let Ok(InvokeBody::Json(view)) = parse(view.to_owned()) else {
+        return crate::diag::PortSeen::default();
+    };
+    let text = |pointer: &str| {
+        view.pointer(pointer)
+            .and_then(|value| value.as_str())
+            .map(str::to_owned)
+    };
+    crate::diag::PortSeen {
+        running: view
+            .pointer("/session/running")
+            .and_then(|value| value.as_bool())
+            == Some(true),
+        session: text("/session/id"),
+        kind: text("/session/kind"),
+        address: text("/session/address"),
+        window: text("/session/connection/state"),
+        join: text("/session/join/state"),
+        rev: text("/runtime/rev"),
+    }
+}
+
+/// The session ID of a `switch_view` result.
+fn switched_session(view: &str) -> Option<String> {
+    match parse(view.to_owned()) {
+        Ok(InvokeBody::Json(view)) => view["sessionId"].as_str().map(str::to_owned),
+        _ => None,
+    }
 }
 
 /// `launch --host --json`: `{package, sessionId, address}` (`PortHostResult`).
@@ -1319,6 +1368,15 @@ impl Ports {
     fn settings_path(&self) -> PathBuf {
         self.data.join("desktop").join(SETTINGS_FILE)
     }
+    /// These ports serving one window action: its diagnostics op reaches every CLI run
+    /// (`NOSBLOX_DIAG_OP`) and every `port.action` record.
+    pub(crate) fn with_op(mut self, op: Option<&str>) -> Self {
+        self.bridge = self.bridge.with_op(op);
+        self
+    }
+    pub(crate) fn op(&self) -> Option<&str> {
+        self.bridge.op.as_deref()
+    }
 
     /// `D/desktop/port-actions.log`: one line per Play, Test, Join and Stop the window
     /// asked for, so a failure the window showed (or a player missed) can be read later.
@@ -1341,12 +1399,24 @@ impl Ports {
     /// code is kept, never the message, so no path, address or secret is written. Best
     /// effort: a failed write never changes the action's result. Past
     /// [`ACTIONS_LOG_LIMIT`] bytes the log moves to `.old` (one generation).
+    /// The same line is a `port.action` diagnostics record (`corr` = the invite).
     pub(crate) fn record(
         &self,
         action: &str,
         invite: Option<&str>,
         result: &Result<String, String>,
     ) {
+        self.record_timed(action, invite, result, None);
+    }
+    /// [`Self::record`] with the action's duration for `port.action`.
+    pub(crate) fn record_timed(
+        &self,
+        action: &str,
+        invite: Option<&str>,
+        result: &Result<String, String>,
+        elapsed: Option<Duration>,
+    ) {
+        crate::diag::port_action(action, invite, self.op(), result, elapsed);
         let outcome = match result {
             Ok(_) => "ok".to_string(),
             Err(error) => {
@@ -1739,8 +1809,9 @@ async fn open_lobby(
     }
     let lan = lan_address(&candidates)?;
     let log = ports.clone();
+    let started = std::time::Instant::now();
     let result = off_runtime(move || ports.host(&package, lan, confirmed)).await;
-    log.record(action, None, &result);
+    log.record_timed(action, None, &result, Some(started.elapsed()));
     let result = result?;
     runtime.set_running(true);
     log.sent(hub, hub.send_port_sessions().await);
@@ -1770,10 +1841,24 @@ pub(crate) async fn join(
     if !confirmed {
         return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
     }
-    let request = Arc::new(hub.port_join_request(&invite_id).await?);
+    let started = std::time::Instant::now();
+    let request = hub.port_join_request(&invite_id).await;
+    // The join path's first step: the invite's join details and this PC's port check.
+    crate::diag::port_action(
+        "join-request",
+        Some(&invite_id),
+        ports.op(),
+        &request
+            .as_ref()
+            .map(|_| String::new())
+            .map_err(Clone::clone),
+        Some(started.elapsed()),
+    );
+    let request = Arc::new(request?);
     let looked = ports.clone();
     let status = off_runtime(move || looked.status(PORT_PACKAGE)).await?;
-    if !status_view(&status)?.1.running {
+    let before = status_view(&status)?.1;
+    if !before.running {
         open_lobby(
             hub,
             runtime,
@@ -1785,9 +1870,16 @@ pub(crate) async fn join(
         )
         .await?;
     }
+    let pids_before = game_pids().await;
     let switching = ports.clone();
+    let switch_started = std::time::Instant::now();
     let result = off_runtime(move || switching.switch_join(&request)).await;
-    ports.record("switch-join", Some(&invite_id), &result);
+    ports.record_timed(
+        "switch-join",
+        Some(&invite_id),
+        &result,
+        Some(switch_started.elapsed()),
+    );
     let output = result?;
     // The CLI scanned this PC's session folder for the friend's code before deleting
     // its file; anything but `clean` is kept, by code only (never a file name).
@@ -1801,6 +1893,17 @@ pub(crate) async fn join(
         );
     }
     let view = switch_view(&output, Some(&invite_id))?;
+    // A running window moves (SD13): same session, same game processes.
+    if before.running {
+        let pids_after = game_pids().await;
+        crate::diag::check_switch(
+            "join",
+            Some(&invite_id),
+            ports.op(),
+            (before.id.as_deref(), &pids_before),
+            (switched_session(&view).as_deref(), &pids_after),
+        );
+    }
     // The CLI returns once the friend's lobby admitted the window.
     match hub.invite_mark_joined(invite_id.clone()).await {
         Ok(_) => {}
@@ -1828,13 +1931,39 @@ pub(crate) async fn switch(
     }
     let log = ports.clone();
     let asked = op.clone();
+    let pids_before = game_pids().await;
+    let session_before = crate::diag::last_port()
+        .filter(|seen| seen.running)
+        .and_then(|seen| seen.session);
+    let started = std::time::Instant::now();
     let result = off_runtime(move || ports.switch(&asked)).await;
-    log.record(&format!("switch-{op}"), None, &result);
+    log.record_timed(
+        &format!("switch-{op}"),
+        None,
+        &result,
+        Some(started.elapsed()),
+    );
     let view = switch_view(&result?, None)?;
+    let pids_after = game_pids().await;
+    crate::diag::check_switch(
+        &op,
+        None,
+        log.op(),
+        (session_before.as_deref(), &pids_before),
+        (switched_session(&view).as_deref(), &pids_after),
+    );
     if op == "home" {
         log.sent(hub, hub.send_port_sessions().await);
     }
     Ok(view)
+}
+
+/// The game processes for a switch's diagnostics check: off the async runtime, empty
+/// when diagnostics are off or the listing fails. Never fails the switch.
+async fn game_pids() -> Vec<u32> {
+    off_runtime(|| Ok(crate::diag::game_pids()))
+        .await
+        .unwrap_or_default()
 }
 
 /// `port_stop` (P4.6): as slice 1, then the host's session-sent BO2Rust invites are
@@ -1848,8 +1977,9 @@ pub(crate) async fn stop(
 ) -> Result<String, String> {
     port_package(&package)?;
     let log = ports.clone();
+    let started = std::time::Instant::now();
     let result = off_runtime(move || ports.stop(&package)).await;
-    log.record("stop", None, &result);
+    log.record_timed("stop", None, &result, Some(started.elapsed()));
     let ended = match &result {
         Ok(_) => true,
         Err(error) => error_code(error) == "SESSION_NOT_RUNNING",
@@ -1888,6 +2018,7 @@ async fn look(
 ) -> Result<(String, SessionFacts), String> {
     let cli = off_runtime(move || ports.status(&package)).await?;
     let (view, facts) = status_view(&cli)?;
+    crate::diag::port_seen(port_seen(&view));
     if runtime.running_changed(facts.running) {
         if !facts.running {
             hub.revoke_port_sessions().await;
@@ -2074,13 +2205,36 @@ pub(crate) async fn port_folder_pick(
     })
     .await
 }
+/// A setup step as one `port.action` record (`setup-…`), with the window's op.
+fn setup_step(
+    action: &str,
+    op: Option<&str>,
+    step: impl FnOnce(Ports) -> Result<String, String>,
+) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let ports = Ports::locate().map(|ports| ports.with_op(op));
+    let result = ports.and_then(step);
+    crate::diag::port_action(action, None, op, &result, Some(started.elapsed()));
+    result
+}
 #[tauri::command]
 pub(crate) async fn port_folder_set(
     package: String,
     kind: String,
     path: String,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
-    blocking(move || Ports::locate()?.set_folder(&package, &kind, &path)).await
+    blocking(move || {
+        setup_step(
+            &format!(
+                "setup-folder-{}",
+                if kind == "source" { "source" } else { "game" }
+            ),
+            diag_op.as_deref(),
+            |ports| ports.set_folder(&package, &kind, &path),
+        )
+    })
+    .await
 }
 #[tauri::command]
 pub(crate) async fn port_prepare(
@@ -2088,10 +2242,19 @@ pub(crate) async fn port_prepare(
     confirmed: bool,
     approve_native: bool,
     approved: Option<Vec<Output>>,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     blocking(move || {
         let _busy = Busy::take()?;
-        Ports::locate()?.prepare(&package, confirmed, approve_native, approved)
+        setup_step(
+            if approve_native {
+                "setup-approve"
+            } else {
+                "setup-build"
+            },
+            diag_op.as_deref(),
+            |ports| ports.prepare(&package, confirmed, approve_native, approved),
+        )
     })
     .await
 }
@@ -2102,12 +2265,14 @@ pub(crate) async fn port_launch(
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
     confirmed: bool,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     let result = off_runtime(move || {
         let _busy = Busy::take()?;
-        let ports = Ports::locate()?;
+        let ports = Ports::locate()?.with_op(diag_op.as_deref());
+        let started = std::time::Instant::now();
         let result = ports.launch(&package, confirmed);
-        ports.record("test", None, &result);
+        ports.record_timed("test", None, &result, Some(started.elapsed()));
         result
     })
     .await?;
@@ -2122,21 +2287,43 @@ pub(crate) async fn port_stop(
     hub: tauri::State<'_, Arc<SocialHub>>,
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
-    stop(hub.inner(), runtime.inner(), Ports::locate()?, package)
-        .await
-        .map(Response::new)
+    let ports = located("stop", diag_op.as_deref())?;
+    crate::diag::scoped(
+        diag_op.as_deref(),
+        stop(hub.inner(), runtime.inner(), ports, package),
+    )
+    .await
+    .map(Response::new)
+}
+/// `Ports::locate` for a window action; a failure is that action's `port.action`.
+fn located(action: &str, op: Option<&str>) -> Result<Ports, String> {
+    let ports = Ports::locate();
+    if let Err(error) = &ports {
+        crate::diag::port_action(action, None, op, &Err(error.clone()), None);
+    }
+    Ok(ports?.with_op(op))
 }
 #[tauri::command]
 pub(crate) async fn port_assets_import(
     package: String,
     path: String,
     confirmed: bool,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
-    import(Ports::locate()?, package, path, confirmed)
-        .await
-        .map(Response::new)
+    let ports = located("setup-import", diag_op.as_deref())?;
+    let started = std::time::Instant::now();
+    let result = import(ports, package, path, confirmed).await;
+    crate::diag::port_action(
+        "setup-import",
+        None,
+        diag_op.as_deref(),
+        &result,
+        Some(started.elapsed()),
+    );
+    result.map(Response::new)
 }
 #[tauri::command]
 pub(crate) async fn port_host(
@@ -2145,18 +2332,22 @@ pub(crate) async fn port_host(
     runtime: tauri::State<'_, PortRuntime>,
     package: String,
     confirmed: bool,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
-    let ports = Ports::locate()?;
+    let ports = located("play", diag_op.as_deref())?;
     // A routing lookup only: UDP connect selects a route and sends no packets.
     let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
-    let result = host(
-        hub.inner(),
-        runtime.inner(),
-        ports,
-        package,
-        confirmed,
-        candidates,
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        host(
+            hub.inner(),
+            runtime.inner(),
+            ports,
+            package,
+            confirmed,
+            candidates,
+        ),
     )
     .await?;
     spawn_watch(&app);
@@ -2169,20 +2360,36 @@ pub(crate) async fn port_join(
     runtime: tauri::State<'_, PortRuntime>,
     invite_id: String,
     confirmed: bool,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
-    let ports = Ports::locate()?;
+    let ports = located("join", diag_op.as_deref())?;
     // Used only when no game runs yet: a routing lookup, no packets (as port_host).
     let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
-    let result = join(
-        hub.inner(),
-        runtime.inner(),
-        ports,
-        invite_id,
-        confirmed,
-        candidates,
+    let started = std::time::Instant::now();
+    let op = ports.op().map(str::to_owned);
+    let corr = invite_id.clone();
+    let result = crate::diag::scoped(
+        op.as_deref(),
+        join(
+            hub.inner(),
+            runtime.inner(),
+            ports,
+            invite_id,
+            confirmed,
+            candidates,
+        ),
     )
-    .await?;
+    .await;
+    // The whole Join as the window saw it; its steps are their own records.
+    crate::diag::port_action(
+        "join",
+        Some(&corr),
+        op.as_deref(),
+        &result,
+        Some(started.elapsed()),
+    );
+    let result = result?;
     spawn_watch(&app);
     Ok(Response::new(result))
 }
@@ -2191,9 +2398,11 @@ pub(crate) async fn port_switch(
     hub: tauri::State<'_, Arc<SocialHub>>,
     package: String,
     op: String,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
-    switch(hub.inner(), Ports::locate()?, package, op)
+    let ports = located(&format!("switch-{op}"), diag_op.as_deref())?;
+    crate::diag::scoped(diag_op.as_deref(), switch(hub.inner(), ports, package, op))
         .await
         .map(Response::new)
 }
@@ -2205,10 +2414,13 @@ pub(crate) async fn port_remove(
     package: String,
     confirmed: bool,
     remove_saves: bool,
+    diag_op: Option<String>,
 ) -> Result<Response, String> {
     blocking(move || {
         let _busy = Busy::take()?;
-        Ports::locate()?.remove(&package, confirmed, remove_saves)
+        setup_step("remove", diag_op.as_deref(), |ports| {
+            ports.remove(&package, confirmed, remove_saves)
+        })
     })
     .await
 }
@@ -2252,4 +2464,4 @@ pub(crate) async fn release_remove(package: String, confirmed: bool) -> Result<R
 
 #[cfg(test)]
 #[path = "ports_tests.rs"]
-mod tests;
+pub(crate) mod tests;

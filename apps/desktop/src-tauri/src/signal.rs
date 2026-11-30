@@ -668,9 +668,9 @@ impl SocialHub {
             None
         } else {
             let inbox = if manual {
-                signal.sync_inbox().await
+                signal.sync_inbox_with("manual", None).await
             } else {
-                signal.check_inbox().await
+                signal.check_inbox_with("check", None).await
             }
             .map_err(|e| e.to_string())?;
             // SD10: an accept that just arrived meets a running lobby host.
@@ -873,26 +873,60 @@ impl SocialHub {
         // No lobby host (SESSION_NOT_RUNNING), its window in a friend's lobby (LOBBY_AWAY,
         // SD13: the invite stays accepted and gets its details once the window is back
         // home) or unreadable details: nothing is sent.
-        let Ok(Some(join)) = self.packages.port_lobby().await else {
-            return vec![];
+        let join = match self.packages.port_lobby().await {
+            Ok(Some(join)) => join,
+            other => {
+                let reason = match &other {
+                    Ok(_) => "no-lobby".to_owned(),
+                    Err(error) => crate::diag::code_of(error).to_owned(),
+                };
+                for entry in &due {
+                    details_waiting(entry, &reason);
+                }
+                return vec![];
+            }
         };
         // Join details only for the version this PC runs now (as invite_send_session).
         let Ok(Some(installed)) = self.packages.installed(PORT_PACKAGE).await else {
+            for entry in &due {
+                details_waiting(entry, "INSTALL_REQUIRED");
+            }
             return vec![];
         };
         let mut sent = vec![];
         for entry in due {
             if entry.package_version != installed.version {
+                details_waiting(&entry, "VERSION_MISMATCH");
                 continue;
             }
-            let Ok(descriptor) = port_descriptor(&entry, join.clone()) else {
-                continue;
+            let descriptor = match port_descriptor(&entry, join.clone()) {
+                Ok(descriptor) => descriptor,
+                Err(error) => {
+                    details_waiting(&entry, crate::diag::code_of(&error));
+                    continue;
+                }
             };
-            if signal
-                .send_session(&entry.invite_id, descriptor)
-                .await
-                .is_ok()
-            {
+            details_generated(&entry, &descriptor);
+            let started = std::time::Instant::now();
+            let result = signal.send_session(&entry.invite_id, descriptor).await;
+            nosblox_diag::record(
+                if result.is_ok() {
+                    nosblox_diag::Level::Info
+                } else {
+                    nosblox_diag::Level::Warn
+                },
+                // The error's code only: its text could quote the descriptor it failed on.
+                "details.send",
+                Some(&entry.invite_id),
+                None,
+                nosblox_diag::fields!({
+                    "to": nosblox_diag::key(&entry.invitee.to_hex()),
+                    "ok": result.is_ok(),
+                    "code": result.as_ref().err().map(|error| crate::diag::code_of(&error.to_string()).to_owned()),
+                    "ms": started.elapsed().as_millis() as u64,
+                }),
+            );
+            if result.is_ok() {
                 sent.push(entry.invite_id);
             }
         }
@@ -917,7 +951,7 @@ impl SocialHub {
         let waiting = book.hosted.iter().any(|entry| {
             entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::Invited
         });
-        if waiting && signal.check_inbox().await.is_err() {
+        if waiting && signal.check_inbox_with("check", None).await.is_err() {
             return vec![];
         }
         self.send_port_sessions_with(&signal).await
@@ -937,8 +971,19 @@ impl SocialHub {
         if before.is_empty() {
             return DetailsLook::default();
         }
-        let error = signal.check_inbox().await.err().map(|e| e.to_string());
+        let error = signal
+            .check_inbox_with("details-watch", None)
+            .await
+            .err()
+            .map(|e| e.to_string());
         let book = signal.invites();
+        for invite in book
+            .received
+            .iter()
+            .filter(|invite| before.contains(&invite.invite_id))
+        {
+            details_outcome(invite);
+        }
         let arrived = book
             .received
             .iter()
@@ -1000,15 +1045,48 @@ impl SocialHub {
         // LX5: a revoke can still be on the relay (an app just started, its saved list
         // still joinable): fetch it first, so Join never opens a lobby that is gone.
         // Without an answer the saved state stands, as before.
-        let _ = signal.sync_inbox().await;
-        let descriptor = port_join_target(
+        let _ = signal.sync_inbox_with("before-join", None).await;
+        let target = port_join_target(
             signal.invites(),
             invite_id,
             nosblox_social::util::unix_now(),
-        )?;
+        );
+        let descriptor = match target {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                nosblox_diag::warn(
+                    "port.join",
+                    Some(invite_id),
+                    nosblox_diag::fields!({"step": "target", "outcome": crate::diag::code_of(&error), "error": crate::diag::redact(&error)}),
+                );
+                return Err(error);
+            }
+        };
         let install = self.packages.port_install().await?;
-        port_check(&descriptor, install.as_ref()).ready()?;
-        ports::join_request(&descriptor.join)
+        let checked = port_check(&descriptor, install.as_ref()).ready();
+        let (address, protocol, rev, prepared) = join_facts(&descriptor.join);
+        nosblox_diag::record(
+            if checked.is_ok() {
+                nosblox_diag::Level::Info
+            } else {
+                nosblox_diag::Level::Warn
+            },
+            "port.join",
+            Some(invite_id),
+            None,
+            nosblox_diag::fields!({
+                "step": "check",
+                "outcome": checked.as_ref().err().map_or("ready", |error| crate::diag::code_of(error)),
+                "address": address,
+                "protocol": protocol,
+                "rev": rev,
+                "prepared": prepared,
+                "session": descriptor.session_id,
+                "local_rev": install.as_ref().map(|install| install.rev.clone()),
+            }),
+        );
+        checked?;
+        ports::join_request_for(&descriptor.join, Some(invite_id))
     }
 }
 
@@ -1068,6 +1146,23 @@ pub(crate) async fn details_watch(
     loop {
         looks = looks.saturating_add(1);
         let look = hub.look_for_details().await;
+        let next = if looks < DETAILS_FAST_LOOKS {
+            every
+        } else {
+            every * 6
+        };
+        nosblox_diag::debug(
+            "details.watch",
+            None,
+            nosblox_diag::fields!({
+                "look": looks,
+                "waiting": look.waiting,
+                "changed": look.changed,
+                "arrived": look.arrived.iter().map(|(invite, _)| invite.as_str()).collect::<Vec<_>>(),
+                "error": look.error.as_deref().map(crate::diag::redact),
+                "next_s": if look.waiting { Some(next.as_secs()) } else { None },
+            }),
+        );
         for (invite, package) in &look.arrived {
             if package == PORT_PACKAGE {
                 record("details-received", Some(invite), &Ok(String::new()));
@@ -1116,6 +1211,97 @@ pub(crate) fn spawn_details_watch(hub: &Arc<SocialHub>) {
         })
         .await;
     });
+}
+
+/// A `port-lobby` join's public facts: (`host:port`, protocol, rev, the prepared
+/// digest's first 16 hex). Never its code.
+pub(crate) fn join_facts(
+    join: &Join,
+) -> (Option<String>, Option<u16>, Option<String>, Option<String>) {
+    match join {
+        Join::PortLobby {
+            host,
+            port,
+            protocol,
+            rev,
+            prepared,
+            ..
+        } => (
+            Some(format!("{host}:{port}")),
+            Some(*protocol),
+            Some(rev.clone()),
+            Some(prepared.chars().take(16).collect()),
+        ),
+        Join::Address { host, port } => (Some(format!("{host}:{port}")), None, None, None),
+        _ => (None, None, None, None),
+    }
+}
+
+/// `details.generate` (host): the lobby descriptor built for one accepted invite.
+fn details_generated(entry: &HostedInvite, descriptor: &SessionDescriptor) {
+    let (address, protocol, rev, prepared) = join_facts(&descriptor.join);
+    nosblox_diag::info(
+        "details.generate",
+        Some(&entry.invite_id),
+        nosblox_diag::fields!({
+            "to": nosblox_diag::key(&entry.invitee.to_hex()),
+            "address": address,
+            "protocol": protocol,
+            "rev": rev,
+            "prepared": prepared,
+            "session": descriptor.session_id,
+            "package_version": entry.package_version,
+        }),
+    );
+}
+
+/// `details.generate` (debug) for an accepted invite whose details cannot go out yet.
+fn details_waiting(entry: &HostedInvite, reason: &str) {
+    nosblox_diag::debug(
+        "details.generate",
+        Some(&entry.invite_id),
+        nosblox_diag::fields!({
+            "to": nosblox_diag::key(&entry.invitee.to_hex()),
+            "outcome": "waiting",
+            "reason": reason,
+        }),
+    );
+}
+
+/// `details.received` (guest) once an awaited invite changed state in a look: joinable
+/// (ready), or how it ended instead.
+fn details_outcome(invite: &ReceivedInvite) {
+    let outcome = match &invite.state {
+        ReceivedInviteState::Accepted => return,
+        ReceivedInviteState::Joinable { descriptor, .. } => {
+            let (address, protocol, rev, prepared) = join_facts(&descriptor.join);
+            nosblox_diag::info(
+                "details.received",
+                Some(&invite.invite_id),
+                nosblox_diag::fields!({
+                    "from": nosblox_diag::key(&invite.host.to_hex()),
+                    "outcome": "ready",
+                    "address": address,
+                    "protocol": protocol,
+                    "rev": rev,
+                    "prepared": prepared,
+                    "session": descriptor.session_id,
+                }),
+            );
+            return;
+        }
+        ReceivedInviteState::Revoked => "INVITE_REVOKED",
+        ReceivedInviteState::Expired => "INVITE_EXPIRED",
+        _ => "STATE_CHANGED",
+    };
+    nosblox_diag::warn(
+        "details.received",
+        Some(&invite.invite_id),
+        nosblox_diag::fields!({
+            "from": nosblox_diag::key(&invite.host.to_hex()),
+            "outcome": outcome,
+        }),
+    );
 }
 
 /// The descriptor of one current, joinable BO2Rust lobby invite; revoked, expired,
@@ -1267,8 +1453,13 @@ pub(crate) async fn signal_reset_clock_floor(
 pub(crate) async fn invites_sync(
     hub: tauri::State<'_, Arc<SocialHub>>,
     manual: Option<bool>,
+    diag_op: Option<String>,
 ) -> Result<InviteSyncReport, String> {
-    let (report, sent) = hub.invites_sync_sent(manual == Some(true)).await?;
+    let (report, sent) = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invites_sync_sent(manual == Some(true)),
+    )
+    .await?;
     // LX5: the window's check sends join details too; port-actions.log says so.
     if !sent.is_empty() {
         if let Ok(ports) = Ports::locate() {
@@ -1283,25 +1474,58 @@ pub(crate) async fn invite_send(
     friend: String,
     package_id: String,
     note: Option<String>,
+    diag_op: Option<String>,
 ) -> Result<SentInvite<HostedView>, String> {
-    hub.invite_send(friend, package_id, note).await
+    let started = std::time::Instant::now();
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invite_send(friend, package_id, note),
+    )
+    .await;
+    // `corr` is the new invite's ID; the note is never logged.
+    crate::diag::port_action(
+        "invite-send",
+        result
+            .as_ref()
+            .ok()
+            .map(|sent| sent.invite.0.invite_id.as_str()),
+        diag_op.as_deref(),
+        &result.as_ref().map(|_| String::new()).map_err(Clone::clone),
+        Some(started.elapsed()),
+    );
+    result
 }
 #[tauri::command]
 pub(crate) async fn invite_respond(
     hub: tauri::State<'_, Arc<SocialHub>>,
     invite_id: String,
     accept: bool,
+    diag_op: Option<String>,
 ) -> Result<SentInvite<ReceivedView>, String> {
-    let result = hub.invite_respond(invite_id.clone(), accept).await;
+    let started = std::time::Instant::now();
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invite_respond(invite_id.clone(), accept),
+    )
+    .await;
     // LX5: an Accept or Not now lands in port-actions.log with its error code, so a
     // refusal on another PC can be read without its screen.
-    if let Ok(ports) = Ports::locate() {
-        let logged = result.as_ref().map(|_| String::new()).map_err(Clone::clone);
-        ports.record(
-            if accept { "accept" } else { "decline" },
+    let logged = result.as_ref().map(|_| String::new()).map_err(Clone::clone);
+    let action = if accept { "accept" } else { "decline" };
+    match Ports::locate() {
+        Ok(ports) => ports.with_op(diag_op.as_deref()).record_timed(
+            action,
             Some(&invite_id),
             &logged,
-        );
+            Some(started.elapsed()),
+        ),
+        Err(_) => crate::diag::port_action(
+            action,
+            Some(&invite_id),
+            diag_op.as_deref(),
+            &logged,
+            Some(started.elapsed()),
+        ),
     }
     let result = result?;
     // LX5: the join details come by themselves, whatever page the player opens.
@@ -1322,8 +1546,19 @@ pub(crate) async fn invite_send_session(
 pub(crate) async fn invite_revoke(
     hub: tauri::State<'_, Arc<SocialHub>>,
     invite_id: String,
+    diag_op: Option<String>,
 ) -> Result<SentInvite<HostedView>, String> {
-    hub.invite_revoke(invite_id).await
+    let started = std::time::Instant::now();
+    let result =
+        crate::diag::scoped(diag_op.as_deref(), hub.invite_revoke(invite_id.clone())).await;
+    crate::diag::port_action(
+        "invite-revoke",
+        Some(&invite_id),
+        diag_op.as_deref(),
+        &result.as_ref().map(|_| String::new()).map_err(Clone::clone),
+        Some(started.elapsed()),
+    );
+    result
 }
 #[tauri::command]
 pub(crate) async fn invite_mark_joined(

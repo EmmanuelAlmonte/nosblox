@@ -3,6 +3,7 @@ import type { Friend, Joinability, LauncherApi, Settings } from '../api/types';
 import { Dialog, Status, useLoad, type Notify } from './shared';
 import { mockMode } from '../features';
 import { contactFriend, shortNpub } from '../api/socialMapping';
+import { action as diagAction } from '../diag';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { avatarTint, sortContacts } from './SocialFriends';
 import { inviteIdentityNote, privateInviteNote } from './Invites';
@@ -115,11 +116,12 @@ export function InviteDialog({ api, id, revision, onClose, notify, changed = () 
         working.current = true;
         setBusy(true);
         let sent = false;
+        const op = diagAction('send-invite', { page: 'invite-dialog', package: id, count: selected.length });
         for (const pubkey of selected) {
             const friend = load.data.friends.find(friend => friend.id === pubkey);
             if (!friend) continue;
             try {
-                await api.sendInvite(pubkey, id);
+                await api.sendInvite(pubkey, id, undefined, op);
                 const message = `Invite sent to ${friend.name}.`;
                 setResults(old => ({ ...old, [pubkey]: { message, ok: true } }));
                 setSelected(old => old.filter(key => key !== pubkey));

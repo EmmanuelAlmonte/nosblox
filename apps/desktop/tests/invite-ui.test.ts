@@ -134,7 +134,8 @@ describe('received invite states', () => {
         const response = vi.spyOn(api, 'respondInvite'); const launch = vi.spyOn(api, 'launch'); const install = vi.spyOn(api, 'install');
         expect(text(mounted!.tree())).toContain('Alex Display invited you to SkyCraft');
         expect(mounted!.button('Not now')).toBeDefined(); mounted!.click('Accept'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true);
+        // The third argument is the Accept's diagnostics op (src/diag.ts).
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true, expect.stringMatching(/^ui-/));
         expect(text(mounted!.tree())).toContain('Waiting for Alex Display to send join details');
         expect(open).toHaveBeenCalledExactlyOnceWith('skycraft'); expect(launch).not.toHaveBeenCalled(); expect(install).not.toHaveBeenCalled();
         expect(notify).toHaveBeenCalledWith('Invite from Alex Display accepted.', 'success');
@@ -142,7 +143,7 @@ describe('received invite states', () => {
     it('Not now declines and leaves only a muted history line', async () => {
         const { api, notify } = await panel(receivedBook({ state: 'pending' }));
         const response = vi.spyOn(api, 'respondInvite'); mounted!.click('Not now'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false);
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false, expect.stringMatching(/^ui-/));
         expect(mounted!.html()).toContain('hint invite-ended'); expect(text(mounted!.tree())).toContain('Declined');
         expect(mounted!.button('Accept')).toBeUndefined(); expect(notify).toHaveBeenCalledWith('Invite from Alex Display declined.', 'success');
     });
@@ -209,7 +210,7 @@ describe('hosted invite states', () => {
         const dialog = elements(mounted!.tree()).find(el => el.type === JoinDetailsDialog)!;
         expect(dialog.props).toMatchObject({ inviteId: '2'.repeat(32), name: 'Alex Display' });
         (dialog.props.onClose as () => void)(); mounted!.render(); mounted!.click('Revoke'); await settle(); mounted!.render();
-        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32)); expect(mounted!.button('Revoke')).toBeUndefined();
+        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), expect.stringMatching(/^ui-/)); expect(mounted!.button('Revoke')).toBeUndefined();
         expect(notify).toHaveBeenCalledWith('Invite to Alex Display revoked.', 'success');
     });
 });
@@ -218,7 +219,8 @@ describe('sync, identity and failures', () => {
     it('loads cached data before syncing, starts the 15 s timer and clears it on unmount', async () => {
         vi.useFakeTimers(); const { cached, sync } = await panel(receivedBook({ state: 'pending' }));
         expect(cached.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
-        expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(1);
+        // Two timers: the 15 s check and the minute clock of the shown send times.
+        expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(2);
         await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); expect(sync).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1); mounted!.render(); expect(sync).toHaveBeenCalledTimes(2);
         mounted!.click('Sync'); await settle(); mounted!.render(); expect(sync).toHaveBeenCalledTimes(3);
@@ -252,7 +254,7 @@ describe('sync, identity and failures', () => {
         mounted = mount(() => React.createElement(Invites, { api, revision, open, notify: vi.fn() })); await settle(); mounted.render();
         mounted.click('Accept'); revision++; mounted.render(); await settle(); mounted.render();
         resolve({ invite: { ...book.received[0]!, state: { state: 'accepted' } }, delivery: { messageId: '4'.repeat(32), recipientNpub: 'npub1examplealex', acceptedBy: ['wss://relay.test'], rejectedBy: [], inboxSource: 'fallback' } });
-        await settle(); mounted.render(); expect(open).not.toHaveBeenCalled(); expect(mounted.button('Accept')).toBeDefined(); expect(vi.getTimerCount()).toBe(1);
+        await settle(); mounted.render(); expect(open).not.toHaveBeenCalled(); expect(mounted.button('Accept')).toBeDefined(); expect(vi.getTimerCount()).toBe(2); // check + minute clock
     });
     it('polls while details are open and never overwrites a newer send result', async () => {
         vi.useFakeTimers(); const book = inviteFixtures(now()); book.received = []; book.hosted = [book.hosted[1]!];
@@ -269,7 +271,8 @@ describe('sync, identity and failures', () => {
         vi.useFakeTimers(); const { sync } = await panel(inviteFixtures(now()), { ...local, kind }, true);
         expect(text(mounted!.tree())).toContain(kind === 'remote' ? 'Invites need a key on this PC for now.' : 'Watch-only:');
         expect(text(mounted!.tree())).toContain('Friends receive invites only through a private relay you both use.');
-        expect(elements(mounted!.tree()).filter(el => el.type === 'button')).toHaveLength(0); expect(sync).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+        // No check timer: the one timer left is the minute clock of the shown send times.
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button')).toHaveLength(0); expect(sync).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(1);
     });
     it('explains missing identity without invoking invite commands', async () => {
         const { cached, sync } = await panel({ hosted: [], received: [] }, null);
@@ -434,7 +437,9 @@ describe('package invite dialog and button', () => {
         expect(fixtures).not.toHaveBeenCalled(); expect(mounted!.html()).not.toContain('Invite link:'); expect(mounted!.html()).not.toContain('nosblox://');
         expect(mounted!.html()).toContain('social-avatar tint-'); expect(mounted!.html()).not.toContain('friend-avatar');
         mounted!.checkFriend('Alpha'); mounted!.render(); mounted!.checkFriend('Beta'); mounted!.render(); mounted!.click('Send invite'); await settle(); mounted!.render();
-        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft'], ['b'.repeat(64), 'skycraft']]);
+        // One Send invite is one op for every friend it goes to.
+        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)], ['b'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)]]);
+        expect(send.mock.calls[0]![3]).toBe(send.mock.calls[1]![3]);
         expect(notify).toHaveBeenCalledWith('Alpha: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.', 'error');
         expect(notify).toHaveBeenCalledWith('Invite sent to Beta.', 'success'); expect(changed).toHaveBeenCalledOnce();
         expect(mounted!.html()).toContain('Invite results'); expect(text(mounted!.tree())).toContain('Friends receive invites only through a private relay you both use.');
@@ -538,7 +543,7 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         mounted!.click('Join'); await settle(); mounted!.render();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
         expect(dialog()).toBeUndefined();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
     });
     it('an open BO2Rust page follows a join started from Invites (JF7: it stayed on Play)', async () => {
@@ -567,7 +572,7 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         expect(dialog()!.props.running).toBe(true);
         expect(renderToStaticMarkup(dialog()!)).toContain('its window moves into their lobby. Your own lobby stays open');
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust');
         expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
     });
@@ -739,6 +744,18 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(mounted!.button('Join')).toBeDefined();
         mounted!.unmount(); expect(listeners).toHaveLength(0);
     });
+    it('lists friends\' lobbies newest first, each with its send time and a named Join', async () => {
+        const book = portBook(joinable()); const at = now();
+        const older: ReceivedInvite = { ...book.received[0]!, inviteId: '9'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 600, state: { state: 'accepted' } };
+        book.received[0]!.expiresAt = at + INVITE_TTL_SECS - 120;
+        book.received.push(older);
+        await page(book);
+        const rows = elements(mounted!.tree()).filter(el => el.type === 'li');
+        expect(rows.map(row => text(row).includes('is hosting a lobby'))).toEqual([true, false]);
+        expect(text(rows[0]!)).toContain('Invited 2 min ago'); expect(text(rows[1]!)).toContain('Invited 10 min ago');
+        expect(mounted!.html()).toContain(`title="${exactTime(at - 120)}"`);
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+    });
     it('without the event, the page re-reads the local book every 5 s while it waits', async () => {
         vi.useFakeTimers();
         const { getInvites } = await page(portBook({ state: 'accepted' }));
@@ -758,7 +775,7 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(dialog()!.props.running).toBe(true);
         expect(joinPort).not.toHaveBeenCalled();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(dialog()).toBeUndefined();
     });
     it('shows nothing for other packages, ended invites or expired lobbies', async () => {
@@ -795,5 +812,106 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(html).toContain('Joining your friend');
         expect(html).not.toContain('In your lobby');
         expect(sessionText({ running: true, kind: 'join', id: 's', address: null, join: { state: 'joining' } } as never)).toBe('Connecting to your friend… Building the world can take 1–2 minutes.');
+    });
+});
+
+// Emma, 2026-11-30: "There's also no way to determine like which invite came before. Like there's no timestamp."
+import { INVITE_TTL_SECS, arrangeHosted, arrangeReceived, exactTime, expiresSoon, relativeTime, supersededText } from '../src/components/inviteTimes';
+import { friendFixtures } from '../src/api/fixtures';
+import { shortNpub } from '../src/api/socialMapping';
+import type { HostedInvite } from '../src/api/types';
+describe('invite times, order and history', () => {
+    const clock = (date: Date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const stranger = { id: 'e'.repeat(64), npub: 'npub1strangerexamplekey9x2q' };
+    /** A received invite sent `ago` seconds before `at`, from a friend fixture (index) or the stranger (-1). */
+    const got = (id: string, ago: number, at: number, state: ReceivedInvite['state'] = { state: 'pending' }, host = 0, packageId = 'skycraft'): ReceivedInvite => {
+        const sender = host >= 0 ? friendFixtures[host]! : stranger;
+        return { inviteId: id.repeat(32), host: sender.id, hostNpub: sender.npub, packageId, packageVersion: '0.1.2', packageSha256: null, note: null, expiresAt: at - ago + INVITE_TTL_SECS, state, compat: null };
+    };
+    const sent = (id: string, ago: number, at: number, state: HostedInvite['state'] = 'invited'): HostedInvite => ({
+        inviteId: id.repeat(32), invitee: friendFixtures[0]!.id, inviteeNpub: friendFixtures[0]!.npub, packageId: 'skycraft', packageVersion: '0.1.2', packageSha256: null,
+        createdAt: at - ago, expiresAt: at - ago + INVITE_TTL_SECS, state });
+
+    it('says relative times, never a future one, with the exact local time for the tooltip', () => {
+        const at = Math.floor(new Date(2026, 10, 30, 12, 0, 0).getTime() / 1000);
+        expect(relativeTime(at - 10, at)).toBe('just now');
+        expect(relativeTime(at + 120, at)).toBe('just now');
+        expect(relativeTime(at - 240, at)).toBe('4 min ago');
+        const earlierToday = new Date(2026, 10, 30, 9, 5); const yesterday = new Date(2026, 10, 29, 21, 14); const lastMonth = new Date(2026, 9, 2, 8, 0);
+        expect(relativeTime(earlierToday.getTime() / 1000, at)).toBe(`today ${clock(earlierToday)}`);
+        expect(relativeTime(yesterday.getTime() / 1000, at)).toBe(`yesterday ${clock(yesterday)}`);
+        expect(relativeTime(lastMonth.getTime() / 1000, at)).toBe(`${lastMonth.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${clock(lastMonth)}`);
+        expect(exactTime(at)).toBe(new Date(at * 1000).toLocaleString());
+    });
+    it('names the expiry only when it is soon', () => {
+        expect(expiresSoon(1_000 + 180, 1_000)).toBe('expires in 3 min');
+        expect(expiresSoon(1_000 + 30, 1_000)).toBe('expires in less than a minute');
+        expect(expiresSoon(1_000 + 7_200, 1_000)).toBe('');
+        expect(expiresSoon(1_000, 1_000)).toBe('');
+    });
+    it('orders newest first and keeps only the newest pending invite per sender and game actionable', () => {
+        const at = 1_800_000_000;
+        const { current, earlier } = arrangeReceived([
+            got('1', 3_600, at), got('2', 60, at), got('3', 600, at, { state: 'revoked' }), got('4', 1_800, at),
+            got('5', 7_200, at, { state: 'accepted' }), got('6', 900, at, { state: 'pending' }, 1), got('7', 300, at, { state: 'pending' }, 0, 'bo2rust'),
+            got('8', INVITE_TTL_SECS + 5, at),
+        ], at);
+        expect(current.map(invite => invite.inviteId[0])).toEqual(['2', '7', '6', '5']);
+        expect(earlier.map(({ invite, label }) => [invite.inviteId[0], label])).toEqual([
+            ['3', 'Revoked'], ['4', supersededText], ['1', supersededText], ['8', 'Expired']]);
+        // Sent: an older unanswered invite to the same friend and game is replaced; answered ones stay.
+        const hosted = arrangeHosted([sent('a', 600, at), sent('b', 60, at), sent('c', 30, at, 'revoked'), sent('d', 120, at, 'accepted')], at);
+        expect(hosted.current.map(invite => invite.inviteId[0])).toEqual(['b', 'd']);
+        expect(hosted.earlier.map(({ invite, label }) => [invite.inviteId[0], label])).toEqual([['c', 'Revoked'], ['a', supersededText]]);
+        const other = arrangeHosted([sent('e', 600, at, 'accepted'), sent('f', 60, at)], at);
+        expect(other.current.map(invite => invite.inviteId[0])).toEqual(['f', 'e']);
+    });
+    it('shows times, one Accept per sender and game, a closed Earlier group, and names with an npub fallback', async () => {
+        const at = now();
+        const book: InviteLists = {
+            received: [got('1', 3_600, at), got('3', 120, at, { state: 'revoked' }), got('2', 240, at), got('4', 60, at, { state: 'pending' }, -1)],
+            hosted: [sent('a', 600, at), sent('b', 60, at)],
+        };
+        const { api } = await panel(book);
+        const response = vi.spyOn(api, 'respondInvite');
+        const accepts = elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Accept');
+        expect(accepts.map(el => el.props['aria-label'])).toEqual([`Accept ${shortNpub(stranger.npub)}'s invite to SkyCraft`, "Accept Alex Display's invite to SkyCraft"]);
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Not now').map(el => el.props['aria-label'])).toContain("Not now: Alex Display's invite to SkyCraft");
+        expect(text(mounted!.tree())).toContain(`${shortNpub(stranger.npub)} invited you to SkyCraft`);
+        const groups = elements(mounted!.tree()).filter(el => el.type === 'details');
+        expect(groups).toHaveLength(2); expect(groups.map(group => group.props.open)).toEqual([undefined, undefined]);
+        expect(text(groups[0]!)).toContain('Earlier (2)');
+        expect(text(groups[0]!)).toContain(`SkyCraft · Alex Display · ${supersededText}`); expect(text(groups[0]!)).toContain('SkyCraft · Alex Display · Revoked · 2 min ago');
+        const html = mounted!.html();
+        expect(html).toContain(`title="${exactTime(at - 240)}"`); expect(html).toContain('>4 min ago</time>');
+        // Sent: the newest invite to Alex keeps its time and Revoke; the older unanswered one is replaced.
+        const sentRows = elements(mounted!.tree()).filter(el => el.type === 'li' && el.props.className === 'invite-item' && text(el).includes('Waiting for'));
+        expect(sentRows.map(row => text(row).includes('1 min ago'))).toEqual([true]);
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Revoke').map(el => el.props['aria-label'])).toEqual(['Revoke your invite to Alex Display for SkyCraft']);
+        expect(text(groups[1]!)).toContain('Earlier (1)'); expect(text(groups[1]!)).toContain(`SkyCraft · Alex Display · ${supersededText} · 10 min ago`);
+        // The newest pending invite from Alex is the one accepted.
+        (accepts[1]!.props.onClick as () => void)(); await settle();
+        expect(response).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true, expect.stringMatching(/^ui-/));
+    });
+    it('says when a live invite expires soon', async () => {
+        await panel({ received: [got('1', INVITE_TTL_SECS - 180, now())], hosted: [] });
+        expect(text(mounted!.tree())).toContain('expires in 3 min');
+    });
+});
+
+// docs/design/diagnostics.md 3 and 4.8: each invite button is one ui.action whose op the backend logs.
+import { pendingDiag, resetDiag } from '../src/diag';
+describe('invite buttons as diagnostics records', () => {
+    it('Accept and Not now record the invite as corr and pass the same op to the backend', async () => {
+        resetDiag();
+        const book = inviteFixtures(now()); book.hosted = [];
+        const pending = book.received.find(invite => invite.state.state === 'pending')!;
+        const { api } = await panel({ received: [pending], hosted: [] });
+        const response = vi.spyOn(api, 'respondInvite');
+        mounted!.click('Accept'); await settle();
+        const accept = pendingDiag().find(record => record.ev === 'ui.action' && record.name === 'accept')!;
+        expect(accept).toMatchObject({ corr: pending.inviteId, page: 'together', package: pending.packageId });
+        expect(response).toHaveBeenCalledExactlyOnceWith(pending.inviteId, true, accept.op);
+        resetDiag();
     });
 });

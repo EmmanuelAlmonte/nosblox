@@ -9,6 +9,14 @@
 .invites-panel .actions, .invite-details .actions { flex-wrap: wrap; gap: 6px; }
 .invites-panel .small-btn { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .invite-ended { padding: 6px 0; }
+/* When each invite was sent; the tooltip holds the exact local time. */
+.invites-panel .invite-meta, .lobby-invites .invite-meta { font-size: 12px; margin: -2px 0 6px; }
+.invite-time { white-space: nowrap; }
+/* Ended, expired and replaced invites, below the live ones and closed by default. */
+.invite-earlier { margin-top: var(--space-2); font-size: 12px; }
+.invite-earlier summary { cursor: pointer; color: var(--color-text-muted); padding: var(--space-1) 0; width: max-content; max-width: 100%; }
+.invite-earlier[open] summary { color: var(--color-text); }
+.invite-earlier .invite-ended { padding: var(--space-1) 0; }
 .invite-join { display: block; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; min-width: 0; margin: 6px 0 10px; }
 .invite-ready { color: var(--color-positive); }
 .invite-details { min-width: 0; }
