@@ -358,3 +358,34 @@ fn removal_deletes_the_active_folder() {
     let status = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
     assert!(status.active.rev.is_none() && !status.active.current);
 }
+
+/// A plan written before the launch folder existed (every role under
+/// `runtime/<rev>`) still loads, runs and stops, so a session started by an older
+/// nosblox stays visible and stoppable.
+#[test]
+fn a_plan_from_before_the_launch_folder_still_runs_and_stops() {
+    let setup = Setup::ready_to_launch("active-legacy");
+    let mut plan = plan(&setup).unwrap();
+    let active_root = active::root_of(&plan.runtime_dir).unwrap();
+    let runtime = plan.runtime_dir.clone();
+    let legacy = |exe: &mut std::path::PathBuf| {
+        *exe = runtime.join(exe.strip_prefix(&active_root).unwrap());
+    };
+    legacy(&mut plan.verify.exe);
+    legacy(&mut plan.server.exe);
+    for client in &mut plan.clients {
+        legacy(&mut client.exe);
+    }
+    start(&setup, &plan).unwrap();
+    assert!(!active_dir(&setup).exists(), "a legacy plan is not synced");
+    let ran = fs::read_to_string(plan.session_dir.join("server-exe.txt")).unwrap();
+    assert!(
+        Path::new(&ran)
+            .canonicalize()
+            .unwrap()
+            .starts_with(setup.runtime_dir().canonicalize().unwrap())
+    );
+    let status = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
+    assert!(status.session.running);
+    stop(&setup, &plan);
+}
