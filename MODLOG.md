@@ -1458,3 +1458,55 @@ server log: roster `[1,2]`, countdown, `match`. Found: PC 1 sent the details fro
 15 s window check, which wrote no `details-sent` line; that path now logs too (built and
 tested by fixtures: Tauri 182 passed after one timing-flaky presence test passed on rerun;
 not yet in the running app).
+
+## 2026-11-29/30 - LX6: Windows PC and 8 GB Mac play BO2Rust together through nosblox, both directions
+
+Emma's goal (2026-11-29): the whole invite-to-gameplay workflow between PC 1 and the
+8 GB Mac (`mac8gb`, 10.0.0.164, which replaces the 24 GB Mac for P2P tests), run by the
+coordinator without her steps, fixing what fails. Both machines ran this branch
+(`lx6/mac-invite-cli`, on dee5496); PC 1 from the worktree `..\nosblox-dee5496`
+(its `main` checkout holds someone's staged work), the Mac from `~/dev/nosblox`.
+Windows UI driven through UI Automation, the Mac UI through Accessibility from a
+Terminal-run queue; game input by SendInput and CGEvent.
+
+Fixes (each rebuilt, deployed to both machines and retested):
+- Mac invites never reached the CLI: `signal.rs` `cli_available()` was Windows-only,
+  so a Mac showed every friend's BO2Rust lobby as "Install required" and never sent
+  join details while hosting. Now Windows and macOS.
+- Keychain prompt after every Mac rebuild: "Always Allow" is stored as the app's
+  designated requirement, which for cargo's ad-hoc signature is the cdhash, new each
+  build. `apps/desktop/scripts/sign-macos.sh` signs with the Apple Development
+  identity and the fixed identifier `dev.nosblox.desktop`; start paths call it.
+  codesign fails over SSH (errSecInternalComponent: the signing key is locked), so
+  signing happens at launch in the desktop session. Proof: an unsigned rebuild was
+  signed at launch and opened with no prompt (macos.md).
+- Invites, join details and revokes vanished at random although the relay answered
+  OK. Emma's relay (Netstr v2.0.1, `MarniBands/netstr`) stores tags as rows and
+  returned 18 of 27 gift wraps with `p` and `expiration` swapped; the id then no
+  longer matches and nostr-sdk drops the event before nosblox sees it (raw REQ: 27
+  events, 18 with bad ids; nosblox saw 9). `tag_order.rs` in the signaling transport
+  tries the other orders of a short tag list (at most 4 tags) and keeps one whose
+  computed id equals the event id; nostr-sdk still verifies the signature. After the
+  fix the same sync receives all 28 events, including the two lost invites. The relay
+  bug itself is unfixed (tags need an order column or `OrderBy(Id)` in
+  `MatchingExtensions.cs`); its CI deploy targets another host and fails since
+  2026-09-18, and the AWS host is out of agent reach.
+
+Results:
+- PC 1 hosts, Mac joins: invite received on the Mac in 13 s; after the CLI fix "Ready
+  to join 10.0.0.197:52882", "Joined" 30 s after Join; lobby "2 Players (Host, Guest)";
+  START MATCH; server `LOBBY_STATE` phase `match`, roster [1,2]; both spawned
+  (PC `player=1 HP=100 ALIVE`, Mac `player=2 HP=100`); the Mac player killed PC 1's
+  player (Mac `K/D=1/0`, PC `K/D=0/1`, respawn) - Emma confirmed "it's working".
+- Mac hosts, PC 1 joins: invite on PC 1, Accept, "Ready to join" after 9 s, "Joined"
+  at 10.0.0.164:58188 after 59 s; Mac lobby 2 players; START MATCH; Mac server phase
+  `match`, roster [1,2]; both spawned and ALIVE, each window shows the other's state
+  (`remote_ADS`); the Mac player fired 6 rounds (30 -> 24) and PC 1's client logged
+  6 new `CLIENT_AUDIO_CUE actor=2` gunshots. No kill in this direction (spawns far
+  apart; a 200 s turn-and-fire search found no line of sight).
+- Checks: `cargo test -p nosblox-social` all pass (tag_order 5/5 new), clippy
+  `-D warnings` and fmt clean for the crate. Full workspace, Tauri and vitest suites
+  were not rerun on this branch.
+
+Not done: merge into `main` (PC 1's `main` has staged work, the Mac's has uncommitted
+presence work), push, the relay fix, a kill in the Mac-hosted direction.
