@@ -372,8 +372,9 @@ session logs and gives them `host` and `corr` (from `trace`).
   a home/leave is the BO2Rust record's `trace`; for a join, `trace` (and so `corr`) is
   the invite ID. `diag export --corr <id>` also matches `op`, so `--corr join` would
   match BO2Rust records; pass an op or invite ID, never a command kind. The BO2Rust
-  checkout at `..\BO2Rust` has no DIAG emitter to check this against; the field list
-  above is BO2Rust's contract, not verified here.
+  field list above was not checked against BO2Rust's code for this catalogue (one
+  search of the local `..\BO2Rust` checkout found no DIAG emitter); nosblox's export
+  and its test fixtures (`crates/nosblox-cli/tests/diag_cli.rs`) match it.
 
 ## 6. Privacy (never logged)
 
