@@ -7,6 +7,7 @@ import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
 import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
+import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, isoTime, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -45,7 +46,6 @@ export function connectionText(check: JoinAddressCheck): string {
         case 'failed': return `Connection failed: ${inviteErrorMessage(check.error)}`;
     }
 }
-const terminalText = (state: string) => state[0]!.toUpperCase() + state.slice(1);
 const controls = (value: string) => [...value].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159);
 /** Match IP literal syntax without DNS, sockets or a browser navigation. The API also checks usability. */
 const isIpLiteral = (host: string): boolean => {
@@ -225,6 +225,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             if (request === session.current && version === bookRevision.current && !working.current) setLists(next);
         }, () => undefined);
     }), [api]);
+    const clock = useMinuteClock();
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
     useEffect(() => {
         if (!awaitingDetails) return;
@@ -268,6 +269,15 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const clockTimes = clockError === null ? null : clockBehindTimes(clockError);
     const canAct = identity?.kind === 'local';
     const note = inviteIdentityNote(identity);
+    // The minute tick re-renders relative times; the render itself reads the current time.
+    const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
+    const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
+    const stamp = (sentAt: number) => <time className="invite-time" dateTime={isoTime(sentAt)} title={exactTime(sentAt)}>{relativeTime(sentAt, nowSec)}</time>;
+    const meta = (sentAt: number, deadline: number) => { const soon = expiresSoon(deadline, nowSec); return <p className="hint invite-meta">{stamp(sentAt)}{soon && ` · ${soon}`}</p>; };
+    /** History (ended, expired, replaced) sits below the live invites, closed by default. */
+    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string) => entries.length > 0
+        && <details className="invite-earlier"><summary>Earlier ({entries.length})</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
+            <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
     return <section className="panel invites-panel" aria-label="Invites">
         <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current(true)}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
@@ -275,21 +285,19 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}
             {partial && <p className="hint">Some relays could not be fully checked. Sync again.</p>}
             {!lists.received.length && !lists.hosted.length && <p className="hint">No invites yet.</p>}
-            {lists.received.length > 0 && <><h3>Received</h3><ul className="invite-list">{lists.received.map(invite => {
+            {lists.received.length > 0 && <><h3>Received</h3>{incoming.current.length > 0 && <ul className="invite-list">{incoming.current.map(invite => {
                 const name = person(invite.host, invite.hostNpub); const pkg = title(invite.packageId);
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
-                const ended = ['joined', 'declined', 'revoked', 'expired'].includes(state.state);
-                const expired = !ended && Date.now() / 1000 >= (state.state === 'joinable' ? state.sessionExpiresAt : invite.expiresAt);
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : state.state)}</li>;
+                const when = meta(receivedSentAt(invite), receivedDeadline(invite));
                 return <li className="invite-item" key={invite.inviteId}>
-                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
-                    {state.state === 'accepted' && <p>Waiting for <bdi>{name}</bdi> to send join details</p>}
-                    {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}{canAct && <div className="actions"><button className="small-btn" disabled={busy} aria-label={`Accept ${name}'s invite to ${pkg}`} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} aria-label={`Not now: ${name}'s invite to ${pkg}`} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
+                    {state.state === 'accepted' && <><p>Waiting for <bdi>{name}</bdi> to send join details</p>{when}</>}
+                    {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p>{when}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Lobby address">{joinText(state.descriptor.join)}</code>
-                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} onClick={() => void askJoin(invite)}>Join</button>
+                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} aria-label={`Join ${name}'s lobby in ${pkg}`} onClick={() => void askJoin(invite)}>Join</button>
                             : <button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Set up {pkg}</button>}</div>}
                     </>}
-                    {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{when}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Join details">{joinText(state.descriptor.join)}</code>
                         {canAct && <div className="actions">{state.descriptor.join.kind === 'address' && <button className="small-btn" disabled={busy} onClick={() => void act(async () => {
                             const join = state.descriptor.join;
@@ -300,16 +308,14 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         {Object.hasOwn(checks, invite.inviteId) && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
                     </>}
                 </li>;
-            })}</ul></>}
-            {lists.hosted.length > 0 && <><h3>Sent</h3><ul className="invite-list">{lists.hosted.map(invite => {
+            })}</ul>}{earlier(incoming.earlier, invite => person(invite.host, invite.hostNpub), invite => title(invite.packageId))}</>}
+            {lists.hosted.length > 0 && <><h3>Sent</h3>{outgoing.current.length > 0 && <ul className="invite-list">{outgoing.current.map(invite => {
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
-                const ended = ['declined', 'revoked', 'expired'].includes(invite.state); const expired = !ended && Date.now() / 1000 >= invite.expiresAt;
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : invite.state)}</li>;
                 const automatic = invite.packageId === PORT_ID;
-                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
+                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
+                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
                 </li>;
-            })}</ul></>}
+            })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
         </>}{error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {clockError !== null && canAct && <div className="clock-reset">
             {clockTimes && <p className="hint">{clockResetTexts.times(localTime(clockTimes.wall), localTime(clockTimes.floor))}</p>}

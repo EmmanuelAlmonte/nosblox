@@ -1,0 +1,102 @@
+import { useEffect, useState } from 'react';
+import type { HostedInvite, ReceivedInvite } from '../api/types';
+
+/**
+ * nosblox sends every invite with the crate's MAX_INVITE_TTL_SECS (24 h, signal.rs `invite`), and a
+ * received invite carries only its expiry. Its sent time is that expiry minus 24 h: exact for invites
+ * from nosblox, and never later than the real send time (receivers refuse a longer TTL).
+ */
+export const INVITE_TTL_SECS = 86_400;
+/** A live invite shows when it expires once less than this is left. */
+export const EXPIRES_SOON_SECS = 3_600;
+
+export const receivedSentAt = (invite: ReceivedInvite): number => Math.max(0, invite.expiresAt - INVITE_TTL_SECS);
+
+const clock = (date: Date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const dayStart = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/** "just now", "4 min ago", "today 14:02", "yesterday 21:14", "Mon 09:30" or "28 Nov 21:14". Times are Unix seconds. */
+export function relativeTime(seconds: number, now: number): string {
+    const age = now - seconds;
+    if (age < 60) return 'just now'; // A sender's clock may run ahead: never "in 2 min".
+    if (age < 3_600) return `${Math.floor(age / 60)} min ago`;
+    const date = new Date(seconds * 1000);
+    const days = Math.round((dayStart(new Date(now * 1000)) - dayStart(date)) / 86_400_000);
+    if (days <= 0) return `today ${clock(date)}`;
+    if (days === 1) return `yesterday ${clock(date)}`;
+    if (days < 7) return `${date.toLocaleDateString([], { weekday: 'short' })} ${clock(date)}`;
+    return `${date.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${clock(date)}`;
+}
+/** The exact local date and time, for the tooltip. */
+export const exactTime = (seconds: number): string => new Date(seconds * 1000).toLocaleString();
+/** "expires in 3 min" when less than an hour is left, else ''. */
+export function expiresSoon(expiresAt: number, now: number): string {
+    const left = expiresAt - now;
+    if (left <= 0 || left >= EXPIRES_SOON_SECS) return '';
+    return left < 60 ? 'expires in less than a minute' : `expires in ${Math.ceil(left / 60)} min`;
+}
+
+/** Newest first; equal times keep a fixed order by invite ID. */
+const newestFirst = <T extends { inviteId: string }>(entries: T[], sentAt: (entry: T) => number): T[] =>
+    [...entries].sort((a, b) => sentAt(b) - sentAt(a) || (a.inviteId < b.inviteId ? 1 : a.inviteId > b.inviteId ? -1 : 0));
+
+const capitalized = (state: string) => state[0]!.toUpperCase() + state.slice(1);
+export const supersededText = 'Replaced by a newer invite';
+/** When a received invite stops being usable: its session's end once joinable, else the invite's. */
+export const receivedDeadline = (invite: ReceivedInvite): number => invite.state.state === 'joinable' ? invite.state.sessionExpiresAt : invite.expiresAt;
+export interface EarlierInvite<T> { invite: T; label: string; sentAt: number; }
+export interface ArrangedInvites<T> { current: T[]; earlier: EarlierInvite<T>[]; }
+
+/**
+ * Received invites, newest first. Live ones stay current, except that an older pending invite from
+ * the same sender for the same game moves to Earlier as replaced: only the newest can be accepted.
+ * Accepted and joinable invites are never replaced. Ended and expired ones move to Earlier.
+ */
+export function arrangeReceived(received: ReceivedInvite[], now: number): ArrangedInvites<ReceivedInvite> {
+    const result: ArrangedInvites<ReceivedInvite> = { current: [], earlier: [] };
+    const newer = new Set<string>();
+    for (const invite of newestFirst(received, receivedSentAt)) {
+        const sentAt = receivedSentAt(invite);
+        const state = invite.state.state;
+        if (['joined', 'declined', 'revoked', 'expired'].includes(state)) { result.earlier.push({ invite, label: capitalized(state), sentAt }); continue; }
+        if (now >= receivedDeadline(invite)) { result.earlier.push({ invite, label: 'Expired', sentAt }); continue; }
+        const key = `${invite.host}\n${invite.packageId}`;
+        if (state === 'pending' && newer.has(key)) result.earlier.push({ invite, label: supersededText, sentAt });
+        else result.current.push(invite);
+        newer.add(key);
+    }
+    return result;
+}
+/**
+ * Sent invites, newest first. Ended and expired ones move to Earlier. An older invite to the same
+ * friend for the same game that is still unanswered moves to Earlier as replaced, like on the
+ * friend's side (only the newest can be accepted there). Answered ones always stay current.
+ */
+export function arrangeHosted(hosted: HostedInvite[], now: number): ArrangedInvites<HostedInvite> {
+    const result: ArrangedInvites<HostedInvite> = { current: [], earlier: [] };
+    const newer = new Set<string>();
+    for (const invite of newestFirst(hosted, entry => entry.createdAt)) {
+        const sentAt = invite.createdAt;
+        if (['declined', 'revoked', 'expired'].includes(invite.state)) { result.earlier.push({ invite, label: capitalized(invite.state), sentAt }); continue; }
+        if (now >= invite.expiresAt) { result.earlier.push({ invite, label: 'Expired', sentAt }); continue; }
+        const key = `${invite.invitee}\n${invite.packageId}`;
+        if (invite.state === 'invited' && newer.has(key)) result.earlier.push({ invite, label: supersededText, sentAt });
+        else result.current.push(invite);
+        newer.add(key);
+    }
+    return result;
+}
+/** Unix seconds now, renewed every minute while mounted, so relative times and "expires in" stay current. */
+export function useMinuteClock(): number {
+    const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 60_000);
+        return () => clearInterval(timer);
+    }, []);
+    return now;
+}
+/** The `dateTime` attribute, or undefined for a time no Date can hold. */
+export function isoTime(seconds: number): string | undefined {
+    const date = new Date(seconds * 1000);
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
