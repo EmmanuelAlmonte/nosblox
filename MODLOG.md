@@ -1510,3 +1510,53 @@ Results:
 
 Not done: merge into `main` (PC 1's `main` has staged work, the Mac's has uncommitted
 presence work), push, the relay fix, a kill in the Mac-hosted direction.
+
+## 2026-11-30 - LX7: three players (PC 1, 8 GB Mac, 24 GB Mac) in one BO2Rust match through nosblox
+
+Emma's request (2026-11-30): "make it so all three players from windows, and two macs
+to join a session". Branch `lx7/three-players` (on LX6's 46790b8).
+
+Cause: a lobby server took its seat limit from the prepared Raid profile,
+`max_players: 2` (BO2Rust `crates/t6-prepare/data/mp_raid/profile-base.json`), so a
+third joiner could not be seated. The manifest cannot pass a flag for it: the launch
+arguments are part of the prepared folder's receipt, and a new argument fails
+`PORT_CONTRACT_DRIFT` against every existing prepared folder.
+
+Fix:
+- BO2Rust a0388aae (5211c776 + one commit, branch `nosblox/max-players`, local only,
+  not on origin): a `t6-session --lobby` server seats up to 8 players (the authority
+  limit) and `--max-players N` (1..=8) overrides. Launch arguments and prepared bytes
+  unchanged, so prepared folder 1167dc4b stays valid on all three machines.
+- nosblox 118a616: pin `runtime.rev` and the catalog entry to a0388aae with a
+  provenance entry; `--max-players` reserved from receipt worlds.
+
+Deploy: BO2Rust commit carried by git bundle into shared clones
+(`..\BO2Rust-lx7` on PC 1, `~/dev/BO2Rust-lx7` on the 24 GB Mac; the 8 GB Mac's own
+clone); `nosblox prepare bo2rust --yes --approve-native` on each (PC 1 with
+`LIBCLANG_PATH=C:\Program Files\LLVM\bin`, 78 s); each reports runtime a0388aae built
+and approved, prepared folder 1167dc4b complete. Both Macs fast-forwarded to 118a616
+and rebuilt; the 24 GB Mac's start script now signs like the 8 GB Mac's (no keychain
+prompt seen).
+
+Results (live):
+- PC 1 hosted, invited both Macs; both accepted and joined ("admitted").
+- First joins failed HOST_UNREACHABLE: Windows had made inbound Block rules for the new
+  runtime path's t6-session.exe (rules are per program path). Emma switched them to
+  Allow (firewall is hers); joins then passed.
+- PC 1 lobby: "3 Players" (Guest, Host, Guest); START MATCH; server `LOBBY_STATE`
+  phase `match`, roster [1,2,3].
+- All three spawned: PC 1 `player=2 HP=100 ALIVE remote_ADS=[1:0,3:0]`, 8 GB Mac
+  `player=1 HP=100 ALIVE remote_ADS=[2:0]`, 24 GB Mac `player=3 HP=100` in-game
+  (screenshot). PC 1's client logged a gunshot cue from a Mac player.
+- Checks: `cargo test -p nosblox-core -p nosblox-cli` pass except
+  `va45_prepare_records_tags_and_inspect_displays_json_and_human_facts`
+  (INVALID_STEAM_METADATA; fails identically without this change); clippy
+  `-D warnings` and fmt clean; BO2Rust `cargo check -p t6-session` and its
+  `server_lobby` tests (4) pass.
+
+Open: the client lobby header still reads "(2 Max)" (BO2Rust t6-client
+`ROSTER_CAPACITY = 2`, text only; all rows draw); each BO2Rust repin makes Windows
+ask for a new firewall rule (runtime folder is per rev); the 24 GB Mac showed
+"Couldn't reach any relay" toasts during the session although invites and join details
+arrived; it also lacks PC 1's profile name. No kill yet in a Mac-hosted match (LX6).
+Not pushed.
