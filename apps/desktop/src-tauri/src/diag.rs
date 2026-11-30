@@ -307,6 +307,15 @@ pub(crate) fn cli_call(
     );
 }
 
+/// Runs `future` with the window action's op in nosblox-social's diagnostics context,
+/// so the social records it causes (signal.send, invite.*, relay.*) carry the same op.
+pub(crate) async fn scoped<F: std::future::Future>(op: Option<&str>, future: F) -> F::Output {
+    match op.filter(|op| valid_op(op)) {
+        Some(op) => nosblox_social::diag::with_op(op, future).await,
+        None => future.await,
+    }
+}
+
 // ---- port actions and status ----------------------------------------------------
 
 /// `port.action`: one window action (play, stop, test, join, switch-home, …) or a

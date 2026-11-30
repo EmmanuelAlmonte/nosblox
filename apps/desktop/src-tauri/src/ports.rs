@@ -2273,9 +2273,12 @@ pub(crate) async fn port_stop(
     diag_op: Option<String>,
 ) -> Result<Response, String> {
     let ports = located("stop", diag_op.as_deref())?;
-    stop(hub.inner(), runtime.inner(), ports, package)
-        .await
-        .map(Response::new)
+    crate::diag::scoped(
+        diag_op.as_deref(),
+        stop(hub.inner(), runtime.inner(), ports, package),
+    )
+    .await
+    .map(Response::new)
 }
 /// `Ports::locate` for a window action; a failure is that action's `port.action`.
 fn located(action: &str, op: Option<&str>) -> Result<Ports, String> {
@@ -2318,13 +2321,16 @@ pub(crate) async fn port_host(
     let ports = located("play", diag_op.as_deref())?;
     // A routing lookup only: UDP connect selects a route and sends no packets.
     let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
-    let result = host(
-        hub.inner(),
-        runtime.inner(),
-        ports,
-        package,
-        confirmed,
-        candidates,
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        host(
+            hub.inner(),
+            runtime.inner(),
+            ports,
+            package,
+            confirmed,
+            candidates,
+        ),
     )
     .await?;
     spawn_watch(&app);
@@ -2346,13 +2352,16 @@ pub(crate) async fn port_join(
     let started = std::time::Instant::now();
     let op = ports.op().map(str::to_owned);
     let corr = invite_id.clone();
-    let result = join(
-        hub.inner(),
-        runtime.inner(),
-        ports,
-        invite_id,
-        confirmed,
-        candidates,
+    let result = crate::diag::scoped(
+        op.as_deref(),
+        join(
+            hub.inner(),
+            runtime.inner(),
+            ports,
+            invite_id,
+            confirmed,
+            candidates,
+        ),
     )
     .await;
     // The whole Join as the window saw it; its steps are their own records.
@@ -2376,7 +2385,7 @@ pub(crate) async fn port_switch(
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
     let ports = located(&format!("switch-{op}"), diag_op.as_deref())?;
-    switch(hub.inner(), ports, package, op)
+    crate::diag::scoped(diag_op.as_deref(), switch(hub.inner(), ports, package, op))
         .await
         .map(Response::new)
 }

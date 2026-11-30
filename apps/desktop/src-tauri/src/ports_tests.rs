@@ -3351,14 +3351,18 @@ async fn diag_files_never_hold_secrets_through_a_full_journey() {
     .unwrap_err();
     assert_no_code(&error, "the failed join's error");
     guest_cli.unset("echo");
-    // Then the join that works, back home, and stop on both sides.
-    join(
-        b,
-        &guest_runtime,
-        guest_ports.clone(),
-        id.clone(),
-        true,
-        vec![routed("10.0.0.118")],
+    // Then the join that works (in the window op's social context, as port_join runs
+    // it), back home, and stop on both sides.
+    crate::diag::scoped(
+        Some(guest_op),
+        join(
+            b,
+            &guest_runtime,
+            guest_ports.clone(),
+            id.clone(),
+            true,
+            vec![routed("10.0.0.118")],
+        ),
     )
     .await
     .unwrap();
@@ -3446,6 +3450,15 @@ async fn diag_files_never_hold_secrets_through_a_full_journey() {
     assert!(
         text.contains(&format!(r#""op":"{guest_op}""#)),
         "the window op"
+    );
+    // nosblox-social's records land in the same file, and the join's inbox fetch
+    // carries the window's op and its purpose.
+    assert!(
+        text.lines()
+            .any(|line| line.contains(r#""ev":"signal.sync.start""#)
+                && line.contains(&format!(r#""op":"{guest_op}""#))
+                && line.contains("before-join")),
+        "the join's sync with the window op"
     );
     assert!(
         text.contains(&format!(r#""corr":"{id}""#)),

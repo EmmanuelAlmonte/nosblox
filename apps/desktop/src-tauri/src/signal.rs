@@ -668,9 +668,9 @@ impl SocialHub {
             None
         } else {
             let inbox = if manual {
-                signal.sync_inbox().await
+                signal.sync_inbox_with("manual", None).await
             } else {
-                signal.check_inbox().await
+                signal.check_inbox_with("check", None).await
             }
             .map_err(|e| e.to_string())?;
             // SD10: an accept that just arrived meets a running lobby host.
@@ -951,7 +951,7 @@ impl SocialHub {
         let waiting = book.hosted.iter().any(|entry| {
             entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::Invited
         });
-        if waiting && signal.check_inbox().await.is_err() {
+        if waiting && signal.check_inbox_with("check", None).await.is_err() {
             return vec![];
         }
         self.send_port_sessions_with(&signal).await
@@ -971,7 +971,11 @@ impl SocialHub {
         if before.is_empty() {
             return DetailsLook::default();
         }
-        let error = signal.check_inbox().await.err().map(|e| e.to_string());
+        let error = signal
+            .check_inbox_with("details-watch", None)
+            .await
+            .err()
+            .map(|e| e.to_string());
         let book = signal.invites();
         for invite in book
             .received
@@ -1041,7 +1045,7 @@ impl SocialHub {
         // LX5: a revoke can still be on the relay (an app just started, its saved list
         // still joinable): fetch it first, so Join never opens a lobby that is gone.
         // Without an answer the saved state stands, as before.
-        let _ = signal.sync_inbox().await;
+        let _ = signal.sync_inbox_with("before-join", None).await;
         let target = port_join_target(
             signal.invites(),
             invite_id,
@@ -1449,8 +1453,13 @@ pub(crate) async fn signal_reset_clock_floor(
 pub(crate) async fn invites_sync(
     hub: tauri::State<'_, Arc<SocialHub>>,
     manual: Option<bool>,
+    diag_op: Option<String>,
 ) -> Result<InviteSyncReport, String> {
-    let (report, sent) = hub.invites_sync_sent(manual == Some(true)).await?;
+    let (report, sent) = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invites_sync_sent(manual == Some(true)),
+    )
+    .await?;
     // LX5: the window's check sends join details too; port-actions.log says so.
     if !sent.is_empty() {
         if let Ok(ports) = Ports::locate() {
@@ -1468,7 +1477,11 @@ pub(crate) async fn invite_send(
     diag_op: Option<String>,
 ) -> Result<SentInvite<HostedView>, String> {
     let started = std::time::Instant::now();
-    let result = hub.invite_send(friend, package_id, note).await;
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invite_send(friend, package_id, note),
+    )
+    .await;
     // `corr` is the new invite's ID; the note is never logged.
     crate::diag::port_action(
         "invite-send",
@@ -1490,7 +1503,11 @@ pub(crate) async fn invite_respond(
     diag_op: Option<String>,
 ) -> Result<SentInvite<ReceivedView>, String> {
     let started = std::time::Instant::now();
-    let result = hub.invite_respond(invite_id.clone(), accept).await;
+    let result = crate::diag::scoped(
+        diag_op.as_deref(),
+        hub.invite_respond(invite_id.clone(), accept),
+    )
+    .await;
     // LX5: an Accept or Not now lands in port-actions.log with its error code, so a
     // refusal on another PC can be read without its screen.
     let logged = result.as_ref().map(|_| String::new()).map_err(Clone::clone);
@@ -1532,7 +1549,8 @@ pub(crate) async fn invite_revoke(
     diag_op: Option<String>,
 ) -> Result<SentInvite<HostedView>, String> {
     let started = std::time::Instant::now();
-    let result = hub.invite_revoke(invite_id.clone()).await;
+    let result =
+        crate::diag::scoped(diag_op.as_deref(), hub.invite_revoke(invite_id.clone())).await;
     crate::diag::port_action(
         "invite-revoke",
         Some(&invite_id),

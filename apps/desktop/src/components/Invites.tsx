@@ -167,7 +167,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const bookRevision = useRef(0);
     const working = useRef(false);
     /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
-    const syncRef = useRef<(manual?: boolean) => Promise<void>>(async () => {});
+    const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
     useEffect(() => {
         const request = ++session.current;
@@ -179,13 +179,13 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         setClockError(null); setConfirmReset(false); setResetError('');
         // A background poll's error is shown inline only: it repeats every few seconds.
         const fail = (e: unknown, manual: boolean) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
-        const sync = async (manual = false) => {
+        const sync = async (manual = false, diagOp?: string) => {
             if (!current() || working.current) return;
             // A poll keeps the shown error until it succeeds, so the alert does not flicker.
             working.current = true; setBusy(true); if (manual) setError('');
             const version = bookRevision.current;
             try {
-                const report = await api.syncInvites(manual);
+                const report = await (diagOp ? api.syncInvites(manual, diagOp) : api.syncInvites(manual));
                 const social = await api.getSocial();
                 if (current()) {
                     // A dialog can send while a poll is in flight. Its newer state wins.
@@ -282,7 +282,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         && <details className="invite-earlier"><summary>Earlier ({entries.length})</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
             <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
     return <section className="panel invites-panel" aria-label="Invites">
-        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { diagAction('invites-sync', { page: 'together' }); void syncRef.current(true); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { const op = diagAction('invites-sync', { page: 'together' }); void syncRef.current(true, op); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
             <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}

@@ -629,7 +629,7 @@ export interface InviteApi {
      * A background poll (the default) asks them only when the live subscription saw a new message,
      * when it is not live, or every 5 minutes (relay budget, 2026-11-30).
      */
-    syncInvites(manual?: boolean): Promise<InviteSyncReport>;
+    syncInvites(manual?: boolean, diagOp?: string): Promise<InviteSyncReport>;
     /** Only a contact's hex public key and package id are supplied. Rust owns package facts. */
     sendInvite(friend: string, packageId: string, note?: string, diagOp?: string): Promise<SentInvite<HostedInvite>>;
     respondInvite(id: string, accept: boolean, diagOp?: string): Promise<SentInvite<ReceivedInvite>>;
