@@ -5,10 +5,12 @@
 //! `remove` deletes the runtime and the prepared folder but keeps saves (P4.4).
 //! `release` runs `execution: pinned-release` entries (ports-m4.md amendment HX11).
 //! `active` keeps the one rev-independent folder sessions launch from; `firewall`
-//! refuses a reachable lobby that would start from any other path.
+//! refuses a reachable lobby that would start from any other path. `diag` holds
+//! the field helpers of their diagnostics records (docs/design/diagnostics.md 4.7).
 
 pub mod active;
 pub mod control;
+mod diag;
 pub mod firewall;
 pub mod join;
 pub mod prepared;

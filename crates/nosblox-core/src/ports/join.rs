@@ -135,7 +135,10 @@ impl JoinInvite {
     }
 }
 
-/// `nosblox-port-join/v1`: `{"schema","rev","prepared","invite"}`, nothing else.
+/// `nosblox-port-join/v1`: `{"schema","rev","prepared","invite"}` and, optionally,
+/// `"inviteId"`: the Nostr invite this request answers, used only as the diagnostics
+/// correlation ID and the control command's `trace` (docs/design/diagnostics.md).
+/// Nothing else.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinRequest {
@@ -143,6 +146,8 @@ pub struct JoinRequest {
     rev: String,
     prepared: String,
     invite: JoinInvite,
+    #[serde(default, rename = "inviteId", skip_serializing_if = "Option::is_none")]
+    invite_id: Option<String>,
 }
 
 impl std::fmt::Debug for JoinRequest {
@@ -152,6 +157,7 @@ impl std::fmt::Debug for JoinRequest {
             .field("rev", &self.rev)
             .field("prepared", &self.prepared)
             .field("invite", &self.invite)
+            .field("invite_id", &self.invite_id)
             .finish()
     }
 }
@@ -170,9 +176,17 @@ impl JoinRequest {
             rev: rev.to_owned(),
             prepared: prepared.to_owned(),
             invite,
+            invite_id: None,
         };
         request.validate()?;
         Ok(request)
+    }
+
+    /// The same request naming the Nostr invite it answers (`"inviteId"`).
+    pub fn with_invite_id(mut self, invite_id: &str) -> Result<Self> {
+        self.invite_id = Some(invite_id.to_owned());
+        self.validate()?;
+        Ok(self)
     }
 
     /// Strict parse of at most 4 KiB (the CLI's `--join-stdin`); every refusal is
@@ -200,9 +214,22 @@ impl JoinRequest {
                 "The join request's rev or prepared digest is not lowercase hex of the right length",
             ));
         }
+        if self
+            .invite_id
+            .as_deref()
+            .is_some_and(|id| nosblox_diag::trace_id(id).is_none())
+        {
+            return Err(invalid(
+                "The join request's inviteId is not 1 to 96 characters of A-Z, a-z, 0-9, '.', '_', ':' or '-'",
+            ));
+        }
         self.invite.validate()
     }
 
+    /// The Nostr invite this request answers, when the desktop named it.
+    pub fn invite_id(&self) -> Option<&str> {
+        self.invite_id.as_deref()
+    }
     pub fn rev(&self) -> &str {
         &self.rev
     }
