@@ -148,10 +148,10 @@ describe.each([true, false])('app shell: Tauri=%s', real => {
 describe('rail summary counts', () => {
     const now = 1_800_000_000_000;
     const seconds = now / 1000;
-    it('counts online and playing friends whose presence has not expired', () => {
-        const entry = (state: 'online' | 'playing' | 'away' | 'offline' | 'unknown', expiresAt = seconds + 60) => ({ npub: 'n', state, packageId: null, packageTitle: null, sentAt: seconds - 10, expiresAt });
-        expect(onlineCount({ contacts: [entry('online'), entry('playing'), entry('away'), entry('offline'), entry('unknown'), entry('online', seconds - 1)] }, now)).toBe(2);
-        expect(mockOnlineCount([{ presence: 'online' }, { presence: 'playing' }, { presence: 'offline' }, { presence: 'unknown' }])).toBe(2);
+    it('counts online friends whose presence has not expired', () => {
+        const entry = (state: 'online' | 'offline' | 'unknown', expiresAt = seconds + 60) => ({ npub: 'n', state, packageId: null, packageTitle: null, sentAt: seconds - 10, expiresAt });
+        expect(onlineCount({ contacts: [entry('online'), entry('online'), entry('offline'), entry('unknown'), entry('online', seconds - 1)] }, now)).toBe(2);
+        expect(mockOnlineCount([{ presence: 'online' }, { presence: 'online' }, { presence: 'offline' }, { presence: 'unknown' }])).toBe(2);
     });
     it('counts only pending invites that have not expired', () => {
         const invite = (state: string, expiresAt = seconds + 60) => ({ state: { state }, expiresAt }) as never;

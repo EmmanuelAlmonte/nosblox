@@ -1487,15 +1487,6 @@ impl Ports {
         port_install(&status, &version)
     }
 
-    /// `(bo2rust, title)` while any BO2Rust session runs (S5.3), else None.
-    pub(crate) fn playing(&self) -> Result<Option<(String, String)>, String> {
-        let status = self.status(PORT_PACKAGE)?;
-        let Some(id) = crate::signal::CliPackages::active_port(&status)? else {
-            return Ok(None);
-        };
-        let title = crate::signal::catalog_title(&id, &self.manifest(PORT_PACKAGE)?)?;
-        Ok(Some((id, title)))
-    }
 }
 
 /// What this desktop remembers about the port sessions it started. Nothing secret:

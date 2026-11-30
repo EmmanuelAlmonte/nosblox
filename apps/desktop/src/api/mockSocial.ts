@@ -1,6 +1,6 @@
 import { defaultSettings, friendFixtures } from './fixtures';
 import { relayUrlPolicy } from './relayUrls';
-import { MAX_PRESENCE_RECIPIENTS, type ContactPresence, type PresenceSetResult, type PresenceState, type PresenceView } from './types';
+import type { ContactPresence, PresenceSetResult, PresenceView } from './types';
 import type { Identity, IdentityKind, ProfileEdit, PublishReport, RelayEntry, SignerApi, SignerAuthRequest, SocialApi, SocialSnapshot, SyncReport, UnfollowReport } from './types';
 
 // Fixed preview strings only. No keys are generated or saved.
@@ -12,78 +12,63 @@ const fail = (code: string, message: string): never => { throw new Error(`${code
 const publicKeyValid = (key: string): boolean => /^(npub1|nprofile1).+/.test(key) || /^[a-fA-F0-9]{64}$/.test(key);
 const passwordValid = (password: string) => { if ([...password].length < 8) fail('INVALID_PASSWORD', 'Use at least 8 characters.'); };
 function freshSnapshot(owner: string): SocialSnapshot {
-    return { owner, ownProfile: null, contacts: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false };
+    return { owner, ownProfile: null, contacts: [], followers: [], relays: defaultSettings.relays.map(host => ({ url: `wss://${host}`, read: true, write: true })), syncedAt: null, relayListPublished: false, privateOnly: false };
 }
 export class MockSocialApi implements SocialApi, SignerApi {
-    private presenceEnabled = false;
-    private presenceShared: string[] = [];
+    /** D6: friends (mutual follows) get the status automatically; one global Appear offline. */
+    private appearOffline = false;
     private receivedPresence = new Map<string, ContactPresence>();
-    /** Public-only fixture delivery records, for checking consent transitions. */
-    readonly presenceMessages: { recipient: string; state: PresenceState; packageId: string | null; packageTitle: string | null }[] = [];
+    /** Public-only fixture delivery records, for checking status transitions. */
+    readonly presenceMessages: { recipient: string; state: 'online' | 'offline' }[] = [];
     protected presenceNow = () => Math.floor(Date.now() / 1000);
     /** Mock only (S7.2a rule 4): per read relay URL, why it does not carry friends' status. */
     private presenceRelayErrors = new Map<string, string>();
     setPresenceRelayErrors(errors: Record<string, string>): void { this.presenceRelayErrors = new Map(Object.entries(errors)); }
-    protected presencePlaying(): { id: string; title: string } | null { return null; }
-    private sendPresenceTo(recipients: string[], offline = false) {
-        const playing = offline ? null : this.presencePlaying();
-        for (const recipient of recipients) this.presenceMessages.push({ recipient, state: offline ? 'offline' : playing ? 'playing' : 'online', packageId: playing?.id ?? null, packageTitle: playing?.title ?? null });
+    private friends(): string[] { return [...new Set(this.snapshot.contacts.filter(contact => contact.followsMe).map(contact => contact.pubkey))].sort().slice(0, 64); }
+    private sendPresenceTo(recipients: string[], state: 'online' | 'offline') {
+        for (const recipient of recipients) this.presenceMessages.push({ recipient, state });
     }
-    private prunePresence() {
-        this.presenceShared = this.presenceShared.filter(key => this.snapshot.contacts.some(contact => contact.pubkey === key));
-    }
-    /** Synthetic incoming status, never saved or sourced from real accounts. */
+    private get local(): boolean { return this.identity?.kind === 'local'; }
+    /** Synthetic incoming status from a friend, never saved or sourced from real accounts. */
     simulatePresence(contact: ContactPresence): void {
-        if (!this.presenceEnabled || this.identity?.kind !== 'local' || !this.snapshot.contacts.some(friend => friend.npub === contact.npub)) return;
+        if (!this.local || !this.snapshot.contacts.some(friend => friend.npub === contact.npub && friend.followsMe)) return;
         const old = this.receivedPresence.get(contact.npub);
         if (old && (old.sentAt > contact.sentAt || old.sentAt === contact.sentAt && old.state === 'offline')) return;
-        this.receivedPresence.set(contact.npub, { npub: contact.npub, state: contact.state, packageId: contact.packageId, packageTitle: contact.packageTitle, sentAt: contact.sentAt, expiresAt: contact.expiresAt });
+        this.receivedPresence.set(contact.npub, { npub: contact.npub, state: contact.state, packageId: null, packageTitle: null, sentAt: contact.sentAt, expiresAt: contact.expiresAt });
     }
-    /** Simulates the hub's four-minute refresh without a background browser timer. */
+    /** Simulates the hub's one-minute refresh without a background browser timer. */
     refreshPresence(): void {
-        this.prunePresence();
-        if (!this.presenceEnabled) return;
-        this.sendPresenceTo(this.presenceShared);
+        if (!this.local) return;
+        if (!this.appearOffline) this.sendPresenceTo(this.friends(), 'online');
         const now = this.presenceNow();
         for (const friend of friendFixtures) {
-            // Fixture traffic supplies the initial preview only. Toggling the
-            // subscription does not invent a newer message over retained status.
-            if (this.receivedPresence.has(friend.npub)) continue;
-            this.simulatePresence({ npub: friend.npub, state: friend.presence,
-            packageId: friend.packageId ?? null, packageTitle: friend.presence === 'playing' ? friend.activity.replace(/^Playing /, '') : null, sentAt: now, expiresAt: now + 300 });
+            // Fixture traffic supplies the initial preview only.
+            if (this.receivedPresence.has(friend.npub) || friend.presence === 'unknown') continue;
+            this.simulatePresence({ npub: friend.npub, state: friend.presence, packageId: null, packageTitle: null, sentAt: now, expiresAt: now + 180 });
         }
     }
     async getPresence(): Promise<PresenceView> {
-        this.prunePresence();
-        const enabled = this.presenceEnabled && this.identity?.kind === 'local';
         const now = this.presenceNow();
-        const relays = enabled ? this.snapshot.relays.filter(relay => relay.read).map(relay => {
+        const relays = this.local ? this.snapshot.relays.filter(relay => relay.read).map(relay => {
             const error = this.presenceRelayErrors.get(relay.url) ?? null;
             return { url: relay.url, live: error === null, error };
         }) : [];
-        return { enabled, live: enabled, relays, settingsError: null, shared: this.presenceShared.map(pubkey => ({ pubkey, npub: this.snapshot.contacts.find(contact => contact.pubkey === pubkey)!.npub })),
-            contacts: enabled ? this.snapshot.contacts.map(contact => {
+        return { appearOffline: this.appearOffline, live: this.local, relays, settingsError: null,
+            contacts: this.local ? this.snapshot.contacts.filter(contact => contact.followsMe).map(contact => {
                 const status = this.receivedPresence.get(contact.npub);
                 return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
             }) : [] };
     }
-    async setPresence(enabled: boolean, shared: string[]): Promise<PresenceSetResult> {
-        this.prunePresence();
-        const identity = this.requireIdentity();
-        if (enabled && identity.kind === 'remote') return fail('IDENTITY_REMOTE', 'Online status needs a local key.');
-        if (enabled && identity.kind === 'read-only') return fail('IDENTITY_READ_ONLY', 'This identity is watch-only.');
-        if (shared.length > MAX_PRESENCE_RECIPIENTS) return fail('SIGNAL_INVALID', 'Choose at most 64 friends.');
-        if (shared.some(key => !/^[a-f0-9]{64}$/.test(key))) return fail('INVALID_KEY', 'Choose a hex public key.');
-        if (shared.some(key => !this.snapshot.contacts.some(contact => contact.pubkey === key))) return fail('SIGNAL_NOT_CONTACT', 'Choose current friends.');
-        const unique = [...new Set(shared)].sort();
-        if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared.filter(key => !enabled || !unique.includes(key)), true);
-        this.presenceShared = unique; this.presenceEnabled = enabled;
-        if (enabled) this.refreshPresence();
+    async setPresence(appearOffline: boolean): Promise<PresenceSetResult> {
+        this.requireIdentity();
+        if (this.local && appearOffline && !this.appearOffline) this.sendPresenceTo(this.friends(), 'offline');
+        this.appearOffline = appearOffline;
+        this.refreshPresence();
         return { presence: await this.getPresence(), offlineUndelivered: [], statusError: null };
     }
     private clearPresence() {
-        if (this.presenceEnabled) this.sendPresenceTo(this.presenceShared, true);
-        this.presenceEnabled = false; this.presenceShared = []; this.receivedPresence.clear();
+        if (this.local && !this.appearOffline) this.sendPresenceTo(this.friends(), 'offline');
+        this.appearOffline = false; this.receivedPresence.clear();
     }
     private signerHandlers = new Set<(request: SignerAuthRequest) => void>();
     private signerAuthUrl: string | null = null;
@@ -91,7 +76,9 @@ export class MockSocialApi implements SocialApi, SignerApi {
     private publishedRelays: RelayEntry[] | null = null;
     private snapshot: SocialSnapshot = {
         ...freshSnapshot(exampleIdentity.pubkey), ownProfile: { ...emptyProfile, displayName: 'Emma' },
-        contacts: friendFixtures.map(friend => ({ pubkey: friend.id, npub: friend.npub, petname: null, relayHint: null, profile: { ...emptyProfile, displayName: friend.name } })),
+        // Riley is followed but has not followed back yet; Jordan follows you ("Add back").
+        contacts: friendFixtures.map(friend => ({ pubkey: friend.id, npub: friend.npub, petname: null, relayHint: null, profile: { ...emptyProfile, displayName: friend.name }, followsMe: friend.presence !== 'offline' })),
+        followers: [{ pubkey: 'e'.repeat(64), npub: 'npub1examplejordan', petname: null, relayHint: null, profile: { ...emptyProfile, displayName: 'Jordan' }, followsMe: true }],
     };
     private requireIdentity(signing = false): Identity {
         if (!this.identity) return fail('IDENTITY_MISSING', 'Add an identity first.');
@@ -160,17 +147,22 @@ export class MockSocialApi implements SocialApi, SignerApi {
         if (target === identity.npub || target === identity.pubkey) return fail('SELF_FOLLOW', 'That is your own key.');
         const existing = this.snapshot.contacts.find(c => c.npub === target || c.pubkey === target);
         if (existing) return { ...this.report(), acceptedBy: [] };
-        this.snapshot.contacts.push({ pubkey: target, npub: target.startsWith('npub1') ? target : 'npub1examplecontactonly', petname: petname || null, relayHint: null, profile: null });
+        // Add back: a follower you follow becomes a friend at once.
+        const follower = this.snapshot.followers.find(c => c.npub === target || c.pubkey === target);
+        this.snapshot.followers = this.snapshot.followers.filter(c => c !== follower);
+        this.snapshot.contacts.push(follower ? { ...follower, petname: petname || null }
+            : { pubkey: target, npub: target.startsWith('npub1') ? target : 'npub1examplecontactonly', petname: petname || null, relayHint: null, profile: null, followsMe: false });
+        if (follower && this.local && !this.appearOffline) this.sendPresenceTo([follower.pubkey], 'online');
         return this.report();
     }
     async unfollow(pubkey: string): Promise<UnfollowReport> {
         this.requireIdentity(true);
-        if (this.presenceShared.includes(pubkey)) {
-            if (this.presenceEnabled) this.sendPresenceTo([pubkey], true);
-            this.presenceShared = this.presenceShared.filter(key => key !== pubkey);
-        }
-        const npub = this.snapshot.contacts.find(contact => contact.pubkey === pubkey)?.npub;
-        if (npub) this.receivedPresence.delete(npub);
+        const contact = this.snapshot.contacts.find(contact => contact.pubkey === pubkey);
+        // A friend who is no longer one gets Offline once.
+        if (contact?.followsMe && this.local && !this.appearOffline) this.sendPresenceTo([pubkey], 'offline');
+        if (contact) this.receivedPresence.delete(contact.npub);
+        // They still follow you: they move back to "Add back".
+        if (contact?.followsMe) this.snapshot.followers.push({ ...contact, petname: null, relayHint: null });
         const before = this.snapshot.contacts.length;
         this.snapshot.contacts = this.snapshot.contacts.filter(c => c.pubkey !== pubkey);
         return { ...this.report(), offlineUndelivered: [], ...(before === this.snapshot.contacts.length ? { acceptedBy: [] } : {}) };

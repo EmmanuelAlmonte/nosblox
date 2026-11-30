@@ -118,9 +118,9 @@ export const gameFixtures: Game[] = [
     ...['Rainbow Six Siege', 'Deadlock', 'HELLDIVERS 2'].map(title => ({ id: title, title, version: 'not measured', source: 'Steam', policy: 'mods-off' as const, note: 'Online / anti-cheat policy · Mods off' })),
 ];
 export const friendFixtures: Friend[] = [
-    { id: 'a'.repeat(64), name: 'Alex', npub: 'npub1examplealex', presence: 'playing', activity: 'Playing SkyCraft', packageId: 'skycraft' },
-    { id: 'b'.repeat(64), name: 'Casey', npub: 'npub1examplecasey', presence: 'playing', activity: 'Playing FalloutCraft', packageId: 'falloutcraft' },
-    { id: 'c'.repeat(64), name: 'Sam', npub: 'npub1examplesam', presence: 'online', activity: 'In nosblox' },
+    { id: 'a'.repeat(64), name: 'Alex', npub: 'npub1examplealex', presence: 'online', activity: 'Online', packageId: 'skycraft' },
+    { id: 'b'.repeat(64), name: 'Casey', npub: 'npub1examplecasey', presence: 'online', activity: 'Online', packageId: 'falloutcraft' },
+    { id: 'c'.repeat(64), name: 'Sam', npub: 'npub1examplesam', presence: 'online', activity: 'Online' },
     { id: 'd'.repeat(64), name: 'Riley', npub: 'npub1exampleriley', presence: 'offline', activity: 'Last seen yesterday' },
 ];
 /** Synthetic consent states only. No received invite is accepted automatically. */

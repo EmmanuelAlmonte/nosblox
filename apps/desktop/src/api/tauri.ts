@@ -210,7 +210,7 @@ export class TauriApi implements LauncherApi, DataCache {
     removeIdentity(confirmed: boolean): Promise<void> { return this.invoke('identity_remove', { confirmed }); }
     getSocial(): Promise<SocialSnapshot | null> { return this.invoke('social_get'); }
     getPresence(): Promise<import('./types').PresenceView> { return this.invoke('presence_get'); }
-    setPresence(enabled: boolean, shared: string[]): Promise<import('./types').PresenceSetResult> { return this.invoke('presence_set', { enabled, shared: [...shared] }); }
+    setPresence(appearOffline: boolean): Promise<import('./types').PresenceSetResult> { return this.invoke('presence_set', { appearOffline }); }
     syncSocial(): Promise<SyncReport> { return this.invoke('social_sync'); }
     follow(target: string, petname?: string): Promise<PublishReport> { return this.invoke('social_follow', { target, petname }); }
     unfollow(pubkey: string): Promise<import('./types').UnfollowReport> { return this.invoke('social_unfollow', { pubkey }); }

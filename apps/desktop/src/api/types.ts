@@ -192,7 +192,7 @@ export interface Friend {
     id: string;
     name: string;
     npub: string;
-    presence: 'playing' | 'online' | 'offline' | 'unknown';
+    presence: 'online' | 'offline' | 'unknown';
     activity: string;
     packageId?: string;
     /** Computed on every mock read when packageId is present. */
@@ -484,11 +484,14 @@ export interface RelayEntry { url: string; read: boolean; write: boolean; privat
 export interface SocialProfile { name: string | null; displayName: string | null; about: string | null; nip05: string | null; }
 /** Per field: omitted = unchanged, '' = remove, text = set. */
 export interface ProfileEdit { name?: string; displayName?: string; about?: string; }
-export interface Contact { pubkey: string; npub: string; petname: string | null; relayHint: string | null; profile: SocialProfile | null; }
+/** `followsMe`: this person's follow list follows you back. A friend is a mutual follow (a contact with `followsMe`). */
+export interface Contact { pubkey: string; npub: string; petname: string | null; relayHint: string | null; profile: SocialProfile | null; followsMe: boolean; }
 export interface SocialSnapshot {
     owner: string;
     ownProfile: SocialProfile | null;
     contacts: Contact[];
+    /** People who follow you but whom you don't follow yet ("Add back"). */
+    followers: Contact[];
     relays: RelayEntry[];
     /** Unix seconds of the last sync where at least one relay answered. */
     syncedAt: number | null;
@@ -516,7 +519,8 @@ export type SocialErrorCode =
 export interface SignerAuthRequest { host: string; url: string; }
 export interface SocialApi {
     getPresence(): Promise<PresenceView>;
-    setPresence(enabled: boolean, shared: string[]): Promise<PresenceSetResult>;
+    /** The one global choice: true hides your status from every friend. */
+    setPresence(appearOffline: boolean): Promise<PresenceSetResult>;
     getIdentity(): Promise<Identity | null>;
     createIdentity(): Promise<Identity>;
     /** nsec1… or 64-hex secret. */
@@ -536,8 +540,8 @@ export interface SocialApi {
     setRelays(relays: RelayEntry[]): Promise<PublishReport>;
 }
 
-export const MAX_PRESENCE_RECIPIENTS = 64;
-export type PresenceState = 'playing' | 'online' | 'away' | 'offline' | 'unknown';
+/** Friends see Online or Offline only. `unknown`: no status received yet. */
+export type PresenceState = 'online' | 'offline' | 'unknown';
 /** Received presence is memory-only. Timestamps are Unix seconds. */
 export interface ContactPresence {
     npub: string;
@@ -547,13 +551,14 @@ export interface ContactPresence {
     sentAt: number;
     expiresAt: number;
 }
+/** Friends (mutual follows) see your status automatically unless you appear offline. */
 export interface PresenceView {
-    enabled: boolean;
-    shared: { pubkey: string; npub: string }[];
+    appearOffline: boolean;
+    /** Friends' received status; still received while you appear offline. */
     contacts: ContactPresence[];
     live: boolean;
     /** Per read relay: whether it carries friends' status and, if not, why (`RELAY_AUTH_REQUIRED: …`, `RELAY_AUTH_REFUSED: …` or a plain reason).
-     *  The back end always sends it (empty while sharing is off). The mock sends it too; PresenceSettings lists the relays that are not live. Optional so a view without it still renders. */
+     *  The back end sends it for a local identity. The mock sends it too; PresenceSettings lists the relays that are not live. Optional so a view without it still renders. */
     relays?: { url: string; live: boolean; error: string | null }[];
     settingsError: string | null;
 }

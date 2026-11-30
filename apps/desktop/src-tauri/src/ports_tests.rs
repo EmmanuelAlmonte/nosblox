@@ -1514,20 +1514,8 @@ fn fixture_import_install_lobby_and_title_through_the_cli() {
     f.unset("not-ready");
     // No lobby host: no join details and no error.
     assert_eq!(f.ports.lobby().unwrap(), None);
-    assert_eq!(f.ports.playing().unwrap(), None);
     fs::write(f.root.join("hosting"), "10.0.0.197:4567").unwrap();
     assert_eq!(f.ports.lobby().unwrap(), Some(port_lobby()));
-    // Presence: "BO2Rust" from the manifest repo without ".git" (S5.3, P4.6).
-    assert_eq!(
-        f.ports.playing().unwrap(),
-        Some(("bo2rust".to_string(), "BO2Rust".to_string()))
-    );
-    fs::remove_file(f.root.join("hosting")).unwrap();
-    fs::write(f.root.join("joining"), "10.0.0.197:4567").unwrap();
-    assert_eq!(
-        f.ports.playing().unwrap(),
-        Some(("bo2rust".to_string(), "BO2Rust".to_string()))
-    );
 }
 
 /// The hub's CLI seam pointed at a stand-in CLI: the same `Ports` methods and the
@@ -1548,9 +1536,6 @@ impl PackageLookup for PortLookup {
             }
             Ok(self.port_install().await?.map(|port| port.package))
         })
-    }
-    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
-        Box::pin(with_ports(Ok(self.0.clone()), Ports::playing))
     }
     fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
         Box::pin(with_ports(Ok(self.0.clone()), Ports::install))
@@ -1643,6 +1628,9 @@ impl Friends {
         );
         a.social_follow(b_pk.clone(), None).await.unwrap();
         b.social_follow(a_pk.clone(), None).await.unwrap();
+        // Each learns the other follows back: a friend is a mutual follow.
+        a.social_sync().await.unwrap();
+        b.social_sync().await.unwrap();
         Self {
             a,
             b,
@@ -2075,47 +2063,6 @@ async fn sees(
     panic!("expected {state:?} {package:?} presence");
 }
 
-#[tokio::test]
-async fn ja13_presence_reads_playing_bo2rust_while_a_session_runs() {
-    let (_relay, url) = local_relay().await;
-    let (host_cli, guest_cli) = (Fake::port("presence-host"), Fake::port("presence-guest"));
-    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
-    let (a, b) = (&friends.a, &friends.b);
-    let runtime = PortRuntime::default();
-    let a_npub = nosblox_social::npub(&nosblox_social::parse_public_key(&friends.a_pk).unwrap());
-    b.presence_set(true, vec![]).await.unwrap();
-    a.presence_set(true, vec![friends.b_pk.clone()])
-        .await
-        .unwrap();
-    sees(b, &a_npub, ContactPresenceState::Online, None).await;
-    // The receiving side keeps at most one status per sender every 10 s.
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    host(
-        a,
-        &runtime,
-        host_cli.ports.clone(),
-        PORT_PACKAGE.into(),
-        true,
-        vec![routed("10.0.0.197")],
-    )
-    .await
-    .unwrap();
-    sees(
-        b,
-        &a_npub,
-        ContactPresenceState::Playing,
-        Some(("bo2rust", "BO2Rust")),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    stop(a, &runtime, host_cli.ports.clone(), PORT_PACKAGE.into())
-        .await
-        .unwrap();
-    // After Stop it returns to Online at once (P4.7).
-    sees(b, &a_npub, ContactPresenceState::Online, None).await;
-    friends.shutdown().await;
-}
-
 /// JF7: while a lobby runs, `watch` sends join details to a friend who just accepted,
 /// with no Invites panel check on the host (that one runs every 90 s).
 #[tokio::test]
@@ -2191,10 +2138,8 @@ async fn watch_follows_a_session_that_ends_by_itself() {
     let (a, b) = (&friends.a, &friends.b);
     let runtime = PortRuntime::default();
     let a_npub = nosblox_social::npub(&nosblox_social::parse_public_key(&friends.a_pk).unwrap());
-    b.presence_set(true, vec![]).await.unwrap();
-    a.presence_set(true, vec![friends.b_pk.clone()])
-        .await
-        .unwrap();
+    // Friends see each other's status with no setting (D6).
+    a.presence_set(false).await.unwrap();
     sees(b, &a_npub, ContactPresenceState::Online, None).await;
     let id = a
         .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
@@ -2207,8 +2152,6 @@ async fn watch_follows_a_session_that_ends_by_itself() {
     b.invites_sync().await.unwrap();
     b.invite_respond(id, true).await.unwrap();
     a.invites_sync().await.unwrap();
-    // The receiving side keeps at most one status per sender every 10 s.
-    tokio::time::sleep(Duration::from_secs(11)).await;
     host(
         a,
         &runtime,
@@ -2220,14 +2163,8 @@ async fn watch_follows_a_session_that_ends_by_itself() {
     .await
     .unwrap();
     assert_eq!(sessions_sent(a).await, 1);
-    sees(
-        b,
-        &a_npub,
-        ContactPresenceState::Playing,
-        Some(("bo2rust", "BO2Rust")),
-    )
-    .await;
-    tokio::time::sleep(Duration::from_secs(11)).await;
+    // Online or Offline only: hosting does not change what friends see.
+    sees(b, &a_npub, ContactPresenceState::Online, None).await;
     assert!(runtime.start_watch());
     host_cli.unset("hosting");
     let looks = std::sync::atomic::AtomicUsize::new(0);

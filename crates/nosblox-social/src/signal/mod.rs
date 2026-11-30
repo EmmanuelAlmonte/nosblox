@@ -31,6 +31,9 @@ pub const WRAP_TIMESTAMP_TWEAK_SECS: u64 = 172800;
 pub const WRAP_EXPIRATION_SECS: u64 = 86_400 + 172_800;
 
 pub const MAX_PRESENCE_TTL_SECS: u64 = 600;
+/// A sent status expires after 3 minutes; the app refreshes it every minute, so
+/// a closed or disconnected app shows offline within 3 minutes (D6).
+pub const PRESENCE_SEND_TTL_SECS: u64 = 180;
 pub const MAX_INVITE_TTL_SECS: u64 = 86400;
 pub const MAX_INVITE_RESPONSE_TTL_SECS: u64 = 86400;
 pub const MAX_SESSION_TTL_SECS: u64 = 43200;

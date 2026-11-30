@@ -399,8 +399,10 @@ describe('package invite dialog and button', () => {
     it('uses social contacts in real mode, sends each selected hex pubkey and reports each outcome', async () => {
         const api = new MockApi(0); const social = (await api.getSocial())!;
         social.contacts = [
-            { pubkey: 'b'.repeat(64), npub: 'npub1exampleb', petname: 'Nickname', relayHint: null, profile: { displayName: 'Beta', name: 'Other', about: null, nip05: null } },
-            { pubkey: 'a'.repeat(64), npub: 'npub1examplea', petname: 'Alpha', relayHint: null, profile: null },
+            { pubkey: 'b'.repeat(64), npub: 'npub1exampleb', petname: 'Nickname', relayHint: null, profile: { displayName: 'Beta', name: 'Other', about: null, nip05: null }, followsMe: true },
+            { pubkey: 'a'.repeat(64), npub: 'npub1examplea', petname: 'Alpha', relayHint: null, profile: null, followsMe: true },
+            // A one-way follow is not a friend and is never offered for an invite.
+            { pubkey: 'c'.repeat(64), npub: 'npub1examplec', petname: 'OneWay', relayHint: null, profile: null, followsMe: false },
         ]; social.privateOnly = true;
         vi.spyOn(api, 'getSocial').mockResolvedValue(social); const fixtures = vi.spyOn(api, 'listFriends');
         const send = vi.spyOn(api, 'sendInvite').mockRejectedValueOnce('IDENTITY_REMOTE: detail'); const notify = vi.fn(); const changed = vi.fn();
@@ -422,7 +424,7 @@ describe('package invite dialog and button', () => {
     it('keeps the mock friends fixtures', async () => {
         mode.mock = true; const api = new MockApi(0); const fixtures = vi.spyOn(api, 'listFriends');
         mounted = mount(() => React.createElement(InviteDialog, { api, id: 'skycraft', revision: 0, notify: vi.fn(), onClose: vi.fn() })); await settle(); mounted!.render();
-        expect(fixtures).toHaveBeenCalledOnce(); expect(mounted!.html()).toContain('Alex'); expect(mounted!.html()).toContain('playing ·');
+        expect(fixtures).toHaveBeenCalledOnce(); expect(mounted!.html()).toContain('Alex'); expect(mounted!.html()).toContain('online ·');
     });
     it.each(['remote', 'read-only'] as const)('does not offer invite actions in the %s dialog', async kind => {
         const api = new MockApi(0); vi.spyOn(api, 'getIdentity').mockResolvedValue({ ...local, kind });

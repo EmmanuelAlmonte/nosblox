@@ -74,9 +74,9 @@ const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleown
 function contact(pubkey: string, fields: { displayName?: string; name?: string; petname?: string; nip05?: string } = {}): Contact {
     const profile = fields.displayName || fields.name || fields.nip05
         ? { displayName: fields.displayName ?? null, name: fields.name ?? null, about: null, nip05: fields.nip05 ?? null } : null;
-    return { pubkey, npub: `npub1${pubkey}example${pubkey}tail`, petname: fields.petname ?? null, relayHint: null, profile };
+    return { pubkey, npub: `npub1${pubkey}example${pubkey}tail`, petname: fields.petname ?? null, relayHint: null, profile, followsMe: true };
 }
-const snapshotOf = (contacts: Contact[]): SocialSnapshot => ({ owner: 'owner', ownProfile: null, relays: [], contacts, syncedAt: null, relayListPublished: false, privateOnly: false });
+const snapshotOf = (contacts: Contact[]): SocialSnapshot => ({ owner: 'owner', ownProfile: null, relays: [], contacts, followers: [], syncedAt: null, relayListPublished: false, privateOnly: false });
 const many = (count: number) => Array.from({ length: count }, (_, i) => contact(`p${i}`, { displayName: `Person ${i}` }));
 async function panel(snapshot: SocialSnapshot | null, identity: Identity | null = local, settings = () => {}) {
     const api = new MockApi(0);
@@ -153,7 +153,7 @@ describe('friends panel actions', () => {
         expect(mounted!.html()).toContain('aria-label="0 friends"'); expect(mounted!.html()).toContain('No friends yet.');
         expect(mounted!.html()).not.toContain('Confirm unfollow'); expect(mounted!.html()).not.toContain('aria-label="Unfollow Ann"');
         expect(mounted!.html()).toContain('role="alert"');
-        expect(mounted!.html()).toContain('Couldn&#x27;t tell Ann you went offline. Their app will show you as away until it expires.');
+        expect(mounted!.html()).toContain('Couldn&#x27;t tell Ann you went offline. Their app shows you as offline within 3 minutes.');
         expect(mounted!.html()).not.toContain(ann.npub);
     });
     it('toggles the add form, cancels by clearing and hiding it, and hides it after a follow', async () => {
@@ -203,7 +203,7 @@ describe('friends panel actions', () => {
     });
     it('shows empty-list text with an add hint only for signing identities', async () => {
         await panel(snapshotOf([]));
-        expect(mounted!.html()).toContain('<p>No friends yet.</p><p class="hint">Add one with their npub.</p>');
+        expect(mounted!.html()).toContain('<p>No friends yet.</p><p class="hint">Add one with their npub. You become friends once they follow you back.</p>');
         expect(mounted!.html()).toContain('aria-label="0 friends">0</span>');
         mounted!.unmount(); hooks.states = []; hooks.dependencies = []; hooks.cleanups = [];
         await panel(snapshotOf([]), { ...local, kind: 'read-only' });

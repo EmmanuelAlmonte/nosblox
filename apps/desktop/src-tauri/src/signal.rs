@@ -21,9 +21,6 @@ pub(crate) type Lookup<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> +
 pub(crate) trait PackageLookup: Send + Sync {
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage>;
     fn installed<'a>(&'a self, id: &'a str) -> Lookup<'a, Option<InstalledPackage>>;
-    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
-        Box::pin(async { Ok(None) })
-    }
     /// This PC's BO2Rust for the port check (SD7): None unless built, approved and
     /// imported complete.
     fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
@@ -55,7 +52,7 @@ pub(crate) async fn with_ports<T: Send + 'static>(
 
 /// The CLI transport runs only on Windows, and only when the CLI exists.
 fn cli_available() -> Result<bool, String> {
-    Ok(cfg!(windows) && bridge::CliBridge::locate()?.binary.is_file())
+    Ok(cfg!(any(windows, target_os = "macos")) && bridge::CliBridge::locate()?.binary.is_file())
 }
 
 fn json_value(text: &str) -> Result<InvokeBody, String> {
@@ -95,57 +92,8 @@ pub(crate) fn catalog_package(id: &str, manifest: &str) -> Result<InstalledPacka
     })
 }
 
-/// The presence title: the manifest repo's last path segment without `.git`
-/// ("BO2Rust", "SkyCraft"), else the package id; at most 64 characters.
-pub(crate) fn repo_title(repo: Option<&str>, id: &str) -> String {
-    repo.and_then(|repo| repo.trim_end_matches('/').rsplit('/').next())
-        .map(|name| name.strip_suffix(".git").unwrap_or(name))
-        .filter(|title| !title.is_empty())
-        .unwrap_or(id)
-        .chars()
-        .take(64)
-        .collect()
-}
-
-/// The presence title read from `catalog <id>` JSON on the Rust side.
-pub(crate) fn catalog_title(id: &str, manifest: &str) -> Result<String, String> {
-    let InvokeBody::Json(value) = json_value(manifest)? else {
-        return Err(ipc_error("JSON required"));
-    };
-    Ok(repo_title(value["repo"].as_str(), id))
-}
-
 pub(crate) struct CliPackages;
 impl CliPackages {
-    /// `bo2rust` while `port-status` shows a running session of any kind (S5.3).
-    pub(crate) fn active_port(status: &str) -> Result<Option<String>, String> {
-        let InvokeBody::Json(value) = json_value(status)? else {
-            return Err(ipc_error("JSON required"));
-        };
-        if value["package"] != PORT_PACKAGE || !value["session"].is_object() {
-            return Err(ipc_error("port status required"));
-        }
-        Ok((value["session"]["running"].as_bool() == Some(true)).then(|| PORT_PACKAGE.into()))
-    }
-    pub(crate) fn active_package(body: InvokeResponseBody) -> Result<Option<String>, String> {
-        let InvokeBody::Json(value) = InvokeBody::Json(body.deserialize().map_err(ipc_error)?)
-        else {
-            return Err(ipc_error("JSON required"));
-        };
-        let entries = value
-            .as_array()
-            .ok_or_else(|| ipc_error("status array required"))?;
-        // The supported catalog is bounded to SkyCraft. Unknown packages never
-        // turn into lookups, paths or activity shared with friends.
-        Ok(entries
-            .iter()
-            .find(|entry| {
-                entry["package"] == "skycraft"
-                    && entry["session_active"].as_bool() == Some(true)
-                    && entry["session_error"].as_str().is_none_or(str::is_empty)
-            })
-            .map(|_| "skycraft".to_string()))
-    }
     fn installed_status(
         id: &str,
         body: InvokeResponseBody,
@@ -185,25 +133,6 @@ fn body_text(body: InvokeResponseBody) -> Result<String, String> {
 }
 
 impl PackageLookup for CliPackages {
-    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
-        Box::pin(async {
-            if !cli_available()? {
-                return Ok(None);
-            }
-            if let Some(id) =
-                Self::active_package(bridge::status().await?.body().map_err(ipc_error)?)?
-            {
-                // Read the title from the admitted manifest on the Rust side.
-                let body = bridge::package_get(id.clone())
-                    .await?
-                    .body()
-                    .map_err(ipc_error)?;
-                let title = catalog_title(&id, &body_text(body)?)?;
-                return Ok(Some((id, title)));
-            }
-            with_ports(Ports::locate(), Ports::playing).await
-        })
-    }
     fn package<'a>(&'a self, id: &'a str) -> Lookup<'a, InstalledPackage> {
         Box::pin(async move {
             if id == PORT_PACKAGE {

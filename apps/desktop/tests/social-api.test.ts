@@ -6,7 +6,7 @@ import type { Contact, SocialApi, SocialSnapshot } from '../src/api/types';
 
 const identity = { kind: 'local', pubkey: 'owner', npub: 'npub1abcdexamplewxyz' } as const;
 const emptyProfile = { name: null, displayName: null, about: null, nip05: null };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, contacts: [], relays: [], syncedAt: null, relayListPublished: false, privateOnly: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, contacts: [], followers: [], relays: [], syncedAt: null, relayListPublished: false, privateOnly: false };
 function setup(data: Record<string, unknown> = {}) {
     const invoke = vi.fn(async (command: string) => data[command]);
     vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
@@ -65,10 +65,10 @@ describe('social command contract', () => {
     });
     it('maps friends without inventing presence, with every name fallback', async () => {
         const contacts: Contact[] = [
-            { pubkey: 'a', npub: identity.npub, petname: 'Nick', relayHint: null, profile: { ...emptyProfile, displayName: 'Display', name: 'Name' } },
-            { pubkey: 'b', npub: identity.npub, petname: 'Nick', relayHint: null, profile: { ...emptyProfile, name: 'Name' } },
-            { pubkey: 'c', npub: identity.npub, petname: 'Nick', relayHint: null, profile: null },
-            { pubkey: 'd', npub: identity.npub, petname: null, relayHint: null, profile: null },
+            { pubkey: 'a', npub: identity.npub, petname: 'Nick', relayHint: null, profile: { ...emptyProfile, displayName: 'Display', name: 'Name' }, followsMe: true },
+            { pubkey: 'b', npub: identity.npub, petname: 'Nick', relayHint: null, profile: { ...emptyProfile, name: 'Name' }, followsMe: true },
+            { pubkey: 'c', npub: identity.npub, petname: 'Nick', relayHint: null, profile: null, followsMe: true },
+            { pubkey: 'd', npub: identity.npub, petname: null, relayHint: null, profile: null, followsMe: true },
         ];
         const { api } = setup({ social_get: { ...snapshot, contacts } });
         expect(await api.listFriends()).toEqual(contacts.map((c, i) => ({ id: c.pubkey, npub: c.npub, name: ['Display', 'Name', 'Nick', 'npub1abcd…wxyz'][i], presence: 'unknown', activity: '' })));

@@ -515,9 +515,6 @@ code {
   border:2px solid var(--color-surface-1);
   background:var(--color-text-subtle)
 }
-.friend .presence-playing:after {
-  background:var(--color-positive)
-}
 .friend .presence-online:after {
   background:var(--color-accent)
 }

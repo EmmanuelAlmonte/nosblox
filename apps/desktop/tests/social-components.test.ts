@@ -110,7 +110,7 @@ beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hook
 afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
 const remote: Identity = { ...local, kind: 'remote' };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' } }], syncedAt: null, relayListPublished: false, privateOnly: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [{ pubkey: 'friend', npub: 'npub1examplefriend', petname: 'Nickname', relayHint: null, profile: { name: 'Name', displayName: 'Display', about: null, nip05: 'friend@example.test' }, followsMe: true }], followers: [], syncedAt: null, relayListPublished: false, privateOnly: false };
 const privateRelayMessage = 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.';
 describe('identity forms', () => {
     it.each(['success', 'failure'] as const)('connects a signer, waits for approval and clears the field on %s', async outcome => {
@@ -260,12 +260,12 @@ describe('friends panel', () => {
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed }));
         await settle(); mounted.render(); return { api, get, sync, changed };
     }
-    it('loads cached contacts then syncs once and renders unverified claims without presence', async () => {
+    it('loads cached contacts then syncs once and renders unverified claims, offline until a status arrives', async () => {
         const { get, sync } = await friends();
         expect(get).toHaveBeenCalledOnce(); expect(sync).toHaveBeenCalledOnce();
         expect(get.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
         expect(mounted!.html()).toContain('Display'); expect(mounted!.html()).toContain('claims friend@example.test');
-        expect(mounted!.html()).not.toMatch(/verified|presence-|online|unknown/i);
+        expect(mounted!.html()).not.toMatch(/verified|unknown/i); expect(mounted!.html()).toContain('presence-dot presence-offline');
         expect(mounted!.html()).toContain('Not synced yet');
     });
     it('adds with an optional nickname and confirms unfollow', async () => {

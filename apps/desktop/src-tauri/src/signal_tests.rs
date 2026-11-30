@@ -1499,34 +1499,8 @@ fn port_join_takes_only_a_current_joinable_bo2rust_lobby() {
 }
 
 #[test]
-fn presence_titles_and_port_sessions_come_from_the_cli() {
-    assert_eq!(
-        repo_title(Some("https://github.com/MarniBands/BO2Rust.git"), "bo2rust"),
-        "BO2Rust"
-    );
-    assert_eq!(
-        repo_title(Some("https://github.com/chasmlol/SkyCraft"), "skycraft"),
-        "SkyCraft"
-    );
-    assert_eq!(repo_title(Some("https://example.test/Game/"), "x"), "Game");
-    for fallback in [
-        None,
-        Some(""),
-        Some(".git"),
-        Some("https://example.test/.git"),
-    ] {
-        assert_eq!(repo_title(fallback, "bo2rust"), "bo2rust");
-    }
-    assert_eq!(
-        repo_title(
-            Some(&format!("https://example.test/{}", "a".repeat(100))),
-            "x"
-        )
-        .len(),
-        64
-    );
+fn catalog_package_reads_the_pinned_version() {
     let manifest = r#"{"id":"bo2rust","version":"0.2.0","repo":"https://github.com/MarniBands/BO2Rust.git","artifacts":[]}"#;
-    assert_eq!(catalog_title("bo2rust", manifest).unwrap(), "BO2Rust");
     assert_eq!(
         catalog_package("bo2rust", manifest).unwrap(),
         InstalledPackage {
@@ -1537,25 +1511,6 @@ fn presence_titles_and_port_sessions_come_from_the_cli() {
     );
     assert!(catalog_package("skycraft", manifest).is_err());
     assert!(catalog_package("bo2rust", &manifest.replace("0.2.0", "UNRESOLVED")).is_err());
-    let status = |session: &str| format!(r#"{{"package":"bo2rust","session":{session}}}"#);
-    for kind in ["play", "host", "join"] {
-        assert_eq!(
-            CliPackages::active_port(&status(&format!(r#"{{"running":true,"kind":"{kind}"}}"#)))
-                .unwrap(),
-            Some("bo2rust".into())
-        );
-    }
-    for idle in [
-        r#"{"running":false,"kind":"host"}"#,
-        r#"{"running":"true"}"#,
-        r#"{}"#,
-    ] {
-        assert_eq!(CliPackages::active_port(&status(idle)).unwrap(), None);
-    }
-    assert!(
-        CliPackages::active_port(r#"{"package":"skycraft","session":{"running":true}}"#).is_err()
-    );
-    assert!(CliPackages::active_port(r#"{"package":"bo2rust"}"#).is_err());
 }
 
 #[tokio::test]

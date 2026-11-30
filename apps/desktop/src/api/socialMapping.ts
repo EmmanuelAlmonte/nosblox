@@ -31,6 +31,8 @@ export function identityProfile(identity: Identity | null, snapshot: SocialSnaps
     return { displayName, avatarInitial: displayName.slice(0, 1).toUpperCase(), npub: identity.npub };
 }
 export const contactFriend = (contact: Contact): Friend => ({ id: contact.pubkey, name: contactName(contact), npub: contact.npub, presence: 'unknown', activity: '' });
+/** Friends are mutual follows: you follow them and they follow you back. */
+export const mutualFriends = (contacts: readonly Contact[]): Contact[] => contacts.filter(contact => contact.followsMe);
 
 /** Temporary adapter for the existing pending-invite card; S4b reads the full state. */
 export function inviteCard(invite: ReceivedInvite, pkg: LauncherPackage, availability: Joinability, contact?: Contact): Invite {

@@ -4,7 +4,7 @@
 
 use crate::relays::{validate_relay_entry, validate_relay_list, validate_relay_url};
 use crate::{
-    Contact, ErrorCode, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_CONTACTS_EVENT_BYTES,
+    Contact, ErrorCode, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_CONTACTS_EVENT_BYTES, MAX_FOLLOWERS,
     MAX_METADATA_EVENT_BYTES, MAX_NAME_CHARS, MAX_NIP05_CHARS, MAX_PETNAME_CHARS,
     MAX_RELAY_LIST_EVENT_BYTES, MAX_RELAYS, ProfileView, RelayEntry, Result, SocialConfig,
     SocialError, SocialSnapshot, npub,
@@ -117,6 +117,10 @@ pub struct StoredSocial {
     /// Newest kind-0 per contact, keyed by hex pubkey. Only for pubkeys in the follow list.
     pub profiles: BTreeMap<String, CachedProfile>,
     pub synced_at: Option<u64>,
+    /// People whose newest follow list follows the owner, keyed by hex pubkey, with
+    /// that list's `created_at`. Replaced at each sync that a relay answered.
+    #[serde(default)]
+    pub followers: BTreeMap<String, u64>,
 }
 
 impl StoredSocial {
@@ -130,6 +134,7 @@ impl StoredSocial {
             local_relays: None,
             profiles: BTreeMap::new(),
             synced_at: None,
+            followers: BTreeMap::new(),
         }
     }
 
@@ -167,13 +172,7 @@ impl StoredSocial {
                 self.prune_profiles();
             }
             true
-        } else if event.kind == Kind::Metadata
-            && self.contacts_event.as_ref().is_some_and(|contacts| {
-                contacts_from_event(contacts)
-                    .iter()
-                    .any(|(pk, _, _)| *pk == event.pubkey)
-            })
-        {
+        } else if event.kind == Kind::Metadata && self.profile_wanted(&pubkey) {
             if self
                 .profiles
                 .get(&pubkey)
@@ -263,6 +262,53 @@ impl StoredSocial {
         result
     }
 
+    /// Contacts and followers: the people whose kind-0 profile is cached.
+    fn profile_wanted(&self, pubkey: &str) -> bool {
+        self.followers.contains_key(pubkey)
+            || self.contacts_event.as_ref().is_some_and(|contacts| {
+                contacts_from_event(contacts)
+                    .iter()
+                    .any(|(pk, _, _)| pk.to_hex() == pubkey)
+            })
+    }
+
+    /// Replaces the follower set from kind-3 lists fetched with `#p` = owner.
+    /// Each event must verify, fit the size limit, be the author's newest seen in
+    /// this batch, and really list the owner. Relays keep only an author's newest
+    /// kind 3, so an author missing from the batch no longer follows the owner.
+    pub fn set_followers(&mut self, events: &[Event]) {
+        let Ok(owner) = PublicKey::from_hex(&self.owner) else {
+            return;
+        };
+        let mut newest: BTreeMap<String, &Event> = BTreeMap::new();
+        for event in events {
+            if event.kind != Kind::ContactList
+                || event.pubkey == owner
+                || event.as_json().len() > MAX_CONTACTS_EVENT_BYTES
+                || event.verify().is_err()
+            {
+                continue;
+            }
+            let slot = newest.entry(event.pubkey.to_hex()).or_insert(event);
+            if event.created_at > slot.created_at
+                || (event.created_at == slot.created_at && event.id < slot.id)
+            {
+                *slot = event;
+            }
+        }
+        self.followers = newest
+            .into_iter()
+            .filter(|(_, event)| {
+                contacts_from_event(event)
+                    .iter()
+                    .any(|(pk, _, _)| *pk == owner)
+            })
+            .map(|(pk, event)| (pk, event.created_at.as_secs()))
+            .take(MAX_FOLLOWERS)
+            .collect();
+        self.prune_profiles();
+    }
+
     /// Public view for the UI. Contacts in follow-list order, each with its cached profile.
     pub fn to_snapshot(&self, config: &SocialConfig, privacy: &RelayPrivacy) -> SocialSnapshot {
         SocialSnapshot {
@@ -280,8 +326,32 @@ impl StoredSocial {
                     petname,
                     relay_hint,
                     profile: self.profiles.get(&pk.to_hex()).map(|p| p.profile.clone()),
+                    follows_me: self.followers.contains_key(&pk.to_hex()),
                 })
                 .collect(),
+            followers: {
+                let followed: BTreeSet<String> = self
+                    .contacts_event
+                    .as_ref()
+                    .map(contacts_from_event)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(pk, _, _)| pk.to_hex())
+                    .collect();
+                self.followers
+                    .keys()
+                    .filter(|pk| !followed.contains(*pk))
+                    .filter_map(|pk| PublicKey::from_hex(pk).ok())
+                    .map(|pk| Contact {
+                        pubkey: pk.to_hex(),
+                        npub: npub(&pk),
+                        petname: None,
+                        relay_hint: None,
+                        profile: self.profiles.get(&pk.to_hex()).map(|p| p.profile.clone()),
+                        follows_me: true,
+                    })
+                    .collect()
+            },
             relays: self.effective_relays(config, privacy),
             synced_at: self.synced_at,
             relay_list_published: self.relay_list_event.is_some(),
@@ -298,7 +368,9 @@ impl StoredSocial {
             .into_iter()
             .map(|(pk, _, _)| pk.to_hex())
             .collect();
-        self.profiles.retain(|pk, _| contacts.contains(pk));
+        let followers = &self.followers;
+        self.profiles
+            .retain(|pk, _| contacts.contains(pk) || followers.contains_key(pk));
     }
 }
 
@@ -520,6 +592,55 @@ mod tests {
             .custom_created_at(Timestamp::from_secs(time))
             .finalize(keys)
             .unwrap()
+    }
+
+    #[test]
+    fn followers_are_newest_lists_naming_the_owner_and_mark_friends() {
+        let owner = Keys::generate();
+        let friend = Keys::generate();
+        let fan = Keys::generate();
+        let gone = Keys::generate();
+        let me = owner.public_key().to_hex();
+        let names = |keys: &Keys, time: u64, who: &[&str]| {
+            event(
+                keys,
+                Kind::ContactList,
+                time,
+                "",
+                who.iter().map(|pk| tag(&["p", pk])).collect(),
+            )
+        };
+        let mut stored = StoredSocial::empty(&owner.public_key());
+        assert!(stored.offer(&names(&owner, 5, &[&friend.public_key().to_hex()])));
+        // Same id and signature, changed time: the signature no longer verifies.
+        let mut forged = names(&gone, 9, &[&me]);
+        forged.created_at = Timestamp::from_secs(10);
+        stored.set_followers(&[
+            names(&friend, 3, &[&me]),
+            names(&fan, 4, &[&me]),
+            // Newest list of `gone` no longer names the owner.
+            names(&gone, 2, &[&me]),
+            names(&gone, 7, &[]),
+            // The owner's own list and a bad signature never count.
+            names(&owner, 9, &[&me]),
+            forged,
+        ]);
+        assert_eq!(
+            stored.followers.keys().cloned().collect::<BTreeSet<_>>(),
+            [friend.public_key().to_hex(), fan.public_key().to_hex()].into()
+        );
+        let view = stored.to_snapshot(
+            &SocialConfig::production(std::env::temp_dir()),
+            &RelayPrivacy::default(),
+        );
+        assert_eq!(view.contacts.len(), 1);
+        assert!(view.contacts[0].follows_me);
+        assert_eq!(view.followers.len(), 1);
+        assert_eq!(view.followers[0].pubkey, fan.public_key().to_hex());
+        // A follower's profile is cached for the Add back row.
+        assert!(stored.offer(&event(&fan, Kind::Metadata, 1, r#"{"name":"Fan"}"#, vec![])));
+        stored.set_followers(&[]);
+        assert!(stored.followers.is_empty() && stored.profiles.is_empty());
     }
 
     #[test]

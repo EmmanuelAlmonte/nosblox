@@ -88,11 +88,11 @@ describe('untrusted text outside game links', () => {
         const label = compatLabel({ status: 'updateRequired', installed: '0.1.1', wanted: `${'9'.repeat(1000)}${RLO}` });
         expect(label).toBe(`Update required: installed 0.1.1, wanted ${'9'.repeat(MAX_PACKAGE_TEXT)}…`);
     });
-    it('escapes a zero-width space and override in a friend presence title', () => {
+    it('never shows a package title from a friend status (Online or Offline only)', () => {
         const now = Math.floor(Date.now() / 1000);
-        const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: { npub: 'npub1x', state: 'playing', packageId: 'skycraft', packageTitle: `Sky${ZWSP}Craft${RLO}`, sentAt: now, expiresAt: now + 600 }, now }));
+        const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: { npub: 'npub1x', state: 'online', packageId: 'skycraft', packageTitle: `Sky${ZWSP}Craft${RLO}`, sentAt: now, expiresAt: now + 180 }, now }));
         expect(/[\u200B\u202E]/u.test(html), 'raw format controls reach the presence label').toBe(false);
-        expect(html).toContain('Playing <bdi>Sky\\u{200B}Craft\\u{202E}</bdi>');
+        expect(html).not.toContain('Craft'); expect(html.replace(/<[^>]*>/g, '')).toBe('Online');
     });
     it('escapes names wherever contactName is used', () => {
         const contact: Contact = { pubkey: 'a'.repeat(64), npub: 'npub1examplealex', petname: `Pal${RLO}`, profile: null } as Contact;

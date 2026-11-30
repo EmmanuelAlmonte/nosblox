@@ -38,6 +38,11 @@ The CLI is a local dev dependency. Never install it globally. No Tauri plugins.
 The Rust crate has its own workspace and Cargo.lock; root Cargo files are untouched.
 Bundle/installer generation is disabled.
 
+On macOS, `scripts/start-macos.sh` builds the native app and CLI from your local
+checkout and then opens the app. It uses the installed Node dependencies and
+cached Rust crates. Build errors appear in Terminal. Emma’s Desktop shortcut,
+**Nosblox.command**, runs this script.
+
 ## Lab build (regtest)
 
 `lab/lightning/run-app.ps1` starts the lab build of the app (cargo feature `zap-lab`, off by

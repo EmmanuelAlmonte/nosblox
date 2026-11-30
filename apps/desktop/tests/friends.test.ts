@@ -31,7 +31,7 @@ describe('Friends rail', () => {
     });
     it('uses one letter alone inside presence rings and keeps presence text', async () => {
         const markup = await rail();
-        for (const presence of ['playing', 'online', 'offline']) {
+        for (const presence of ['online', 'offline']) {
             expect(markup).toContain(`friend-avatar presence-${presence}`);
             expect(markup).toContain(`· ${presence}`);
         }
@@ -65,7 +65,7 @@ describe('Friends heading tooltips', () => {
 });
 
 describe('Invite dialog rows', () => {
-    it.each(['playing', 'online', 'offline'] as const)('shares the single-letter %s avatar and presence text', presence => {
+    it.each(['online', 'offline'] as const)('shares the single-letter %s avatar and presence text', presence => {
         const friend: Friend = { id: 'alex', name: 'Alex', npub: 'npub1examplealex', presence, activity: 'In nosblox' };
         const markup = renderToStaticMarkup(React.createElement(InviteFriendRow, { friend, checked: false, busy: false, select: noop }));
         expect(markup).toContain(`friend-avatar presence-${presence}`);

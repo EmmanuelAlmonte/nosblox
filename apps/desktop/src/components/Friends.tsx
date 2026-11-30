@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { Friend, Joinability, LauncherApi, Settings } from '../api/types';
 import { Dialog, Status, useLoad, type Notify } from './shared';
 import { mockMode } from '../features';
-import { contactFriend, shortNpub } from '../api/socialMapping';
+import { contactFriend, mutualFriends, shortNpub } from '../api/socialMapping';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { avatarTint, sortContacts } from './SocialFriends';
 import { inviteIdentityNote, privateInviteNote } from './Invites';
@@ -99,7 +99,8 @@ export function InviteDialog({ api, id, revision, onClose, notify, changed = () 
     const [load, retry] = useLoad(async () => {
         try {
             const [identity, social, pkg] = await Promise.all([api.getIdentity(), api.getSocial(), api.getPackage(id)]);
-            const friends = mockMode ? await api.listFriends() : sortContacts(social?.contacts ?? []).map(contactFriend);
+            // Invites go to friends (mutual follows) only; the friend still accepts before joining.
+            const friends = mockMode ? await api.listFriends() : sortContacts(mutualFriends(social?.contacts ?? [])).map(contactFriend);
             return { identity, social, pkg, friends };
         } catch (e) { throw new Error(inviteErrorMessage(e)); }
     }, `${id}-${revision}`);
@@ -134,7 +135,7 @@ export function InviteDialog({ api, id, revision, onClose, notify, changed = () 
     };
     return <Dialog title={`Invite friends${load.status === 'ready' ? ` to ${load.data.pkg.title}` : ''}`} onClose={onClose}>
         <Status state={load} retry={retry}/>{load.status === 'ready' && <>
-            {canSign ? <><p>Choose who to invite.</p>{load.data.friends.length === 0 && <p className="hint">No friends yet. Add friends first.</p>}
+            {canSign ? <><p>Choose who to invite.</p>{load.data.friends.length === 0 && <p className="hint">No friends yet. A friend is someone you follow who follows you back.</p>}
                 {load.data.friends.map(friend => <InviteFriendRow key={friend.id} friend={friend} checked={selected.includes(friend.id)} busy={busy || results[friend.id]?.ok === true} select={checked => setSelected(checked ? [...selected, friend.id] : selected.filter(id => id !== friend.id))}/>)}
                 <div className="actions"><button className="btn btn-play" disabled={busy || selected.length === 0} onClick={() => void send()}>{busy ? 'Sending…' : 'Send invite'}</button><button className="btn" disabled={busy} onClick={onClose}>{Object.keys(results).length ? 'Done' : 'Cancel'}</button></div>
             </> : <p className="hint">{inviteIdentityNote(load.data.identity)}</p>}

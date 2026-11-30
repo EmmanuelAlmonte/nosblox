@@ -359,7 +359,7 @@ async fn live_playing_expiry_offline_and_unfollow_keep_state_bytes_unchanged() {
     assert_eq!(view[0].package_id.as_deref(), Some("skycraft"));
     assert_eq!(view[0].package_title.as_deref(), Some("SkyCraft"));
     // D6: presence is sent with the 10-minute TTL.
-    assert_eq!(view[0].expires_at - view[0].sent_at, 600);
+    assert_eq!(view[0].expires_at - view[0].sent_at, 180);
     assert!(view[0].sent_at >= started);
     assert_eq!(
         a.presence(view[0].expires_at)[0].state,

@@ -115,6 +115,7 @@
 !apps/desktop/src-tauri/icons/icon.png
 !apps/desktop/scripts/
 !apps/desktop/scripts/*.mjs
+!apps/desktop/scripts/start-macos.sh
 !apps/desktop/docs/
 !apps/desktop/docs/*.md
 !apps/desktop/docs/screenshots/

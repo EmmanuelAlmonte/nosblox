@@ -19,10 +19,10 @@ use crate::zap_request::{
     SignedZapRequest, ZapRequestParts, anonymous_zap_relays, public_zap_relays, public_zap_request,
 };
 use crate::{
-    ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_NAME_CHARS,
-    MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport, RelayAuthReport,
-    RelayEntry, RelayFailure, Result, SocialConfig, SocialError, SocialSnapshot, SyncReport,
-    parse_public_key,
+    ErrorCode, IdentitySummary, LoadedIdentity, MAX_ABOUT_CHARS, MAX_CONTACTS, MAX_FOLLOWERS,
+    MAX_NAME_CHARS, MAX_PETNAME_CHARS, PROFILE_FETCH_CHUNK, ProfileEdit, PublishReport,
+    RelayAuthReport, RelayEntry, RelayFailure, Result, SocialConfig, SocialError, SocialSnapshot,
+    SyncReport, parse_public_key,
 };
 use nostr::event::{Event, EventBuilder, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent};
 use nostr::filter::Filter;
@@ -213,6 +213,7 @@ impl SocialService {
         let result = async {
             self.reconcile(&next).await?;
             let read_set = self.urls(&next, true, false);
+            self.fetch_followers(&mut next, read_set.clone()).await;
             self.fetch_profiles(&mut next, read_set).await;
             next.social.prune_profiles();
             next.social.synced_at = Some(unix_now());
@@ -903,6 +904,23 @@ impl SocialService {
         Ok(())
     }
 
+    /// Friends are mutual follows: the follow lists that name the owner. Kept as
+    /// before when no relay answers, so a failed request never drops a friend.
+    async fn fetch_followers(&self, state: &mut ServiceState, urls: BTreeSet<String>) {
+        let (events, answered, _) = self
+            .fetch(
+                urls,
+                Filter::new()
+                    .pubkey(self.identity.public_key())
+                    .kind(Kind::ContactList)
+                    .limit(MAX_FOLLOWERS),
+            )
+            .await;
+        if !answered.is_empty() {
+            state.social.set_followers(&events);
+        }
+    }
+
     async fn fetch_profiles(&self, state: &mut ServiceState, urls: BTreeSet<String>) {
         let contacts = state
             .social
@@ -910,7 +928,14 @@ impl SocialService {
             .as_ref()
             .map(contacts_from_event)
             .unwrap_or_default();
-        let authors: Vec<_> = contacts.into_iter().map(|(pk, _, _)| pk).collect();
+        let mut authors: Vec<_> = contacts.into_iter().map(|(pk, _, _)| pk).collect();
+        for follower in state.social.followers.keys() {
+            if let Ok(pk) = PublicKey::from_hex(follower) {
+                if !authors.contains(&pk) {
+                    authors.push(pk);
+                }
+            }
+        }
         for chunk in authors.chunks(PROFILE_FETCH_CHUNK) {
             let (events, _, _) = self
                 .fetch(

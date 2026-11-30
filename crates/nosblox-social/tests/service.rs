@@ -885,6 +885,69 @@ async fn profile_merges_validates_and_requires_signing_identity() {
 }
 
 #[tokio::test]
+async fn sync_marks_mutual_follows_and_lists_followers_to_add_back() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = Fixture::new().await;
+    let dir = TempDir::new();
+    let keys = Keys::generate();
+    let friend = Keys::generate();
+    let one_way = Keys::generate();
+    let fan = Keys::generate();
+    let now = nosblox_social::util::unix_now();
+    for event in [
+        follows(&keys, now, &[friend.public_key(), one_way.public_key()]),
+        follows(&friend, now, &[keys.public_key()]),
+        follows(&one_way, now, &[]),
+        follows(&fan, now, &[keys.public_key()]),
+        event(&fan, Kind::Metadata, now, r#"{"name":"Fan"}"#, vec![]),
+    ] {
+        fixture.publish(&event).await;
+    }
+    let service = fixture.service(&dir, &keys).await;
+    let snapshot = service.sync().await.unwrap().snapshot;
+    let mutual: Vec<_> = snapshot
+        .contacts
+        .iter()
+        .map(|c| (c.pubkey.clone(), c.follows_me))
+        .collect();
+    assert_eq!(
+        mutual,
+        vec![
+            (friend.public_key().to_hex(), true),
+            (one_way.public_key().to_hex(), false)
+        ]
+    );
+    assert_eq!(snapshot.followers.len(), 1);
+    assert_eq!(snapshot.followers[0].pubkey, fan.public_key().to_hex());
+    assert_eq!(
+        snapshot.followers[0]
+            .profile
+            .as_ref()
+            .and_then(|p| p.name.as_deref()),
+        Some("Fan")
+    );
+    // Add back: following the follower makes a friend and empties the list.
+    let snapshot = service
+        .follow(&fan.public_key().to_hex(), None)
+        .await
+        .unwrap()
+        .snapshot;
+    assert!(snapshot.followers.is_empty());
+    assert!(
+        snapshot
+            .contacts
+            .iter()
+            .any(|c| c.pubkey == fan.public_key().to_hex() && c.follows_me)
+    );
+    // The friend unfollows: the next sync ends the friendship.
+    fixture.publish(&follows(&friend, now + 1, &[])).await;
+    let snapshot = service.sync().await.unwrap().snapshot;
+    assert!(!snapshot.contacts[0].follows_me);
+    service.shutdown().await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn sync_fetches_contact_names_and_unfollow_prunes_profiles() {
     let _guard = TEST_LOCK.lock().await;
     let fixture = Fixture::new().await;

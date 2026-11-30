@@ -92,7 +92,7 @@ function withReport<P extends ReportProps>(Panel: (props: P) => React.ReactEleme
     }));
 }
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [], syncedAt: null, relayListPublished: false, privateOnly: false };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [], followers: [], syncedAt: null, relayListPublished: false, privateOnly: false };
 const relay: RelayEntry = { url: 'wss://one.example.test', read: true, write: true };
 const className = (el: Element | undefined) => el?.props.className;
 

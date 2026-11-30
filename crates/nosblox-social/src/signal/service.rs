@@ -3,7 +3,7 @@
 use super::store::{SignalStore, StoredSignal};
 use super::{
     Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
-    MAX_PRESENCE_TTL_SECS, NOSBLOX_PRESENCE_KIND, PresenceState, ReceivedInvite, SentRecord,
+    NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState, ReceivedInvite, SentRecord,
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
@@ -697,7 +697,7 @@ impl SignalService {
         let keys = self.signing_keys()?;
         if recipients.len() > MAX_PRESENCE_RECIPIENTS {
             return Err(super::message::invalid(
-                "Choose at most 64 friends to share presence with.",
+                "Online status goes to at most 64 friends.",
             ));
         }
         let _operation = self.operation.lock().await;
@@ -715,8 +715,8 @@ impl SignalService {
             v: 1,
             id: super::new_id(),
             sent_at: now,
-            // D6: TTL 10 minutes, refreshed every 4 minutes by the caller.
-            expires_at: now.saturating_add(MAX_PRESENCE_TTL_SECS),
+            // D6: TTL 3 minutes, refreshed every minute by the caller.
+            expires_at: now.saturating_add(PRESENCE_SEND_TTL_SECS),
             state,
             package_id,
             package_title,
@@ -4584,7 +4584,7 @@ mod presence_replay_regressions {
                     &owner.public_key(),
                     &presence(
                         sent,
-                        MAX_PRESENCE_TTL_SECS,
+                        super::super::MAX_PRESENCE_TTL_SECS,
                         u128::from(second * 64 + i + 1),
                         PresenceState::Offline,
                     ),

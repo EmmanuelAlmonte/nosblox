@@ -468,7 +468,7 @@ impl SocialHub {
         let signal = self.start_signal(identity, &snapshot, own).await.ok();
         *self.signal.lock().await = signal;
         *self.service.lock().await = Some(Arc::clone(&service));
-        self.load_presence_locked(service.identity(), &snapshot, resume_presence)
+        self.load_presence_locked(service.identity(), resume_presence)
             .await;
         Ok(Some(service))
     }
@@ -698,8 +698,8 @@ impl SocialHub {
         self: &Arc<Self>,
         service: &SocialService,
         previous: &SocialSnapshot,
-        mut unpicked: Vec<String>,
     ) -> Option<PresenceBatch> {
+        let mut unpicked = Vec::new();
         let snapshot = service.snapshot().await;
         // S7.2a rule 1: signaling learns the own relays of this moment before
         // any other work of the change, so a relay that just left the player's
@@ -735,18 +735,21 @@ impl SocialHub {
         }
         #[cfg(test)]
         self.step("signal");
+        // Anyone who stopped being a friend (either side unfollowed) gets
+        // Offline once, unless the player appears offline.
         let settings = self.presence.lock().unwrap().settings.clone();
-        if settings.enabled {
-            unpicked.extend(settings.shared.into_iter().filter(|key| {
-                !snapshot
-                    .contacts
-                    .iter()
-                    .any(|contact| &contact.pubkey == key)
-            }));
+        if !settings.appear_offline && service.identity().kind == nosblox_social::IdentityKind::Local {
+            let now = crate::presence::friends(&snapshot);
+            unpicked.extend(
+                crate::presence::friends(previous)
+                    .into_iter()
+                    .filter(|key| !now.contains(key)),
+            );
+        } else {
+            unpicked.clear();
         }
         unpicked.sort();
         unpicked.dedup();
-        let _ = self.prune_presence_locked(&snapshot).await;
         // Keep the old contact admission, but use today's relay roles (S7.2a).
         let mut admission = previous.clone();
         admission.relays = snapshot.relays;
@@ -928,8 +931,8 @@ impl SocialHub {
         // The tip history is bound to the identity and removed with it (3.8).
         let zap_file = zap_history_file(&self.ready()?.config);
         self.store_job(move |store| {
-            // Clear consent before removing the identity. A different identity
-            // must never inherit the previous player's sharing choices.
+            // Clear the status choice before removing the identity. A different
+            // identity must never inherit the previous player's Appear offline.
             match std::fs::remove_file(presence_file) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
@@ -961,7 +964,7 @@ impl SocialHub {
         let previous = service.snapshot().await;
         self.before_social_change().await;
         let result = service.sync().await.map_err(|e| e.to_string());
-        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        let batch = self.refresh_signal(&service, &previous).await;
         drop(mutation);
         self.finish_social_presence(batch).await;
         result
@@ -980,7 +983,7 @@ impl SocialHub {
             .follow(&target, petname)
             .await
             .map_err(|e| e.to_string());
-        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        let batch = self.refresh_signal(&service, &previous).await;
         drop(mutation);
         self.finish_social_presence(batch).await;
         result
@@ -994,22 +997,9 @@ impl SocialHub {
         let service = self.service_for_presence_settings_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
-        let key = nosblox_social::parse_public_key(&pubkey)
-            .map_err(|e| e.to_string())?
-            .to_hex();
-        let mut settings = self.presence.lock().unwrap().settings.clone();
-        let picked = settings.shared.contains(&key);
-        let unpicked = if settings.enabled && picked {
-            vec![key.clone()]
-        } else {
-            vec![]
-        };
-        if picked {
-            settings.shared.retain(|entry| entry != &key);
-            let _ = self.persist_presence(settings).await;
-        }
+        nosblox_social::parse_public_key(&pubkey).map_err(|e| e.to_string())?;
         let result = service.unfollow(&pubkey).await.map_err(|e| e.to_string());
-        let batch = self.refresh_signal(&service, &previous, unpicked).await;
+        let batch = self.refresh_signal(&service, &previous).await;
         drop(mutation);
         let offline_undelivered =
             public_friends(self.finish_social_presence(batch).await).unwrap_or_default();
@@ -1033,7 +1023,7 @@ impl SocialHub {
             .map_err(|e| e.to_string());
         // The save reads the relays first and can adopt a newer relay list of
         // the owner, like every other social call: signaling follows it too.
-        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        let batch = self.refresh_signal(&service, &previous).await;
         drop(mutation);
         self.finish_social_presence(batch).await;
         result
@@ -1048,7 +1038,7 @@ impl SocialHub {
         let previous = service.snapshot().await;
         self.before_social_change().await;
         let result = service.set_relays(relays).await.map_err(|e| e.to_string());
-        let batch = self.refresh_signal(&service, &previous, vec![]).await;
+        let batch = self.refresh_signal(&service, &previous).await;
         drop(mutation);
         self.finish_social_presence(batch).await;
         result

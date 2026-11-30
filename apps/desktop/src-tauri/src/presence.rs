@@ -1,9 +1,10 @@
-//! Explicit private-presence consent. Received status stays in SignalService memory.
+//! Online status for friends (mutual follows), with one global Appear offline
+//! choice (multiplayer-m3.md D6, S5.1). Received status stays in SignalService memory.
 use crate::social::SocialHub;
 use nosblox_social::{
     signal::{new_id, PresenceState, MAX_PRESENCE_RECIPIENTS},
-    ContactPresence, ErrorCode, IdentityKind, IdentitySummary, LoadedIdentity, PresenceRelay,
-    SignalService, SocialError, SocialSnapshot,
+    ContactPresence, ContactPresenceState, IdentityKind, IdentitySummary, LoadedIdentity, PresenceRelay,
+    SignalService, SocialSnapshot,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,18 +21,42 @@ use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 
 const SETTINGS_FILE: &str = "presence-settings.json";
 const MAX_SETTINGS_BYTES: u64 = 8192;
-const REFRESH: Duration = Duration::from_secs(4 * 60);
+/// Status refresh; a sent status expires after `PRESENCE_SEND_TTL_SECS` (3 minutes).
+const REFRESH: Duration = Duration::from_secs(60);
+/// Friends (follow lists) are synced every this many refreshes.
+const SYNC_EVERY: u64 = 3;
 /// Sender pools per batch: one, plus one replacement after a stalled send.
 const MAX_PRESENCE_SENDERS: usize = 2;
 
+/// Saved as `{"version":2,"appearOffline":bool}`. No file, or a version-1 file
+/// of the old per-friend picker, means online.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PresenceSettings {
-    pub enabled: bool,
-    pub shared: Vec<String>,
+    pub appear_offline: bool,
+}
+
+impl PresenceSettings {
+    /// Unreadable settings fail closed: the player appears offline.
+    fn unreadable() -> Self {
+        Self {
+            appear_offline: true,
+        }
+    }
+}
+
+/// The people who get the player's status: mutual follows, at most 64, sorted.
+pub(crate) fn friends(snapshot: &SocialSnapshot) -> Vec<String> {
+    let keys: BTreeSet<String> = snapshot
+        .contacts
+        .iter()
+        .filter(|contact| contact.follows_me && hex_key(&contact.pubkey))
+        .map(|contact| contact.pubkey.clone())
+        .collect();
+    keys.into_iter().take(MAX_PRESENCE_RECIPIENTS).collect()
 }
 
 fn settings_error() -> String {
-    "PRESENCE_SETTINGS: Online status is off because its saved settings cannot be read safely. Choose your friends and save again.".into()
+    "PRESENCE_SETTINGS: You appear offline because your status setting cannot be read safely. Choose Online or Appear offline again.".into()
 }
 
 fn io_error() -> String {
@@ -66,9 +91,9 @@ impl PresenceSettings {
         if text.len() as u64 > MAX_SETTINGS_BYTES {
             return Err(settings_error());
         }
-        // With this schema every value is a scalar or an array of hex strings.
+        // Every value of these schemas is a scalar or an array of hex strings.
         // Count structural colons too: serde's JSON value otherwise silently
-        // accepts duplicate keys, which is unsuitable for sharing consent.
+        // accepts duplicate keys, which is unsuitable for a privacy choice.
         let (mut quoted, mut escaped, mut colons) = (false, false, 0);
         for byte in text.bytes() {
             if escaped {
@@ -86,9 +111,6 @@ impl PresenceSettings {
                 colons += 1;
             }
         }
-        if colons != 3 {
-            return Err(settings_error());
-        }
         let InvokeBody::Json(value) = InvokeBody::Json(
             InvokeResponseBody::Json(text)
                 .deserialize()
@@ -97,27 +119,23 @@ impl PresenceSettings {
             return Err(settings_error());
         };
         let object = value.as_object().ok_or_else(settings_error)?;
-        if object.len() != 3 || value["version"].as_u64() != Some(1) {
-            return Err(settings_error());
+        match value["version"].as_u64() {
+            // The old per-friend picker. Status now goes to friends automatically.
+            Some(1)
+                if colons == 3
+                    && object.len() == 3
+                    && value["enabled"].is_boolean()
+                    && value["shared"].is_array() =>
+            {
+                Ok(Self::default())
+            }
+            Some(2) if colons == 2 && object.len() == 2 => Ok(Self {
+                appear_offline: value["appearOffline"]
+                    .as_bool()
+                    .ok_or_else(settings_error)?,
+            }),
+            _ => Err(settings_error()),
         }
-        let enabled = value["enabled"].as_bool().ok_or_else(settings_error)?;
-        let shared = value["shared"].as_array().ok_or_else(settings_error)?;
-        if shared.len() > MAX_PRESENCE_RECIPIENTS {
-            return Err(settings_error());
-        }
-        let shared: Vec<String> = shared
-            .iter()
-            .map(|key| {
-                key.as_str()
-                    .filter(|key| hex_key(key))
-                    .map(str::to_owned)
-                    .ok_or_else(settings_error)
-            })
-            .collect::<Result<_, _>>()?;
-        if shared.iter().collect::<BTreeSet<_>>().len() != shared.len() {
-            return Err(settings_error());
-        }
-        Ok(Self { enabled, shared })
     }
 
     pub(crate) fn save(&self, path: &Path) -> Result<(), String> {
@@ -126,14 +144,9 @@ impl PresenceSettings {
             .filter(|parent| parent.is_absolute())
             .ok_or_else(io_error)?;
         fs::create_dir_all(parent).map_err(|_| io_error())?;
-        let InvokeResponseBody::Json(shared) =
-            self.shared.clone().body().map_err(|_| io_error())?
-        else {
-            return Err(io_error());
-        };
         let text = format!(
-            r#"{{"version":1,"enabled":{},"shared":{shared}}}"#,
-            self.enabled
+            r#"{{"version":2,"appearOffline":{}}}"#,
+            self.appear_offline
         );
         let temp = parent.join(format!(".presence-{}.tmp", new_id()));
         let result = (|| {
@@ -172,33 +185,6 @@ impl PresenceSettings {
     }
 }
 
-pub(crate) fn validate_shared(
-    shared: Vec<String>,
-    snapshot: &SocialSnapshot,
-) -> Result<Vec<String>, String> {
-    if shared.len() > MAX_PRESENCE_RECIPIENTS {
-        return Err("SIGNAL_INVALID: Choose at most 64 friends.".into());
-    }
-    if shared.iter().any(|key| !hex_key(key)) {
-        return Err("INVALID_KEY: Choose a friend's public key.".into());
-    }
-    if shared.iter().any(|key| {
-        !snapshot
-            .contacts
-            .iter()
-            .any(|contact| &contact.pubkey == key)
-    }) {
-        return Err("SIGNAL_NOT_CONTACT: Choose people on your current friends list.".into());
-    }
-    let mut keys: Vec<_> = shared
-        .into_iter()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    keys.sort();
-    Ok(keys)
-}
-
 #[derive(Default)]
 pub(crate) struct PresenceRuntime {
     owner: Option<String>,
@@ -211,6 +197,11 @@ pub(crate) struct PresenceRuntime {
     start: Option<TestPresenceStart>,
     #[cfg(test)]
     fail_save: bool,
+    /// Tests: the refresh interval (default `REFRESH`) and whether a tick syncs.
+    #[cfg(test)]
+    pub(crate) refresh: Option<Duration>,
+    #[cfg(test)]
+    pub(crate) sync: bool,
     #[cfg(test)]
     send: Option<TestPresenceSend>,
     /// Tests: the hub's steps of a social change, in order (`SocialHub::step`).
@@ -309,17 +300,17 @@ pub(crate) struct PresenceBatch {
 }
 
 fn superseded() -> String {
-    "PRESENCE_DELIVERY: Your online status changed before it reached every chosen friend.".into()
+    "PRESENCE_DELIVERY: Your online status changed before it reached every friend.".into()
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct PresenceView {
-    pub enabled: bool,
-    pub shared: Vec<BTreeMap<String, String>>,
+    pub appear_offline: bool,
+    /// Friends' received status, Online or Offline only.
     pub contacts: Vec<ContactPresence>,
     pub live: bool,
     /// Per read relay: whether it carries friends' status, and if not, why
-    /// (S7.2a rule 4). Empty while sharing is off.
+    /// (S7.2a rule 4).
     pub relays: Vec<PresenceRelay>,
     pub settings_error: Option<String>,
 }
@@ -327,7 +318,7 @@ impl IpcResponse for PresenceView {
     fn body(self) -> tauri::Result<InvokeResponseBody> {
         let InvokeBody::Json(mut value) = InvokeBody::Json(
             InvokeResponseBody::Json(
-                r#"{"enabled":false,"shared":[],"contacts":[],"live":false,"relays":[],"settingsError":null}"#
+                r#"{"appearOffline":false,"contacts":[],"live":false,"relays":[],"settingsError":null}"#
                     .into(),
             )
             .deserialize()?,
@@ -336,8 +327,7 @@ impl IpcResponse for PresenceView {
                 std::io::Error::new(std::io::ErrorKind::InvalidData, "JSON required").into(),
             );
         };
-        value["enabled"] = self.enabled.body()?.deserialize()?;
-        value["shared"] = self.shared.body()?.deserialize()?;
+        value["appearOffline"] = self.appear_offline.body()?.deserialize()?;
         value["contacts"] = self.contacts.body()?.deserialize()?;
         value["live"] = self.live.body()?.deserialize()?;
         value["relays"] = self.relays.body()?.deserialize()?;
@@ -402,7 +392,7 @@ impl SocialHub {
                 runtime.error = None;
             }
             Err(error) => {
-                runtime.settings = PresenceSettings::default();
+                runtime.settings = PresenceSettings::unreadable();
                 runtime.error = Some(error);
             }
         }
@@ -410,13 +400,13 @@ impl SocialHub {
     }
 
     pub(crate) async fn persist_presence(&self, settings: PresenceSettings) -> Result<(), String> {
-        // Consent changes take effect before I/O. A locked destination must
-        // never bring a revoked friend back into the sending set, and a refresh
-        // read under the earlier choice stops before its next friend.
+        // The choice takes effect before I/O. A locked destination must never
+        // keep sending after Appear offline, and a refresh read under the
+        // earlier choice stops before its next friend.
         {
             let mut runtime = self.presence.lock().unwrap();
-            // Retrying the same dirty save is not a new consent change. It
-            // must not cut an offline batch from this already-applied choice.
+            // Retrying the same dirty save is not a new choice. It must not
+            // cut an offline batch from this already-applied choice.
             if runtime.settings != settings {
                 self.presence_epoch.fetch_add(1, Ordering::SeqCst);
             }
@@ -443,7 +433,6 @@ impl SocialHub {
     pub(crate) async fn load_presence_locked(
         self: &Arc<Self>,
         identity: IdentitySummary,
-        snapshot: &SocialSnapshot,
         resume: bool,
     ) {
         if let Err(error) = self.ensure_presence_settings(&identity).await {
@@ -453,11 +442,8 @@ impl SocialHub {
         if identity.kind != IdentityKind::Local {
             return;
         }
-        if let Err(error) = self.prune_presence_locked(snapshot).await {
-            self.presence.lock().unwrap().error = Some(error);
-            return;
-        }
-        if resume && self.presence.lock().unwrap().settings.enabled {
+        // Friends' status is received even while the player appears offline.
+        if resume {
             self.start_presence_task();
             self.refresh_presence_in_background_locked().await;
         }
@@ -501,11 +487,8 @@ impl SocialHub {
         if !self.presence_cut.swap(false, Ordering::SeqCst) {
             return;
         }
-        let sharing = {
-            let runtime = self.presence.lock().unwrap();
-            runtime.settings.enabled && runtime.task.is_some()
-        };
-        if sharing {
+        let running = self.presence.lock().unwrap().task.is_some();
+        if running {
             self.refresh_presence_in_background_locked().await;
         }
     }
@@ -518,23 +501,25 @@ impl SocialHub {
         let weak = Arc::downgrade(self);
         let (cancel, wait) = mpsc::channel();
         let (ticks, mut tick) = tauri::async_runtime::channel(1);
+        #[cfg(test)]
+        let (every, sync) = (runtime.refresh.unwrap_or(REFRESH), runtime.sync);
+        #[cfg(not(test))]
+        let (every, sync) = (REFRESH, true);
         std::thread::spawn(move || {
-            while wait.recv_timeout(REFRESH) == Err(mpsc::RecvTimeoutError::Timeout) {
+            while wait.recv_timeout(every) == Err(mpsc::RecvTimeoutError::Timeout) {
                 if ticks.blocking_send(()).is_err() {
                     break;
                 }
             }
         });
         let task = tauri::async_runtime::spawn(async move {
+            let mut ticks = 0u64;
             while tick.recv().await.is_some() {
                 let Some(hub) = weak.upgrade() else {
                     break;
                 };
                 let batch = {
                     let _mutation = hub.identity_mutation.lock().await;
-                    if !hub.presence.lock().unwrap().settings.enabled {
-                        break;
-                    }
                     match Box::pin(hub.signal_locked()).await {
                         Ok(signal) => hub.prepare_presence(signal).await,
                         Err(error) => Err(error),
@@ -544,6 +529,13 @@ impl SocialHub {
                 if let Ok(Some(batch)) = batch {
                     let _ = hub.deliver_presence(batch).await;
                 }
+                // After the status: a new mutual follow, or a friend who
+                // unfollowed, is noticed without opening the friends list. The
+                // sync sends Offline to anyone who stopped being a friend.
+                if sync && ticks % SYNC_EVERY == 0 {
+                    let _ = Box::pin(hub.social_sync()).await;
+                }
+                ticks += 1;
             }
         });
         runtime.task = Some(PresenceTask { cancel, task });
@@ -552,10 +544,7 @@ impl SocialHub {
     pub(crate) async fn resume_presence_if_idle_locked(self: &Arc<Self>, kind: IdentityKind) {
         let idle = {
             let runtime = self.presence.lock().unwrap();
-            kind == IdentityKind::Local
-                && runtime.settings.enabled
-                && runtime.error.is_none()
-                && runtime.task.is_none()
+            kind == IdentityKind::Local && runtime.task.is_none()
         };
         if idle {
             self.presence_cut.store(false, Ordering::SeqCst);
@@ -564,18 +553,15 @@ impl SocialHub {
         }
     }
 
-    /// S5.3 / P4.7: a supervised session started or ended, so the shared status is
-    /// sent now instead of at the next 4-minute refresh. Starts nothing: with
-    /// sharing off, no refresh task or no running signaling service it does nothing.
+    /// S5.3 / P4.7: a supervised session started or ended, so the status is sent
+    /// now instead of at the next refresh. Starts nothing: with no refresh task
+    /// or no running signaling service it does nothing.
     /// The refresh is read under the hub lock and sent in the background: the
     /// port command that asked does not wait for every friend (S8.1 hub lock).
     pub(crate) async fn refresh_presence_now(self: &Arc<Self>) -> Result<(), String> {
         let _mutation = self.identity_mutation.lock().await;
-        let sharing = {
-            let runtime = self.presence.lock().unwrap();
-            runtime.settings.enabled && runtime.task.is_some()
-        };
-        if sharing {
+        let running = self.presence.lock().unwrap().task.is_some();
+        if running {
             self.refresh_presence_in_background_locked().await;
         }
         Ok(())
@@ -593,24 +579,24 @@ impl SocialHub {
         }
     }
 
-    /// Snapshot admission, consent, identity and the receiving service under
-    /// the hub lock. Subscription startup and playing lookup run at delivery.
-    /// None while sharing is off.
+    /// Snapshot friends, the choice, identity and the receiving service under
+    /// the hub lock. Subscription startup runs at delivery. While the player
+    /// appears offline the batch has no recipients and only receives.
     pub(crate) async fn prepare_presence(
         self: &Arc<Self>,
         signal: Arc<SignalService>,
     ) -> Result<Option<PresenceBatch>, String> {
         let snapshot = self.presence_snapshot().await?;
-        // Repeat admission on every refresh, even when pruning could not save.
-        let _ = self.prune_presence_locked(&snapshot).await;
         let settings = self.presence.lock().unwrap().settings.clone();
-        if !settings.enabled {
-            return Ok(None);
-        }
+        let shared = if settings.appear_offline {
+            vec![]
+        } else {
+            friends(&snapshot)
+        };
         Ok(Some(PresenceBatch {
             identity: self.loaded_identity_locked().await.ok().flatten(),
             snapshot,
-            shared: settings.shared,
+            shared,
             epoch: self.presence_epoch.load(Ordering::SeqCst),
             signal: Some(signal),
         }))
@@ -674,22 +660,15 @@ impl SocialHub {
                 signal.start_presence().await.map_err(|e| e.to_string())
             })
             .await;
-            let packages = Arc::clone(&self.packages);
-            let playing = bounded(timeout, async move { packages.playing().await })
-                .await
-                .unwrap_or(None);
-            let (state, id, title) = match playing {
-                Some((id, title)) => (PresenceState::Playing, Some(id), Some(title)),
-                None => (PresenceState::Online, None, None),
-            };
+            // Two states only: Online here, Offline on exit or Appear offline.
             let failed = self
                 .send_presence_keys(
                     batch.identity,
                     batch.shared,
                     &batch.snapshot,
-                    state,
-                    id,
-                    title,
+                    PresenceState::Online,
+                    None,
+                    None,
                     Some(batch.epoch),
                 )
                 .await;
@@ -698,7 +677,7 @@ impl SocialHub {
                 Ok(())
             } else {
                 Err(
-                    "PRESENCE_DELIVERY: Your online status could not reach every chosen friend."
+                    "PRESENCE_DELIVERY: Your online status could not reach every friend."
                         .into(),
                 )
             }
@@ -880,13 +859,16 @@ impl SocialHub {
         self.stop_presence_task();
         self.supersede_presence().await;
         let settings = self.presence.lock().unwrap().settings.clone();
-        let batch = if settings.enabled {
+        let batch = if settings.appear_offline {
+            None
+        } else {
             match self.presence_snapshot().await {
-                Ok(snapshot) => self.prepare_offline_locked(settings.shared, snapshot).await,
+                Ok(snapshot) => {
+                    let friends = friends(&snapshot);
+                    self.prepare_offline_locked(friends, snapshot).await
+                }
                 Err(_) => None,
             }
-        } else {
-            None
         };
         {
             let mut runtime = self.presence.lock().unwrap();
@@ -897,33 +879,6 @@ impl SocialHub {
         }
         self.presence_cut.store(false, Ordering::SeqCst);
         batch
-    }
-
-    pub(crate) async fn prune_presence_locked(
-        self: &Arc<Self>,
-        snapshot: &SocialSnapshot,
-    ) -> Result<(), String> {
-        let (settings, dirty) = {
-            let mut runtime = self.presence.lock().unwrap();
-            let before = runtime.settings.shared.len();
-            runtime.settings.shared.retain(|key| {
-                snapshot
-                    .contacts
-                    .iter()
-                    .any(|contact| &contact.pubkey == key)
-            });
-            let changed = runtime.settings.shared.len() != before;
-            if changed {
-                self.presence_epoch.fetch_add(1, Ordering::SeqCst);
-            }
-            runtime.dirty |= changed;
-            (runtime.settings.clone(), runtime.dirty)
-        };
-        if dirty {
-            self.persist_presence(settings).await
-        } else {
-            Ok(())
-        }
     }
 
     pub(crate) async fn presence_get(self: &Arc<Self>) -> Result<PresenceView, String> {
@@ -945,27 +900,29 @@ impl SocialHub {
             (runtime.settings.clone(), runtime.error.clone())
         };
         let mut view = PresenceView {
-            enabled: settings.enabled && kind == IdentityKind::Local,
+            appear_offline: settings.appear_offline,
             settings_error,
             ..PresenceView::default()
         };
-        view.shared = public_friends(settings.shared)?;
         if kind == IdentityKind::Local {
             if let Some(signal) = self.signal.lock().await.clone() {
-                if view.enabled {
-                    view.contacts = signal.presence(nosblox_social::util::unix_now());
-                    view.live = signal.presence_live();
-                    view.relays = signal.presence_relays();
-                }
+                view.contacts = signal
+                    .presence(nosblox_social::util::unix_now())
+                    .into_iter()
+                    .map(two_states)
+                    .collect();
+                view.live = signal.presence_live();
+                view.relays = signal.presence_relays();
             }
         }
         Ok(view)
     }
 
+    /// The one global choice. Appear offline sends Offline once to every friend,
+    /// then nothing; friends' status is still received. Online sends at once.
     pub(crate) async fn presence_set(
         self: &Arc<Self>,
-        enabled: bool,
-        shared: Vec<String>,
+        appear_offline: bool,
     ) -> Result<PresenceSetResult, String> {
         let mutation = self.identity_mutation.lock().await;
         let identity = self
@@ -973,53 +930,25 @@ impl SocialHub {
             .await?
             .ok_or_else(|| "IDENTITY_MISSING: Add an identity first.".to_string())?;
         let summary = identity.summary();
-        // Match the crate's admission before startup, file writes or lookups.
-        if enabled && summary.kind != IdentityKind::Local {
-            let (code, message) = if summary.kind == IdentityKind::Remote {
-                (ErrorCode::IdentityRemote, "Invites need a key on this PC for now. Your signer app cannot encrypt them yet.")
-            } else {
-                (ErrorCode::IdentityReadOnly, "This identity has no secret key. Import it to send or decrypt signaling messages.")
-            };
-            return Err(SocialError::new(code, message).to_string());
-        }
-        // Turning off or unpicking on a cold hub must not first announce the
-        // saved online status while the service starts.
+        // Appearing offline on a cold hub must not first announce the saved
+        // online status while the service starts.
         let service = self.service_for_presence_settings_locked().await?;
         self.ensure_presence_settings(&summary).await?;
         let snapshot = service.snapshot().await;
-        // Remove every stale pick before validation or any status send. A save
-        // error is retained for presence_get; this change retries the safe set.
-        let _ = self.prune_presence_locked(&snapshot).await;
-        let shared = validate_shared(shared, &snapshot)?;
         let previous = self.presence.lock().unwrap().settings.clone();
-        if !enabled {
-            self.stop_presence_task();
-        }
         let saved = self
-            .persist_presence(PresenceSettings {
-                enabled,
-                shared: shared.clone(),
-            })
+            .persist_presence(PresenceSettings { appear_offline })
             .await;
-        let removed = if previous.enabled {
-            previous
-                .shared
-                .into_iter()
-                .filter(|key| !enabled || !shared.contains(key))
-                .collect()
+        let local = summary.kind == IdentityKind::Local;
+        let removed = if local && appear_offline && !previous.appear_offline {
+            friends(&snapshot)
         } else {
             vec![]
         };
         self.supersede_presence().await;
-        let stop_epoch = self.presence_epoch.load(Ordering::SeqCst);
-        let stop = if !enabled {
-            self.signal.lock().await.clone()
-        } else {
-            None
-        };
-        // Consent already applies in memory, so a failed save still starts sharing
-        // (reported as settingsError); the IO error is returned afterwards.
-        let batch = if enabled {
+        // The choice already applies in memory, so a failed save still takes
+        // effect (reported as settingsError); the IO error is returned afterwards.
+        let batch = if local {
             self.start_presence_task();
             match self.signal_locked().await {
                 Ok(signal) => self.prepare_presence(signal).await,
@@ -1034,20 +963,6 @@ impl SocialHub {
         // The friends are sent to without the hub lock. Read the view back under it.
         drop(mutation);
         let offline_undelivered = self.deliver_offline(offline).await;
-        if let Some(signal) = stop {
-            // Serialize subscription teardown with all presence work as well.
-            let epoch = stop_epoch;
-            let timeout = self.social_config()?.timeout;
-            let _ = self
-                .run_presence(
-                    epoch,
-                    bounded(timeout, async move {
-                        signal.stop_presence().await;
-                        Ok(())
-                    }),
-                )
-                .await;
-        }
         let status_error = match batch {
             Ok(Some(batch)) => self.deliver_presence(batch).await.err(),
             Ok(None) => None,
@@ -1063,6 +978,19 @@ impl SocialHub {
     }
 }
 
+/// Friends see Online or Offline only. Older apps may still send Away or
+/// Playing: both read as Online, and no game is shown.
+fn two_states(mut presence: ContactPresence) -> ContactPresence {
+    presence.state = match presence.state {
+        ContactPresenceState::Offline => ContactPresenceState::Offline,
+        ContactPresenceState::Unknown => ContactPresenceState::Unknown,
+        _ => ContactPresenceState::Online,
+    };
+    presence.package_id = None;
+    presence.package_title = None;
+    presence
+}
+
 #[tauri::command]
 pub(crate) async fn presence_get(
     hub: tauri::State<'_, Arc<SocialHub>>,
@@ -1072,10 +1000,9 @@ pub(crate) async fn presence_get(
 #[tauri::command]
 pub(crate) async fn presence_set(
     hub: tauri::State<'_, Arc<SocialHub>>,
-    enabled: bool,
-    shared: Vec<String>,
+    appear_offline: bool,
 ) -> Result<PresenceSetResult, String> {
-    hub.presence_set(enabled, shared).await
+    hub.presence_set(appear_offline).await
 }
 
 #[cfg(test)]

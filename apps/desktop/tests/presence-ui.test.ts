@@ -1,9 +1,9 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PresenceSettings, presenceRelayTexts, relayReason } from '../src/components/PresenceSettings';
+import { PresenceSettings, presenceRelayTexts, presenceTexts, relayReason } from '../src/components/PresenceSettings';
 import { PresenceStatus } from '../src/components/PresenceStatus';
-import { SocialFriends } from '../src/components/SocialFriends';
+import { SocialFriends, friendTexts } from '../src/components/SocialFriends';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 /** RIGHT-TO-LEFT OVERRIDE, built at run time so the source stays plain. */
@@ -66,117 +66,77 @@ async function settings(api = new MockApi(0), snapshot?: SocialSnapshot) {
     mounted = mount(() => React.createElement(PresenceSettings, { api, identity, snapshot: social, revision: 0 }));
     await settle(); mounted.render(); return api;
 }
-describe('online status settings', () => {
-    it('starts off with nobody picked and allows receive-only with clear copy', async () => {
+describe('online status settings (D6)', () => {
+    it('is online by default with one Appear offline switch and no per-friend picker', async () => {
         const api = await settings(); const save = vi.spyOn(api, 'setPresence');
-        expect(mounted!.html()).toContain('Friends you choose see when you&#x27;re online or playing. Nobody else does.');
-        expect(mounted!.input('Online status').props.checked).toBe(false);
-        expect(mounted!.html()).toContain('0 of 64'); expect(mounted!.input('Alex').props.checked).toBe(false);
-        mounted!.check('Online status', true); await settle(); mounted!.render();
-        expect(save).toHaveBeenCalledExactlyOnceWith(true, []);
-        expect(mounted!.input('Online status').props.checked).toBe(true);
-        expect(mounted!.html()).toContain('Sharing with nobody');
+        const html = mounted!.html().replaceAll('&#x27;', "'");
+        expect(html).toContain(presenceTexts.about);
+        expect(mounted!.input('Appear offline').props.checked).toBe(false);
+        expect(html).not.toContain('Share my status with'); expect(html).not.toContain('of 64');
+        expect(mounted!.input('Alex')).toBeUndefined(); expect(mounted!.input('Search friends')).toBeUndefined();
+        mounted!.check('Appear offline', true); await settle(); mounted!.render();
+        expect(save).toHaveBeenCalledExactlyOnceWith(true);
+        expect(mounted!.input('Appear offline').props.checked).toBe(true);
+        mounted!.check('Appear offline', false); await settle(); mounted!.render();
+        expect(save).toHaveBeenLastCalledWith(false);
+        expect(mounted!.input('Appear offline').props.checked).toBe(false);
     });
-    it('saves picks while off, searches friends, and unpicks while on', async () => {
-        const api = await settings(); const friend = (await api.getSocial())!.contacts[0]!;
-        mounted!.check('Alex', true); await settle(); mounted!.render();
-        expect((await api.getPresence()).enabled).toBe(false); expect(mounted!.html()).toContain('1 of 64');
-        expect(api.presenceMessages).toEqual([]);
-        mounted!.search('CASEY'); mounted!.render(); expect(mounted!.input('Alex')).toBeUndefined(); expect(mounted!.input('Casey')).toBeDefined();
-        mounted!.search(''); mounted!.render(); mounted!.check('Online status', true); await settle(); mounted!.render();
-        mounted!.check('Alex', false); await settle(); mounted!.render();
-        expect(api.presenceMessages.filter(message => message.state === 'offline').map(message => message.recipient)).toEqual([friend.pubkey]);
-        expect(mounted!.html()).toContain('Sharing with nobody');
-    });
-    it('disables new picks at 64 but lets a picked friend be removed', async () => {
+    it('shows an unreadable setting as appear offline and can save a fresh choice', async () => {
         const api = new MockApi(0);
-        for (let i = 0; i < 65; i++) await api.follow((i + 100).toString(16).padStart(64, '0'), `Friend ${i}`);
-        const social = (await api.getSocial())!; const picks = social.contacts.slice(4, 68).map(contact => contact.pubkey);
-        await api.setPresence(false, picks); await settings(api);
-        expect(mounted!.html()).toContain('64 of 64');
-        expect(mounted!.input('Friend 64').props.disabled).toBe(true);
-        expect(mounted!.input('Friend 0').props.disabled).toBe(false);
-        mounted!.check('Friend 0', false); await settle(); mounted!.render();
-        expect(mounted!.html()).toContain('63 of 64'); expect(mounted!.input('Friend 64').props.disabled).toBe(false);
-    });
-    it('shows strict-load errors while staying off and can save fresh consent', async () => {
-        const api = new MockApi(0);
-        vi.spyOn(api, 'getPresence').mockResolvedValueOnce({ enabled: false, shared: [], contacts: [], live: false, settingsError: 'PRESENCE_SETTINGS: broken' });
+        vi.spyOn(api, 'getPresence').mockResolvedValueOnce({ appearOffline: true, contacts: [], live: false, settingsError: 'PRESENCE_SETTINGS: broken' });
         await settings(api);
-        expect(mounted!.input('Online status').props.checked).toBe(false);
-        expect(mounted!.html()).toContain('role="alert"'); expect(mounted!.html()).toContain('Online status is off');
-        mounted!.check('Online status', true); await settle(); mounted!.render();
-        expect(mounted!.input('Online status').props.checked).toBe(true);
+        expect(mounted!.input('Appear offline').props.checked).toBe(true);
+        expect(mounted!.html()).toContain('role="alert"'); expect(mounted!.html()).toContain('You appear offline because');
+        mounted!.check('Appear offline', false); await settle(); mounted!.render();
+        expect(mounted!.input('Appear offline').props.checked).toBe(false);
     });
-    it('retains the saved toggle if delivery failed after persistence', async () => {
+    it('retains the saved choice if delivery failed after it was saved', async () => {
         const api = await settings();
         const set = api.setPresence.bind(api);
-        vi.spyOn(api, 'setPresence').mockImplementation(async (enabled, shared) => { await set(enabled, shared); throw new Error('PRESENCE_DELIVERY: failed'); });
-        mounted!.check('Online status', true); await settle(); mounted!.render();
-        expect(mounted!.input('Online status').props.checked).toBe(true);
-        expect(mounted!.html()).toContain('could not reach every chosen friend');
+        vi.spyOn(api, 'setPresence').mockImplementation(async appearOffline => { await set(appearOffline); throw new Error('PRESENCE_DELIVERY: failed'); });
+        mounted!.check('Appear offline', true); await settle(); mounted!.render();
+        expect(mounted!.input('Appear offline').props.checked).toBe(true);
+        expect(mounted!.html()).toContain('could not reach every friend');
     });
-    it('keeps sharing on with the second friend and shows the save error after unpicking the first', async () => {
+    it('shows the save error and the actual choice after a failed save', async () => {
         const fixture = new MockApi(0); const identity = await fixture.getIdentity(); const snapshot = (await fixture.getSocial())!;
-        const [bob, charlie] = snapshot.contacts;
-        const initial: PresenceView = { enabled: true, shared: [bob!, charlie!].map(({ pubkey, npub }) => ({ pubkey, npub })), contacts: [], live: true, settingsError: null };
-        const actual: PresenceView = { ...initial, shared: [{ pubkey: charlie!.pubkey, npub: charlie!.npub }], settingsError: 'IO: Your online status settings could not be saved.' };
-        const invoke = vi.fn().mockResolvedValueOnce(initial).mockRejectedValueOnce('IO: save failed').mockResolvedValue(actual);
+        const actual: PresenceView = { appearOffline: true, contacts: [], live: true, settingsError: 'IO: Your online status settings could not be saved.' };
+        const invoke = vi.fn().mockResolvedValueOnce({ appearOffline: false, contacts: [], live: true, settingsError: null }).mockRejectedValueOnce('IO: save failed').mockResolvedValue(actual);
         vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
         const api = new TauriApi(); let revision = 0;
         mounted = mount(() => React.createElement(PresenceSettings, { api, identity, snapshot, revision }));
         await settle(); mounted.render();
-        expect(mounted.input('Alex').props.checked).toBe(true); expect(mounted.input('Casey').props.checked).toBe(true);
-        mounted.check('Alex', false); await settle(); mounted.render();
-        expect(invoke.mock.calls).toEqual([['presence_get', undefined], ['presence_set', { enabled: true, shared: [charlie!.pubkey] }], ['presence_get', undefined]]);
+        mounted.check('Appear offline', true); await settle(); mounted.render();
+        expect(invoke.mock.calls).toEqual([['presence_get', undefined], ['presence_set', { appearOffline: true }], ['presence_get', undefined]]);
         const checkActual = () => {
-            expect(mounted!.input('Online status').props.checked).toBe(true);
-            expect(mounted!.input('Alex').props.checked).toBe(false); expect(mounted!.input('Casey').props.checked).toBe(true);
-            expect(mounted!.html()).toContain('1 of 64'); expect(mounted!.html()).not.toContain('Sharing with nobody');
-            expect(mounted!.html()).not.toContain('Waiting for a presence connection.');
-            expect(mounted!.html()).toContain('Your sharing choice could not be saved. It applies until nosblox restarts.');
+            expect(mounted!.input('Appear offline').props.checked).toBe(true);
+            expect(mounted!.html()).toContain('Your online status choice could not be saved. It applies until nosblox restarts.');
             expect(mounted!.html()).toContain('role="alert"');
         };
         checkActual();
         revision++; mounted.render(); await settle(); mounted.render(); checkActual();
     });
-    it.each(['disable', 'unpick'] as const)('warns by name after a rejected offline send on %s, keeping the choice', async action => {
+    it('warns by name after a rejected offline send, keeping the choice', async () => {
         const fixture = new MockApi(0); const identity = await fixture.getIdentity(); const snapshot = (await fixture.getSocial())!;
         const alex = snapshot.contacts[0]!;
-        const initial: PresenceView = { enabled: true, shared: [{ pubkey: alex.pubkey, npub: alex.npub }], contacts: [], live: true, settingsError: null };
-        const changed: PresenceView = action === 'disable'
-            ? { enabled: false, shared: initial.shared, contacts: [], live: false, settingsError: null }
-            : { enabled: true, shared: [], contacts: [], live: true, settingsError: null };
-        const invoke = vi.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce({
-            presence: changed, offlineUndelivered: [{ pubkey: alex.pubkey, npub: alex.npub }], statusError: null,
+        const invoke = vi.fn().mockResolvedValueOnce({ appearOffline: false, contacts: [], live: true, settingsError: null }).mockResolvedValueOnce({
+            presence: { appearOffline: true, contacts: [], live: true, settingsError: null }, offlineUndelivered: [{ pubkey: alex.pubkey, npub: alex.npub }], statusError: null,
         });
         vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
         const api = new TauriApi();
         mounted = mount(() => React.createElement(PresenceSettings, { api, identity, snapshot, revision: 0 }));
         await settle(); mounted.render();
-        mounted.check(action === 'disable' ? 'Online status' : 'Alex', false);
-        await settle(); mounted.render();
-        expect(invoke).toHaveBeenLastCalledWith('presence_set', { enabled: action === 'unpick', shared: action === 'disable' ? [alex.pubkey] : [] });
-        expect(mounted.input('Online status').props.checked).toBe(action === 'unpick');
-        expect(mounted.input('Alex').props.checked).toBe(action === 'disable');
-        expect(mounted.html()).toContain('role="alert"');
-        expect(mounted.html()).toContain('Couldn&#x27;t tell Alex you went offline. Their app will show you as away until it expires.');
+        mounted.check('Appear offline', true); await settle(); mounted.render();
+        expect(invoke).toHaveBeenLastCalledWith('presence_set', { appearOffline: true });
+        expect(mounted.input('Appear offline').props.checked).toBe(true);
+        expect(mounted.html().replaceAll('&#x27;', "'")).toContain(presenceTexts.offlineNotSent('Alex'));
     });
-    it('keeps offline warnings when refreshing the remaining picks also fails', async () => {
-        const api = await settings(); const friend = (await api.getSocial())!.contacts[0]!;
-        vi.spyOn(api, 'setPresence').mockResolvedValue({
-            presence: { enabled: true, shared: [], contacts: [], live: false, settingsError: null },
-            offlineUndelivered: [{ pubkey: friend.pubkey, npub: friend.npub }], statusError: 'PRESENCE_DELIVERY: failed',
-        });
-        mounted!.check('Online status', true); await settle(); mounted!.render();
-        expect(mounted!.html()).toContain('Couldn&#x27;t tell Alex you went offline.');
-        expect(mounted!.html()).toContain('could not reach every chosen friend');
-    });
-    it.each(['remote', 'read-only'] as const)('shows %s refusal without turning on', async kind => {
+    it.each(['remote', 'read-only'] as const)('explains that a %s identity sends no status', async kind => {
         const api = new MockApi(0); await api.removeIdentity(true);
         if (kind === 'remote') await api.connectRemoteSigner('bunker://example'); else await api.watchIdentity('a'.repeat(64));
-        await settings(api); mounted!.check('Online status', true); await settle(); mounted!.render();
-        expect(mounted!.input('Online status').props.checked).toBe(false); expect(mounted!.html()).toContain('role="alert"');
+        await settings(api);
+        expect(mounted!.html()).toContain(kind === 'remote' ? presenceTexts.remote : presenceTexts.readOnly);
+        expect(mounted!.html()).not.toContain('presence-relays');
     });
     it('explains private-only routing', async () => {
         const api = new MockApi(0); await api.setRelays([{ url: 'wss://private.test', read: true, write: true, private: true }]);
@@ -184,35 +144,65 @@ describe('online status settings', () => {
     });
 });
 
-const presence = (state: PresenceState): ContactPresence => ({ npub: 'npub1examplealex', state, packageId: state === 'playing' ? 'skycraft' : null,
-    packageTitle: state === 'playing' ? 'SkyCraft' : null, sentAt: 1000, expiresAt: 1300 });
-describe('fresh presence in friends', () => {
-    it.each([['playing', 'Playing SkyCraft'], ['online', 'Online'], ['away', 'Away'], ['offline', 'Offline']] as const)('renders a dot and %s label', (state, label) => {
+const presence = (state: PresenceState): ContactPresence => ({ npub: 'npub1examplealex', state, packageId: null, packageTitle: null, sentAt: 1000, expiresAt: 1180 });
+describe('friends and their status', () => {
+    it.each([['online', 'Online'], ['offline', 'Offline'], ['unknown', 'Offline']] as const)('renders %s as %s', (state, label) => {
         const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: presence(state), now: 1100 }));
-        expect(html).toContain(`presence-dot presence-${state}`); expect(html.replace(/<[^>]*>/g, '')).toContain(label);
+        expect(html).toContain(`presence-dot presence-${label.toLowerCase()}`); expect(html.replace(/<[^>]*>/g, '')).toBe(label);
     });
-    it('renders no label or dot for unknown, absent, or expired presence', () => {
-        for (const entry of [undefined, presence('unknown'), { ...presence('playing'), expiresAt: 1100 }]) {
-            expect(renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }))).toBe('');
+    it('shows Offline, never nothing, for an absent or expired status', () => {
+        for (const entry of [undefined, { ...presence('online'), expiresAt: 1100 }]) {
+            expect(renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }))).toContain('presence-offline');
         }
     });
-    it.each(['playing', 'online', 'away', 'offline', 'unknown'] as const)('connects %s to the actual friends row, refreshes, and stops polling on unmount', async state => {
-        vi.useFakeTimers(); vi.setSystemTime(1100 * 1000);
-        const api = new MockApi(0); const view: PresenceView = { enabled: true, shared: [], contacts: [presence(state)], live: true, settingsError: null };
-        const get = vi.spyOn(api, 'getPresence').mockResolvedValue(view);
+    const friendsPanel = async (api = new MockApi(0)) => {
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed: () => {} }));
-        await settle(); mounted.render();
-        expect(mounted.html().includes(`presence-dot presence-${state}`)).toBe(state !== 'unknown');
-        await vi.advanceTimersByTimeAsync(5000); mounted.render(); expect(get).toHaveBeenCalledTimes(2);
-        get.mockResolvedValue({ ...view, contacts: [{ ...presence(state), expiresAt: 1100 }] });
-        await vi.advanceTimersByTimeAsync(5000); mounted.render(); expect(mounted.html()).not.toContain('presence-dot');
-        mounted.unmount(); const calls = get.mock.calls.length;
+        await settle(); mounted.render(); await settle(); mounted.render(); return api;
+    };
+    it('lists friends with status, Request sent for one-way follows, and Add back for followers', async () => {
+        vi.useFakeTimers(); vi.setSystemTime(1100 * 1000);
+        const api = new MockApi(0); vi.spyOn(api, 'getPresence').mockResolvedValue({ appearOffline: false, contacts: [presence('online')], live: true, settingsError: null });
+        await friendsPanel(api);
+        const html = mounted!.html().replaceAll('&#x27;', "'");
+        const section = (label: string) => html.slice(html.indexOf(`aria-label="${label}"`)).split('</ul>')[0]!;
+        expect(section('Friends list')).toContain('Alex'); expect(section('Friends list')).toContain('Casey'); expect(section('Friends list')).not.toContain('Riley');
+        expect(section('Friends list')).toContain('presence-online'); expect(section('Friends list')).toContain('presence-offline');
+        expect(section(friendTexts.followingTitle)).toContain('Riley'); expect(section(friendTexts.followingTitle)).toContain(friendTexts.requestSent);
+        expect(section(friendTexts.followersTitle)).toContain('Jordan'); expect(section(friendTexts.followersTitle)).toContain(friendTexts.addBack);
+        expect(html).toContain('aria-label="3 friends"');
+        expect(html).toContain(friendTexts.youOnline);
+    });
+    it('Add back follows the follower and moves them into Friends', async () => {
+        const api = await friendsPanel(); const follow = vi.spyOn(api, 'follow');
+        const button = elements(mounted!.render()).find(el => el.type === 'button' && el.props['aria-label'] === 'Add back Jordan')!;
+        (button.props.onClick as () => void)(); await settle(); mounted!.render();
+        expect(follow).toHaveBeenCalledExactlyOnceWith('e'.repeat(64), undefined);
+        const html = mounted!.html();
+        expect(html).toContain('aria-label="4 friends"'); expect(html).not.toContain('Add back Jordan');
+    });
+    it('the friends panel has the same global Appear offline switch', async () => {
+        const api = await friendsPanel(); const save = vi.spyOn(api, 'setPresence');
+        mounted!.check('Appear offline', true); await settle(); mounted!.render();
+        expect(save).toHaveBeenCalledExactlyOnceWith(true);
+        expect(mounted!.html()).toContain(friendTexts.youOffline);
+    });
+    it('polls status, shows an expired one as Offline, and stops polling on unmount', async () => {
+        vi.useFakeTimers(); vi.setSystemTime(1100 * 1000);
+        const api = new MockApi(0); const view: PresenceView = { appearOffline: false, contacts: [presence('online')], live: true, settingsError: null };
+        const get = vi.spyOn(api, 'getPresence').mockResolvedValue(view);
+        await friendsPanel(api);
+        const before = get.mock.calls.length;
+        expect(mounted!.html()).toContain('presence-online');
+        get.mockResolvedValue({ ...view, contacts: [{ ...presence('online'), expiresAt: 1100 }] });
+        await vi.advanceTimersByTimeAsync(5000); mounted!.render();
+        expect(get.mock.calls.length).toBeGreaterThan(before); expect(mounted!.html()).not.toContain('presence-online');
+        mounted!.unmount(); const calls = get.mock.calls.length;
         await vi.advanceTimersByTimeAsync(5000); expect(get).toHaveBeenCalledTimes(calls);
     });
 });
 // A6/B4 (S7.2a rule 4): relays that do not carry friends' status are listed, each with a plain reason.
 describe('per-relay presence report', () => {
-    const view = (relays: PresenceView['relays']): PresenceView => ({ enabled: true, shared: [], contacts: [], live: true, relays, settingsError: null });
+    const view = (relays: PresenceView['relays']): PresenceView => ({ appearOffline: false, contacts: [], live: true, relays, settingsError: null });
     const mountWith = async (presence: PresenceView) => {
         const api = new MockApi(0); vi.spyOn(api, 'getPresence').mockResolvedValue(presence);
         await settings(api); return api;
@@ -237,9 +227,9 @@ describe('per-relay presence report', () => {
         expect(html).toContain('<bdi class="mono">wss://evil\\u{202E}.example.test/\\u{A}</bdi>');
         expect(html).not.toContain(RLO);
     });
-    it('shows nothing while sharing is off or when the view has no relay list', async () => {
-        await mountWith({ ...view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]), enabled: false });
-        expect(mounted!.html()).not.toContain('presence-relays');
+    it('still shows relays while appearing offline (status is still received), and nothing without a relay list', async () => {
+        await mountWith({ ...view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]), appearOffline: true });
+        expect(mounted!.html()).toContain('presence-relays');
         mounted!.unmount(); hooks.states = []; hooks.deps = []; hooks.cleanups = []; hooks.effects = [];
         await mountWith(view(undefined));
         expect(mounted!.html()).not.toContain('presence-relays');
@@ -247,20 +237,17 @@ describe('per-relay presence report', () => {
     it('Check again reads the presence view once more and keeps the rest of the panel as it is', async () => {
         const api = await mountWith(view([{ url: 'wss://auth.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: x' }]));
         const read = vi.mocked(api.getPresence); const before = read.mock.calls.length;
-        mounted!.search('Casey'); mounted!.render();
         read.mockResolvedValue(view([{ url: 'wss://auth.example.test', live: true, error: null }]));
         const button = elements(mounted!.render()).find(el => el.type === 'button' && text(el) === presenceRelayTexts.recheck)!;
         (button.props.onClick as () => void)(); mounted!.render();
-        // While it reads, the switch stays on and the search stays.
-        expect(mounted!.input('Online status').props.checked).toBe(true);
+        // While it reads, the switch stays as it is.
+        expect(mounted!.input('Appear offline').props.checked).toBe(false);
         await settle(); mounted!.render();
         expect(read.mock.calls.length).toBe(before + 1);
-        expect(mounted!.input('Search friends').props.value).toBe('Casey');
         expect(mounted!.html().replaceAll('&#x27;', "'")).toContain(presenceRelayTexts.summary(1, 1));
     });
     it('mock path: the relay-auth preview reports two relays with the sign-in reasons', async () => {
         const api = new MockApi(0); api.setSignalScenario('relay-auth');
-        await api.setPresence(true, []);
         const relays = (await api.getPresence()).relays!;
         expect(relays.filter(relay => !relay.live).map(relay => relay.error?.split(':')[0])).toEqual(['RELAY_AUTH_REQUIRED', 'RELAY_AUTH_REFUSED']);
         await settings(api);

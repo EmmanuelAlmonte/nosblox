@@ -45,3 +45,9 @@
 .social-contact:hover .social-unfollow, .social-contact:focus-within .social-unfollow, .social-unfollow:focus { opacity: 1; }
 .social-unfollow:hover:not(:disabled) { color: var(--color-text); }
 @media (hover: none) { .social-unfollow { opacity: 1; } .social-contact { padding-right: 76px; } }
+/* D6: your own status and the one global Appear offline switch. */
+.social-self-status { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin: var(--space-2) 0; }
+.social-self-status .check { margin: 0; }
+/* One-way follows: "Want to be friends" (Add back) and "Following" (Request sent). */
+.social-subhead { font-size: 13px; font-weight: 600; margin: var(--space-4) 0 2px; }
+.social-subhead + .hint { margin: 0 0 var(--space-2); }

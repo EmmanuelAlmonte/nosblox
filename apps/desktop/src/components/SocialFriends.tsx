@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Contact, Identity, PublishReport, SocialApi, SocialSnapshot, SyncReport } from '../api/types';
 import { contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
@@ -9,6 +9,21 @@ import './zap.css';
 import { PresenceStatus } from './PresenceStatus';
 import { presenceErrorMessage } from '../api/socialErrors';
 import type { ContactPresence } from '../api/types';
+import { appearOfflineSwitch, presenceTexts, useAppearOffline } from './PresenceSettings';
+
+/** Friends are mutual follows. A one-way follow stays a follow (multiplayer-m3.md D6). */
+export const friendTexts = {
+    requestSent: 'Request sent',
+    followingTitle: 'Following',
+    followingHint: "They haven't followed you back yet.",
+    followersTitle: 'Want to be friends',
+    followersHint: 'They follow you. Follow back to become friends.',
+    addBack: 'Add back',
+    youOnline: 'You appear online to friends.',
+    youOffline: 'You appear offline to friends.',
+    noFriends: 'No friends yet.',
+    addHint: 'Add one with their npub. You become friends once they follow you back.',
+} as const;
 
 export function lastSynced(syncedAt: number | null, now = Date.now()): string {
     if (syncedAt === null) return 'Not synced yet';
@@ -56,6 +71,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
     const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
+    const status = useAppearOffline(api, identity, revision);
     const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
@@ -95,7 +111,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     }, [api, revision]);
     // The test harness renders without a DOM, so the ref can stay empty.
     useEffect(() => { if (adding) targetInput.current?.focus?.(); }, [adding]);
-    const act = async (action: 'sync' | 'follow' | 'unfollow') => {
+    const act = async (action: 'sync' | 'follow' | 'unfollow', addBack?: Contact) => {
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             let report: PublishReport | SyncReport;
@@ -106,9 +122,9 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                     return { pubkey: friend.pubkey, name: contact ? contactName(contact) : friend.npub };
                 }));
                 report = result;
-            } else report = action === 'sync' ? await api.syncSocial() : await api.follow(target, petname || undefined);
+            } else report = action === 'sync' ? await api.syncSocial() : await api.follow(addBack ? addBack.pubkey : target, addBack ? undefined : petname || undefined);
             setSnapshot(report.snapshot); changed();
-            if (action === 'follow') { setTarget(''); setPetname(''); setAdding(false); }
+            if (action === 'follow' && !addBack) { setTarget(''); setPetname(''); setAdding(false); }
             if (action === 'unfollow') setRemoving(null);
         }
         catch (e) { setError(socialErrorMessage(e)); }
@@ -117,10 +133,23 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const cancelAdd = () => { setAdding(false); setTarget(''); setPetname(''); };
     const canSign = Boolean(identity && identity.kind !== 'read-only');
     const syncing = busy && !signing;
-    const total = snapshot?.contacts.length ?? 0;
-    const searchable = total > SEARCH_THRESHOLD;
+    const contacts = snapshot?.contacts ?? [];
+    const followers = snapshot?.followers ?? [];
+    const total = contacts.filter(contact => contact.followsMe).length;
+    const searchable = contacts.length + followers.length > SEARCH_THRESHOLD;
     const needle = searchable ? query.trim() : '';
-    const shown = snapshot ? sortContacts(snapshot.contacts).filter(contact => !needle || matchesContact(contact, needle)) : [];
+    const matching = (list: readonly Contact[]) => sortContacts(list).filter(contact => !needle || matchesContact(contact, needle));
+    const shown = matching(contacts.filter(contact => contact.followsMe));
+    const following = matching(contacts.filter(contact => !contact.followsMe));
+    const wanting = matching(followers);
+    const person = (contact: Contact, extra?: ReactNode) => {
+        const name = contactName(contact); const nip05 = contact.profile?.nip05 && visibleText(contact.profile.nip05);
+        return <><span className={`social-avatar tint-${avatarTint(contact.pubkey)}`} aria-hidden="true">{avatarInitial(contact)}</span>
+            <div className="who"><strong className="social-line" title={name}>{name}</strong>
+                {nip05 ? <span className="hint social-line" title={`claims ${nip05}`}>{`claims ${nip05}`}</span>
+                    : <span className="hint social-line mono" title={contact.npub}>{shortNpub(contact.npub)}</span>}
+                {extra}</div></>;
+    };
     return <section className="panel social-friends" aria-label="Friends">
         <div className="social-friends-head">
             <h2>Friends{snapshot && <span className="count" aria-label={`${total} friend${total === 1 ? '' : 's'}`}>{total}</span>}</h2>
@@ -135,26 +164,48 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
                 <div className="actions"><button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Add'}</button>
                     <button className="btn" type="button" onClick={cancelAdd}>Cancel</button></div></fieldset></form>}
-            {total === 0 && <><p>No friends yet.</p>{canSign && <p className="hint">Add one with their npub.</p>}</>}
+            {identity?.kind === 'local' && <div className="social-self-status">
+                <span className="hint">{status.presence.appearOffline ? friendTexts.youOffline : friendTexts.youOnline}</span>
+                {appearOfflineSwitch({ checked: status.presence.appearOffline, disabled: status.loading || status.busy, save: appearOffline => void status.save(appearOffline) })}
+            </div>}
+            {status.error && <p className="error-text" role="alert">{status.error}</p>}
+            {status.offlineUndelivered.map(friend => {
+                const contact = contacts.find(contact => contact.pubkey === friend.pubkey);
+                return <p className="error-text" role="alert" key={friend.pubkey}>{presenceTexts.offlineNotSent(contact ? contactName(contact) : friend.npub)}</p>;
+            })}
+            {total === 0 && <><p>{friendTexts.noFriends}</p>{canSign && <p className="hint">{friendTexts.addHint}</p>}</>}
             {searchable && <label className="social-search"><span className="social-visually-hidden">Search friends</span>
                 <input type="search" autoComplete="off" spellCheck={false} placeholder="Search friends" value={query} onChange={e => setQuery(e.target.value)}/></label>}
-            {needle && shown.length === 0 && <p className="hint">{`No friends match "${needle}".`}</p>}
-            {shown.length > 0 && <ul className="social-contacts">{shown.map(contact => {
-                const name = contactName(contact); const nip05 = contact.profile?.nip05 && visibleText(contact.profile.nip05);
+            {needle && shown.length + following.length + wanting.length === 0 && <p className="hint">{`No friends match "${needle}".`}</p>}
+            {shown.length > 0 && <ul className="social-contacts" aria-label="Friends list">{shown.map(contact => {
+                const name = contactName(contact);
                 return <li className="social-contact" key={contact.pubkey}>
-                    <span className={`social-avatar tint-${avatarTint(contact.pubkey)}`} aria-hidden="true">{avatarInitial(contact)}</span>
-                    <div className="who"><strong className="social-line" title={name}>{name}</strong>
-                        {nip05 ? <span className="hint social-line" title={`claims ${nip05}`}>{`claims ${nip05}`}</span>
-                            : <span className="hint social-line mono" title={contact.npub}>{shortNpub(contact.npub)}</span>}
-                        <PresenceStatus presence={presence.find(entry => entry.npub === contact.npub)}/></div>
+                    {person(contact, <PresenceStatus presence={presence.find(entry => entry.npub === contact.npub)}/>)}
                     {tip && <button className={`social-tip${canSign ? '' : ' social-tip-only'}`} aria-label={`Tip ${name}`} onClick={() => tip(contact)}>Tip</button>}
                     {canSign && <button className="social-unfollow" disabled={busy} aria-label={`Unfollow ${name}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}
                 </li>;
             })}</ul>}
+            {wanting.length > 0 && <><h3 className="social-subhead">{friendTexts.followersTitle}</h3><p className="hint">{friendTexts.followersHint}</p>
+                <ul className="social-contacts" aria-label={friendTexts.followersTitle}>{wanting.map(contact => {
+                    const name = contactName(contact);
+                    return <li className="social-contact" key={contact.pubkey}>
+                        {person(contact)}
+                        {canSign && <button className="small-btn" disabled={busy} aria-label={`Add back ${name}`} onClick={() => void act('follow', contact)}>{friendTexts.addBack}</button>}
+                    </li>;
+                })}</ul></>}
+            {following.length > 0 && <><h3 className="social-subhead">{friendTexts.followingTitle}</h3><p className="hint">{friendTexts.followingHint}</p>
+                <ul className="social-contacts" aria-label={friendTexts.followingTitle}>{following.map(contact => {
+                    const name = contactName(contact);
+                    return <li className="social-contact" key={contact.pubkey}>
+                        {person(contact, <span className="hint social-line">{friendTexts.requestSent}</span>)}
+                        {tip && <button className={`social-tip${canSign ? '' : ' social-tip-only'}`} aria-label={`Tip ${name}`} onClick={() => tip(contact)}>Tip</button>}
+                        {canSign && <button className="social-unfollow" disabled={busy} aria-label={`Unfollow ${name}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}
+                    </li>;
+                })}</ul></>}
         </> : !error && <><p>Add a Nostr identity to see your friends.</p><button className="btn" onClick={settings}>Open Settings</button></>}
         {error && !removing && <p className="error-text" role="alert">{error}</p>}
         {presenceError && <p className="error-text" role="alert">{presenceError}</p>}
-        {offlineWarnings.map(friend => <p className="error-text" role="alert" key={friend.pubkey}>Couldn't tell {friend.name} you went offline. Their app will show you as away until it expires.</p>)}
+        {offlineWarnings.map(friend => <p className="error-text" role="alert" key={friend.pubkey}>{presenceTexts.offlineNotSent(friend.name)}</p>)}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>
             <button className="btn btn-danger" disabled={busy} onClick={() => void act('unfollow')}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Confirm unfollow'}</button>
             <button className="btn" disabled={busy} onClick={() => { setRemoving(null); setError(''); }}>Cancel</button>

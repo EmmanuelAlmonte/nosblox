@@ -83,8 +83,8 @@ beforeEach(() => { reset(); mode.mock = false; mode.zapTips = true; });
 afterEach(() => { reset(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
-const ann: Contact = { pubkey: 'b'.repeat(64), npub: 'npub1exampleann', petname: null, relayHint: null, profile: { name: 'Ann', displayName: null, about: null, nip05: null } };
-const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [ann], syncedAt: null, relayListPublished: false, privateOnly: false };
+const ann: Contact = { pubkey: 'b'.repeat(64), npub: 'npub1exampleann', petname: null, relayHint: null, profile: { name: 'Ann', displayName: null, about: null, nip05: null }, followsMe: true };
+const snapshot: SocialSnapshot = { owner: 'owner', ownProfile: null, relays: [], contacts: [ann], followers: [], syncedAt: null, relayListPublished: false, privateOnly: false };
 async function friends(identity: Identity, tip?: (contact: Contact) => void) {
     const api = new MockApi(0);
     vi.spyOn(api, 'getIdentity').mockResolvedValue(identity);

@@ -23,6 +23,8 @@ pub const MAX_CONTACTS_EVENT_BYTES: usize = 1024 * 1024;
 pub const MAX_RELAY_LIST_EVENT_BYTES: usize = 64 * 1024;
 /// Authors per kind-0 fetch filter when loading contact profiles.
 pub const PROFILE_FETCH_CHUNK: usize = 250;
+/// At most this many followers (kind-3 lists that follow the owner) are kept.
+pub const MAX_FOLLOWERS: usize = 1_000;
 pub const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 pub const MAX_SIGNER_RELAYS: usize = 4;
 /// Bound on every remote-signer request (the player may approve on a phone).
@@ -204,6 +206,10 @@ pub struct Contact {
     pub petname: Option<String>,
     pub relay_hint: Option<String>,
     pub profile: Option<ProfileView>,
+    /// This person's newest follow list (seen at the last sync) follows the owner.
+    /// A contact with `follows_me` is a friend (a mutual follow).
+    #[serde(default)]
+    pub follows_me: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +220,10 @@ pub struct SocialSnapshot {
     pub own_profile: Option<ProfileView>,
     /// In follow-list order.
     pub contacts: Vec<Contact>,
+    /// People who follow the owner but whom the owner does not follow ("Add back").
+    /// `follows_me` is always true here; petname and relay hint are empty.
+    #[serde(default)]
+    pub followers: Vec<Contact>,
     /// Private entries only in private-only mode; otherwise the M2 list plus private relays.
     pub relays: Vec<RelayEntry>,
     /// Unix seconds of the last sync where at least one relay answered.

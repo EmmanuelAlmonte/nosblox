@@ -22,9 +22,6 @@
   font-weight:600;
   border:1px dashed var(--color-text-muted);
 }
-.friend-avatar.presence-playing {
-  border:3px solid var(--color-positive);
-}
 .friend-avatar.presence-online {
   border:1px solid var(--color-accent);
 }

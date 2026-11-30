@@ -5,14 +5,14 @@ import { INVITE_POLL_MS } from './Invites';
 // The small friends summary in the rail (hub redesign HX4): how many friends are online and how
 // many invites wait for an answer. One light read; the full lists live on Play together.
 
-/** Friends whose received presence is online or playing and has not expired. */
+/** Friends whose received status is online and has not expired. */
 export function onlineCount(view: Pick<PresenceView, 'contacts'>, now = Date.now()): number {
     const seconds = Math.floor(now / 1000);
-    return view.contacts.filter(entry => (entry.state === 'online' || entry.state === 'playing') && entry.expiresAt > seconds).length;
+    return view.contacts.filter(entry => entry.state === 'online' && entry.expiresAt > seconds).length;
 }
 /** The mock friends list carries presence on each friend. */
 export function mockOnlineCount(friends: readonly Pick<Friend, 'presence'>[]): number {
-    return friends.filter(friend => friend.presence === 'online' || friend.presence === 'playing').length;
+    return friends.filter(friend => friend.presence === 'online').length;
 }
 /** Received invites still waiting for an answer. */
 export function pendingInvites(lists: Pick<InviteLists, 'received'>, now = Date.now()): number {

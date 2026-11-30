@@ -29,7 +29,9 @@ fn snapshot() -> SocialSnapshot {
             petname: None,
             relay_hint: None,
             profile: Some(ProfileView::default()),
+            follows_me: true,
         }],
+        followers: vec![],
         relays: vec![RelayEntry::public("wss://r", true, false)],
         synced_at: None,
         relay_list_published: false,
@@ -59,6 +61,7 @@ fn ui_contract_field_names() {
             "owner",
             "ownProfile",
             "contacts",
+            "followers",
             "relays",
             "syncedAt",
             "relayListPublished",
@@ -68,7 +71,14 @@ fn ui_contract_field_names() {
     assert_eq!(snap["syncedAt"], Value::Null);
     assert_eq!(
         keys(&snap["contacts"][0]),
-        sorted(&["pubkey", "npub", "petname", "relayHint", "profile"])
+        sorted(&[
+            "pubkey",
+            "npub",
+            "petname",
+            "relayHint",
+            "profile",
+            "followsMe"
+        ])
     );
     assert_eq!(
         keys(&snap["ownProfile"]),
