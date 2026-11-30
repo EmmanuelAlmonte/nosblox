@@ -242,6 +242,10 @@ pub(super) fn spawn_listener(
 pub(super) struct InboxSchedule {
     safety: Duration,
     unlive: Duration,
+    quiet: Duration,
+    /// When background checks began (service start or a relay switch): a
+    /// relay that is busy from the start is quiet for [`QUIET_FOR`] too.
+    since: Instant,
     last_scan: Option<Instant>,
     last_ok: Option<Instant>,
     next_safety: Option<Instant>,
@@ -253,6 +257,8 @@ impl Default for InboxSchedule {
         Self {
             safety: SAFETY_SCAN,
             unlive: UNLIVE_SCAN,
+            quiet: QUIET_FOR,
+            since: Instant::now(),
             last_scan: None,
             last_ok: None,
             next_safety: None,
@@ -288,9 +294,10 @@ impl InboxSchedule {
 
     /// Tests: new periods; a safety scan already planned comes no later than
     /// the new period from now.
-    pub(super) fn set(&mut self, safety: Duration, unlive: Duration) {
+    pub(super) fn set(&mut self, safety: Duration, unlive: Duration, quiet: Duration) {
         self.safety = safety;
         self.unlive = unlive;
+        self.quiet = quiet;
         let latest = Instant::now() + safety;
         self.next_safety = Some(self.next_safety.map_or(latest, |at| at.min(latest)));
     }
@@ -303,9 +310,20 @@ impl InboxSchedule {
         }
     }
 
-    pub(super) fn recently_ok(&self, now: Instant) -> bool {
-        self.last_ok
-            .is_some_and(|ok| now.duration_since(ok) < QUIET_FOR)
+    /// Whether a rate-limited background check stays quiet: a scan succeeded
+    /// (or background checks began) less than [`QUIET_FOR`] ago.
+    pub(super) fn quiet(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_ok.unwrap_or(self.since)) < self.quiet
+    }
+
+    /// The read relays changed: the next check scans them at once.
+    pub(super) fn restart(&mut self) {
+        *self = Self {
+            safety: self.safety,
+            unlive: self.unlive,
+            quiet: self.quiet,
+            ..Self::default()
+        };
     }
 }
 
@@ -351,8 +369,8 @@ mod tests {
         let mut schedule = InboxSchedule::default();
         let start = Instant::now();
         schedule.scanned(start, true);
-        assert!(schedule.recently_ok(start + Duration::from_secs(60)));
-        assert!(!schedule.recently_ok(start + QUIET_FOR));
+        assert!(schedule.quiet(start + Duration::from_secs(60)));
+        assert!(!schedule.quiet(start + QUIET_FOR));
         let later = start + SAFETY_SCAN * 2;
         schedule.scanned(later, false);
         assert!(!schedule.due(later + Duration::from_secs(1), true, false));

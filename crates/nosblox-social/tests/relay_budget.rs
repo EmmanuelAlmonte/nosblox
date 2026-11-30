@@ -248,7 +248,11 @@ async fn idle_checks_stay_far_below_the_per_app_budget_and_plain_syncs_do_not() 
     assert!(synced > BUDGET_PER_APP_PER_MINUTE);
 
     // The safety scan still runs, on its own period.
-    svc.set_inbox_schedule(Duration::from_millis(300), Duration::from_millis(300));
+    svc.set_inbox_schedule(
+        Duration::from_millis(300),
+        Duration::from_millis(300),
+        Duration::from_secs(180),
+    );
     let before = budget.admitted();
     tokio::time::sleep(Duration::from_millis(500)).await;
     let report = svc.check_inbox().await.unwrap();
@@ -337,16 +341,33 @@ async fn an_invite_and_its_answer_arrive_through_the_live_subscription() {
 #[tokio::test]
 async fn a_rate_limited_relay_is_left_alone_then_the_check_succeeds() {
     let _guard = TEST_LOCK.lock().await;
-    set_backoff_base_for_tests(Duration::from_millis(800));
+    set_backoff_base_for_tests(Duration::from_millis(1500));
     let budget = Budget::default();
     let (relay, url) = relay(&budget, None).await;
     let owner = Keys::generate();
     let dir = TempDir::new();
     let svc = service(&dir, &owner, &url, &[]).await;
-    svc.set_inbox_schedule(Duration::from_secs(300), Duration::from_millis(50));
+    svc.set_inbox_schedule(
+        Duration::from_secs(300),
+        Duration::from_millis(50),
+        Duration::from_secs(180),
+    );
 
-    // Other apps behind this IP used the whole budget.
+    // Other apps behind this IP used the whole budget. A background check
+    // stays quiet for minutes, even from start: no error, the relay is busy.
     budget.close(true);
+    let report = svc.check_inbox().await.unwrap();
+    assert_eq!(report.failed.len(), 1, "{report:?}");
+    assert!(report.failed[0].error.starts_with("RELAY_RATE_LIMITED:"));
+    assert_eq!(budget.refused(), 1);
+    // Once it has lasted past the quiet window, it is an error, with no new
+    // request to the relay in back-off.
+    svc.set_inbox_schedule(
+        Duration::from_secs(300),
+        Duration::from_millis(50),
+        Duration::ZERO,
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
     let error = svc.check_inbox().await.unwrap_err();
     assert_eq!(error.code, ErrorCode::RelayRateLimited, "{error}");
     assert_eq!(
@@ -355,7 +376,7 @@ async fn a_rate_limited_relay_is_left_alone_then_the_check_succeeds() {
     );
     assert_eq!(budget.refused(), 1);
     // While it backs off, background checks send that relay nothing.
-    for _ in 0..10 {
+    for _ in 0..5 {
         let _ = svc.check_inbox().await;
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -382,7 +403,11 @@ async fn a_rate_limited_relay_is_left_alone_then_the_check_succeeds() {
     })
     .await;
     budget.close(true);
-    svc.set_inbox_schedule(Duration::from_millis(1), Duration::from_millis(1));
+    svc.set_inbox_schedule(
+        Duration::from_millis(1),
+        Duration::from_millis(1),
+        Duration::from_secs(180),
+    );
     tokio::time::sleep(Duration::from_millis(20)).await;
     let report = svc.check_inbox().await.unwrap();
     assert!(
@@ -492,4 +517,111 @@ async fn a_rate_limited_send_is_retried_with_the_same_wrap() {
     guest_svc.shutdown().await;
     relay.shutdown();
     set_backoff_base_for_tests(Duration::from_secs(10));
+}
+
+/// Like Emma's Netstr: reading gift wraps needs NIP-42 sign-in (its
+/// `ProtectedKinds` include 1059); writes do not. On `port` when given.
+async fn sign_in_relay(budget: &Budget, port: Option<u16>) -> (LocalRelay, String) {
+    let mut builder = LocalRelay::builder()
+        .query_policy(budget.clone())
+        .auth_dm(true);
+    if let Some(port) = port {
+        builder = builder.port(port);
+    }
+    let relay = builder.build();
+    relay.run().await.unwrap();
+    let url = relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    (relay, url)
+}
+
+async fn private_service(
+    dir: &TempDir,
+    keys: &Keys,
+    url: &str,
+    follows: &[&Keys],
+) -> SignalService {
+    SignalService::start(
+        SignalConfig {
+            data_dir: dir.0.clone(),
+            timeout: TIMEOUT,
+            allow_loopback_ws: true,
+            discovery_relays: vec![],
+        },
+        LoadedIdentity::Local(keys.clone()),
+        vec![RelayEntry {
+            private: true,
+            ..RelayEntry::public(url, true, true)
+        }],
+        follows.iter().map(|keys| keys.public_key()).collect(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn on_a_sign_in_relay_the_subscription_goes_live_comes_back_after_a_drop_and_wakes() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let (relay, url) = sign_in_relay(&budget, None).await;
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = private_service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = private_service(&guest_dir, &guest, &url, &[&host]).await;
+    guest_svc.set_inbox_schedule(
+        Duration::from_secs(300),
+        Duration::from_millis(200),
+        Duration::from_secs(180),
+    );
+
+    // First check: the scan is refused (auth-required), signs in and scans
+    // again; the subscription then goes live on the signed-in connection.
+    guest_svc.check_inbox().await.unwrap();
+    until("the live subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    assert_eq!(budget.gift_wraps(), 3, "refused scan, scan, subscription");
+
+    // The relay goes away and comes back on the same address.
+    relay.shutdown();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (relay, again) = sign_in_relay(&budget, Some(port)).await;
+    assert_eq!(again, url);
+    let start = Instant::now();
+    while guest_svc.live_inbox_relays().is_empty() {
+        let _ = guest_svc.check_inbox().await;
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "the subscription never came back"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let (hosted, _) = host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    let start = Instant::now();
+    while guest_svc.invites().received.is_empty() {
+        guest_svc.check_inbox().await.unwrap();
+        assert!(start.elapsed() < TIMEOUT, "the invite never arrived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(guest_svc.invites().received[0].invite_id, hosted.invite_id);
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
 }

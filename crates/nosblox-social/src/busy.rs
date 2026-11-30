@@ -50,8 +50,10 @@ fn busy() -> MutexGuard<'static, Option<HashMap<String, Entry>>> {
 }
 
 /// Records a `rate-limited:` answer and returns how long background work
-/// leaves this relay alone: the base, doubled per answer in a row, at most
-/// two minutes, each with up to a quarter more or less at random.
+/// leaves this relay alone: the base, doubled per busy episode in a row, at
+/// most two minutes, each with up to a quarter more or less at random. Answers
+/// that arrive while a wait is still running (a scan, the live subscription and
+/// a lookup refused together, or the Sync button's tries) are one episode.
 pub(crate) fn note_rate_limited(url: &str) -> Duration {
     let now = Instant::now();
     let base = Duration::from_millis(BASE_MS.load(Ordering::Relaxed));
@@ -63,6 +65,13 @@ pub(crate) fn note_rate_limited(url: &str) -> Duration {
             until: now,
             strikes: 0,
         });
+    if let Some(left) = entry
+        .until
+        .checked_duration_since(now)
+        .filter(|left| !left.is_zero())
+    {
+        return left;
+    }
     entry.strikes = entry.strikes.saturating_add(1);
     let wait = base
         .saturating_mul(1 << entry.strikes.saturating_sub(1).min(8))
@@ -127,6 +136,15 @@ mod tests {
     fn back_off_doubles_is_bounded_and_ends_on_an_answer() {
         let url = "wss://busy-unit.example.test/";
         let first = note_rate_limited(url);
+        // Within the running wait: the same episode, no new strike.
+        assert!(note_rate_limited(url) <= first);
+        BUSY.lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .get_mut(&key(url))
+            .unwrap()
+            .until = Instant::now();
         let second = note_rate_limited(url);
         assert!(
             first <= Duration::from_millis(DEFAULT_BASE_MS * 5 / 4),
@@ -137,6 +155,13 @@ mod tests {
             "{second:?}"
         );
         for _ in 0..20 {
+            BUSY.lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .get_mut(&key(url))
+                .unwrap()
+                .until = Instant::now();
             assert!(note_rate_limited(url) <= MAX_WAIT * 5 / 4);
         }
         assert!(busy_for("wss://BUSY-unit.example.test").is_some());

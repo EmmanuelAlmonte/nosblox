@@ -665,6 +665,7 @@ impl SignalService {
         let _operation = self.operation.lock().await;
         self.close_presence_subscription().await;
         self.close_live_inbox().await;
+        lock(&self.inbox_schedule).restart();
         let urls = base_urls(&relays, &self.config.discovery_relays);
         let (previous, previous_own) = {
             let mut settings = lock(&self.settings);
@@ -1328,7 +1329,7 @@ impl SignalService {
                         lock(&state).wake = true;
                     }
                     let quiet = error.code == ErrorCode::RelayRateLimited
-                        && (live || lock(&self.inbox_schedule).recently_ok(started));
+                        && (live || lock(&self.inbox_schedule).quiet(started));
                     if !quiet {
                         outcome = Some(Err(error));
                     }
@@ -1339,11 +1340,12 @@ impl SignalService {
         outcome.unwrap_or_else(|| Ok(self.saved_inbox_report(&urls)))
     }
 
-    /// Tests only: the safety-scan period (5 minutes) and the least time
-    /// between background scans while a relay has no live subscription (30 s).
+    /// Tests only: the safety-scan period (5 minutes), the least time between
+    /// background scans while a relay has no live subscription (30 s) and how
+    /// long a rate-limited background check stays quiet (3 minutes).
     #[doc(hidden)]
-    pub fn set_inbox_schedule(&self, safety: Duration, unlive: Duration) {
-        lock(&self.inbox_schedule).set(safety, unlive);
+    pub fn set_inbox_schedule(&self, safety: Duration, unlive: Duration, quiet: Duration) {
+        lock(&self.inbox_schedule).set(safety, unlive, quiet);
     }
 
     /// Read relays whose live inbox subscription is up now. No network.
