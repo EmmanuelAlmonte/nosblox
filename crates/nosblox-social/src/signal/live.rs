@@ -33,9 +33,13 @@ pub(super) const QUIET_FOR: Duration = Duration::from_secs(3 * 60);
 /// Scans a wake may start per minute. Anyone can send wraps to a public key,
 /// so a flood of them cannot turn into a flood of REQs.
 pub(super) const WAKE_SCANS_PER_MINUTE: usize = 4;
-/// The subscription asks for wraps from this long before it starts, so a wrap
-/// stored between the last scan and the subscription still wakes the inbox.
-pub(super) const LIVE_LOOKBACK_SECS: u64 = super::MAX_FUTURE_SKEW_SECS + 60;
+/// The subscription asks for wraps from this long before it starts. A wrap's
+/// relay-visible time is tweaked up to two days into the past (NIP-59), so a
+/// shorter `since` would never match a new wrap; and a wrap stored between the
+/// last scan and the subscription still wakes the inbox. Replays of wraps a
+/// scan already saw do not wake it.
+pub(super) const LIVE_LOOKBACK_SECS: u64 =
+    super::WRAP_TIMESTAMP_TWEAK_SECS + super::MAX_FUTURE_SKEW_SECS + 60;
 /// Stored wraps a (re)subscription replays at most.
 pub(super) const LIVE_REPLAY_LIMIT: usize = 200;
 /// Known wrap ids kept to tell new wraps from replays.

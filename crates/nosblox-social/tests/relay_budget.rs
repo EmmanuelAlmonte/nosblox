@@ -138,7 +138,7 @@ impl WritePolicy for BusyWrites {
             if event.kind == Kind::GiftWrap
                 && self
                     .busy
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
                     })
                     .is_ok()
@@ -290,7 +290,12 @@ async fn an_invite_and_its_answer_arrive_through_the_live_subscription() {
         if report.accepted == 1 {
             break;
         }
-        assert!(start.elapsed() < TIMEOUT, "the invite never arrived");
+        assert!(
+            start.elapsed() < TIMEOUT,
+            "the invite never arrived: {report:?} {:?} {}",
+            guest_svc.live_inbox_relays(),
+            budget.gift_wraps() - quiet
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert_eq!(guest_svc.invites().received[0].invite_id, hosted.invite_id);
