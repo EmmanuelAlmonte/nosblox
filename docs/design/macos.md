@@ -44,6 +44,17 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
   "nosblox identity key", because a rebuilt, unsigned app is a new program to the
   keychain (ADR 0011). Only a person at the Mac can answer that prompt, once per
   rebuild. Nothing in the window was tested.
+- Keychain prompts after every rebuild (fixed 2026-11-29, LX6): macOS stores
+  "Always Allow" as the app's designated requirement, and an ad-hoc (cargo default)
+  signature's requirement is its cdhash, new with every build. Emma had to enter her
+  password after each rebuild. Every Mac start path now runs
+  `apps/desktop/scripts/sign-macos.sh`, which signs the app with her Apple Development
+  identity and the fixed identifier `dev.nosblox.desktop`, so all rebuilds share one
+  requirement and one "Always Allow" covers them until that certificate is replaced.
+  codesign must run in the desktop session: over SSH the signing key is locked
+  (errSecInternalComponent). Agents: never start an unsigned Mac build; build over
+  SSH if you like, but start the app through `start-macos.sh` (or the machine's
+  start script that calls `sign-macos.sh`) from a Terminal in the desktop session.
 - MP7: Play needs the Black Ops 2 folder, which is missing on the Mac
   (`~/Games/SteamLibrary`). `port-status` still shows the 5211c776 runtime built and
   approved and the prepared folder complete. Game files are never copied between

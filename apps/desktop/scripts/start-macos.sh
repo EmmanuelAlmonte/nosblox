@@ -18,6 +18,10 @@ npm run build
 cargo build --locked --offline --target-dir "$app_target" \
     --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
+# One fixed signature, so the keychain's "Always Allow" survives rebuilds
+# (sign-macos.sh says why). Never start an app that lost it.
+"$desktop_dir/scripts/sign-macos.sh" "$app_target/debug/nosblox-desktop"
+
 cd "$repo_dir"
 export NOSBLOX_CLI="$cli_target/debug/nosblox"
 export NOSBLOX_CATALOG_DIR="$repo_dir"
