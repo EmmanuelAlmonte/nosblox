@@ -50,6 +50,10 @@
 !crates/nosblox-cli/tests/
 !crates/nosblox-core/tests/*.rs
 !crates/nosblox-cli/tests/*.rs
+!crates/nosblox-diag/
+!crates/nosblox-diag/Cargo.toml
+!crates/nosblox-diag/src/
+!crates/nosblox-diag/src/*.rs
 !crates/nosblox-social/
 !crates/nosblox-social/Cargo.toml
 !crates/nosblox-social/src/

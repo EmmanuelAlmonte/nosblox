@@ -1086,6 +1086,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "nosblox-core",
+ "nosblox-diag",
  "serde",
  "serde_json",
 ]
@@ -1099,6 +1100,7 @@ name = "nosblox-core"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "nosblox-diag",
  "secp256k1 0.30.0",
  "serde",
  "serde_json",
@@ -1106,6 +1108,13 @@ dependencies = [
  "sha2 0.10.9",
  "windows",
  "zip",
+]
+
+[[package]]
+name = "nosblox-diag"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -1119,6 +1128,7 @@ dependencies = [
  "futures",
  "httparse",
  "lightning-invoice",
+ "nosblox-diag",
  "nostr",
  "nostr-connect",
  "nostr-sdk",

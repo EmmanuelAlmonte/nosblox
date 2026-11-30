@@ -23,6 +23,7 @@ tauri = { version = "=2.12.1", features = [] }
 # root workspace; its own deps are pinned there with "=".
 nosblox-social = { path = "../../../crates/nosblox-social" }
 nosblox-connect = { path = "../../../crates/nosblox-connect" }
+nosblox-diag = { path = "../../../crates/nosblox-diag" }
 
 # Windows-only CLI transport: CreateProcessW with a PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
 # Opening an official component page: ShellExecuteW "open" after CoInitializeEx.

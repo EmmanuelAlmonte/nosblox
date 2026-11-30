@@ -2334,6 +2334,7 @@ name = "nosblox-desktop"
 version = "0.1.0"
 dependencies = [
  "nosblox-connect",
+ "nosblox-diag",
  "nosblox-social",
  "nostr-connect",
  "nostr-sdk",
@@ -2342,6 +2343,13 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nosblox-diag"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -2355,6 +2363,7 @@ dependencies = [
  "futures",
  "httparse",
  "lightning-invoice",
+ "nosblox-diag",
  "nostr",
  "nostr-connect",
  "nostr-sdk",
