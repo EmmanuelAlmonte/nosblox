@@ -116,6 +116,11 @@ enum Action {
         /// request on stdin, at most 4 KiB (ports-m4.md JF3, SD9).
         #[arg(long)]
         join_stdin: bool,
+        /// `launch bo2rust --player-name=<name>`: this PC's in-game name (the
+        /// player's nosblox name); cleaned to printable ASCII, at most 24 characters
+        /// (ports-m4.md SD12). Without it the seat name stays.
+        #[arg(long)]
+        player_name: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -736,6 +741,7 @@ fn run(cli: Cli) -> Result<()> {
             host,
             lan_address,
             join_stdin,
+            player_name,
             json,
         } => {
             if package == ports::PORT_PACKAGE {
@@ -747,14 +753,15 @@ fn run(cli: Cli) -> Result<()> {
                     &engine.data_dir,
                     game_dir.as_deref(),
                     mode,
+                    player_name.as_deref(),
                     yes,
                     json,
                 );
             }
-            if host || lan_address.is_some() || join_stdin {
+            if host || lan_address.is_some() || join_stdin || player_name.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED_OPTION",
-                    "--host, --lan-address and --join-stdin apply only to launch bo2rust",
+                    "--host, --lan-address, --join-stdin and --player-name apply only to launch bo2rust",
                 ));
             }
             require_skycraft(&package)?;

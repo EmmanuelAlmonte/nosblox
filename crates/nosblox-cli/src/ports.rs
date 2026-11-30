@@ -424,11 +424,14 @@ pub fn switch(
     Ok(())
 }
 
+/// `player_name` (`--player-name`) is this PC's in-game name; it is cleaned
+/// (`session::player_name`) and an unusable one keeps the seat name (SD12).
 pub fn launch(
     catalog: &Path,
     data: &Path,
     game_dir: Option<&Path>,
     mode: LaunchMode,
+    player_name: Option<&str>,
     yes: bool,
     json: bool,
 ) -> Result<()> {
@@ -438,7 +441,8 @@ pub fn launch(
         LaunchMode::Host(lan) => SessionRequest::LobbyHost { lan: *lan },
         LaunchMode::Join(request) => SessionRequest::Joiner { request },
     };
-    let plan = session::plan_session(&package, data, game_dir, &request, Timeouts::default())?;
+    let plan = session::plan_session(&package, data, game_dir, &request, Timeouts::default())?
+        .with_player_name(player_name);
     if !json {
         for line in plan.describe() {
             println!("{line}");

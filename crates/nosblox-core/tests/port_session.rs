@@ -1678,3 +1678,129 @@ fn port_invite_refuses_an_invite_file_that_names_another_server() {
     final_state(&plan);
     no_secret_files(&plan.session_dir);
 }
+
+// --- in-game names (SD12, 2026-11-30) ----------------------------------------
+
+/// The player's nosblox name is untrusted text: printable ASCII only, no `\`, `"` or
+/// `^`, whitespace collapsed, trimmed, at most 24 characters; idempotent.
+#[test]
+fn player_names_are_cleaned_to_printable_ascii_and_bounded() {
+    for (raw, expected) in [
+        ("PC 1", Some("PC 1")),
+        ("  Mac\t\n24GB  ", Some("Mac 24GB")),
+        ("Mac   8GB", Some("Mac 8GB")),
+        (r#"a"b\c^7d"#, Some("abc7d")),
+        ("Zoë 🎮", Some("Zo")),
+        ("\u{7}\u{1b}[31mRed", Some("[31mRed")),
+        ("   ", None),
+        ("^\"\\", None),
+        ("", None),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            Some("abcdefghijklmnopqrstuvwx"),
+        ),
+        // The cut lands on a space: no trailing space survives.
+        (
+            "abcdefghijklmnopqrstuvw xyz",
+            Some("abcdefghijklmnopqrstuvw"),
+        ),
+        ("Host", Some("Host")),
+        ("Guest", Some("Guest")),
+    ] {
+        let cleaned = session::player_name(raw);
+        assert_eq!(cleaned.as_deref(), expected, "{raw:?}");
+        if let Some(cleaned) = cleaned {
+            assert_eq!(session::player_name(&cleaned), Some(cleaned.clone()));
+            assert!(cleaned.len() <= session::MAX_PLAYER_NAME_CHARS);
+        }
+    }
+}
+
+/// Seat a takes the player's name and seat b stays Guest; an unusable name keeps
+/// the seat name. The clients read the cleaned name from their userinfo files.
+#[test]
+fn the_player_name_reaches_seat_a_and_an_unusable_one_keeps_the_seat_name() {
+    let setup = Setup::ready_to_launch("player-name");
+    let names = |plan: &SessionPlan| {
+        plan.userinfo
+            .iter()
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let unnamed = plan(&setup, quick()).unwrap();
+    assert_eq!(
+        names(&unnamed.clone().with_player_name(None)),
+        ["Host", "Guest"]
+    );
+    assert_eq!(
+        names(&unnamed.with_player_name(Some(r#" ^"\ "#))),
+        ["Host", "Guest"]
+    );
+    let plan = plan(&setup, quick())
+        .unwrap()
+        .with_player_name(Some(" Mac\t24GB\" "));
+    assert_eq!(names(&plan), ["Mac 24GB", "Guest"]);
+    start(&setup, &plan).unwrap();
+    wait_until("both clients read their userinfo", 10_000, || {
+        let copies = port_fixture::session_files(&plan.session_dir, ".userinfo.txt");
+        copies.len() == 2
+            && copies
+                .iter()
+                .all(|path| fs::metadata(path).is_ok_and(|m| m.len() > 0))
+    });
+    let mut seen: Vec<serde_json::Value> =
+        port_fixture::session_files(&plan.session_dir, ".userinfo.txt")
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+    seen.sort_by_key(|value| value["name"].as_str().unwrap().to_owned());
+    assert_eq!(
+        seen,
+        [
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Guest"}),
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Mac 24GB"})
+        ]
+    );
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&plan);
+}
+
+/// `load_plan` accepts only clean names: an older plan's Host and Guest stay valid; a
+/// name the cleaner would change is refused.
+#[test]
+fn a_plan_with_an_unclean_name_is_refused_and_old_seat_names_stay_valid() {
+    let setup = Setup::ready_to_launch("player-name-plan");
+    let plan = plan(&setup, quick())
+        .unwrap()
+        .with_player_name(Some("PC 1"));
+    start(&setup, &plan).unwrap();
+    let file = plan.session_dir.join("plan.json");
+    let original = fs::read(&file).unwrap();
+    let with_name = |name: &str| {
+        let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        doc["userinfo"][0]["name"] = name.into();
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        session::load_plan(&setup.data, &plan.session_dir)
+    };
+    for name in ["PC 1", "Host", "Guest", "Mac 24GB"] {
+        assert!(with_name(name).is_ok(), "{name:?}");
+    }
+    let long = "x".repeat(session::MAX_PLAYER_NAME_CHARS + 1);
+    for name in [
+        "",
+        " Host",
+        "Host ",
+        "a  b",
+        "say \"hi\"",
+        r"a\b",
+        "^1Red",
+        "Zoë",
+        "a\tb",
+        &long,
+    ] {
+        assert_eq!(code(with_name(name)), "SESSION_RECORD", "{name:?}");
+    }
+    fs::write(&file, &original).unwrap();
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&plan);
+}

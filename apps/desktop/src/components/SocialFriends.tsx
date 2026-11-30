@@ -38,6 +38,8 @@ export function avatarTint(pubkey: string): number {
 }
 export const avatarInitial = (contact: Contact): string => named(contact) ? (Array.from(contactName(contact))[0] ?? '?').toUpperCase() : '?';
 const SEARCH_THRESHOLD = 8;
+/** The profile's display-name limit (nosblox-social MAX_NAME_CHARS). Games show at most 24 plain characters of it (ports-m4.md SD12). */
+const MAX_OWN_NAME = 64;
 
 export function SocialFriends({ api, revision, settings, changed, tip }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
@@ -58,6 +60,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
     const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
+    const [ownName, setOwnName] = useState('');
     const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
@@ -98,12 +101,15 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     // The test harness renders without a DOM, so the ref can stay empty.
     useEffect(() => { if (adding) targetInput.current?.focus?.(); }, [adding]);
     useEffect(() => { inlineError('friends', error); }, [error]);
-    const act = async (action: 'sync' | 'follow' | 'unfollow') => {
-        diagAction(action === 'follow' ? 'add-friend' : action === 'sync' ? 'friends-sync' : 'unfollow', { page: 'together' });
+    const act = async (action: 'sync' | 'follow' | 'unfollow' | 'name') => {
+        diagAction(action === 'follow' ? 'add-friend' : action === 'sync' ? 'friends-sync' : action === 'name' ? 'set-name' : 'unfollow', { page: 'together' });
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             let report: PublishReport | SyncReport;
-            if (action === 'unfollow') {
+            if (action === 'name') {
+                report = await api.updateProfile({ displayName: ownName.trim() });
+                setOwnName('');
+            } else if (action === 'unfollow') {
                 const result = await api.unfollow(removing!.pubkey);
                 setOfflineWarnings(result.offlineUndelivered.map(friend => {
                     const contact = snapshot?.contacts.find(contact => contact.pubkey === friend.pubkey);
@@ -139,6 +145,10 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
                 <div className="actions"><button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Add'}</button>
                     <button className="btn" type="button" onClick={cancelAdd}>Cancel</button></div></fieldset></form>}
+            {canSign && !snapshot.ownProfile?.displayName && !snapshot.ownProfile?.name && <form className="social-your-name" onSubmit={e => { e.preventDefault(); if (!busy && ownName.trim()) void act('name'); }}><fieldset disabled={busy}>
+                <p className="hint">You have no name yet, so each friend sees the nickname they gave you, or your key. Set one so every friend and the game show the same name.</p>
+                <label className="field">Your name<input autoComplete="off" maxLength={MAX_OWN_NAME} value={ownName} onChange={e => setOwnName(e.target.value)}/></label>
+                <div className="actions"><button className="btn" type="submit" disabled={!ownName.trim()}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Save name'}</button></div></fieldset></form>}
             {total === 0 && <><p>No friends yet.</p>{canSign && <p className="hint">Add one with their npub.</p>}</>}
             {searchable && <label className="social-search"><span className="social-visually-hidden">Search friends</span>
                 <input type="search" autoComplete="off" spellCheck={false} placeholder="Search friends" value={query} onChange={e => setQuery(e.target.value)}/></label>}

@@ -319,6 +319,35 @@ fn only_bo2rust_and_only_the_four_contract_commands_are_admitted() {
     assert!(launch_args("bo2rust", None, false)
         .unwrap_err()
         .starts_with("CONFIRMATION_REQUIRED"));
+    // SD12: the player's name is one `--player-name=` argument before `--json`, so a
+    // name starting with `-` is never a flag; a blank or missing name is left out.
+    let base = launch_args("bo2rust", None, true).unwrap();
+    assert_eq!(
+        with_player_name(base.clone(), Some("  --yes \"x\"  ")),
+        os(&[
+            "launch",
+            "bo2rust",
+            "--yes",
+            "--player-name=--yes \"x\"",
+            "--json"
+        ])
+    );
+    assert_eq!(with_player_name(base.clone(), Some(" \t ")), base);
+    assert_eq!(with_player_name(base.clone(), None), base);
+    let lan: Ipv4Addr = "192.168.1.10".parse().unwrap();
+    assert_eq!(
+        with_player_name(host_args("bo2rust", lan, None, true).unwrap(), Some("PC 1")),
+        os(&[
+            "launch",
+            "bo2rust",
+            "--host",
+            "--lan-address",
+            "192.168.1.10",
+            "--yes",
+            "--player-name=PC 1",
+            "--json"
+        ])
+    );
     assert_eq!(
         stop_args("bo2rust").unwrap(),
         os(&["stop", "bo2rust", "--json"])
@@ -509,7 +538,7 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
     let status = f.ports.status("bo2rust").unwrap();
     assert!(status.contains(r#""gameDir":null"#), "{status}");
     // Launch without the game folder is the CLI's GAME_MISSING, verbatim.
-    let error = f.ports.launch("bo2rust", true).unwrap_err();
+    let error = f.ports.launch("bo2rust", true, None).unwrap_err();
     assert!(error.starts_with("GAME_MISSING:"), "{error}");
     // First build: the CLI asks for native approval; the host never adds the flag.
     let error = f.ports.prepare("bo2rust", true, false, None).unwrap_err();
@@ -556,7 +585,7 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
     f.ports
         .set_folder("bo2rust", "gameDir", &f.folder("Black Ops II"))
         .unwrap();
-    let launched = f.ports.launch("bo2rust", true).unwrap();
+    let launched = f.ports.launch("bo2rust", true, Some(" Mac 24GB ")).unwrap();
     assert!(launched.contains(r#""clients":2"#), "{launched}");
     assert!(f
         .ports
@@ -581,7 +610,15 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
             "--approve-native",
             "--json",
         ],
-        vec!["launch", "bo2rust", "--yes", "--game-dir", &game, "--json"],
+        vec![
+            "launch",
+            "bo2rust",
+            "--yes",
+            "--game-dir",
+            &game,
+            "--player-name=Mac 24GB",
+            "--json",
+        ],
         vec!["stop", "bo2rust", "--json"],
     ];
     assert_eq!(calls, expected);

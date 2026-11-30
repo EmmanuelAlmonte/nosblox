@@ -69,8 +69,34 @@ pub const OWNED_FASTFILE_WORLD: &str = "owned_fastfile_clipmap";
 pub const MAX_READY_BYTES: u64 = 64 * 1024;
 /// `t6-client` reads at most 1 KiB of a userinfo file.
 pub const MAX_USERINFO_BYTES: usize = 1024;
-/// In-game names (ports-m4.md SD12): seat `a` and `b` of Play.
+/// Fallback in-game names (ports-m4.md SD12): seat `a` and `b` of Play, used when the
+/// player has no usable nosblox name.
 pub const SEAT_NAMES: [&str; 2] = ["Host", "Guest"];
+/// The longest in-game name nosblox writes (SD12, 2026-11-30). BO2Rust's
+/// `t6_types::clean_name` keeps up to 31 bytes; 24 ASCII characters fit inside it.
+pub const MAX_PLAYER_NAME_CHARS: usize = 24;
+
+/// The player's nosblox name as a `t6-userinfo/v1` name (SD12, 2026-11-30). The text is
+/// untrusted: only printable ASCII is kept, without `\`, `"` and `^` (BO2Rust colour
+/// escapes); any whitespace becomes one space; the result is trimmed and cut to
+/// [`MAX_PLAYER_NAME_CHARS`]. A subset of BO2Rust's own `clean_name`, so the game shows
+/// it unchanged. None when nothing is left. Idempotent: a clean name maps to itself.
+pub fn player_name(raw: &str) -> Option<String> {
+    let mut name = String::new();
+    for c in raw.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if !(' '..='~').contains(&c) || matches!(c, '\\' | '"' | '^') {
+            continue;
+        }
+        if c == ' ' && (name.is_empty() || name.ends_with(' ')) {
+            continue;
+        }
+        name.push(c);
+    }
+    let name: String = name.chars().take(MAX_PLAYER_NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
 pub const MIN_TICK_DURATION_US: u32 = 1_000;
 pub const MAX_TICK_DURATION_US: u32 = 1_000_000;
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(180);
@@ -725,6 +751,16 @@ pub struct SessionPlan {
 }
 
 impl SessionPlan {
+    /// This PC's player is seat `a` (Play), the lobby host's or the joiner's one window:
+    /// its in-game name becomes the cleaned `raw` (SD12, 2026-11-30). With no usable
+    /// name the seat name stays. Play's seat `b` stays `Guest`.
+    pub fn with_player_name(mut self, raw: Option<&str>) -> Self {
+        if let (Some(name), Some(file)) = (raw.and_then(player_name), self.userinfo.first_mut()) {
+            file.name = name;
+        }
+        self
+    }
+
     /// Exactly what `start` runs, with the token redacted.
     pub fn describe(&self) -> Vec<String> {
         let what = match (&self.kind, &self.lobby, &self.join) {
@@ -2231,8 +2267,9 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
                 plan.probe.is_none() || plan.join.is_none() || plan.lobby.is_some()
             }
         }
+        // SD12 (2026-11-30): a clean player name; older plans' Host and Guest are clean.
         || plan.userinfo.iter().any(|file| {
-            !SEAT_NAMES.contains(&file.name.as_str())
+            player_name(&file.name).as_deref() != Some(file.name.as_str())
         })
         || !util::valid_hash(&plan.prepared_digest)
         || !util::valid_hash(&plan.receipt_sha256)

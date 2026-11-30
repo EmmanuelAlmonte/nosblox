@@ -112,7 +112,7 @@ Lanes B, A1 and A2 implemented 2026-10-25 (fixture scope); other lanes remain pl
 | JF8 | Two-PC playtest, guide 05 (JA19) | JF7 | needs-emma | Readiness 2026-10-25: libclang found in `%ProgramFiles%\LLVM\bin` too, and `LIBCLANG_MISSING` says where to get it (MODLOG "Second-PC readiness"). |
 | JF9 | Player-first page (Emma, 2026-10-26): Play = lobby host, Invite, two-window test only in Developer mode, setup and release details collapsed (ports-m4.md "Page: Play and Invite") | JF6 | done | Fixture/mock-tested 2026-10-26: tsc 0 errors, vitest 893 passed (port-setup 33, 5 new: dev mode off/on, incomplete step above disabled Play, Details collapsed, storage throws reads off), lint clean. Licence text removed from the page byline (Emma). Not tested: the real Tauri window. |
 
-Open for Emma (each changes what is built): Q1 in-game names `Host`/`Guest` or nosblox profile names (V2); Q2 lock on runtime output hashes (default: no, shown only).
+Open for Emma (each changes what is built): Q2 lock on runtime output hashes (default: no, shown only).
 
 ### Mac play: Windows and Mac play BO2Rust together (Emma, 2026-10-26; `docs/design/macos.md`)
 
@@ -227,7 +227,7 @@ Saved for later; not started. Each overturns a current rule, so each needs Emma'
 | ID | Idea | Status | Notes |
 |---|---|---|---|
 | V1 | Hub world with avatar: a small playable space where your identity is an avatar, friends appear, and doors launch games | todo (needs-emma) | Overturns "avatars out of scope" (AGENTS.md) and "launcher never steps simulation" (architecture §3); needs new engine dependencies (download approval, gate 1); much larger |
-| V2 | Your identity in games: your nosblox name shows inside each game | todo (needs-emma) | Needs game-side changes: BO2Rust at 26e88487 has no player-name option; SkyCraft uses the Minecraft account |
+| V2 | Your identity in games: your nosblox name shows inside each game | BO2Rust: built, fixture-tested (2026-11-30); SkyCraft: todo | BO2Rust (ports-m4.md SD12 amended 2026-11-30, Q1 answered): the desktop passes the profile name as `launch --player-name=`, the CLI cleans it (printable ASCII, 24 characters) into this PC's `t6-userinfo/v1`; no profile name keeps `Host`/`Guest`. Friends page asks a player with no profile name for one. Not live-tested: three machines in one lobby, and none of the three identities has a profile name yet (Emma sets it on each). SkyCraft uses the Minecraft account |
 | M5 | Vision alignment, docs only: AGENTS.md "Product vision" (existing and new games on Nostr) and milestone-scoped limits; architecture.md launcher-process rule and a `native` package kind; ADR 0010 "Three package kinds"; README status; backlog rows M5-M10 and research R1-R6 | superseded (2026-11-19): folded into AGENTS.md and architecture.md by HX2 (8dd57c9, hub-redesign.md D12); branch `docs/m5-vision` stays unmerged; rows M6-M10 and R1-R6 were never added | Emma approved on 2026-10-25 (relayed by the ChatGPT browser session; plan in that session's scratchpad `m5-vision-alignment-plan.md`). Work mode simple_proof; Emma reviews the vision wording before merge. Written 2026-10-25 on branch `docs/m5-vision` (8e955b7, on origin, not merged). On 2026-11-14 a merge of `main` into it conflicted in AGENTS.md and this file, and its status text predates the Mac work; Emma chose verification and tips first, so it is parked with the branch intact. |
 
 ## Decisions

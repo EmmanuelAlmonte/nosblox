@@ -198,6 +198,27 @@ pub(crate) fn launch_args(
     Ok(args)
 }
 
+/// Adds `--player-name=<name>` before the trailing `--json` (ports-m4.md SD12,
+/// 2026-11-30): one argument, so a name starting with `-` is never read as a flag. The
+/// CLI cleans the name; a blank one is left out and the seat name stays.
+pub(crate) fn with_player_name(mut args: Vec<OsString>, name: Option<&str>) -> Vec<OsString> {
+    if let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) {
+        let at = args
+            .iter()
+            .position(|arg| arg == "--json")
+            .unwrap_or(args.len());
+        args.insert(at, format!("--player-name={name}").into());
+    }
+    args
+}
+
+/// The player's own nosblox name, as friends see it: the profile's display name, else
+/// its name (Settings → Profile). None without an identity or a profile name.
+pub(crate) async fn own_player_name(hub: &Arc<SocialHub>) -> Option<String> {
+    let profile = hub.social_get().await.ok().flatten()?.own_profile?;
+    profile.display_name.or(profile.name)
+}
+
 /// `stop <package> --json`.
 pub(crate) fn stop_args(package: &str) -> Result<Vec<OsString>, String> {
     Ok(vec![
@@ -1593,10 +1614,18 @@ impl Ports {
         prepare_view(&result)
     }
 
-    pub(crate) fn launch(&self, package: &str, confirmed: bool) -> Result<String, String> {
+    pub(crate) fn launch(
+        &self,
+        package: &str,
+        confirmed: bool,
+        player_name: Option<&str>,
+    ) -> Result<String, String> {
         port_package(package)?;
         let game_dir = self.saved()?.game_dir;
-        let args = launch_args(package, game_dir.as_deref(), confirmed)?;
+        let args = with_player_name(
+            launch_args(package, game_dir.as_deref(), confirmed)?,
+            player_name,
+        );
         self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.launch)))
     }
 
@@ -1629,10 +1658,14 @@ impl Ports {
         package: &str,
         lan: Ipv4Addr,
         confirmed: bool,
+        player_name: Option<&str>,
     ) -> Result<String, String> {
         port_package(package)?;
         let game_dir = self.saved()?.game_dir;
-        let args = host_args(package, lan, game_dir.as_deref(), confirmed)?;
+        let args = with_player_name(
+            host_args(package, lan, game_dir.as_deref(), confirmed)?,
+            player_name,
+        );
         host_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.launch)))?)
     }
 
@@ -1876,7 +1909,9 @@ async fn open_lobby(
     let lan = lan_address(&candidates)?;
     let log = ports.clone();
     let started = std::time::Instant::now();
-    let result = off_runtime(move || ports.host(&package, lan, confirmed)).await;
+    // SD12 (2026-11-30): the window's in-game name is the player's nosblox name.
+    let name = own_player_name(hub).await;
+    let result = off_runtime(move || ports.host(&package, lan, confirmed, name.as_deref())).await;
     log.record_timed(action, None, &result, Some(started.elapsed()));
     let result = result?;
     runtime.set_running(true);
@@ -2347,11 +2382,12 @@ pub(crate) async fn port_launch(
     confirmed: bool,
     diag_op: Option<String>,
 ) -> Result<Response, String> {
+    let name = own_player_name(&hub).await;
     let result = off_runtime(move || {
         let _busy = Busy::take()?;
         let ports = Ports::locate()?.with_op(diag_op.as_deref());
         let started = std::time::Instant::now();
-        let result = ports.launch(&package, confirmed);
+        let result = ports.launch(&package, confirmed, name.as_deref());
         ports.record_timed("test", None, &result, Some(started.elapsed()));
         result
     })

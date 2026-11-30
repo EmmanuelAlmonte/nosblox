@@ -1723,3 +1723,32 @@ nothing pushed.
   diagnostics, Play/Join/Stop responsiveness). Host presence is not used to close a
   lobby: received invites carry no time for their details, so a fresh status could not
   be ordered against them.
+
+## 2026-11-30 - Names: in-game names and friends' names
+
+- Bug 1, every seat "Host": each desktop game is a lobby host and SD12 wrote `Host` into
+  every window's `t6-userinfo/v1`. Now the desktop passes the player's own profile name
+  (display name, else name) as one `launch --player-name=<name>` argument (Play and lobby
+  host; Join opens the player's own lobby first, and `port-switch` keeps the window's
+  name). The CLI cleans it (`session::player_name`: printable ASCII without `\`, `"`, `^`,
+  whitespace collapsed, trimmed, at most 24 characters; a subset of BO2Rust `clean_name`
+  at e6daf321) into seat a. No usable name keeps `Host`/`Guest`. `load_plan` now accepts
+  any clean name, so older plans stay valid. ports-m4.md SD12 amended, Q1 answered,
+  backlog V2.
+- Bug 2, friends' names differ per machine: a data problem. None of the three identities
+  has a kind 0 profile: `metadataEvent` is null and `profiles` empty in all three
+  `social-snapshot.json`; the kind 0 REQ to `wss://77.112.95.65` ends with 0 events
+  (PC 1 sub 9d198eb6…, `profiles_resolved: 0` on all three). So each machine shows a
+  friend by the nickname its own player typed when following (PC 1: "mac"; 8 GB:
+  "Mac 24GB", "PC 1"; 24 GB: no nickname for PC 1, so its npub). The display order
+  (profile display name, name, nickname, npub) was already the same everywhere. Fix: the
+  Friends page asks a player with no profile name for one and saves it as the display
+  name through the existing profile update; nothing is published without that click.
+- Tested on Windows (PC 1): nosblox-core 696 passed, 0 failed, 15 ignored (3 new name
+  tests; negative control: the old `SEAT_NAMES` check fails the plan test); nosblox-cli
+  146 passed, 1 failed (known `source_tags_cli` va45); desktop backend 201 passed,
+  1 ignored; vitest 1514 passed (3 new), tsc and eslint clean; clippy clean for the
+  workspace and the desktop crate; fmt clean for the files changed here.
+- Not tested: a live lobby with three named players, the name prompt in the real
+  window, and whether the private relay accepts kind 0 (no kind 0 publish appears in
+  any machine's diagnostics). Each player must save a name once (Emma's step).
