@@ -112,6 +112,46 @@ pub(crate) fn every_relay_needs_sign_in<'a>(
     })
 }
 
+/// Per-relay failure text when the relay answered but refuses this account:
+/// NIP-01 `restricted:` or `blocked:`, for example a whitelist that lacks the
+/// player's key. The relay's own wording is not kept.
+pub(crate) const ACCOUNT_REFUSED: &str =
+    "RELAY_RESTRICTED: This relay does not accept this account.";
+
+/// A CLOSED or OK reason with NIP-01's `restricted:` or `blocked:` prefix, or
+/// the [`ACCOUNT_REFUSED`] text. Matched like [`needs_sign_in`]: leading, or
+/// after an SDK's `...: ` wrapper.
+pub(crate) fn refuses_account(reason: &str) -> bool {
+    let reason = reason.trim_start();
+    ["restricted:", "blocked:", "RELAY_RESTRICTED:"]
+        .iter()
+        .any(|prefix| reason.starts_with(prefix))
+        || reason.contains(": restricted:")
+        || reason.contains(": blocked:")
+}
+
+/// The operation's error when no relay accepted or answered a request, or None
+/// for the caller's own "unreachable" or "not accepted" error.
+///
+/// - Every failure is a sign-in failure: [`every_relay_needs_sign_in`].
+/// - Otherwise, any relay refused the account (`restricted:`/`blocked:`):
+///   `RELAY_RESTRICTED`, even when other relays timed out or asked for a
+///   sign-in, because that refusal is the one the player can act on.
+/// - Otherwise None: a real connection failure.
+pub(crate) fn every_relay_refused<'a>(
+    errors: impl Iterator<Item = &'a str>,
+) -> Option<crate::SocialError> {
+    let errors: Vec<&str> = errors.collect();
+    every_relay_needs_sign_in(errors.iter().copied()).or_else(|| {
+        errors.iter().any(|error| refuses_account(error)).then(|| {
+            crate::SocialError::new(
+                crate::ErrorCode::RelayRestricted,
+                "A relay answered but does not accept this account. Ask the relay's owner to add your public key. Settings shows each relay's reason.",
+            )
+        })
+    })
+}
+
 /// A CLOSED or OK reason with NIP-01's machine-readable `auth-required:` prefix.
 pub(crate) fn needs_sign_in(reason: &str) -> bool {
     reason.trim_start().starts_with("auth-required:") || reason.contains(": auth-required:")
@@ -313,6 +353,73 @@ mod tests {
         let mixed = [SIGN_IN_REQUIRED, "The relay did not answer in time."];
         assert!(every_relay_needs_sign_in(mixed.into_iter()).is_none());
         assert!(every_relay_needs_sign_in(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn refuses_account_matches_restricted_and_blocked_prefixes() {
+        for reason in [
+            "restricted: your public key is not in the whitelist",
+            "  blocked: you are banned",
+            "relay closed subscription: restricted: not whitelisted",
+            "error: blocked: no",
+            ACCOUNT_REFUSED,
+        ] {
+            assert!(refuses_account(reason), "{reason}");
+        }
+        for reason in [
+            "auth-required: sign in",
+            "invalid: bad event",
+            "The relay did not answer in time.",
+            "this text mentions restricted: only later",
+            "not restricted",
+            SIGN_IN_REQUIRED,
+        ] {
+            assert!(!refuses_account(reason), "{reason}");
+        }
+        use crate::{ErrorCode, SocialError};
+        assert_eq!(
+            ACCOUNT_REFUSED,
+            SocialError::new(
+                ErrorCode::RelayRestricted,
+                "This relay does not accept this account."
+            )
+            .to_string()
+        );
+    }
+
+    /// Restricted vs sign-in vs unreachable vs mixed.
+    #[test]
+    fn every_relay_refused_tells_restricted_apart_from_sign_in_and_unreachable() {
+        use crate::ErrorCode;
+        let code = |errors: &[&str]| every_relay_refused(errors.iter().copied()).map(|e| e.code);
+        let restricted = "restricted: your public key is not in the whitelist";
+        let timeout = "The relay did not answer in time.";
+        // Every relay refused the account.
+        assert_eq!(
+            code(&[restricted, "blocked: banned"]),
+            Some(ErrorCode::RelayRestricted)
+        );
+        assert_eq!(code(&[ACCOUNT_REFUSED]), Some(ErrorCode::RelayRestricted));
+        // Every relay asked for a sign-in: unchanged.
+        assert_eq!(
+            code(&[SIGN_IN_REQUIRED, SIGN_IN_REFUSED]),
+            Some(ErrorCode::RelayAuthRequired)
+        );
+        // No relay answered: the caller's unreachable error.
+        assert_eq!(code(&[timeout, "connection refused"]), None);
+        assert_eq!(code(&[]), None);
+        // Mixed: the refusal the player can act on wins.
+        assert_eq!(
+            code(&[restricted, timeout]),
+            Some(ErrorCode::RelayRestricted)
+        );
+        assert_eq!(
+            code(&[restricted, SIGN_IN_REQUIRED]),
+            Some(ErrorCode::RelayRestricted)
+        );
+        assert_eq!(code(&[SIGN_IN_REQUIRED, timeout]), None);
+        let error = every_relay_refused([restricted].into_iter()).unwrap();
+        assert!(!error.message.contains("whitelist"), "{error}");
     }
 
     #[test]

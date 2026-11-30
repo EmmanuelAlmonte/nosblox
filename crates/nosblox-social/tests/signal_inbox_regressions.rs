@@ -388,6 +388,56 @@ async fn relay_that_closes_second_page_is_reported_incomplete() {
     server.abort();
 }
 
+/// A whitelist relay (like Netstr's) that refuses every read of this account.
+#[derive(Debug)]
+struct Whitelist;
+
+impl nostr_sdk::local_relay::QueryPolicy for Whitelist {
+    fn admit_query<'a>(
+        &'a self,
+        _query: &'a mut Filter,
+        _addr: &'a std::net::SocketAddr,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = nostr_sdk::local_relay::QueryPolicyResult> + Send + 'a,
+        >,
+    > {
+        Box::pin(async {
+            nostr_sdk::local_relay::QueryPolicyResult::Reject {
+                prefix: nostr::message::MachineReadablePrefix::Restricted,
+                message: "your public key is not in the whitelist".into(),
+            }
+        })
+    }
+}
+
+// Emma's Mac (2026-11-30): the invite poll said "Couldn't reach any relay."
+// for a whitelist refusal. It is RELAY_RESTRICTED, per relay and overall.
+#[tokio::test]
+async fn whitelist_relay_refusal_is_restricted_not_unreachable() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = LocalRelay::builder().query_policy(Whitelist).build();
+    relay.run().await.unwrap();
+    let url = relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    let owner = Keys::generate();
+    let dir = TempDir::new();
+    let svc = service(&dir, &owner, &[&url], &[]).await;
+    let error = svc.sync_inbox_at(unix_now()).await.unwrap_err();
+    assert_eq!(
+        error.code,
+        nosblox_social::ErrorCode::RelayRestricted,
+        "{error}"
+    );
+    assert!(!error.message.contains("whitelist"), "{error}");
+    svc.shutdown().await;
+    relay.shutdown();
+}
+
 // F3: a floor that is ahead of the wall clock (here within the 5-minute
 // skew) is never used as sentAt. Outgoing messages carry the wall clock.
 #[tokio::test]

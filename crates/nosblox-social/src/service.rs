@@ -1,7 +1,7 @@
 //! Relay I/O for identity and friends. The social relay client never holds a signer.
 
 use crate::auth::{
-    RelayAuth, SIGN_IN_REFUSED, every_relay_needs_sign_in, needs_sign_in, send_with_sign_in,
+    RelayAuth, SIGN_IN_REFUSED, every_relay_refused, needs_sign_in, send_with_sign_in,
 };
 use crate::relays::{
     mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
@@ -196,10 +196,8 @@ impl SocialService {
             )
             .await;
         if answered.is_empty() {
-            return Err(
-                every_relay_needs_sign_in(failed.iter().map(|f| f.error.as_str()))
-                    .unwrap_or_else(|| unreachable(ErrorCode::RelayUnreachable)),
-            );
+            return Err(every_relay_refused(failed.iter().map(|f| f.error.as_str()))
+                .unwrap_or_else(|| unreachable(ErrorCode::RelayUnreachable)));
         }
         let mut next = state.clone();
         // Contacts must be offered before their profiles.
@@ -762,11 +760,17 @@ impl SocialService {
             )
             .await;
         if answered.is_empty() {
-            return Err(unreachable(if follows {
-                ErrorCode::FollowsUnknown
-            } else {
-                ErrorCode::RelayUnreachable
-            }));
+            // A relay that refuses this account is said as such; otherwise the
+            // follow-list or unreachable error stays as it was.
+            return Err(every_relay_refused(failed.iter().map(|f| f.error.as_str()))
+                .filter(|error| error.code == ErrorCode::RelayRestricted)
+                .unwrap_or_else(|| {
+                    unreachable(if follows {
+                        ErrorCode::FollowsUnknown
+                    } else {
+                        ErrorCode::RelayUnreachable
+                    })
+                }));
         }
         let mut next = state.clone();
         let mut rejected = Vec::new();
@@ -872,13 +876,14 @@ impl SocialService {
         }
         if accepted.is_empty() {
             return Err(
-                every_relay_needs_sign_in(rejected.iter().map(|f| f.error.as_str()))
-                    .unwrap_or_else(|| {
+                every_relay_refused(rejected.iter().map(|f| f.error.as_str())).unwrap_or_else(
+                    || {
                         SocialError::new(
                             ErrorCode::PublishFailed,
                             "No relay accepted the update. Your saved information has not changed.",
                         )
-                    }),
+                    },
+                ),
             );
         }
         accepted.sort();

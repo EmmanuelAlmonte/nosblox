@@ -663,6 +663,104 @@ async fn follows_unknown_when_only_relay_is_down_stores_nothing() {
     service.shutdown().await;
 }
 
+/// A whitelist relay (like Netstr's) that answers but refuses this account:
+/// CLOSED `restricted:` for reads when `reads` is false, OK false
+/// `restricted:` for every write.
+#[derive(Debug, Clone)]
+struct Whitelist {
+    reads: bool,
+}
+
+const NOT_WHITELISTED: &str = "your public key is not in the whitelist";
+
+impl QueryPolicy for Whitelist {
+    fn admit_query<'a>(
+        &'a self,
+        _query: &'a mut Filter,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if self.reads {
+                QueryPolicyResult::Accept
+            } else {
+                QueryPolicyResult::Reject {
+                    prefix: nostr::message::MachineReadablePrefix::Restricted,
+                    message: NOT_WHITELISTED.into(),
+                }
+            }
+        })
+    }
+}
+
+impl WritePolicy for Whitelist {
+    fn admit_event<'a>(
+        &'a self,
+        _event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            WritePolicyResult::Reject {
+                prefix: nostr::message::MachineReadablePrefix::Restricted,
+                message: NOT_WHITELISTED.into(),
+                status: false,
+            }
+        })
+    }
+}
+
+async fn whitelist_fixture(reads: bool) -> Fixture {
+    let policy = Whitelist { reads };
+    Fixture::with_relay(
+        LocalRelay::builder()
+            .query_policy(policy.clone())
+            .write_policy(policy)
+            .build(),
+    )
+    .await
+}
+
+// Emma's Mac (2026-11-30): a whitelist relay's refusal read "Couldn't reach
+// any relay." It is RELAY_RESTRICTED now; a down relay stays RELAY_UNREACHABLE.
+#[tokio::test]
+async fn whitelist_relay_refusal_is_restricted_not_unreachable() {
+    let _guard = TEST_LOCK.lock().await;
+    let keys = Keys::generate();
+    let friend = Keys::generate().public_key().to_hex();
+    // Reads refused: sync and the follow list's base read.
+    let refused = whitelist_fixture(false).await;
+    let dir = TempDir::new();
+    let service = refused.service(&dir, &keys).await;
+    let error = service.sync().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayRestricted, "{error}");
+    assert!(!error.message.contains(NOT_WHITELISTED), "{error}");
+    let error = service.follow(&friend, None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayRestricted, "{error}");
+    assert!(!dir.0.join(SNAPSHOT_FILE).exists());
+    service.shutdown().await;
+    refused.relay.shutdown();
+    // Reads allowed, writes refused: the publish says restricted, not PUBLISH_FAILED.
+    let writes = whitelist_fixture(true).await;
+    let dir = TempDir::new();
+    let service = writes.service(&dir, &keys).await;
+    let error = service.follow(&friend, None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayRestricted, "{error}");
+    service.shutdown().await;
+    writes.relay.shutdown();
+    // A relay that is down is still unreachable.
+    let dir = TempDir::new();
+    let service = SocialService::start(
+        config(&dir, vec![entry(&down_url(), true, true)]),
+        LoadedIdentity::Local(keys),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        service.sync().await.unwrap_err().code,
+        ErrorCode::RelayUnreachable
+    );
+    service.shutdown().await;
+}
+
 #[tokio::test]
 async fn follows_refresh_stale_cache_before_replacing_the_list() {
     let _guard = TEST_LOCK.lock().await;

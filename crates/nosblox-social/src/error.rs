@@ -72,6 +72,11 @@ pub enum ErrorCode {
     /// Per relay (S8.1 wave 2): nosblox signed in with the player's key, so the
     /// relay saw the identity, but it refused the sign-in or never confirmed it.
     RelayAuthRefused,
+    /// Per relay: the relay answered but refuses this account (NIP-01
+    /// `restricted:` or `blocked:`, such as a whitelist that lacks the
+    /// player's key). Also the whole operation's code when no relay accepted
+    /// the request and at least one refused the account this way.
+    RelayRestricted,
     /// The PC clock is more than the allowed skew behind the saved signaling
     /// clock floor, so every recipient would refuse a message stamped now.
     SignalClockBehind,
@@ -171,6 +176,7 @@ impl ErrorCode {
             Self::SignalFlow => "SIGNAL_FLOW",
             Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
             Self::RelayAuthRefused => "RELAY_AUTH_REFUSED",
+            Self::RelayRestricted => "RELAY_RESTRICTED",
             Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
             Self::ZapTargetRefused => "ZAP_TARGET_REFUSED",
             Self::ZapRecipientsInvalid => "ZAP_RECIPIENTS_INVALID",

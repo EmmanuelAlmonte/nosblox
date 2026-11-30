@@ -7,8 +7,8 @@ use super::{
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
-    RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, send_with_sign_in,
-    send_without_sign_in,
+    ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
+    send_with_sign_in, send_without_sign_in,
 };
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
@@ -186,7 +186,9 @@ impl PresenceCarriers {
         if let Some(reason) = closed {
             self.active.remove(url);
             let sign_in = needs_sign_in(reason);
-            let error = if !sign_in {
+            let error = if refuses_account(reason) {
+                ACCOUNT_REFUSED
+            } else if !sign_in {
                 "The relay closed the presence subscription."
             } else if self.signed_in.contains(url) {
                 SIGN_IN_REFUSED
@@ -1074,7 +1076,7 @@ impl SignalService {
         let wrap = seal(keys, to, message)?;
         let report = self.send_wrap(to, message, &wrap).await?;
         if report.accepted_by.is_empty() {
-            return Err(crate::auth::every_relay_needs_sign_in(
+            return Err(crate::auth::every_relay_refused(
                 report.rejected_by.iter().map(|f| f.error.as_str()),
             )
             .unwrap_or_else(publish_failed));
@@ -1288,7 +1290,7 @@ impl SignalService {
             .fetch(self.owner_urls(true), filter, Some(window_start))
             .await;
         if fetched.answered.is_empty() {
-            return Err(crate::auth::every_relay_needs_sign_in(
+            return Err(crate::auth::every_relay_refused(
                 fetched.failed.iter().map(|f| f.error.as_str()),
             )
             .unwrap_or_else(|| {
@@ -2125,7 +2127,11 @@ async fn fetch_relay(
                             record_inbox_delivery(event, &filter, window_start.is_some(), scan, events, budget, &mut page)?;
                         },
                         Some(Err(error)) => {
-                            if !needs_sign_in(&error.to_string()) {
+                            let error = error.to_string();
+                            if refuses_account(&error) {
+                                return Err(ACCOUNT_REFUSED);
+                            }
+                            if !needs_sign_in(&error) {
                                 return Err("The relay event stream failed.");
                             }
                             if signed_in {
@@ -2147,6 +2153,9 @@ async fn fetch_relay(
                                 scan.answered = true;
                             },
                             RelayMessage::Closed { subscription_id, message } if subscription_id.as_ref() == &id => {
+                                if refuses_account(message) {
+                                    return Err(ACCOUNT_REFUSED);
+                                }
                                 if !needs_sign_in(message) {
                                     return Err("The relay closed the inbox request.");
                                 }
@@ -2962,7 +2971,7 @@ mod tests {
         let closed = |id| RelayNotification::Message {
             message: Box::new(RelayMessage::Closed {
                 subscription_id: std::borrow::Cow::Owned(id),
-                message: std::borrow::Cow::Borrowed("blocked: closed"),
+                message: std::borrow::Cow::Borrowed("error: closed"),
             }),
         };
         assert!(!lock(&live.carriers).observe(
@@ -3024,6 +3033,18 @@ mod tests {
             &id,
             Some(&closed(&id, "blocked: auth-required is not a prefix"))
         ));
+        // A relay that refuses the account (a whitelist) is reported as such.
+        assert_eq!(carriers.failed[&relay], ACCOUNT_REFUSED);
+        carriers.active.insert(relay.clone());
+        assert!(!carriers.observe(
+            &relay,
+            &id,
+            Some(&closed(
+                &id,
+                "restricted: your public key is not in the whitelist"
+            ))
+        ));
+        assert_eq!(carriers.failed[&relay], ACCOUNT_REFUSED);
         carriers.active.insert(relay.clone());
         assert!(carriers.observe(&relay, &id, Some(&closed(&id, "auth-required: sign in"))));
         assert!(!carriers.active.contains(&relay));
