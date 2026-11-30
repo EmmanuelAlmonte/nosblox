@@ -56,8 +56,11 @@ struct Budget {
     gift_wraps: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
-    window: Arc<Mutex<Option<(Duration, usize, Instant, usize)>>>,
+    window: Arc<Mutex<Option<Window>>>,
 }
+
+/// Length, REQs allowed, start, REQs used.
+type Window = (Duration, usize, Instant, usize);
 
 impl Budget {
     fn admitted(&self) -> usize {
@@ -124,8 +127,17 @@ impl QueryPolicy for Budget {
 /// Refuses the first `busy` gift wraps with `rate-limited:`, then accepts.
 #[derive(Clone, Debug, Default)]
 struct BusyWrites {
-    busy: Arc<AtomicUsize>,
+    busy: Arc<Mutex<usize>>,
     refused: Arc<AtomicUsize>,
+}
+
+impl BusyWrites {
+    fn take_busy(&self) -> bool {
+        let mut busy = self.busy.lock().unwrap();
+        let take = *busy > 0;
+        *busy = busy.saturating_sub(1);
+        take
+    }
 }
 
 impl WritePolicy for BusyWrites {
@@ -135,14 +147,7 @@ impl WritePolicy for BusyWrites {
         _addr: &'a SocketAddr,
     ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
         Box::pin(async move {
-            if event.kind == Kind::GiftWrap
-                && self
-                    .busy
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                        left.checked_sub(1)
-                    })
-                    .is_ok()
-            {
+            if event.kind == Kind::GiftWrap && self.take_busy() {
                 self.refused.fetch_add(1, Ordering::SeqCst);
                 return WritePolicyResult::Reject {
                     prefix: MachineReadablePrefix::RateLimited,
@@ -449,7 +454,7 @@ async fn a_rate_limited_send_is_retried_with_the_same_wrap() {
     let host_svc = service(&host_dir, &host, &url, &[&guest]).await;
     let guest_svc = service(&guest_dir, &guest, &url, &[&host]).await;
 
-    writes.busy.store(1, Ordering::SeqCst);
+    *writes.busy.lock().unwrap() = 1;
     let (hosted, report) = host_svc
         .invite(
             &guest.public_key(),
@@ -469,7 +474,7 @@ async fn a_rate_limited_send_is_retried_with_the_same_wrap() {
 
     // Busy for longer than the retries: the send fails as rate-limited, and
     // nothing is saved as sent.
-    writes.busy.store(10, Ordering::SeqCst);
+    *writes.busy.lock().unwrap() = 10;
     let error = host_svc
         .invite(
             &guest.public_key(),
