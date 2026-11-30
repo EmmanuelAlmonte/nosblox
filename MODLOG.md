@@ -1666,3 +1666,26 @@ nothing pushed.
   fmt clean; firewall-path-check since 13:48:37: 0 rule changes, OK.
 - Not tested: any macOS build or run (no darwin target on this PC; the cfg(unix) lock
   code and the macOS-only test were not compiled), and whether computer-use lists the app.
+
+## 2026-11-30 - LX9 live: relay fix and game bundle deployed, three-machine run by Codex
+
+- Deployed c1fafdc (relay wake/reconnect a2b9778, 8b9df86; macOS game bundle 3863596,
+  c1fafdc) to all three: PC 1 desktop 46776877…, Mac apps rebuilt and restarted from
+  `nosblox-dev.app` (bundle copied from the current build). Macs: `port_active` 11/11,
+  nosblox-core clippy clean on 24 GB; nosblox-social 1 flaky failure under full-suite
+  load (`signal_private::mixed_nip65_and_fallback_keep_all_nine_private_write_relays`,
+  passes alone twice).
+- macOS bundle tested live: after Stop/Play both Macs run
+  `active/BO2Rust.app/Contents/MacOS/t6-client` (24 GB pid 91444, 8 GB pid 88821) and
+  Codex computer use lists and screenshots "BO2Rust" (`dev.nosblox.port.bo2rust`).
+- Relay fix tested live: lobby details after Accept took 3 s on PC 1 and 5.8 s on the
+  24 GB Mac (diagnostics corr c896dd45…; before the fix 66 s).
+- Run (all Mac clicks by Codex, PC 1 by UI Automation): 8 GB hosted, invited both;
+  PC 1 and 24 GB accepted and joined without restarting their games (PC 21792, 24 GB
+  91444); roster [1,2,3]; 8 GB started the match (`server.match` 19:43:59Z); all three
+  alive (8 GB p1, 24 GB p2, PC p3).
+- Earlier the same day, before the deploy: 8 GB hosted a match with all three alive after
+  a host switch, and 24 GB hosted (`server.match` 19:10:45Z), all alive, no restarts.
+- Open: every seat named "Host" in the game lobby; 24 GB shows PC 1 as npub and PC 1
+  shows the 24 GB Mac as "mac"; stale "Update required … wanted 7cbe7024/a99fe320"
+  lobby entries; the desktop calls `port-status` several times a second.
