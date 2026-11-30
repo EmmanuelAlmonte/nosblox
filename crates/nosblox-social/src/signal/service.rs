@@ -1528,21 +1528,26 @@ impl SignalService {
             (live.state.clone(), covered)
         };
         let wake = lock(&state).wake;
+        let reachable = self.inbox_reachable(&urls).await;
         let started = Instant::now();
-        let due = lock(&self.inbox_schedule).due(started, live, wake);
-        if !due {
+        let due = lock(&self.inbox_schedule).due(started, live, wake, reachable);
+        if let Err(skip) = due {
             rec(
-                Level::Debug,
+                if skip == live::Skip::NotDue {
+                    Level::Debug
+                } else {
+                    Level::Info
+                },
                 "signal.sync.skip",
                 None,
                 json!({
-                    "reason": "not-due", "live": live, "wake": wake,
+                    "reason": skip.reason(), "live": live, "wake": wake,
                     "purpose": diag::purpose().unwrap_or_else(|| "check".into()),
                 }),
             );
         }
         let mut outcome = None;
-        if due {
+        if due.is_ok() {
             lock(&state).wake = false;
             match self.sync_inbox_locked(now, Gate::Background).await {
                 Ok(report) => outcome = Some(Ok(report)),
@@ -1568,6 +1573,67 @@ impl SignalService {
         }
         self.ensure_live_inbox(&urls).await;
         outcome.unwrap_or_else(|| Ok(self.saved_inbox_report(&urls)))
+    }
+
+    /// LX9: waits until the live inbox wants a scan that a check would run
+    /// now, or `max` passed. True when it does: a wrap arrived, the
+    /// subscription dropped, or a read relay came back after a drop (and a
+    /// read relay is connected, and the wake limit has room). A poller calls
+    /// this in place of its sleep, then `check_inbox`: a wake is scanned at
+    /// once instead of at the next poll. No relay request.
+    pub async fn wait_inbox_wake(&self, max: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + max;
+        loop {
+            let (notify, state) = {
+                let live = lock(&self.live_inbox);
+                (live.notify.clone(), live.state.clone())
+            };
+            // Registered before the flag is read, so a wake in between is not lost.
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let mut until = deadline;
+            if lock(&state).wake && self.inbox_reachable(&self.owner_urls(true)).await {
+                let free = lock(&self.inbox_schedule).wake_free_at(Instant::now());
+                match free {
+                    None => return true,
+                    Some(at) => until = until.min(tokio::time::Instant::from_std(at)),
+                }
+            }
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep_until(until) => {
+                    if until >= deadline {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a scan of `urls` could start now: one of them is connected, or
+    /// idle so the scan connects it. False while every one is disconnected
+    /// (the SDK's reconnect loop owns it; a scan's connect does nothing then)
+    /// or connecting. No relay request.
+    async fn inbox_reachable(&self, urls: &BTreeSet<String>) -> bool {
+        if urls.is_empty() {
+            return true;
+        }
+        for url in urls {
+            let Ok(Some(relay)) = self.client.relay(url.as_str()).await else {
+                return true;
+            };
+            if !matches!(
+                relay.status(),
+                RelayStatus::Disconnected
+                    | RelayStatus::Connecting
+                    | RelayStatus::Banned
+                    | RelayStatus::Shutdown
+            ) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Tests only: the safety-scan period (5 minutes), the least time between
@@ -1680,9 +1746,14 @@ impl SignalService {
             lock(&live.state).reset_connections();
             live.task = Some(live::spawn_listener(
                 relays,
-                id.clone(),
-                filter.clone(),
-                live.state.clone(),
+                live::Listener {
+                    id: id.clone(),
+                    filter: filter.clone(),
+                    state: live.state.clone(),
+                    notify: live.notify.clone(),
+                    auth: self.auth.clone(),
+                    timeout: self.config.timeout,
+                },
             ));
             live.id = Some(id);
             live.filter = Some(filter);
@@ -2076,7 +2147,9 @@ impl SignalService {
             let added = self
                 .client
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
                 .map_err(|_| internal())?;
             if added {
@@ -2121,7 +2194,9 @@ impl SignalService {
             if self
                 .courier
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
                 .map_err(|_| internal())?
             {

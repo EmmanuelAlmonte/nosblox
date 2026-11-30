@@ -1003,6 +1003,23 @@ impl SocialHub {
     }
 
     /// Whether an accepted, unexpired invite waits for join details (no relay call).
+    /// LX9: the pause between details looks. It ends early when the live inbox
+    /// wants a scan (a wrap arrived, or its relay is back after a drop), so the
+    /// next look takes the join details at once rather than up to `pause` later.
+    /// Holds no hub lock while it waits.
+    pub(crate) async fn details_pause(self: &Arc<Self>, pause: Duration) {
+        let signal = self.signal.lock().await.clone();
+        match signal {
+            Some(signal) => {
+                signal.wait_inbox_wake(pause).await;
+            }
+            None => {
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause)).await;
+            }
+        }
+    }
+
     pub(crate) async fn awaits_details(self: &Arc<Self>) -> bool {
         match self.signal_locked().await {
             Ok(signal) => !awaiting_details(signal.invites()).is_empty(),
@@ -1193,7 +1210,7 @@ pub(crate) async fn details_watch(
         } else {
             every * 6
         };
-        let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause)).await;
+        hub.details_pause(pause).await;
     }
 }
 

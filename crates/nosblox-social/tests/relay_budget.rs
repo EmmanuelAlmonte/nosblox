@@ -625,3 +625,241 @@ async fn on_a_sign_in_relay_the_subscription_goes_live_comes_back_after_a_drop_a
     guest_svc.shutdown().await;
     relay.shutdown();
 }
+
+/// LX9 (2026-11-30, the Mac's 66 s join): a wake is scanned when it comes,
+/// not at the next poll, and never waits as `not-due`.
+#[tokio::test]
+async fn a_wake_during_not_due_reaches_the_waiter_at_once_and_its_check_scans() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = Arc::new(service(&guest_dir, &guest, &url, &[&host]).await);
+    guest_svc.check_inbox().await.unwrap();
+    until("the live subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    // Live and just scanned: a check is not due, and nothing wakes a waiter.
+    let report = guest_svc.check_inbox().await.unwrap();
+    assert!(report.relays.is_empty(), "not due: {report:?}");
+    assert!(!guest_svc.wait_inbox_wake(Duration::from_millis(300)).await);
+
+    let waiter = Arc::clone(&guest_svc);
+    let waiting = tokio::spawn(async move { waiter.wait_inbox_wake(TIMEOUT).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let sent = Instant::now();
+    host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    assert!(waiting.await.unwrap(), "the wake never reached the waiter");
+    assert!(
+        sent.elapsed() < Duration::from_secs(3),
+        "woke {:?} after the send",
+        sent.elapsed()
+    );
+    // The check right after scans (a wake is never `not-due`) and takes it.
+    let report = guest_svc
+        .check_inbox_with("details-watch", None)
+        .await
+        .unwrap();
+    assert_eq!(report.accepted, 1, "{report:?}");
+    assert_eq!(report.relays.len(), 1);
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
+}
+
+/// Keeps every gift wrap a relay accepted, to put back on a restarted relay
+/// (a `LocalRelay` keeps its events in memory only).
+#[derive(Clone, Debug, Default)]
+struct KeptWraps(Arc<Mutex<Vec<Event>>>);
+
+impl WritePolicy for KeptWraps {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.kind == Kind::GiftWrap {
+                self.0.lock().unwrap().push(event.clone());
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+
+/// [`sign_in_relay`] that keeps its gift wraps and starts with the kept ones
+/// stored.
+async fn kept_sign_in_relay(
+    budget: &Budget,
+    kept: &KeptWraps,
+    port: Option<u16>,
+) -> (LocalRelay, String) {
+    let mut builder = LocalRelay::builder()
+        .query_policy(budget.clone())
+        .write_policy(kept.clone())
+        .auth_dm(true);
+    if let Some(port) = port {
+        builder = builder.port(port);
+    }
+    let relay = builder.build();
+    relay.run().await.unwrap();
+    let stored: Vec<Event> = kept.0.lock().unwrap().clone();
+    for event in stored {
+        relay.add_event(event).await.unwrap();
+    }
+    let url = relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    (relay, url)
+}
+
+/// LX9, the Mac timeline: the details wrap arrived live, the relay dropped
+/// before a scan, the SDK took about 60 s to reconnect, and the resent
+/// subscription was refused with `auth-required:` until the next scan. Now no
+/// scan runs while offline (the wake stays), the relay is back within
+/// seconds, the subscription signs in and reopens by itself, and the waiter's
+/// check takes the message at once.
+#[tokio::test]
+async fn after_a_drop_the_relay_is_back_in_seconds_and_the_pending_wake_is_scanned_at_once() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let kept = KeptWraps::default();
+    let (relay, url) = kept_sign_in_relay(&budget, &kept, None).await;
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = private_service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = private_service(&guest_dir, &guest, &url, &[&host]).await;
+    guest_svc.check_inbox().await.unwrap();
+    until("the live subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+
+    // The wrap arrives live; nobody scans before the relay drops.
+    host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    assert!(guest_svc.wait_inbox_wake(TIMEOUT).await, "no live wake");
+    relay.shutdown();
+    until("the drop", || guest_svc.live_inbox_relays().is_empty()).await;
+
+    // Offline: checks make no request and keep the wake.
+    let requests = budget.admitted();
+    for _ in 0..3 {
+        let report = guest_svc.check_inbox().await.unwrap();
+        assert!(report.relays.is_empty(), "offline, no scan: {report:?}");
+    }
+    assert_eq!(budget.admitted(), requests);
+    assert!(guest_svc.invites().received.is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Back on the same address, with the wrap still stored.
+    let (relay, again) = kept_sign_in_relay(&budget, &kept, Some(port)).await;
+    assert_eq!(again, url);
+    let back = Instant::now();
+    assert!(
+        guest_svc.wait_inbox_wake(TIMEOUT).await,
+        "no wake after the reconnect"
+    );
+    assert!(
+        back.elapsed() < Duration::from_secs(6),
+        "reconnected {:?} after the relay came back",
+        back.elapsed()
+    );
+    // The resent subscription was refused (auth-required); it signs in and
+    // reopens without any check or scan.
+    let scans = budget.gift_wraps();
+    until("the reopened subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    assert!(
+        budget.gift_wraps() - scans <= 2,
+        "resent and reopened only: {}",
+        budget.gift_wraps() - scans
+    );
+    let report = guest_svc
+        .check_inbox_with("details-watch", None)
+        .await
+        .unwrap();
+    assert_eq!(report.accepted, 1, "{report:?}");
+    assert!(
+        back.elapsed() < Duration::from_secs(8),
+        "the message took {:?} after the relay came back",
+        back.elapsed()
+    );
+    assert_eq!(guest_svc.invites().received.len(), 1);
+
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
+}
+
+/// LX9: a reconnect wakes one scan even with no wrap pending (anything sent
+/// while the relay was out of reach is on it). A `LocalRelay` shuts down
+/// reliably once per run, so this is its own test.
+#[tokio::test]
+async fn a_reconnect_with_nothing_pending_wakes_one_scan_within_seconds() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let kept = KeptWraps::default();
+    let (relay, url) = kept_sign_in_relay(&budget, &kept, None).await;
+    let port: u16 = url.rsplit(':').next().unwrap().parse().unwrap();
+    let guest = Keys::generate();
+    let guest_dir = TempDir::new();
+    let guest_svc = private_service(&guest_dir, &guest, &url, &[]).await;
+    guest_svc.check_inbox().await.unwrap();
+    until("the live subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    let report = guest_svc.check_inbox().await.unwrap();
+    assert!(report.relays.is_empty(), "nothing pending: {report:?}");
+    relay.shutdown();
+    until("the drop", || guest_svc.live_inbox_relays().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (relay, _) = kept_sign_in_relay(&budget, &kept, Some(port)).await;
+    let back = Instant::now();
+    assert!(
+        guest_svc.wait_inbox_wake(TIMEOUT).await,
+        "no reconnect wake"
+    );
+    assert!(
+        back.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        back.elapsed()
+    );
+    let report = guest_svc.check_inbox().await.unwrap();
+    assert_eq!(report.relays.len(), 1, "the reconnect scan: {report:?}");
+    assert_eq!(report.answered, vec![url.clone()]);
+    // One scan: the next check is not due again.
+    let report = guest_svc.check_inbox().await.unwrap();
+    assert!(report.relays.is_empty(), "{report:?}");
+    guest_svc.shutdown().await;
+    relay.shutdown();
+}

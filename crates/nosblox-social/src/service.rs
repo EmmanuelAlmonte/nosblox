@@ -731,7 +731,9 @@ impl SocialService {
             if self
                 .client
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
                 .map_err(|_| internal())?
             {

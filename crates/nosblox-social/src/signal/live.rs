@@ -8,11 +8,19 @@
 //! stored cursor, the whole window each time; R2). A check scans when the
 //! subscription saw a new wrap, when a relay's subscription is not live (at
 //! most every [`UNLIVE_SCAN`]), and as a safety net every [`SAFETY_SCAN`].
+//!
+//! LX9 (2026-11-30): a wake no longer waits for the next poll. The listener
+//! tells waiters ([`LiveInbox::notify`], `SignalService::wait_inbox_wake`) at
+//! once; a relay that comes back after a drop wakes the inbox too, and a
+//! subscription refused with `auth-required:` signs in and is sent again
+//! (`reopen`) instead of waiting for the next scan. While no read relay is
+//! connected a check does not scan: the wake stays pending for the reconnect.
 
-use crate::auth::needs_sign_in;
+use crate::auth::{RelayAuth, needs_sign_in};
 use crate::busy::{self, jitter};
 use crate::diag;
 use futures::StreamExt;
+use futures::stream::FuturesUnordered;
 use nosblox_diag::Level;
 use nostr::event::EventId;
 use nostr::filter::{Filter, MatchEventOptions};
@@ -23,6 +31,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// A full rescan this often even while every subscription is live.
@@ -58,6 +67,8 @@ pub(super) struct LiveInbox {
     pub(super) urls: BTreeSet<String>,
     pub(super) task: Option<JoinHandle<()>>,
     pub(super) state: Arc<Mutex<LiveState>>,
+    /// Told whenever the listener sets [`LiveState::wake`] (LX9).
+    pub(super) notify: Arc<Notify>,
 }
 
 impl LiveInbox {
@@ -79,6 +90,12 @@ pub(super) struct LiveState {
     after_scan: BTreeSet<RelayUrl>,
     /// Wrap ids the scans saw.
     known: HashSet<EventId>,
+    /// Relays whose connection dropped: their reconnect wakes the inbox.
+    lost: BTreeSet<RelayUrl>,
+    /// The connection each relay's subscription was last re-sent on after a
+    /// sign-in: at most once per connection, so a relay that keeps refusing
+    /// cannot start a loop.
+    reopened: BTreeMap<RelayUrl, u64>,
     /// A new wrap arrived, or a live relay dropped, since the last scan began.
     pub(super) wake: bool,
 }
@@ -151,13 +168,16 @@ impl LiveState {
         self.retry_at.insert(url.clone(), now + jitter(wait, 20));
     }
 
+    /// Applies one notification; says whether it woke the inbox and whether
+    /// the subscription should sign in and be sent again.
     fn observe(
         &mut self,
         url: &RelayUrl,
         id: &SubscriptionId,
         filter: &Filter,
         notification: Option<&RelayNotification>,
-    ) {
+    ) -> Seen {
+        let mut seen = Seen::default();
         match notification {
             Some(RelayNotification::Message { message }) => match message.as_ref() {
                 RelayMessage::Event {
@@ -168,6 +188,7 @@ impl LiveState {
                         && !self.known.contains(&event.id)
                     {
                         self.wake = true;
+                        seen.woke = true;
                         live_record(
                             Level::Debug,
                             "wake",
@@ -195,6 +216,7 @@ impl LiveState {
                     self.pending.remove(url);
                     if self.active.remove(url) {
                         self.wake = true;
+                        seen.woke = true;
                     }
                     live_record(
                         Level::Info,
@@ -207,6 +229,7 @@ impl LiveState {
                         busy::note_rate_limited(url.as_str());
                     } else if needs_sign_in(message) {
                         self.after_scan.insert(url.clone());
+                        seen.reopen = true;
                     } else {
                         self.fail(url, Instant::now());
                     }
@@ -223,8 +246,12 @@ impl LiveState {
             })
             | None => {
                 self.pending.remove(url);
+                if notification.is_some() {
+                    self.lost.insert(url.clone());
+                }
                 if self.active.remove(url) {
                     self.wake = true;
+                    seen.woke = true;
                     live_record(
                         Level::Info,
                         "closed",
@@ -234,18 +261,49 @@ impl LiveState {
                     );
                 }
             }
+            // LX9: back after a drop. Whatever was sent meanwhile waits on the
+            // relay, so the inbox is scanned at once.
+            Some(RelayNotification::RelayStatus {
+                status: RelayStatus::Connected,
+            }) if self.lost.remove(url) => {
+                self.wake = true;
+                seen.woke = true;
+                live_record(
+                    Level::Info,
+                    "wake",
+                    url,
+                    id,
+                    json!({"reason": "reconnected"}),
+                );
+            }
             _ => {}
         }
+        seen
     }
 }
 
+/// What one notification did (see [`LiveState::observe`]).
+#[derive(Default)]
+struct Seen {
+    woke: bool,
+    reopen: bool,
+}
+
+/// What the listener needs besides the relays: the subscription, its state,
+/// who to tell about wakes, and the sign-in for a `reopen`.
+pub(super) struct Listener {
+    pub(super) id: SubscriptionId,
+    pub(super) filter: Filter,
+    pub(super) state: Arc<Mutex<LiveState>>,
+    pub(super) notify: Arc<Notify>,
+    pub(super) auth: RelayAuth,
+    pub(super) timeout: Duration,
+}
+
 /// Follows each relay's notifications for this subscription until aborted.
-pub(super) fn spawn_listener(
-    relays: Vec<(RelayUrl, Relay)>,
-    id: SubscriptionId,
-    filter: Filter,
-    state: Arc<Mutex<LiveState>>,
-) -> JoinHandle<()> {
+/// A `reopen` runs inside this task, so aborting the task stops it too.
+pub(super) fn spawn_listener(relays: Vec<(RelayUrl, Relay)>, listener: Listener) -> JoinHandle<()> {
+    let handles: BTreeMap<RelayUrl, Relay> = relays.iter().cloned().collect();
     let streams = relays.into_iter().map(|(url, relay)| {
         relay
             .notifications()
@@ -256,11 +314,122 @@ pub(super) fn spawn_listener(
     });
     let mut notifications = futures::stream::select_all(streams);
     tokio::spawn(async move {
-        while let Some((url, notification)) = notifications.next().await {
-            lock(&state).observe(&url, &id, &filter, notification.as_ref());
+        let Listener {
+            id,
+            filter,
+            state,
+            notify,
+            auth,
+            timeout,
+        } = listener;
+        let mut reopens = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                next = notifications.next() => {
+                    let Some((url, notification)) = next else {
+                        break;
+                    };
+                    let seen = lock(&state).observe(&url, &id, &filter, notification.as_ref());
+                    if seen.woke {
+                        notify.notify_waiters();
+                    }
+                    if seen.reopen
+                        && let Some(relay) = handles.get(&url)
+                    {
+                        reopens.push(reopen(
+                            url,
+                            relay.clone(),
+                            auth.clone(),
+                            id.clone(),
+                            filter.clone(),
+                            state.clone(),
+                            timeout,
+                        ));
+                    }
+                }
+                Some(()) = reopens.next(), if !reopens.is_empty() => {}
+            }
         }
         lock(&state).active.clear();
     })
+}
+
+/// LX9: the relay refused the subscription with `auth-required:` (after a
+/// reconnect the SDK re-sends it before anyone signed in, and without an SDK
+/// authenticator it then drops it). Signs in on this connection and sends it
+/// again: `signal.live` step `reopen`. At most once per connection; after a
+/// second refusal, or a failed sign-in, the next scan signs in as before.
+async fn reopen(
+    url: RelayUrl,
+    relay: Relay,
+    auth: RelayAuth,
+    id: SubscriptionId,
+    filter: Filter,
+    state: Arc<Mutex<LiveState>>,
+    timeout: Duration,
+) {
+    let Some(connection) = auth.connection(&relay) else {
+        return;
+    };
+    {
+        let mut state = lock(&state);
+        if state.reopened.get(&url) == Some(&connection) {
+            live_record(
+                Level::Info,
+                "reopen",
+                &url,
+                &id,
+                json!({"ok": false, "reason": "refused again on this connection; the next scan signs in"}),
+            );
+            return;
+        }
+        state.reopened.insert(url.clone(), connection);
+    }
+    let signed = tokio::time::timeout(timeout, auth.sign_in(&relay)).await;
+    let refused = match &signed {
+        Ok(Ok(())) => None,
+        Ok(Err(error)) => Some(*error),
+        Err(_) => Some("The sign-in timed out."),
+    };
+    if let Some(error) = refused {
+        live_record(
+            Level::Info,
+            "reopen",
+            &url,
+            &id,
+            json!({"ok": false, "reason": nosblox_diag::text(error)}),
+        );
+        return;
+    }
+    let now = Instant::now();
+    {
+        let mut state = lock(&state);
+        if state.active.contains(&url) || state.pending.contains_key(&url) {
+            return;
+        }
+        state.after_scan.remove(&url);
+        state.sent(&url, now);
+    }
+    let sent =
+        tokio::time::timeout(timeout, relay.subscribe(vec![filter]).with_id(id.clone())).await;
+    let ok = matches!(sent, Ok(Ok(_)));
+    live_record(
+        Level::Info,
+        "reopen",
+        &url,
+        &id,
+        json!({
+            "ok": ok,
+            "reason": match &sent {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(nosblox_diag::text(&error.to_string())),
+                Err(_) => Some("timed out".to_owned()),
+            },
+        }),
+    );
+    if !ok {
+        lock(&state).not_sent(&url, now);
+    }
 }
 
 /// When background checks scan (see the module text).
@@ -292,29 +461,78 @@ impl Default for InboxSchedule {
     }
 }
 
+/// Why a background check did not scan (`signal.sync.skip` `reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Skip {
+    /// No read relay is connected (the SDK is reconnecting), so a scan could
+    /// not start. A wake stays pending; the reconnect wakes the inbox.
+    Offline,
+    /// A wake is pending but [`WAKE_SCANS_PER_MINUTE`] wake scans already ran
+    /// in the last minute; it scans when the oldest of them is a minute old.
+    WakeLimit,
+    /// No wake, and neither the safety nor the not-live period is over.
+    NotDue,
+}
+
+impl Skip {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Offline => "offline",
+            Self::WakeLimit => "wake-limit",
+            Self::NotDue => "not-due",
+        }
+    }
+}
+
 impl InboxSchedule {
     /// Whether a background check scans now. A wake-started scan is counted.
-    pub(super) fn due(&mut self, now: Instant, live: bool, wake: bool) -> bool {
+    /// `reachable`: a read relay is connected, or a scan may connect one. A
+    /// pending wake scans unless no relay is reachable or the wake limit is
+    /// used up; it is never [`Skip::NotDue`].
+    pub(super) fn due(
+        &mut self,
+        now: Instant,
+        live: bool,
+        wake: bool,
+        reachable: bool,
+    ) -> Result<(), Skip> {
         let Some(last) = self.last_scan else {
-            return true;
+            return Ok(());
         };
+        if !reachable {
+            return Err(Skip::Offline);
+        }
         if wake {
-            while self
-                .wake_scans
-                .front()
-                .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60))
-            {
-                self.wake_scans.pop_front();
+            if self.wake_free_at(now).is_some() {
+                return Err(Skip::WakeLimit);
             }
-            if self.wake_scans.len() < WAKE_SCANS_PER_MINUTE {
-                self.wake_scans.push_back(now);
-                return true;
-            }
+            self.wake_scans.push_back(now);
+            return Ok(());
         }
-        if now.duration_since(last) < self.unlive {
-            return false;
+        if now.duration_since(last) < self.unlive
+            || (live && self.next_safety.is_some_and(|at| now < at))
+        {
+            return Err(Skip::NotDue);
         }
-        !live || self.next_safety.is_none_or(|at| now >= at)
+        Ok(())
+    }
+
+    /// `None` when a wake would scan now; otherwise when the wake limit frees
+    /// a scan.
+    pub(super) fn wake_free_at(&mut self, now: Instant) -> Option<Instant> {
+        while self
+            .wake_scans
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(60))
+        {
+            self.wake_scans.pop_front();
+        }
+        if self.wake_scans.len() < WAKE_SCANS_PER_MINUTE {
+            return None;
+        }
+        self.wake_scans
+            .front()
+            .map(|at| *at + Duration::from_secs(60))
     }
 
     /// Tests: new periods; a safety scan already planned comes no later than
@@ -371,19 +589,38 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
+    fn due(schedule: &mut InboxSchedule, at: Instant, live: bool, wake: bool) -> bool {
+        schedule.due(at, live, wake, true).is_ok()
+    }
+
     #[test]
     fn schedule_scans_first_then_on_wake_safety_or_unlive_only() {
         let mut schedule = InboxSchedule::default();
         let start = Instant::now();
-        assert!(schedule.due(start, false, false));
+        assert!(due(&mut schedule, start, false, false));
         schedule.scanned(start, true);
         // Live and quiet: nothing until the safety scan.
-        assert!(!schedule.due(start + Duration::from_secs(5), true, false));
-        assert!(!schedule.due(start + Duration::from_secs(200), true, false));
-        assert!(schedule.due(start + SAFETY_SCAN * 2, true, false));
+        assert!(!due(
+            &mut schedule,
+            start + Duration::from_secs(5),
+            true,
+            false
+        ));
+        assert!(!due(
+            &mut schedule,
+            start + Duration::from_secs(200),
+            true,
+            false
+        ));
+        assert!(due(&mut schedule, start + SAFETY_SCAN * 2, true, false));
         // Not live: at most every UNLIVE_SCAN.
-        assert!(!schedule.due(start + Duration::from_secs(10), false, false));
-        assert!(schedule.due(start + UNLIVE_SCAN, false, false));
+        assert!(!due(
+            &mut schedule,
+            start + Duration::from_secs(10),
+            false,
+            false
+        ));
+        assert!(due(&mut schedule, start + UNLIVE_SCAN, false, false));
     }
 
     #[test]
@@ -392,10 +629,67 @@ mod tests {
         let start = Instant::now();
         schedule.scanned(start, true);
         let scans = (0..20)
-            .filter(|second| schedule.due(start + Duration::from_secs(*second), true, true))
+            .filter(|second| {
+                due(
+                    &mut schedule,
+                    start + Duration::from_secs(*second),
+                    true,
+                    true,
+                )
+            })
             .count();
         assert_eq!(scans, WAKE_SCANS_PER_MINUTE);
-        assert!(schedule.due(start + Duration::from_secs(61), true, true));
+        // The fifth says why, and when it may scan.
+        let fifth = start + Duration::from_secs(30);
+        assert_eq!(schedule.due(fifth, true, true, true), Err(Skip::WakeLimit));
+        assert_eq!(
+            schedule.wake_free_at(fifth),
+            Some(start + Duration::from_secs(60))
+        );
+        assert!(due(
+            &mut schedule,
+            start + Duration::from_secs(61),
+            true,
+            true
+        ));
+    }
+
+    /// LX9, the Mac's 66 s wait: a wake right after a scan used to be
+    /// `not-due` once failed scans (relay unreachable) had used the wake limit.
+    #[test]
+    fn a_pending_wake_is_never_not_due_and_waits_offline_without_using_the_limit() {
+        let mut schedule = InboxSchedule::default();
+        let start = Instant::now();
+        schedule.scanned(start, true);
+        // A wake 1 s after a scan, live or not: it scans.
+        assert_eq!(
+            schedule.due(start + Duration::from_secs(1), true, true, true),
+            Ok(())
+        );
+        schedule.scanned(start + Duration::from_secs(1), true);
+        // The relay drops: checks do not scan, however many, and say so.
+        for second in 2..60 {
+            assert_eq!(
+                schedule.due(start + Duration::from_secs(second), false, true, false),
+                Err(Skip::Offline)
+            );
+            assert_eq!(
+                schedule.due(start + Duration::from_secs(second), false, false, false),
+                Err(Skip::Offline)
+            );
+        }
+        // Back after a minute: the pending wake scans at once.
+        assert_eq!(
+            schedule.due(start + Duration::from_secs(60), false, true, true),
+            Ok(())
+        );
+        // Without a wake, the reasons stay as before.
+        let mut quiet = InboxSchedule::default();
+        quiet.scanned(start, true);
+        assert_eq!(
+            quiet.due(start + Duration::from_secs(1), true, false, true),
+            Err(Skip::NotDue)
+        );
     }
 
     #[test]
@@ -407,7 +701,42 @@ mod tests {
         assert!(!schedule.quiet(start + QUIET_FOR));
         let later = start + SAFETY_SCAN * 2;
         schedule.scanned(later, false);
-        assert!(!schedule.due(later + Duration::from_secs(1), true, false));
-        assert!(schedule.due(later + UNLIVE_SCAN, true, false));
+        assert!(!due(
+            &mut schedule,
+            later + Duration::from_secs(1),
+            true,
+            false
+        ));
+        assert!(due(&mut schedule, later + UNLIVE_SCAN, true, false));
+    }
+
+    #[test]
+    fn a_reconnect_after_a_drop_wakes_the_inbox_and_an_auth_refusal_asks_to_reopen() {
+        let mut state = LiveState::default();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let id = SubscriptionId::new("live");
+        let filter = Filter::new().kind(nostr::event::Kind::GiftWrap);
+        let status = |status| RelayNotification::RelayStatus { status };
+        // The first connect is not a reconnect.
+        let seen = state.observe(&url, &id, &filter, Some(&status(RelayStatus::Connected)));
+        assert!(!seen.woke && !state.wake);
+        let seen = state.observe(&url, &id, &filter, Some(&status(RelayStatus::Disconnected)));
+        assert!(!seen.woke, "nothing was live");
+        let seen = state.observe(&url, &id, &filter, Some(&status(RelayStatus::Connected)));
+        assert!(seen.woke && state.wake);
+        // Once per drop.
+        state.wake = false;
+        let seen = state.observe(&url, &id, &filter, Some(&status(RelayStatus::Connected)));
+        assert!(!seen.woke && !state.wake);
+        // auth-required: wait for a sign-in, and ask the listener to reopen.
+        let closed = RelayNotification::Message {
+            message: Box::new(RelayMessage::Closed {
+                subscription_id: std::borrow::Cow::Owned(id.clone()),
+                message: std::borrow::Cow::Borrowed("auth-required: you must auth"),
+            }),
+        };
+        let seen = state.observe(&url, &id, &filter, Some(&closed));
+        assert!(seen.reopen);
+        assert!(!state.due(&url, Instant::now()));
     }
 }
