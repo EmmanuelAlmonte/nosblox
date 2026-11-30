@@ -539,7 +539,8 @@ pub fn switch_within(
             fields
         }
     };
-    fields["op"] = serde_json::to_value(request.op()).unwrap_or_default();
+    // Not `op`: that is an envelope key, so `nosblox_diag::record` would drop it.
+    fields["switch"] = serde_json::to_value(request.op()).unwrap_or_default();
     fields["trace"] = trace.clone().into();
     fields["ms"] = super::diag::ms(started).into();
     let corr = invite
@@ -593,7 +594,7 @@ fn switch_traced(
     nosblox_diag::info(
         "switch.cmd",
         Some(&corr),
-        serde_json::json!({"session": target.id, "switch_seq": seq, "op": request.op(),
+        serde_json::json!({"session": target.id, "switch_seq": seq, "switch": request.op(),
             "server": match &request {
                 SwitchRequest::Join(join) => Some(join.invite().address().to_string()),
                 SwitchRequest::Home | SwitchRequest::Leave => None,

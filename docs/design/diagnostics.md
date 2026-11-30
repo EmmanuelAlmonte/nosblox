@@ -74,8 +74,8 @@ stable error code) and `error` (`nosblox_diag::text`). Durations are `ms`.
 
 Field names that are envelope keys (`ts`, `host`, `comp`, `pid`, `seq`, `lvl`, `ev`,
 `corr`, `op`) are dropped from `fields` by `nosblox_diag::record`. So a process ID in
-the fields is `proc_pid` (`session.process`), and a field named `op` survives only
-when the record has no envelope `op` (see `switch.cmd`).
+the fields is `proc_pid` (`session.process`), and the switch kind of `switch.cmd` and
+`switch.result` is `switch`, not `op`.
 
 How to check (run from the repository root; every match is an event name):
 
@@ -303,25 +303,23 @@ session's corr (the invite ID it joins, else the session ID).
   `address`, `protocol`, `rev`, `prepared`; refusal: `code`, `error`, `package`, `ok`
   false. Never the code.
 - `switch.cmd` [info] (CLI): corr = invite ID (join) or session ID. `session`,
-  `switch_seq`, `server`, `trace`, and `op` (`join`, `home`, `leave`) — but see the
-  note below.
+  `switch_seq`, `server`, `trace`, and `switch` (`join`, `home`, `leave`).
 - `switch.status` [info; warn for `failed`] (CLI, each change while waiting):
   `session`, `switch_seq`, `state`, `server`, `own`, `player`, `error`.
 - `switch.current` [info] (CLI after a switch, session host on each change of
   `current.json`): corr = session ID. `session`, `state`, `server`, `player`,
   `last_seq`, `seen_by` (`switch`, `session-host`).
 - `switch.result` [info; warn on error] (CLI): corr = invite ID, else session ID.
-  `ok`, `own`, `player`, `code_scan`, `trace`, `ms`, `op` (see the note); error:
-  `code`, `error`.
+  `ok`, `own`, `player`, `code_scan`, `trace`, `ms`, `switch` (`join`, `home`,
+  `leave`); error: `code`, `error`, `switch`.
 - `firewall.check` [info; error] (CLI, Windows only): corr = the session's corr.
   `exe` (stable paths), `ok`/`code`.
 
-Note on `switch.cmd` and `switch.result`: their `op` field (the switch kind) has the
-name of the envelope key, and a CLI run always has a process op, so today the
-envelope `op` wins and the switch kind is not in the record. Read the kind from the
-desktop's `port.action` `action` (`switch-join`, `switch-home`, `switch-leave`) with
-the same op, or from BO2Rust's `client.control.cmd`. A rename of the field (e.g.
-`switch_op`) belongs to the owner of `crates/nosblox-core/src/ports/control.rs`.
+Note on `switch.cmd` and `switch.result`: until 2026-11-30 their switch kind was a
+field named `op`. That is an envelope key and a CLI run always has a process op, so
+the kind never reached the record. It is now `switch`; records written before the
+rename have no kind (read it from the desktop's `port.action` `action` with the same
+op, or from BO2Rust's `client.control.cmd`).
 
 ### 4.8 UI (front end `apps/desktop/src/diag.ts`, forwarded by `diag_ui` into `desktop.jsonl`)
 The backend admits only these five events; `op` and `corr` come from the window and

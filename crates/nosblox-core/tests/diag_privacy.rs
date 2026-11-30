@@ -224,23 +224,39 @@ fn a_lobby_host_and_a_switch_are_traced_without_any_secret() {
     assert_eq!(cmd["trace"], INVITE_ID);
     assert_eq!(cmd["session"], id);
     assert_eq!(cmd["op"], OP);
+    // The switch kind is `switch`: a field named `op` would lose to the envelope's.
+    assert_eq!(cmd["switch"], "join");
     find(&records, "switch.status", |r| {
         r["corr"] == INVITE_ID && r["switch_seq"] == 1 && r["state"] == "admitted"
     });
     find(&records, "switch.current", |r| {
         r["session"] == id && r["state"] == "remote"
     });
-    find(&records, "switch.result", |r| {
+    let joined = find(&records, "switch.result", |r| {
         r["corr"] == INVITE_ID && r["ok"] == true && r["switch_seq"] == 1
     });
+    assert_eq!(
+        (&joined["op"], &joined["switch"]),
+        (&OP.into(), &"join".into())
+    );
     let home_cmd = find(&records, "switch.cmd", |r| r["switch_seq"] == 2);
     assert_eq!(
         (&home_cmd["corr"], &home_cmd["trace"]),
         (&id.into(), &OP.into())
     );
-    find(&records, "switch.result", |r| {
+    assert_eq!(home_cmd["switch"], "home");
+    let home_result = find(&records, "switch.result", |r| {
+        r["ok"] == true && r["switch_seq"] == 2
+    });
+    assert_eq!(home_result["switch"], "home");
+    // The refusal is a join (of my own lobby); its error fields keep the kind too.
+    let refused = find(&records, "switch.result", |r| {
         r["ok"] == false && r["code"] == "OWN_LOBBY"
     });
+    assert_eq!(
+        (&refused["op"], &refused["switch"]),
+        (&OP.into(), &"join".into())
+    );
     find(&records, "session.stop", |r| {
         r["step"] == "requested" && mine(r)
     });

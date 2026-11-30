@@ -1778,3 +1778,16 @@ nothing pushed.
 - Follow-up: the name form reuses `.social-add` spacing (vitest 1521 passed after it).
   Deploy note: rebuild the CLI with the app; an older CLI refuses `--player-name`. The
   name is read when the lobby opens, so after saving one the player stops and plays again.
+
+## 2026-11-30 - Tile and Diagnostics: BO2Rust tile state, switch kind in diagnostics
+
+- Tile (f3305bb): BO2Rust's tile on Home, Discover and My games said "Needs setup" while
+  it ran (its catalog card is always `fresh`). It now reads the shared, cached
+  `port-status` (no new command, no timer): Playing, Ready to play or Needs setup;
+  "Checking…" until the read arrives, "Open to check" if it fails. Diagnostics: the
+  switch kind of `switch.cmd`/`switch.result` is now `switch` (`op` lost to the envelope).
+  Tested on Windows (PC 1): nosblox-core all passed (diag_privacy asserts `switch` on
+  both events, error path included), nosblox-cli diag_cli 2 passed, clippy and fmt clean;
+  vitest 1538 passed (17 new), tsc and eslint clean. Not tested: the live app; `dist`
+  not rebuilt. Open: in My games a playing BO2Rust still sits under "Ready to set up"
+  (`isInstalled` reads the card's state), and the hero still uses the card's policy.
