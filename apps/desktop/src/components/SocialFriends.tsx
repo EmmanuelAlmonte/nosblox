@@ -145,7 +145,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
                 <div className="actions"><button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Add'}</button>
                     <button className="btn" type="button" onClick={cancelAdd}>Cancel</button></div></fieldset></form>}
-            {canSign && !snapshot.ownProfile?.displayName && !snapshot.ownProfile?.name && <form className="social-your-name" onSubmit={e => { e.preventDefault(); if (!busy && ownName.trim()) void act('name'); }}><fieldset disabled={busy}>
+            {canSign && !snapshot.ownProfile?.displayName && !snapshot.ownProfile?.name && <form className="social-add social-your-name" onSubmit={e => { e.preventDefault(); if (!busy && ownName.trim()) void act('name'); }}><fieldset disabled={busy}>
                 <p className="hint">You have no name yet, so each friend sees the nickname they gave you, or your key. Set one so every friend and the game show the same name.</p>
                 <label className="field">Your name<input autoComplete="off" maxLength={MAX_OWN_NAME} value={ownName} onChange={e => setOwnName(e.target.value)}/></label>
                 <div className="actions"><button className="btn" type="submit" disabled={!ownName.trim()}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Save name'}</button></div></fieldset></form>}

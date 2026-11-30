@@ -1752,3 +1752,12 @@ nothing pushed.
 - Not tested: a live lobby with three named players, the name prompt in the real
   window, and whether the private relay accepts kind 0 (no kind 0 publish appears in
   any machine's diagnostics). Each player must save a name once (Emma's step).
+- Gate slip: the first vitest attempt ran `npx vitest` in this worktree, which has no
+  `node_modules`; npx fetched vitest 5.1.2 from registry.npmjs.org (30 packages, 43 MB
+  into `%LOCALAPPDATA%\npm-cache\_npx`). It failed at config load and ran nothing. The
+  `_npx` folder was deleted; the tarballs stay in npm's `_cacache`. Tests then ran with
+  `npx --no-install` against the main checkout's `node_modules` (same lockfile) through a
+  temporary junction, removed afterwards.
+- Follow-up: the name form reuses `.social-add` spacing (vitest 1521 passed after it).
+  Deploy note: rebuild the CLI with the app; an older CLI refuses `--player-name`. The
+  name is read when the lobby opens, so after saving one the player stops and plays again.
