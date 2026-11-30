@@ -1791,3 +1791,36 @@ nothing pushed.
   vitest 1538 passed (17 new), tsc and eslint clean. Not tested: the live app; `dist`
   not rebuilt. Open: in My games a playing BO2Rust still sits under "Ready to set up"
   (`isInstalled` reads the card's state), and the hero still uses the card's policy.
+
+## 2026-11-30 - Invites, Status and My games: UI state after the three-machine test
+
+- Evidence: read-only diagnostics of both Macs (UTC). 19:41:47 the 24 GB Mac accepted
+  Mac 8GB's invite c896… (sent 05:07 AM EST); details for 10.0.0.164:61692 at 19:41:53.
+  19:42:15 Mac 8GB sent a new invite 99e9… to it (and to PC 1) while the same lobby ran;
+  19:42:33 the 24 GB Mac joined through c896… and its window went `remote`.
+- Invites (a047042): a live BO2Rust invite from the host whose lobby this PC's window is
+  in reads "You're in this lobby" (Play together) or "You're in <name>'s lobby" (BO2Rust
+  page), with no Accept, Not now or Join. Join details for a different lobby of that host
+  keep Join. Play together reads the cached port-status only when such an invite exists.
+  Older pending invites from the same host were already Replaced, newest first (test added).
+- Status (ebf98f2): root cause of "Playing in a friend's lobby" at 20:48:14 was the
+  remembered checklist, saved without the host name; the following fresh read named Mac
+  8GB. The memo now keeps the name, and a lookup that finds nobody keeps it for the same
+  session and server.
+- My games (0754cf6): a set-up or running BO2Rust is under Installed, and Home's hero is
+  a running BO2Rust with Playing (or Play when every step is done), from the port value
+  the tiles already read. No new CLI call or timer.
+- Not done: bug 2, the host's Sent list showing "Joined" for a friend in its lobby. The
+  host has no record of who joined: `port-status` has no roster (core `SessionPresence`),
+  the session log and `cli.jsonl` of Mac 8GB show nothing at 19:42:32–34, and the
+  joiner's `invite_mark_joined` is local only. It needs new data from BO2Rust/core or a
+  new signal message. Nothing was built in its place.
+- Contradiction to 451830d's rule ("a newer invite means the older lobby is gone"):
+  c896… and 99e9… were for the same running lobby. Under that rule c896… is refused
+  for Join while 99e9… is pending, though its details still work. Reported, not changed.
+- Tested on Windows (PC 1): vitest 1551 passed (13 new), tsc and eslint clean, `dist`
+  rebuilt offline; desktop crate cargo test 202 passed, 1 ignored, clippy and fmt clean
+  (no Rust change). Firewall check since 16:05:24: 0 rule changes, no new path.
+  Not tested: the real window on the Macs. No download: vitest, tsc, eslint and the
+  build ran with `--no-install`/`--offline` through a temporary node_modules junction,
+  removed afterwards.
