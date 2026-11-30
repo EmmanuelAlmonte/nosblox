@@ -527,7 +527,12 @@ mod tests {
             .unwrap()
             .as_millis() as u64;
         let thirty = since_ms("30m").unwrap();
-        assert!(now - thirty >= 30 * 60_000 && now - thirty < 30 * 60_000 + 5_000);
+        // since_ms reads the clock after `now`: allow a few seconds either way.
+        let back = now as i64 - thirty as i64;
+        assert!(
+            (30 * 60_000 - 5_000..=30 * 60_000 + 5_000).contains(&back),
+            "{back}"
+        );
         assert!(since_ms("2h").unwrap() < thirty);
         assert!(since_ms("5x").is_err());
         assert!(since_ms("m").is_err());
