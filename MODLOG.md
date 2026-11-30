@@ -1548,6 +1548,13 @@ Results (live):
 - All three spawned: PC 1 `player=2 HP=100 ALIVE remote_ADS=[1:0,3:0]`, 8 GB Mac
   `player=1 HP=100 ALIVE remote_ADS=[2:0]`, 24 GB Mac `player=3 HP=100` in-game
   (screenshot). PC 1's client logged a gunshot cue from a Mac player.
+- Reverse direction on the same build (Emma: "Yes, end it" for the PC-hosted match):
+  the 8 GB Mac hosted and invited PC 1 and the 24 GB Mac; PC 1 accepted, details in
+  6 s, joined ("admitted"); Mac lobby "2 Players" (Guest, Host); START MATCH; Mac
+  server phase `match`, roster [1,2]; both spawned: PC 1 `player=1 HP=100 ALIVE
+  remote_ADS=[2:0]`, Mac `player=2 HP=100` in-game (screenshot). The 24 GB Mac was
+  invited but not joined (Emma was at it).
+- In the three-player match PC 1's client logged 31 gunshot cues from the Mac players.
 - Checks: `cargo test -p nosblox-core -p nosblox-cli` pass except
   `va45_prepare_records_tags_and_inspect_displays_json_and_human_facts`
   (INVALID_STEAM_METADATA; fails identically without this change); clippy
@@ -1557,6 +1564,6 @@ Results (live):
 Open: the client lobby header still reads "(2 Max)" (BO2Rust t6-client
 `ROSTER_CAPACITY = 2`, text only; all rows draw); each BO2Rust repin makes Windows
 ask for a new firewall rule (runtime folder is per rev); the 24 GB Mac showed
-"Couldn't reach any relay" toasts during the session although invites and join details
-arrived; it also lacks PC 1's profile name. No kill yet in a Mac-hosted match (LX6).
+"Couldn't reach any relay" toasts during the session (PC 1 once too) although invites
+and join details arrived; it also lacks PC 1's profile name. No kill in either LX7 match (players spawn far apart; not attempted).
 Not pushed.
