@@ -1,0 +1,485 @@
+//! Relay budget (2026-11-30). Emma's Netstr counts REQs per client IP (60 a
+//! minute); three apps behind one router went over it and every check said
+//! "Couldn't reach any relay." These fake relays count REQs and answer
+//! `rate-limited:` the way Netstr does. No real relay is contacted.
+
+use nosblox_social::signal::{MAX_INVITE_TTL_SECS, ReceivedInviteState};
+use nosblox_social::{
+    ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService, set_backoff_base_for_tests,
+    util::unix_now,
+};
+use nostr::event::{Event, Kind};
+use nostr::filter::Filter;
+use nostr::key::Keys;
+use nostr::message::MachineReadablePrefix;
+use nostr_sdk::local_relay::{
+    LocalRelay, QueryPolicy, QueryPolicyResult, WritePolicy, WritePolicyResult,
+};
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "nosblox-relay-budget-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Counts every REQ (one filter each in nosblox) and, while `closed`, or once
+/// `limit` REQs were admitted in the current `window`, answers
+/// `rate-limited:` as Netstr does. Refused REQs are counted apart.
+#[derive(Clone, Debug, Default)]
+struct Budget {
+    admitted: Arc<AtomicUsize>,
+    gift_wraps: Arc<AtomicUsize>,
+    refused: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+    window: Arc<Mutex<Option<(Duration, usize, Instant, usize)>>>,
+}
+
+impl Budget {
+    fn admitted(&self) -> usize {
+        self.admitted.load(Ordering::SeqCst)
+    }
+    fn gift_wraps(&self) -> usize {
+        self.gift_wraps.load(Ordering::SeqCst)
+    }
+    fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
+    }
+    fn close(&self, closed: bool) {
+        self.closed.store(closed, Ordering::SeqCst);
+    }
+    fn limit(&self, window: Duration, limit: usize) {
+        *self.window.lock().unwrap() = Some((window, limit, Instant::now(), 0));
+    }
+    fn admit(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut window = self.window.lock().unwrap();
+        if let Some((length, limit, start, used)) = window.as_mut() {
+            if start.elapsed() >= *length {
+                *start = Instant::now();
+                *used = 0;
+            }
+            if *used >= *limit {
+                return false;
+            }
+            *used += 1;
+        }
+        true
+    }
+}
+
+impl QueryPolicy for Budget {
+    fn admit_query<'a>(
+        &'a self,
+        query: &'a mut Filter,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if !self.admit() {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return QueryPolicyResult::Reject {
+                    prefix: MachineReadablePrefix::RateLimited,
+                    message: "slow down there chief".into(),
+                };
+            }
+            self.admitted.fetch_add(1, Ordering::SeqCst);
+            if query
+                .kinds
+                .as_ref()
+                .is_some_and(|kinds| kinds.contains(&Kind::GiftWrap))
+            {
+                self.gift_wraps.fetch_add(1, Ordering::SeqCst);
+            }
+            QueryPolicyResult::Accept
+        })
+    }
+}
+
+/// Refuses the first `busy` gift wraps with `rate-limited:`, then accepts.
+#[derive(Clone, Debug, Default)]
+struct BusyWrites {
+    busy: Arc<AtomicUsize>,
+    refused: Arc<AtomicUsize>,
+}
+
+impl WritePolicy for BusyWrites {
+    fn admit_event<'a>(
+        &'a self,
+        event: &'a Event,
+        _addr: &'a SocketAddr,
+    ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
+        Box::pin(async move {
+            if event.kind == Kind::GiftWrap
+                && self
+                    .busy
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return WritePolicyResult::Reject {
+                    prefix: MachineReadablePrefix::RateLimited,
+                    message: "slow down there chief".into(),
+                    status: false,
+                };
+            }
+            WritePolicyResult::Accept
+        })
+    }
+}
+
+async fn relay(budget: &Budget, writes: Option<BusyWrites>) -> (LocalRelay, String) {
+    let mut builder = LocalRelay::builder().query_policy(budget.clone());
+    if let Some(writes) = writes {
+        builder = builder.write_policy(writes);
+    }
+    let relay = builder.build();
+    relay.run().await.unwrap();
+    let url = relay
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_owned();
+    (relay, url)
+}
+
+async fn service(dir: &TempDir, keys: &Keys, url: &str, follows: &[&Keys]) -> SignalService {
+    SignalService::start(
+        SignalConfig {
+            data_dir: dir.0.clone(),
+            timeout: TIMEOUT,
+            allow_loopback_ws: true,
+            discovery_relays: vec![],
+        },
+        LoadedIdentity::Local(keys.clone()),
+        vec![RelayEntry::public(url, true, true)],
+        follows.iter().map(|keys| keys.public_key()).collect(),
+    )
+    .await
+    .unwrap()
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < TIMEOUT, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The poll cadence of the desktop before this fix: the 5 s details look, the
+/// 5 s Invites poll and the 15 s rail/Invites poll make 28 checks a minute
+/// after Accept. Each check used to be a full scan (at least one REQ).
+const CHECKS_PER_MINUTE_AFTER_ACCEPT: usize = 28;
+/// One app's share of Netstr's 60 REQs a minute with four apps behind one IP.
+const BUDGET_PER_APP_PER_MINUTE: usize = 15;
+
+#[tokio::test]
+async fn idle_checks_stay_far_below_the_per_app_budget_and_plain_syncs_do_not() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let owner = Keys::generate();
+    let friend = Keys::generate();
+    let dir = TempDir::new();
+    let svc = service(&dir, &owner, &url, &[&friend]).await;
+
+    // A minute of pollers: the first check scans and opens the subscription;
+    // every later one answers from saved state.
+    for _ in 0..CHECKS_PER_MINUTE_AFTER_ACCEPT {
+        svc.check_inbox().await.unwrap();
+    }
+    until("the live subscription", || {
+        !svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    for _ in 0..CHECKS_PER_MINUTE_AFTER_ACCEPT {
+        let report = svc.check_inbox().await.unwrap();
+        assert_eq!(report.answered, vec![url.clone()]);
+        assert!(report.relays.is_empty(), "no scan: {report:?}");
+    }
+    let checked = budget.admitted();
+    // One scan (one page: the inbox is empty) and one live subscription.
+    assert_eq!(checked, 2, "REQs for two minutes of polling");
+    assert!(checked <= BUDGET_PER_APP_PER_MINUTE / 5);
+
+    // Before: the same pollers each ran a full scan.
+    for _ in 0..CHECKS_PER_MINUTE_AFTER_ACCEPT {
+        svc.sync_inbox().await.unwrap();
+    }
+    let synced = budget.admitted() - checked;
+    assert!(
+        synced >= CHECKS_PER_MINUTE_AFTER_ACCEPT,
+        "plain syncs: {synced} REQs"
+    );
+    assert!(synced > BUDGET_PER_APP_PER_MINUTE);
+
+    // The safety scan still runs, on its own period.
+    svc.set_inbox_schedule(Duration::from_millis(300), Duration::from_millis(300));
+    let before = budget.admitted();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let report = svc.check_inbox().await.unwrap();
+    assert_eq!(report.relays.len(), 1, "the safety scan ran: {report:?}");
+    assert_eq!(budget.admitted() - before, 1);
+    svc.shutdown().await;
+    relay.shutdown();
+}
+
+#[tokio::test]
+async fn an_invite_and_its_answer_arrive_through_the_live_subscription() {
+    let _guard = TEST_LOCK.lock().await;
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = service(&guest_dir, &guest, &url, &[&host]).await;
+    host_svc.check_inbox().await.unwrap();
+    guest_svc.check_inbox().await.unwrap();
+    until("both live subscriptions", || {
+        !host_svc.live_inbox_relays().is_empty() && !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    let quiet = budget.gift_wraps();
+
+    let (hosted, report) = host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.accepted_by, vec![url.clone()]);
+    // The safety scan is 5 minutes away and the subscription is live: only the
+    // wrap's wake can make this check scan.
+    let start = Instant::now();
+    loop {
+        let report = guest_svc.check_inbox().await.unwrap();
+        if report.accepted == 1 {
+            break;
+        }
+        assert!(start.elapsed() < TIMEOUT, "the invite never arrived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(guest_svc.invites().received[0].invite_id, hosted.invite_id);
+    // One wake scan: at most two pages.
+    assert!(
+        budget.gift_wraps() - quiet <= 2,
+        "{}",
+        budget.gift_wraps() - quiet
+    );
+
+    // The answer wakes the host the same way.
+    let woke = budget.gift_wraps();
+    guest_svc.respond(&hosted.invite_id, true).await.unwrap();
+    let start = Instant::now();
+    loop {
+        host_svc.check_inbox().await.unwrap();
+        if host_svc.invites().hosted[0].state == nosblox_social::signal::HostedInviteState::Accepted
+        {
+            break;
+        }
+        assert!(start.elapsed() < TIMEOUT, "the accept never arrived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(budget.gift_wraps() - woke <= 2);
+    assert!(matches!(
+        guest_svc.invites().received[0].state,
+        ReceivedInviteState::Accepted
+    ));
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
+}
+
+#[tokio::test]
+async fn a_rate_limited_relay_is_left_alone_then_the_check_succeeds() {
+    let _guard = TEST_LOCK.lock().await;
+    set_backoff_base_for_tests(Duration::from_millis(800));
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let owner = Keys::generate();
+    let dir = TempDir::new();
+    let svc = service(&dir, &owner, &url, &[]).await;
+    svc.set_inbox_schedule(Duration::from_secs(300), Duration::from_millis(50));
+
+    // Other apps behind this IP used the whole budget.
+    budget.close(true);
+    let error = svc.check_inbox().await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayRateLimited, "{error}");
+    assert_eq!(
+        error.to_string(),
+        "RELAY_RATE_LIMITED: Your relay is busy right now; nosblox will retry."
+    );
+    assert_eq!(budget.refused(), 1);
+    // While it backs off, background checks send that relay nothing.
+    for _ in 0..10 {
+        let _ = svc.check_inbox().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(budget.refused(), 1, "a check asked a relay in back-off");
+
+    // The window rolls; the next due check succeeds by itself.
+    budget.close(false);
+    let start = Instant::now();
+    loop {
+        if let Ok(report) = svc.check_inbox().await
+            && report.answered == vec![url.clone()]
+        {
+            break;
+        }
+        assert!(start.elapsed() < TIMEOUT, "the check never recovered");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(budget.refused() <= 3, "{}", budget.refused());
+
+    // With a recent good scan, a busy relay stays quiet: no error, the relay
+    // is reported as busy.
+    until("the live subscription", || {
+        !svc.live_inbox_relays().is_empty()
+    })
+    .await;
+    budget.close(true);
+    svc.set_inbox_schedule(Duration::from_millis(1), Duration::from_millis(1));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let report = svc.check_inbox().await.unwrap();
+    assert!(
+        report.relays.is_empty() || report.failed.len() == 1,
+        "{report:?}"
+    );
+    budget.close(false);
+    svc.shutdown().await;
+    relay.shutdown();
+    set_backoff_base_for_tests(Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_player_sync_against_a_netstr_like_window_is_rate_limited_not_unreachable() {
+    let _guard = TEST_LOCK.lock().await;
+    set_backoff_base_for_tests(Duration::from_millis(500));
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let owner = Keys::generate();
+    let dir = TempDir::new();
+    let svc = service(&dir, &owner, &url, &[]).await;
+    // Netstr's shape: so many REQs per window per IP.
+    budget.limit(Duration::from_secs(2), 3);
+    let mut codes = vec![];
+    for _ in 0..5 {
+        codes.push(
+            svc.sync_inbox_at(unix_now())
+                .await
+                .err()
+                .map(|error| error.code),
+        );
+    }
+    assert_eq!(
+        codes.iter().filter(|code| code.is_none()).count(),
+        3,
+        "{codes:?}"
+    );
+    assert!(
+        codes
+            .iter()
+            .flatten()
+            .all(|code| *code == ErrorCode::RelayRateLimited),
+        "{codes:?}"
+    );
+    svc.shutdown().await;
+    relay.shutdown();
+
+    // A relay that is down is still unreachable.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let down = format!("ws://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let dir = TempDir::new();
+    let svc = service(&dir, &owner, &down, &[]).await;
+    let error = svc.sync_inbox_at(unix_now()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayUnreachable, "{error}");
+    svc.shutdown().await;
+    set_backoff_base_for_tests(Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_rate_limited_send_is_retried_with_the_same_wrap() {
+    let _guard = TEST_LOCK.lock().await;
+    set_backoff_base_for_tests(Duration::from_millis(500));
+    let budget = Budget::default();
+    let writes = BusyWrites::default();
+    let (relay, url) = relay(&budget, Some(writes.clone())).await;
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = service(&guest_dir, &guest, &url, &[&host]).await;
+
+    writes.busy.store(1, Ordering::SeqCst);
+    let (hosted, report) = host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    assert_eq!(writes.refused.load(Ordering::SeqCst), 1);
+    assert_eq!(report.accepted_by, vec![url.clone()]);
+    let synced = guest_svc.sync_inbox().await.unwrap();
+    assert_eq!(synced.accepted, 1, "one message, sent twice: {synced:?}");
+    assert_eq!(guest_svc.invites().received[0].invite_id, hosted.invite_id);
+
+    // Busy for longer than the retries: the send fails as rate-limited, and
+    // nothing is saved as sent.
+    writes.busy.store(10, Ordering::SeqCst);
+    let error = host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RelayRateLimited, "{error}");
+    assert_eq!(host_svc.invites().hosted.len(), 1);
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
+    set_backoff_base_for_tests(Duration::from_secs(10));
+}

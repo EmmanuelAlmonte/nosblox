@@ -521,7 +521,7 @@ export type SocialErrorCode =
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'KEYCHAIN_UNAVAILABLE' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
-    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_CLOCK_BEHIND' | 'RELAY_AUTH_REQUIRED' | 'RELAY_AUTH_REFUSED' | 'RELAY_RESTRICTED' | 'INSTALL_REQUIRED' | 'SIGNAL_NOT_CONTACT'
+    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_CLOCK_BEHIND' | 'RELAY_AUTH_REQUIRED' | 'RELAY_AUTH_REFUSED' | 'RELAY_RESTRICTED' | 'RELAY_RATE_LIMITED' | 'INSTALL_REQUIRED' | 'SIGNAL_NOT_CONTACT'
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
     | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
@@ -623,7 +623,12 @@ export type JoinAddressCheck = { status: 'reachable'; elapsedMs: number } | { st
     | { status: 'failed'; error: string };
 export interface InviteApi {
     getInvites(): Promise<InviteLists>;
-    syncInvites(): Promise<InviteSyncReport>;
+    /**
+     * `manual` (the Sync button) asks the relays now and retries a busy relay for about 10 s.
+     * A background poll (the default) asks them only when the live subscription saw a new message,
+     * when it is not live, or every 5 minutes (relay budget, 2026-11-30).
+     */
+    syncInvites(manual?: boolean): Promise<InviteSyncReport>;
     /** Only a contact's hex public key and package id are supplied. Rust owns package facts. */
     sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>>;
     respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>>;

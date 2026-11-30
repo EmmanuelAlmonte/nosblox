@@ -614,15 +614,49 @@ impl SocialHub {
             .map_err(|e| e.to_string())
     }
 
-    /// Tests call this; the command uses [`Self::invites_sync_sent`].
+    /// Tests call this (the Sync button's full scan); the command uses
+    /// [`Self::invites_sync_sent`].
     #[cfg(test)]
     pub(crate) async fn invites_sync(self: &Arc<Self>) -> Result<InviteSyncReport, String> {
-        self.invites_sync_sent().await.map(|(report, _)| report)
+        self.invites_sync_sent(true).await.map(|(report, _)| report)
     }
 
     /// [`Self::invites_sync`], with the BO2Rust invites whose join details it sent.
+    ///
+    /// Relay budget (2026-11-30): a background poll (`manual` false) is
+    /// `check_inbox`, which asks the relays only when the live subscription saw
+    /// a new message, when it is not live, or every 5 minutes. The Sync button
+    /// (`manual`) scans now and, while a relay answers `rate-limited:`, tries
+    /// again at about 2, 5 and 9 s, releasing every lock between tries.
     pub(crate) async fn invites_sync_sent(
         self: &Arc<Self>,
+        manual: bool,
+    ) -> Result<(InviteSyncReport, Vec<String>), String> {
+        let mut pauses = if manual {
+            MANUAL_SYNC_PAUSES.iter()
+        } else {
+            [].iter()
+        };
+        loop {
+            let result = self.invites_sync_once(manual).await;
+            if let Err(error) = &result {
+                if error.starts_with("RELAY_RATE_LIMITED:") {
+                    if let Some(pause) = pauses.next() {
+                        let pause = nosblox_social::util::jitter(*pause, 20);
+                        let _ =
+                            tauri::async_runtime::spawn_blocking(move || std::thread::sleep(pause))
+                                .await;
+                        continue;
+                    }
+                }
+            }
+            return result;
+        }
+    }
+
+    async fn invites_sync_once(
+        self: &Arc<Self>,
+        manual: bool,
     ) -> Result<(InviteSyncReport, Vec<String>), String> {
         let _operation = self.identity_mutation.lock().await;
         let kind = self.invite_identity_locked().await?;
@@ -633,7 +667,12 @@ impl SocialHub {
         let inbox = if kind == IdentityKind::ReadOnly {
             None
         } else {
-            let inbox = signal.sync_inbox().await.map_err(|e| e.to_string())?;
+            let inbox = if manual {
+                signal.sync_inbox().await
+            } else {
+                signal.check_inbox().await
+            }
+            .map_err(|e| e.to_string())?;
             // SD10: an accept that just arrived meets a running lobby host.
             sent = self.send_port_sessions_with(&signal).await;
             Some(inbox)
@@ -878,7 +917,7 @@ impl SocialHub {
         let waiting = book.hosted.iter().any(|entry| {
             entry.package_id == PORT_PACKAGE && entry.state == HostedInviteState::Invited
         });
-        if waiting && signal.sync_inbox().await.is_err() {
+        if waiting && signal.check_inbox().await.is_err() {
             return vec![];
         }
         self.send_port_sessions_with(&signal).await
@@ -898,7 +937,7 @@ impl SocialHub {
         if before.is_empty() {
             return DetailsLook::default();
         }
-        let error = signal.sync_inbox().await.err().map(|e| e.to_string());
+        let error = signal.check_inbox().await.err().map(|e| e.to_string());
         let book = signal.invites();
         let arrived = book
             .received
@@ -996,7 +1035,17 @@ fn awaiting_details(mut book: InviteBook) -> Vec<String> {
         .collect()
 }
 
-/// How often [`details_watch`] asks the relays for awaited join details.
+/// Pauses between the Sync button's tries while a relay answers `rate-limited:`
+/// (about 2, 5 and 9 s after the first; Netstr frees requests every 10 s).
+const MANUAL_SYNC_PAUSES: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(4),
+];
+
+/// How often [`details_watch`] checks for awaited join details. Each look is
+/// `check_inbox`: it asks the relays only when the live subscription saw a new
+/// message (or is not live), so a short period costs no relay requests.
 pub(crate) const DETAILS_EVERY: Duration = Duration::from_secs(5);
 /// Looks at [`DETAILS_EVERY`] before the watch slows to six times that: the host
 /// sends within seconds while hosting (JF7 watcher), and an invite can wait up to
@@ -1217,8 +1266,9 @@ pub(crate) async fn signal_reset_clock_floor(
 #[tauri::command]
 pub(crate) async fn invites_sync(
     hub: tauri::State<'_, Arc<SocialHub>>,
+    manual: Option<bool>,
 ) -> Result<InviteSyncReport, String> {
-    let (report, sent) = hub.invites_sync_sent().await?;
+    let (report, sent) = hub.invites_sync_sent(manual == Some(true)).await?;
     // LX5: the window's check sends join details too; port-actions.log says so.
     if !sent.is_empty() {
         if let Ok(ports) = Ports::locate() {

@@ -509,7 +509,7 @@ export class TauriApi implements LauncherApi, DataCache {
     clearPortTask(id: string): void { this.portTasks.clear(id); }
     async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
     getInvites(): Promise<InviteLists> { return this.invoke('invites_get'); }
-    syncInvites(): Promise<InviteSyncReport> { return this.invoke('invites_sync'); }
+    syncInvites(manual = false): Promise<InviteSyncReport> { return this.invoke('invites_sync', { manual }); }
     sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_send', { friend, packageId, note }); }
     respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>> { return this.invoke('invite_respond', { inviteId: id, accept }); }
     sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>> {

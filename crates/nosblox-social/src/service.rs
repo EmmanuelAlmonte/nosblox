@@ -729,8 +729,16 @@ impl SocialService {
                 pending.remove(&id);
                 match result {
                     Ok(Ok(got)) => {
+                        crate::busy::note_answered(&url);
                         events.extend(got);
                         answered.push(url);
+                    }
+                    Ok(Err(error)) if crate::busy::is_rate_limited(&error) => {
+                        crate::busy::note_rate_limited(&url);
+                        failed.push(RelayFailure {
+                            url,
+                            error: crate::busy::RATE_LIMITED.into(),
+                        });
                     }
                     Ok(Err(error)) => failed.push(RelayFailure { url, error }),
                     Err(_) => failed.push(RelayFailure {
@@ -763,7 +771,10 @@ impl SocialService {
             // A relay that refuses this account is said as such; otherwise the
             // follow-list or unreachable error stays as it was.
             return Err(every_relay_refused(failed.iter().map(|f| f.error.as_str()))
-                .filter(|error| error.code == ErrorCode::RelayRestricted)
+                .filter(|error| {
+                    error.code == ErrorCode::RelayRestricted
+                        || (error.code == ErrorCode::RelayRateLimited && !follows)
+                })
                 .unwrap_or_else(|| {
                     unreachable(if follows {
                         ErrorCode::FollowsUnknown

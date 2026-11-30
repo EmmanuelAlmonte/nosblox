@@ -8,6 +8,7 @@
 mod envelope;
 mod flow;
 mod inbox;
+mod live;
 mod message;
 mod service;
 mod store;

@@ -222,6 +222,8 @@ describe('sync, identity and failures', () => {
         await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); expect(sync).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1); mounted!.render(); expect(sync).toHaveBeenCalledTimes(2);
         mounted!.click('Sync'); await settle(); mounted!.render(); expect(sync).toHaveBeenCalledTimes(3);
+        // Relay budget (2026-11-30): the opening sync and the poll are background checks; only Sync asks the relays now.
+        expect(sync.mock.calls.map(call => (call as unknown[])[0])).toEqual([false, false, true]);
         mounted!.unmount(); mounted = undefined; expect(vi.getTimerCount()).toBe(0);
         await vi.advanceTimersByTimeAsync(180_000); expect(sync).toHaveBeenCalledTimes(3);
     });

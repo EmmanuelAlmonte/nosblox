@@ -1,5 +1,6 @@
 //! Typed signaling transport, using its own unsigned SDK client and state file.
 
+use super::live::{self, InboxSchedule, LiveInbox};
 use super::store::{SignalStore, StoredSignal};
 use super::{
     Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
@@ -10,6 +11,7 @@ use crate::auth::{
     ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
     send_with_sign_in, send_without_sign_in,
 };
+use crate::busy::{self, RATE_LIMITED};
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
@@ -31,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::{JoinHandle, JoinSet};
 
 pub const MAX_INBOX_EVENTS_PER_SYNC: usize = 2000;
@@ -188,6 +190,9 @@ impl PresenceCarriers {
             let sign_in = needs_sign_in(reason);
             let error = if refuses_account(reason) {
                 ACCOUNT_REFUSED
+            } else if busy::is_rate_limited(reason) {
+                busy::note_rate_limited(url.as_str());
+                RATE_LIMITED
             } else if !sign_in {
                 "The relay closed the presence subscription."
             } else if self.signed_in.contains(url) {
@@ -529,6 +534,18 @@ pub struct SignalService {
     courier_policy: ConnectionPolicy,
     presence_memory: Arc<Mutex<Option<PresenceMemory>>>,
     presence_subscription: Mutex<PresenceSubscription>,
+    /// Relay budget (2026-11-30): the gift-wrap subscription that wakes
+    /// background inbox checks, and when those checks scan.
+    live_inbox: Mutex<LiveInbox>,
+    inbox_schedule: Mutex<InboxSchedule>,
+}
+
+/// Who asked for an inbox scan. Background work leaves a relay that answered
+/// `rate-limited:` alone until its back-off ends; the player may still ask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Player,
+    Background,
 }
 
 impl SignalService {
@@ -595,6 +612,8 @@ impl SignalService {
             courier_policy,
             presence_memory: Arc::new(Mutex::new(None)),
             presence_subscription: Mutex::new(PresenceSubscription::default()),
+            live_inbox: Mutex::new(LiveInbox::default()),
+            inbox_schedule: Mutex::new(InboxSchedule::default()),
         };
         let startup = service.policy.scope();
         let result = async {
@@ -645,6 +664,7 @@ impl SignalService {
         let own = own_urls(&own, self.config.allow_loopback_ws);
         let _operation = self.operation.lock().await;
         self.close_presence_subscription().await;
+        self.close_live_inbox().await;
         let urls = base_urls(&relays, &self.config.discovery_relays);
         let (previous, previous_own) = {
             let mut settings = lock(&self.settings);
@@ -1267,8 +1287,206 @@ impl SignalService {
     /// Clock injection for deterministic policy tests. Production uses sync_inbox.
     #[doc(hidden)]
     pub async fn sync_inbox_at(&self, now: u64) -> Result<InboxReport> {
-        let keys = self.signing_keys()?;
+        self.signing_keys()?;
         let _operation = self.operation.lock().await;
+        self.sync_inbox_locked(now, Gate::Player).await
+    }
+
+    /// Relay budget (2026-11-30): the inbox check for pollers. It scans the
+    /// relays (as `sync_inbox`) only when the live gift-wrap subscription saw a
+    /// new wrap, when a read relay has no live subscription (at most every
+    /// 30 s), or every 5 minutes as a safety net; otherwise it answers from
+    /// saved state with no relay request. A relay that answered
+    /// `rate-limited:` is left alone until its back-off ends, and that refusal
+    /// is an error only once no scan has succeeded for 3 minutes and the
+    /// subscription is not live. A watch-only identity is refused as by sync.
+    pub async fn check_inbox(&self) -> Result<InboxReport> {
+        self.check_inbox_at((self.clock)()).await
+    }
+
+    /// Clock injection for deterministic policy tests. Production uses check_inbox.
+    #[doc(hidden)]
+    pub async fn check_inbox_at(&self, now: u64) -> Result<InboxReport> {
+        self.signing_keys()?;
+        let _operation = self.operation.lock().await;
+        let urls = self.owner_urls(true);
+        let (state, live) = {
+            let live = lock(&self.live_inbox);
+            let covered = live.running() && live.urls == urls && lock(&live.state).covers(&urls);
+            (live.state.clone(), covered)
+        };
+        let wake = lock(&state).wake;
+        let started = Instant::now();
+        let due = lock(&self.inbox_schedule).due(started, live, wake);
+        let mut outcome = None;
+        if due {
+            lock(&state).wake = false;
+            match self.sync_inbox_locked(now, Gate::Background).await {
+                Ok(report) => outcome = Some(Ok(report)),
+                Err(error) => {
+                    if wake {
+                        lock(&state).wake = true;
+                    }
+                    let quiet = error.code == ErrorCode::RelayRateLimited
+                        && (live || lock(&self.inbox_schedule).recently_ok(started));
+                    if !quiet {
+                        outcome = Some(Err(error));
+                    }
+                }
+            }
+        }
+        self.ensure_live_inbox(&urls).await;
+        outcome.unwrap_or_else(|| Ok(self.saved_inbox_report(&urls)))
+    }
+
+    /// Tests only: the safety-scan period (5 minutes) and the least time
+    /// between background scans while a relay has no live subscription (30 s).
+    #[doc(hidden)]
+    pub fn set_inbox_schedule(&self, safety: Duration, unlive: Duration) {
+        lock(&self.inbox_schedule).set(safety, unlive);
+    }
+
+    /// Read relays whose live inbox subscription is up now. No network.
+    pub fn live_inbox_relays(&self) -> Vec<String> {
+        let live = lock(&self.live_inbox);
+        if !live.running() {
+            return vec![];
+        }
+        let state = lock(&live.state);
+        live.urls
+            .iter()
+            .filter(|url| RelayUrl::parse(url).is_ok_and(|url| state.active.contains(&url)))
+            .cloned()
+            .collect()
+    }
+
+    /// A check that made no relay request: nothing new, the live relays as
+    /// answered and the relays in back-off as rate-limited.
+    fn saved_inbox_report(&self, urls: &BTreeSet<String>) -> InboxReport {
+        let answered = self.live_inbox_relays();
+        let failed = urls
+            .iter()
+            .filter(|url| !answered.contains(url) && busy::busy_for(url).is_some())
+            .map(|url| failure(url.clone(), RATE_LIMITED))
+            .collect();
+        InboxReport {
+            accepted: 0,
+            rejected: BTreeMap::new(),
+            flow_applied: 0,
+            flow_refused: BTreeMap::new(),
+            answered,
+            failed,
+            relays: vec![],
+            truncated: false,
+        }
+    }
+
+    async fn close_live_inbox(&self) {
+        let id = {
+            let mut live = lock(&self.live_inbox);
+            if let Some(task) = live.task.take() {
+                task.abort();
+            }
+            lock(&live.state).reset_connections();
+            live.urls.clear();
+            live.id.clone()
+        };
+        if let Some(id) = id {
+            let closed = tokio::time::timeout(self.config.timeout, async {
+                self.client.unsubscribe(&id).await
+            })
+            .await;
+            if matches!(closed, Ok(Ok(_))) {
+                lock(&self.live_inbox).id = None;
+            }
+        }
+    }
+
+    /// Opens the live inbox subscription on each read relay that lacks one and
+    /// may be asked now: not in back-off, not waiting for a sign-in scan, and
+    /// connected (a scan connects). The caller holds the operation lock.
+    async fn ensure_live_inbox(&self, urls: &BTreeSet<String>) {
+        if urls.is_empty() {
+            self.close_live_inbox().await;
+            return;
+        }
+        let restart = {
+            let live = lock(&self.live_inbox);
+            !live.running() || live.urls != *urls
+        };
+        if restart {
+            self.close_live_inbox().await;
+            if lock(&self.live_inbox).id.is_some() {
+                // The old subscription could not close in time; try next check.
+                return;
+            }
+            let mut relays = Vec::with_capacity(urls.len());
+            for url in urls {
+                if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
+                    relays.push((relay.url().clone(), relay));
+                }
+            }
+            let id = SubscriptionId::generate();
+            let filter = Filter::new()
+                .kind(Kind::GiftWrap)
+                .pubkey(self.identity.public_key())
+                .since(Timestamp::from_secs(
+                    unix_now().saturating_sub(live::LIVE_LOOKBACK_SECS),
+                ))
+                .limit(live::LIVE_REPLAY_LIMIT);
+            let mut live = lock(&self.live_inbox);
+            lock(&live.state).reset_connections();
+            live.task = Some(live::spawn_listener(
+                relays,
+                id.clone(),
+                filter.clone(),
+                live.state.clone(),
+            ));
+            live.id = Some(id);
+            live.filter = Some(filter);
+            live.urls = urls.clone();
+        }
+        let (id, filter, state) = {
+            let live = lock(&self.live_inbox);
+            (live.id.clone(), live.filter.clone(), live.state.clone())
+        };
+        let (Some(id), Some(filter)) = (id, filter) else {
+            return;
+        };
+        let now = Instant::now();
+        let due: Vec<RelayUrl> = {
+            let mut state = lock(&state);
+            urls.iter()
+                .filter_map(|url| RelayUrl::parse(url).ok())
+                .filter(|url| {
+                    state.expire_pending(url, now, self.config.timeout);
+                    state.due(url, now)
+                })
+                .collect()
+        };
+        for url in due {
+            let Ok(Some(relay)) = self.client.relay(&url).await else {
+                continue;
+            };
+            if !relay.status().is_connected() {
+                continue;
+            }
+            lock(&state).sent(&url, now);
+            let sent = tokio::time::timeout(
+                self.config.timeout,
+                relay.subscribe(vec![filter.clone()]).with_id(id.clone()),
+            )
+            .await;
+            if !matches!(sent, Ok(Ok(_))) {
+                lock(&state).not_sent(&url, now);
+            }
+        }
+    }
+
+    /// The scan behind `sync_inbox` and `check_inbox`; the caller holds the
+    /// operation lock.
+    async fn sync_inbox_locked(&self, now: u64, gate: Gate) -> Result<InboxReport> {
+        let keys = self.signing_keys()?;
         let mut next = lock(&self.state).clone();
         if next.high_water_now.saturating_sub(now) > MAX_FUTURE_SKEW_SECS {
             return Err(clock_behind(now, next.high_water_now));
@@ -1286,10 +1504,12 @@ impl SignalService {
             .pubkey(self.identity.public_key())
             .since(Timestamp::from_secs(window_start))
             .until(Timestamp::from_secs(now));
+        let scan_started = Instant::now();
         let fetched = self
-            .fetch(self.owner_urls(true), filter, Some(window_start))
+            .fetch(self.owner_urls(true), filter, Some(window_start), gate)
             .await;
         if fetched.answered.is_empty() {
+            lock(&self.inbox_schedule).scanned(scan_started, false);
             return Err(crate::auth::every_relay_refused(
                 fetched.failed.iter().map(|f| f.error.as_str()),
             )
@@ -1323,6 +1543,7 @@ impl SignalService {
             truncated: fetched.truncated,
         };
         let mut newly_accepted = vec![];
+        let seen: Vec<EventId> = fetched.events.values().map(|event| event.id).collect();
         for event in fetched.events.into_values() {
             // Live ephemeral wraps are never inbox messages, even if a relay
             // violates the stored request filter.
@@ -1360,6 +1581,9 @@ impl SignalService {
         next.set_replay(inbox.replay_entries());
         next.prune(now);
         self.commit(next)?;
+        lock(&self.inbox_schedule).scanned(scan_started, true);
+        let state = lock(&self.live_inbox).state.clone();
+        lock(&state).scanned(seen, &report.answered);
         Ok(report)
     }
 
@@ -1389,6 +1613,7 @@ impl SignalService {
     pub async fn shutdown(&self) {
         let _operation = self.operation.lock().await;
         self.stop_presence_locked().await;
+        self.close_live_inbox().await;
         *lock(&self.presence_memory) = None;
         self.policy.shutdown().await;
         self.client.shutdown().await;
@@ -1659,6 +1884,7 @@ impl SignalService {
         urls: BTreeSet<String>,
         filter: Filter,
         window_start: Option<u64>,
+        gate: Gate,
     ) -> Fetched {
         let private = lock(&self.settings)
             .relays
@@ -1686,6 +1912,13 @@ impl SignalService {
                 bytes: 0,
                 error: None,
             };
+            if gate == Gate::Background && busy::busy_for(&url).is_some() {
+                // In back-off: no request at all (relay budget, 2026-11-30).
+                scan.error = Some(RATE_LIMITED.into());
+                fetched.failed.push(failure(url, RATE_LIMITED));
+                fetched.relays.push(scan);
+                continue;
+            }
             let mut events = EventBatch::new();
             let mut budget = FetchBudget::share(used_events, used_bytes, count - index);
             match tokio::time::timeout(
@@ -1712,6 +1945,11 @@ impl SignalService {
             }
             used_events += budget.events;
             used_bytes += budget.bytes;
+            if scan.answered {
+                busy::note_answered(&url);
+            } else if scan.error.as_deref().is_some_and(busy::is_rate_limited) {
+                busy::note_rate_limited(&url);
+            }
             if scan.answered {
                 fetched.answered.push(url);
             } else {
@@ -1755,7 +1993,7 @@ impl SignalService {
             let reported_url = url.clone();
             let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
-                let result = tokio::time::timeout(timeout, async {
+                let result = tokio::time::timeout(timeout + PUBLISH_RETRY_WINDOW, async {
                     let relay = client
                         .relay(url.as_str())
                         .await
@@ -1767,38 +2005,71 @@ impl SignalService {
                         .timeout(timeout)
                         .await
                         .map_err(|_| None)?;
-                    let sent = match route {
-                        Route::Private => {
-                            send_with_sign_in(&client, &relay, &auth, &event, &url, timeout).await
-                        }
-                        Route::Plain | Route::Courier => {
-                            let sent = send_without_sign_in(&client, &event, &url, timeout).await;
-                            // Only a relay that asked for sign-in gets this note;
-                            // any other send error says nothing about AUTH.
-                            if sent
-                                .as_ref()
-                                .is_err_and(|error| crate::auth::is_sign_in_failure(error))
-                            {
-                                auth.note_not_answered(
-                                    &url,
-                                    if route == Route::Courier {
-                                        "Messages to friends are sent without sign-in."
-                                    } else {
-                                        "Not a relay you added."
-                                    },
-                                );
+                    // Relay budget (2026-11-30): the same sealed wrap is sent
+                    // again, never a new message. A `rate-limited:` answer is
+                    // tried twice more after a jittered pause; a send that got no
+                    // answer on a stale connection once more on a fresh one.
+                    let mut busy_tries = 0;
+                    let mut reconnected = false;
+                    loop {
+                        let sent = match route {
+                            Route::Private => {
+                                send_with_sign_in(&client, &relay, &auth, &event, &url, timeout)
+                                    .await
                             }
-                            sent
+                            Route::Plain | Route::Courier => {
+                                let sent =
+                                    send_without_sign_in(&client, &event, &url, timeout).await;
+                                // Only a relay that asked for sign-in gets this note;
+                                // any other send error says nothing about AUTH.
+                                if sent
+                                    .as_ref()
+                                    .is_err_and(|error| crate::auth::is_sign_in_failure(error))
+                                {
+                                    auth.note_not_answered(
+                                        &url,
+                                        if route == Route::Courier {
+                                            "Messages to friends are sent without sign-in."
+                                        } else {
+                                            "Not a relay you added."
+                                        },
+                                    );
+                                }
+                                sent
+                            }
+                        };
+                        let failure = match sent {
+                            Ok(output) if !output.success.is_empty() => return Ok(()),
+                            Ok(output) => {
+                                output.failed.into_values().collect::<Vec<_>>().join("; ")
+                            }
+                            Err(error) => error,
+                        };
+                        // Only a sign-in failure keeps its own text (S7.2).
+                        if crate::auth::is_sign_in_failure(&failure) {
+                            return Err(Some(failure));
                         }
-                    };
-                    // Only a sign-in failure keeps its own text (S7.2).
-                    let output = sent.map_err(|error| {
-                        crate::auth::is_sign_in_failure(&error).then_some(error)
-                    })?;
-                    if output.success.is_empty() {
-                        Err(None)
-                    } else {
-                        Ok(())
+                        if busy::is_rate_limited(&failure) {
+                            busy::note_rate_limited(&url);
+                            if busy_tries < PUBLISH_BUSY_RETRIES {
+                                busy_tries += 1;
+                                let pause = Duration::from_secs(2 * u64::from(busy_tries));
+                                tokio::time::sleep(busy::jitter(pause, 25)).await;
+                                continue;
+                            }
+                            return Err(Some(RATE_LIMITED.to_owned()));
+                        }
+                        if !reconnected && stale_connection(&failure) {
+                            reconnected = true;
+                            relay.disconnect();
+                            relay
+                                .try_connect()
+                                .timeout(timeout)
+                                .await
+                                .map_err(|_| None)?;
+                            continue;
+                        }
+                        return Err(None);
                     }
                 })
                 .await;
@@ -1866,6 +2137,9 @@ impl Drop for SignalService {
         if let Some(task) = lock(&self.presence_subscription).task.take() {
             task.abort();
         }
+        if let Some(task) = lock(&self.live_inbox).task.take() {
+            task.abort();
+        }
     }
 }
 
@@ -1887,6 +2161,26 @@ fn own_urls(own: &[String], allow_loopback_ws: bool) -> BTreeSet<String> {
     own.iter()
         .filter_map(|url| validate_relay_url(url, allow_loopback_ws).ok())
         .collect()
+}
+
+/// How long a send may keep retrying after its first try's timeout.
+const PUBLISH_RETRY_WINDOW: Duration = Duration::from_secs(10);
+/// Further tries after a `rate-limited:` answer to a send (about 2 s, then 4 s).
+const PUBLISH_BUSY_RETRIES: u32 = 2;
+
+/// A send that got no relay answer: the connection may have gone stale (a
+/// router dropped it) while the SDK still counted it as connected.
+fn stale_connection(failure: &str) -> bool {
+    let failure = failure.to_ascii_lowercase();
+    [
+        "timeout",
+        "timed out",
+        "not connected",
+        "premature exit",
+        "connection",
+    ]
+    .iter()
+    .any(|text| failure.contains(text))
 }
 
 fn publish_failed() -> SocialError {
@@ -2131,6 +2425,9 @@ async fn fetch_relay(
                             if refuses_account(&error) {
                                 return Err(ACCOUNT_REFUSED);
                             }
+                            if busy::is_rate_limited(&error) {
+                                return Err(RATE_LIMITED);
+                            }
                             if !needs_sign_in(&error) {
                                 return Err("The relay event stream failed.");
                             }
@@ -2155,6 +2452,9 @@ async fn fetch_relay(
                             RelayMessage::Closed { subscription_id, message } if subscription_id.as_ref() == &id => {
                                 if refuses_account(message) {
                                     return Err(ACCOUNT_REFUSED);
+                                }
+                                if busy::is_rate_limited(message) {
+                                    return Err(RATE_LIMITED);
                                 }
                                 if !needs_sign_in(message) {
                                     return Err("The relay closed the inbox request.");
@@ -2225,6 +2525,9 @@ async fn lookup_relay_lists(
     recipient: &PublicKey,
 ) -> (bool, Vec<Event>) {
     let mut found = vec![];
+    if busy::busy_for(url).is_some() {
+        return (false, found);
+    }
     let Ok(Some(relay)) = client.relay(url).await else {
         return (false, found);
     };
@@ -2245,8 +2548,16 @@ async fn lookup_relay_lists(
                     keep_newest_relay_list(&mut found, event);
                 }
             }
-            Some(Err(_)) => return (false, found),
-            None => return (true, found),
+            Some(Err(error)) => {
+                if busy::is_rate_limited(&error.to_string()) {
+                    busy::note_rate_limited(url);
+                }
+                return (false, found);
+            }
+            None => {
+                busy::note_answered(url);
+                return (true, found);
+            }
         }
     }
     (true, found)

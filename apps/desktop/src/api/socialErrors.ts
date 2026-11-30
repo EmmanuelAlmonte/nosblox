@@ -27,6 +27,7 @@ const messages: Record<SocialErrorCode, string> = {
     RELAY_AUTH_REQUIRED: 'This relay requires sign-in, which nosblox does not give it.',
     RELAY_AUTH_REFUSED: 'nosblox signed in to this relay with your identity, and the relay refused it.',
     RELAY_RESTRICTED: "Your relay doesn't accept this account yet. Ask the relay's owner to add your key.",
+    RELAY_RATE_LIMITED: 'Your relay is busy right now; nosblox will retry.',
     INSTALL_REQUIRED: 'Install or update this game on this PC to the invited version first.',
     SIGNAL_NOT_CONTACT: 'Only people on your current friends list can exchange invites with you.',
     SIGNAL_INVALID: 'Check the invite text or join details. They contain an invalid value.',

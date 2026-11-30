@@ -77,6 +77,11 @@ pub enum ErrorCode {
     /// player's key). Also the whole operation's code when no relay accepted
     /// the request and at least one refused the account this way.
     RelayRestricted,
+    /// Per relay: the relay answered NIP-01 `rate-limited:` (it counts requests
+    /// per IP address, so apps behind one router share its budget). Also the
+    /// whole operation's code when no relay answered and one was rate-limited.
+    /// Background work backs off and retries; it is not an outage.
+    RelayRateLimited,
     /// The PC clock is more than the allowed skew behind the saved signaling
     /// clock floor, so every recipient would refuse a message stamped now.
     SignalClockBehind,
@@ -177,6 +182,7 @@ impl ErrorCode {
             Self::RelayAuthRequired => "RELAY_AUTH_REQUIRED",
             Self::RelayAuthRefused => "RELAY_AUTH_REFUSED",
             Self::RelayRestricted => "RELAY_RESTRICTED",
+            Self::RelayRateLimited => "RELAY_RATE_LIMITED",
             Self::SignalClockBehind => "SIGNAL_CLOCK_BEHIND",
             Self::ZapTargetRefused => "ZAP_TARGET_REFUSED",
             Self::ZapRecipientsInvalid => "ZAP_RECIPIENTS_INVALID",

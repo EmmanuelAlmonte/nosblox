@@ -137,19 +137,36 @@ pub(crate) fn refuses_account(reason: &str) -> bool {
 /// - Otherwise, any relay refused the account (`restricted:`/`blocked:`):
 ///   `RELAY_RESTRICTED`, even when other relays timed out or asked for a
 ///   sign-in, because that refusal is the one the player can act on.
+/// - Otherwise, any relay answered `rate-limited:`: `RELAY_RATE_LIMITED`. The
+///   relay is up and busy; nosblox backs off and tries again.
 /// - Otherwise None: a real connection failure.
 pub(crate) fn every_relay_refused<'a>(
     errors: impl Iterator<Item = &'a str>,
 ) -> Option<crate::SocialError> {
     let errors: Vec<&str> = errors.collect();
-    every_relay_needs_sign_in(errors.iter().copied()).or_else(|| {
-        errors.iter().any(|error| refuses_account(error)).then(|| {
-            crate::SocialError::new(
-                crate::ErrorCode::RelayRestricted,
-                "A relay answered but does not accept this account. Ask the relay's owner to add your public key. Settings shows each relay's reason.",
-            )
+    every_relay_needs_sign_in(errors.iter().copied())
+        .or_else(|| {
+            errors.iter().any(|error| refuses_account(error)).then(|| {
+                crate::SocialError::new(
+                    crate::ErrorCode::RelayRestricted,
+                    "A relay answered but does not accept this account. Ask the relay's owner to add your public key. Settings shows each relay's reason.",
+                )
+            })
         })
-    })
+        .or_else(|| {
+            errors
+                .iter()
+                .any(|error| crate::busy::is_rate_limited(error))
+                .then(rate_limited_error)
+        })
+}
+
+/// The operation's error when a relay asked nosblox to slow down.
+pub(crate) fn rate_limited_error() -> crate::SocialError {
+    crate::SocialError::new(
+        crate::ErrorCode::RelayRateLimited,
+        "Your relay is busy right now; nosblox will retry.",
+    )
 }
 
 /// A CLOSED or OK reason with NIP-01's machine-readable `auth-required:` prefix.
@@ -418,6 +435,28 @@ mod tests {
             Some(ErrorCode::RelayRestricted)
         );
         assert_eq!(code(&[SIGN_IN_REQUIRED, timeout]), None);
+        // Netstr 2026-11-30: a busy relay is neither down nor refusing the account.
+        let busy = "rate-limited: slow down there chief";
+        assert_eq!(code(&[busy]), Some(ErrorCode::RelayRateLimited));
+        assert_eq!(
+            code(&[crate::busy::RATE_LIMITED, timeout]),
+            Some(ErrorCode::RelayRateLimited)
+        );
+        assert_eq!(code(&[busy, restricted]), Some(ErrorCode::RelayRestricted));
+        assert_eq!(
+            code(&[SIGN_IN_REQUIRED, SIGN_IN_REFUSED]),
+            Some(ErrorCode::RelayAuthRequired)
+        );
+        assert_eq!(
+            code(&[busy, SIGN_IN_REQUIRED]),
+            Some(ErrorCode::RelayRateLimited)
+        );
+        let error = every_relay_refused([busy].into_iter()).unwrap();
+        assert!(!error.message.contains("chief"), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "RELAY_RATE_LIMITED: Your relay is busy right now; nosblox will retry."
+        );
         let error = every_relay_refused([restricted].into_iter()).unwrap();
         assert!(!error.message.contains("whitelist"), "{error}");
     }

@@ -184,7 +184,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             working.current = true; setBusy(true); if (manual) setError('');
             const version = bookRevision.current;
             try {
-                const report = await api.syncInvites();
+                const report = await api.syncInvites(manual);
                 const social = await api.getSocial();
                 if (current()) {
                     // A dialog can send while a poll is in flight. Its newer state wins.
