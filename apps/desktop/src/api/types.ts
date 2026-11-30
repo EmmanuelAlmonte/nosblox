@@ -183,8 +183,8 @@ export interface DownloadResult { package: string; state: string; cached: { file
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; expectApprovals?: string; approveDownload: boolean; approveNative: boolean; }
 export interface ActionConfirmation { confirmed: boolean; }
-/** A join's confirmation. `replaceRunning`: the dialog told the player that BO2Rust running on this PC closes first (ports-m4.md SD13). */
-export interface PortJoinConfirmation extends ActionConfirmation { replaceRunning?: boolean; }
+/** A join's confirmation. A running game is never closed by a join: its window moves (ports-m4.md SD13). */
+export type PortJoinConfirmation = ActionConfirmation;
 export interface ProgressStep {
     state: DeploymentState;
     message: string;
@@ -361,10 +361,16 @@ export interface PortStatus {
 export interface PortPrepared { imported: boolean; complete: boolean; seeded: boolean; digest: string | null; dropped: string[]; }
 /** The joiner's outcome so far (JF3). `failure` is `<ID>[:<arg>]`, for example `BAD_CODE:19`. */
 export type PortJoinState = { state: 'joining' } | { state: 'admitted' } | { state: 'failed'; failure: string };
+/**
+ * Where a running lobby host's game window is (`bo2rust-client-control/v1`): its own lobby, a
+ * friend's lobby at `server`, or the game's menu. Null until the window first reports it.
+ */
+export interface PortConnection { state: 'own' | 'remote' | 'menu'; server: string | null; player: number | null; }
 /** `kind`: Play (one PC, two windows), hosting for friends, or joining a friend. `address`: the hosted lobby or the joined host. */
 export interface PortSession {
     running: boolean; id: string | null;
     kind: 'play' | 'host' | 'join' | null; address: string | null; join: PortJoinState | null;
+    connection?: PortConnection | null;
 }
 /** Folders saved in the desktop's own settings (never in a repository), and where nosblox keeps the imported prepared folder. */
 export interface PortFolders { source: string | null; gameDir: string | null; assetsDir: string; }
@@ -377,12 +383,14 @@ export interface PortLaunchResult { package: string; sessionId: string; server: 
 export interface PortImportResult { package: string; prepared: PortPrepared; }
 /** `nosblox launch <id> --host --lan-address <ip> --yes --json`: the lobby is open at `address`. */
 export interface PortHostResult { package: string; sessionId: string; address: string; }
-/** `nosblox launch <id> --join-stdin --yes --json`: the joiner started; its outcome follows in port-status. */
-export interface PortJoinResult { package: string; sessionId: string; inviteId: string; }
+/** `nosblox port-switch <id> --join|--home|--leave --json`: the running window moved (SD13). */
+export interface PortSwitchResult { package: string; sessionId: string; op: 'join' | 'home' | 'leave'; state: 'admitted' | 'left'; server: string | null; }
+/** A join: the window is in the friend's lobby at `server` (it opened this PC's own lobby first when no game ran). */
+export interface PortJoinResult extends PortSwitchResult { inviteId: string; }
 /** `nosblox stop <id> --json`. */
 export interface PortStopResult { package: string; stopped: boolean; exits: { role: string; code: number | null }[]; }
 /** A long port action still running, or the last one's failure, kept while the page is closed. */
-export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'stopping' | 'removing';
+export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'switching' | 'stopping' | 'removing';
 /** One folder `remove` deleted: `runtime`, `assets`, `saves`, or an earlier leftover. */
 export interface PortRemovedFolder { name: string; path: string; files: number; bytes: number; }
 /** `nosblox remove <id> --yes [--remove-saves] --json`. */
@@ -459,10 +467,13 @@ export interface PortApi {
     /** Hosts a lobby on this PC's home-network address; accepted invites get join details automatically. */
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult>;
     /**
-     * Joins the host of a joinable BO2Rust invite. The join code never reaches this window.
-     * With `replaceRunning`, this PC's own BO2Rust session (a Play lobby, still opening or open) closes first (SD13).
+     * Joins the host of a joinable BO2Rust invite. The join code never reaches this window. A
+     * running game is not closed: its window moves into the friend's lobby and this PC's own
+     * lobby stays open; with no game running, this PC's lobby opens first (SD13).
      */
     joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult>;
+    /** The running game window back to this PC's own lobby (`home`) or to the game's menu (`leave`). */
+    switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult>;
     stopPort(id: string): Promise<PortStopResult>;
     /**
      * Deletes the built runtime and the prepared folder (ports-m4.md P4.4). Saves stay unless

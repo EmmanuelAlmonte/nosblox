@@ -24,7 +24,7 @@ const status = (over: Partial<{ built: boolean; approved: boolean; complete: boo
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 const view = (over: Parameters<typeof status>[0] = {}): PortView => ({ status: status(over), folders });
 const noop = () => {};
-const actions: PortActions = { saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, remove: noop };
+const actions: PortActions = { saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, home: noop, remove: noop };
 /** The page after `kind` ended with `failure`, as usePortSetup holds it. */
 function page(kind: 'hosting' | 'joining' | 'starting' | 'building', failure: string, options: { selected?: PortStepKey; open?: boolean; v?: PortView } = {}): string {
     const outcome = portOutcome(kind, failure);

@@ -59,20 +59,17 @@ export class PortTasks {
     }
 }
 
-/** The actions a confirmed join closes first: this PC's own Play, Test or join (ports-m4.md SD13). */
-const replaceable: ReadonlySet<PortTaskKind> = new Set<PortTaskKind>(['hosting', 'starting', 'joining', 'stopping']);
+/** Actions a join waits for instead of refusing: a Play still opening, or a window already moving (ports-m4.md SD13). */
+const opening: ReadonlySet<PortTaskKind> = new Set<PortTaskKind>(['hosting', 'switching']);
 
 /**
- * SD13: before a join that the player confirmed may close their own BO2Rust session, an
- * action of this PC that still opens a session (a Play whose lobby is still opening) is
- * stopped, and the join waits until both the stop and that action have ended. A build,
- * import or removal is never cancelled: the join then reports PORT_BUSY as before.
+ * SD13 (2026-11-30): a join never closes this PC's game; its window moves into the friend's
+ * lobby. A Play whose lobby is still opening is waited for, then the join moves its window. A
+ * build, import, removal or Stop is never waited for: the join then reports PORT_BUSY as before.
  */
-export async function closeForJoin(tasks: PortTasks, stop: () => Promise<unknown>): Promise<void> {
+export async function afterOpening(tasks: PortTasks): Promise<void> {
     const current = tasks.current(PORT_ID);
-    if (!current?.running || !replaceable.has(current.kind)) return;
-    const stopped = current.kind === 'stopping' ? Promise.resolve() : stop();
-    await Promise.allSettled([stopped, current.done]);
+    if (current?.running && opening.has(current.kind)) await current.done;
 }
 
 // EXAMPLE DATA for mock mode only: the pinned rev is real (manifests/bo2rust.json), the
@@ -117,7 +114,7 @@ export const examplePortEvidence = (approved: boolean): Record<string, unknown> 
 /** EXAMPLE DATA: a seeded prepared folder's receipt summary; the digest is made up. */
 export const examplePrepared = (): PortPrepared => ({ imported: true, complete: true, seeded: true, digest: 'c'.repeat(64), dropped: ['client.skate_board'] });
 export const noPrepared = (): PortPrepared => ({ imported: false, complete: false, seeded: false, digest: null, dropped: [] });
-export const idleSession = (): PortSession => ({ running: false, id: null, kind: null, address: null, join: null });
+export const idleSession = (): PortSession => ({ running: false, id: null, kind: null, address: null, join: null, connection: null });
 
 /** Plain text for each join failure ID (JF3) and each check before a join or a host (SD7). */
 const joinFailures: Record<string, string> = {
@@ -130,6 +127,19 @@ const joinFailures: Record<string, string> = {
     BAD_CODE: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
     LOCKED_OUT: 'Too many failed joins from this PC. Your friend must host again.',
     FULL: 'The lobby is full (2 players).',
+    // The game window's own codes when it moves between lobbies (bo2rust-client-control/v1).
+    JOIN_CODE_REJECTED: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
+    LOBBY_FULL: "Your friend's lobby is full.",
+    BASELINE_MISMATCH: "Your friend's lobby runs another map, mode or game setup than yours. Use the same BO2Rust and prepared folder.",
+    GAME_ENDED: 'The game ended before your window could move.',
+    CODE_FILE_UNREADABLE: 'Your game window could not read the join details. Try Join again.',
+    BAD_COMMAND: 'Your BO2Rust game window cannot change lobbies. Use the same BO2Rust version as your friend.',
+    SWITCH_TIMEOUT: "Your game window didn't move in time. Check that it's still open, then try again.",
+    SWITCH_SUPERSEDED: 'A newer Join or Back to my lobby replaced this one.',
+    SWITCH_UNSUPPORTED: 'The test windows on this PC cannot change lobbies. Stop the test, then Join again.',
+    SESSION_ENDED: 'Your game window closed before it could move.',
+    OWN_LOBBY: 'This invite is for your own lobby.',
+    INTERNAL: 'Your game window could not change lobbies. The session log has the details.',
     HOST_LEFT: 'Your friend closed the game while you were joining.',
     CANCELLED: 'The game window closed before joining.',
     OTHER: 'Joining failed. The session log has the details.',

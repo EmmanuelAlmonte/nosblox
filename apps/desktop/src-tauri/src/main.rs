@@ -58,6 +58,7 @@ fn main() {
             ports::port_assets_import,
             ports::port_host,
             ports::port_join,
+            ports::port_switch,
             ports::port_remove,
             ports::release_plan,
             ports::release_setup,

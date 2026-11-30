@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
 import { joinFailureText, plainPath, portError } from '../api/ports';
+import { contactName, shortNpub } from '../api/socialMapping';
 import { messageOf, type Notify } from './shared';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
@@ -19,7 +20,8 @@ import './ports.css';
 // run is a test, shown only in Developer mode. Every fact comes from `nosblox port-status`; every
 // action runs one CLI command.
 
-export interface PortView { status: PortStatus; folders: PortFolders; }
+/** `lobbyHost`: the friend whose lobby the running window is in (SD13), when the invite names them. */
+export interface PortView { status: PortStatus; folders: PortFolders; lobbyHost?: string | null; }
 export type PortStepId = 'files' | 'built' | 'approved' | 'prepared';
 export interface PortStep { id: PortStepId; title: string; done: boolean; }
 export type PortPhase = PortTaskKind | null;
@@ -45,9 +47,13 @@ const droppedNames: Record<string, string> = {
 export const droppedName = (id: string): string => Object.hasOwn(droppedNames, id) ? droppedNames[id]! : id;
 
 /** The checklist itself shows a finished build, approval, import or start; only Stop needs a word. */
-const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', stopping: 'Stopped.', removing: 'Removed.' };
-/** CLI codes that are join checks (SD7, JF3), shown with the join texts rather than the CLI's own words. */
-const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS']);
+const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', switching: '', stopping: 'Stopped.', removing: 'Removed.' };
+/**
+ * CLI codes that are join checks (SD7, JF3) or a moving window's outcome (SD13,
+ * `bo2rust-client-control/v1`), shown with the join texts rather than the CLI's own words.
+ */
+const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS',
+    'HOST_UNREACHABLE', 'JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'GAME_ENDED', 'CODE_FILE_UNREADABLE', 'BAD_COMMAND', 'SWITCH_TIMEOUT', 'SWITCH_SUPERSEDED', 'SWITCH_UNSUPPORTED', 'SESSION_ENDED', 'OWN_LOBBY']);
 /** What the page says when an action ends. A new build that needs approval is the expected next step, not an error. */
 export function portOutcome(kind: PortTaskKind, failure: string | null): { notice: string; problem: PortProblem | null } {
     if (!failure) return { notice: doneText[kind], problem: null };
@@ -94,8 +100,13 @@ export function PortFailureNotice({ text, failure, onFix }: { text: string; fail
     </div>;
 }
 
-/** The running session's label: a join reads "Joined:" only once the host admitted it. */
-export function sessionLabel(session: PortSession): string {
+/**
+ * The running session's label: a join reads "Joined:" only once the host admitted it. A lobby
+ * host whose window moved (SD13) reads where it is now; `lobbyHost` names the friend.
+ */
+export function sessionLabel(session: PortSession, lobbyHost?: string | null): string {
+    if (session.kind === 'host' && session.connection?.state === 'remote') return `${portTexts.inLobbyOf(lobbyHost ?? null)} ·`;
+    if (session.kind === 'host' && session.connection?.state === 'menu') return `${portTexts.onMenu} ·`;
     if (session.kind === 'host') return 'In your lobby ·';
     if (session.kind === 'join') return session.join?.state === 'admitted' ? 'Joined:' : 'Joining:';
     return 'Test running:';
@@ -105,6 +116,7 @@ export function sessionLabel(session: PortSession): string {
 export function sessionText(session: PortSession): string {
     // The joiner's address is unknown until its session reports it: say nothing rather than "an unknown address".
     const at = session.address ? ` at ${session.address}` : '';
+    if (session.kind === 'host' && (session.connection?.state === 'remote' || session.connection?.state === 'menu')) return portTexts.ownStaysOpen;
     if (session.kind === 'host') return 'friends can join with an invite.';
     if (session.kind === 'join') {
         if (session.join?.state === 'admitted') return `Joined your friend's lobby${at}.`;
@@ -189,20 +201,26 @@ export interface PortActions {
     /** Developer mode only: 1 server and 2 windows on this PC (the launch command). */
     test: () => void;
     stop: () => void;
+    /** SD13: the running window back to this PC's own lobby. */
+    home: () => void;
     /** P4.4: deletes the runtime and the prepared folder; saves only when the player chose it. */
     remove: (removeSaves: boolean) => void;
 }
 
 /** The Play step and the item page's Play: the running session with Stop, or Play (and the dev test). */
-export function PortPlayControls({ view, phase, devMode, blocked = false, play, test, stop }: {
+export function PortPlayControls({ view, phase, devMode, blocked = false, play, test, stop, home }: {
     view: PortView; phase: PortPhase; devMode: boolean;
     /** A check blocks use (local blocklist): Play stays off. */
     blocked?: boolean;
-} & Pick<PortActions, 'play' | 'test' | 'stop'>) {
+} & Pick<PortActions, 'play' | 'test' | 'stop'> & Partial<Pick<PortActions, 'home'>>) {
     const session = view.status.session;
     const ready = portReady(view);
     const busy = phase !== null;
-    if (session.running) return <div className="actions port-actions"><p role="status">{phase === 'joining' ? portTexts.joining : <><b>{sessionLabel(session)}</b> {sessionText(session)}</>}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
+    // SD13: the window is in a friend's lobby or on the menu; this PC's own lobby still runs.
+    const away = session.kind === 'host' && (session.connection?.state === 'remote' || session.connection?.state === 'menu');
+    if (session.running) return <div className="actions port-actions"><p role="status">{phase === 'joining' ? portTexts.joining : <><b>{sessionLabel(session, view.lobbyHost)}</b> {sessionText(session)}</>}</p>
+        {away && home && <button className="btn btn-play" disabled={busy} onClick={home}>{phase === 'switching' ? portTexts.goingHome : portTexts.home}</button>}
+        <button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
     return <div className="port-play">
         <div className="actions port-actions">
             <button className="btn btn-play" disabled={!ready || busy || blocked} onClick={play}>{phase === 'hosting' ? 'Opening lobby…' : 'Play'}</button>
@@ -285,7 +303,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
                     <ImportField busy={busy} chosen={actions.importFolder}/>
                 </>}
         </div>;
-        case 'play': return <PortPlayControls view={view} phase={phase} devMode={devMode} blocked={checksBlock(facts)} play={actions.play} test={actions.test} stop={actions.stop}/>;
+        case 'play': return <PortPlayControls view={view} phase={phase} devMode={devMode} blocked={checksBlock(facts)} play={actions.play} test={actions.test} stop={actions.stop} home={actions.home}/>;
     }
 }
 
@@ -378,6 +396,27 @@ export const RUNNING_POLL_MS = 10_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
 
+/**
+ * The friend whose lobby the running window is in (SD13): the received BO2Rust invite whose join
+ * address is the window's server, named as the friends list names them. Null when none matches.
+ */
+export async function lobbyHostName(api: LauncherApi, session: PortSession): Promise<string | null> {
+    const connection = session.connection;
+    if (!session.running || session.kind !== 'host' || connection?.state !== 'remote' || !connection.server) return null;
+    try {
+        const [lists, social] = await Promise.all([api.getInvites(), api.getSocial().catch(() => null)]);
+        const invite = lists.received.find(entry => {
+            const state = entry.state;
+            if (state.state !== 'joinable' && state.state !== 'joined') return false;
+            const join = state.descriptor.join;
+            return join.kind === 'port-lobby' && `${join.host}:${join.port}` === connection.server;
+        });
+        if (!invite) return null;
+        const contact = social?.contacts.find(entry => entry.pubkey === invite.host);
+        return contact ? contactName(contact) : shortNpub(invite.hostNpub);
+    } catch { return null; }
+}
+
 /** Where the port state remembers its last checklist for a package. */
 export const portMemo = (id: string): string => `port:${id}`;
 
@@ -410,10 +449,11 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         let current = true;
         setChecking(true);
         const generation = dataCache(api)?.dataGeneration() ?? 0;
-        void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(([status, folders]) => {
+        void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(async ([status, folders]) => {
+            const lobbyHost = await lobbyHostName(api, status.session);
             if (!current) return;
             remember(api, portMemo(id), { status, folders }, generation);
-            setView({ status, folders });
+            setView({ status, folders, lobbyHost });
             setLoadError('');
         }, error => { if (current) setLoadError(portError(error).text); }).finally(() => {
             if (current) setChecking(false);
@@ -483,6 +523,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         play: () => start('hosting', () => api.hostPort(id, { confirmed: true })),
         test: () => { if (devMode) start('starting', () => api.launchPort(id, { confirmed: true })); },
         stop: () => start('stopping', () => api.stopPort(id)),
+        home: () => start('switching', () => api.switchPort(id, 'home')),
         remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
     };
     return { view, checking, loadError, phase, problem, failure, notice, devMode, retry, actions };

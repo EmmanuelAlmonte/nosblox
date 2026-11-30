@@ -9,8 +9,8 @@ import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
 import type { SignalScenario } from './types';
-import type { ActionConfirmation, PortJoinConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, closeForJoin, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
+import type { ActionConfirmation, PortJoinConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortSwitchResult, PortTask } from './types';
+import { PORT_ID, PortTasks, afterOpening, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
@@ -241,10 +241,13 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, sessionId: 'example-session-2', address: exampleLobby };
         });
     }
-    /** Joins a joinable BO2Rust invite from the preview book. The example join is admitted shortly after. */
+    /**
+     * Joins a joinable BO2Rust invite from the preview book, as the backend does (SD13): the
+     * running lobby's window moves into the friend's lobby; with no game running, the lobby
+     * opens first. A Test session cannot move. The invite reads joined at once.
+     */
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
-        const replace = confirmation?.confirmed === true && confirmation.replaceRunning === true;
-        if (replace) await closeForJoin(this.portTasks, () => this.stopPort(PORT_ID));
+        await afterOpening(this.portTasks);
         return this.portTasks.run(PORT_ID, 'joining', async () => {
             if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first');
             await this.read();
@@ -252,17 +255,33 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             if (!invite || invite.state.state !== 'joinable' || invite.state.descriptor.join.kind !== 'port-lobby')
                 throw new Error('SIGNAL_FLOW: this invite cannot be joined');
             if (invite.compat?.status !== 'ready') throw new Error('PREPARED_MISMATCH: this invite needs a matching BO2Rust (CLI exit 1)');
-            // As the backend (SD13): one session per PC; a confirmed join closes this PC's own first.
-            if (this.port.session.running) {
-                if (!replace) throw new Error('SESSION_RUNNING: Session example-session-2 is still running; stop it with `nosblox stop bo2rust` (CLI exit 1)');
-                this.port.session = idleSession();
-            }
+            if (this.port.session.running && this.port.session.kind !== 'host')
+                throw new Error('SWITCH_UNSUPPORTED: Session example-session-1 is not a lobby host (CLI exit 1)');
             this.checkPrepared();
+            if (!this.port.session.running) {
+                await this.wait();
+                this.port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
+            }
             const join = invite.state.descriptor.join;
-            const session = { ...idleSession(), running: true, id: 'example-session-3', kind: 'join' as const, address: `${join.host}:${join.port}`, join: { state: 'joining' } as PortStatus['session']['join'] };
-            this.port.session = session;
-            setTimeout(() => { if (this.port.session === session) { session.join = { state: 'admitted' }; void this.inviteApi.markJoined(inviteId).catch(() => undefined); } }, this.latency);
-            return { package: PORT_ID, sessionId: 'example-session-3', inviteId };
+            const server = `${join.host}:${join.port}`;
+            this.port.session = { ...this.port.session, connection: { state: 'remote', server, player: 2 } };
+            await this.inviteApi.markJoined(inviteId).catch(() => undefined);
+            return { package: PORT_ID, sessionId: this.port.session.id ?? 'example-session-2', op: 'join', state: 'admitted', server, inviteId };
+        });
+    }
+    /** The running lobby's window back home or to the menu; its lobby keeps running. */
+    switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult> {
+        return this.portTasks.run(id, 'switching', async () => {
+            this.checkPort(id);
+            if (op !== 'home' && op !== 'leave') throw new Error('UNKNOWN_SWITCH: choose home or leave');
+            await this.wait();
+            const session = this.port.session;
+            if (!session.running || session.kind !== 'host') throw new Error('SESSION_NOT_RUNNING: No bo2rust game is running (CLI exit 1)');
+            const connection = op === 'home'
+                ? { state: 'own' as const, server: session.address, player: 0 }
+                : { state: 'menu' as const, server: null, player: null };
+            this.port.session = { ...session, connection };
+            return { package: PORT_ID, sessionId: session.id ?? 'example-session-2', op, state: op === 'home' ? 'admitted' : 'left', server: connection.server };
         });
     }
     stopPort(id: string): Promise<PortStopResult> {

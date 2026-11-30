@@ -118,18 +118,18 @@ export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }
     </Dialog>;
 }
 
-/** SD13: BO2Rust runs one session per PC, so a join first closes the one running here. */
+/** SD13 (2026-11-30): a join moves the game window; it never closes this PC's own lobby. */
 export const portJoinTexts = {
-    closesOwn: 'BO2Rust is already running on this PC. Joining closes it first: your own lobby ends, and anyone in it is disconnected.',
+    moves: 'Your BO2Rust game keeps running: its window moves into their lobby. Your own lobby stays open, and Back to my lobby on the BO2Rust page returns you to it.',
+    opens: 'BO2Rust opens your game window first (about 1–2 minutes), then moves it into their lobby. You don\'t type an address or code.',
 } as const;
 
-/** Joining a friend's BO2Rust lobby: what happens before any window opens (P4.6). */
-export function PortJoinDialog({ name, confirm, cancel, closesOwn = false }: { name: string; confirm: () => void; cancel: () => void; closesOwn?: boolean }) {
+/** Joining a friend's BO2Rust lobby: what happens before the window moves (P4.6, SD13). */
+export function PortJoinDialog({ name, confirm, cancel, running = false }: { name: string; confirm: () => void; cancel: () => void; running?: boolean }) {
     return <Dialog title={`Join ${name}'s BO2Rust lobby?`} onClose={cancel}>
         <ul className="list">
-            {closesOwn && <li className="warn-text">{portJoinTexts.closesOwn}</li>}
-            <li>nosblox checks your prepared folder against your Black Ops 2 files and your BO2Rust version against your friend's.</li>
-            <li>It builds the world on this PC (about 1–2 minutes), then opens 1 game window that joins the lobby. You don't type an address or code.</li>
+            <li>nosblox checks your prepared folder and your BO2Rust version against your friend's.</li>
+            <li>{running ? portJoinTexts.moves : portJoinTexts.opens}</li>
         </ul>
         <div className="actions"><button className="btn btn-play" onClick={confirm}>Join</button><button className="btn" onClick={cancel}>Cancel</button></div>
     </Dialog>;
@@ -255,7 +255,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         setClockError(null); setError(''); notifyRef.current(clockResetTexts.done, 'success');
         await syncRef.current();
     };
-    /** SD13: the join dialog says when BO2Rust already runs here (a Play lobby, open or still opening). */
+    /** SD13: the join dialog says whether BO2Rust already runs here (its window then moves). */
     const askJoin = async (invite: ReceivedInvite) => {
         const request = session.current;
         const running = await portRunningHere(api);
@@ -317,10 +317,10 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             <p className="hint">{clockResetTexts.kept}</p>
             <div className="actions"><button className="btn btn-play" onClick={() => void resetClock()}>{clockResetTexts.confirm}</button><button className="btn" onClick={() => setConfirmReset(false)}>{clockResetTexts.cancel}</button></div>
         </Dialog>}
-        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} closesOwn={joining.running} cancel={() => setJoining(null)} confirm={() => {
-            const { invite, running } = joining; setJoining(null);
+        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} running={joining.running} cancel={() => setJoining(null)} confirm={() => {
+            const { invite } = joining; setJoining(null);
             // The join runs on; the BO2Rust page shows its progress and outcome (Emma, 2026-11-29).
-            startLobbyJoin(api, invite, running, notifyRef.current);
+            startLobbyJoin(api, invite, notifyRef.current);
             open(invite.packageId);
         }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}

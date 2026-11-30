@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { PORT_ID, PortTasks, idleSession, joinFailureText, plainPath, portError } from '../src/api/ports';
-import { PortChecklist, PortConsent, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
+import { PortChecklist, PortConsent, PortPlayControls, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionLabel, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
 import { isValidElement, type ReactElement } from 'react';
 import type { PortScenario, PortStatus } from '../src/api/types';
 import { DEV_MODE_KEY, readDevMode, writeDevMode } from '../src/devMode';
@@ -30,7 +30,7 @@ const cliStop = { package: 'bo2rust', stopped: true, exits: [{ role: 'server', c
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 
 const noop = () => {};
-const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, remove: noop, ...over });
+const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, home: noop, remove: noop, ...over });
 function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; devMode?: boolean; selected?: PortStepKey } = {}): string {
     return renderToStaticMarkup(React.createElement(PortChecklist, {
         view, phase: options.phase ?? null, problem: options.problem ?? null, notice: options.notice ?? '', devMode: options.devMode ?? false,
@@ -319,6 +319,29 @@ describe('BO2Rust page rules', () => {
         expect(droppedName('new.thing')).toBe('new.thing');
         expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows on this PC (Developer mode).');
         expect(sessionText({ ...idleSession(), running: true, kind: 'host', address: '192.168.1.20:52144' })).toBe('friends can join with an invite.');
+        // SD13: the window moved; this PC's own lobby still runs.
+        const away = { ...idleSession(), running: true, kind: 'host' as const, address: '192.168.1.20:52144', connection: { state: 'remote' as const, server: '192.168.1.30:4567', player: 2 } };
+        expect(sessionLabel(away, 'Alex')).toBe("Playing in Alex's lobby ·");
+        expect(sessionLabel(away)).toBe("Playing in a friend's lobby ·");
+        expect(sessionText(away)).toBe('your own lobby stays open.');
+        expect(sessionLabel({ ...away, connection: { state: 'menu', server: null, player: null } })).toBe('On the game menu ·');
+        expect(sessionLabel({ ...away, connection: { state: 'own', server: away.address, player: 0 } })).toBe('In your lobby ·');
+        for (const id of ['JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'SWITCH_TIMEOUT', 'SWITCH_UNSUPPORTED'])
+            expect(joinFailureText(id)).not.toBe(joinFailureText('OTHER'));
+    });
+    it('SD13: Back to my lobby shows only while the running window is away', () => {
+        const view = (connection: PortStatus['session']['connection']): PortView => ({
+            status: { ...cliStatus(), session: { ...idleSession(), running: true, id: 's-2', kind: 'host', address: '192.168.1.20:52144', connection } },
+            folders, lobbyHost: 'Alex',
+        });
+        const html = (connection: PortStatus['session']['connection'], home?: () => void) =>
+            renderToStaticMarkup(React.createElement(PortPlayControls, { view: view(connection), phase: null, devMode: false, play: noop, test: noop, stop: noop, home }));
+        const away = html({ state: 'remote', server: '192.168.1.30:4567', player: 2 }, noop);
+        expect(away).toContain('Playing in Alex&#x27;s lobby');
+        expect(away).toContain('Back to my lobby');
+        expect(html({ state: 'menu', server: null, player: null }, noop)).toContain('Back to my lobby');
+        expect(html({ state: 'own', server: '192.168.1.20:52144', player: 0 }, noop)).not.toContain('Back to my lobby');
+        expect(html(null, noop)).not.toContain('Back to my lobby');
     });
     it('tells listeners about every action that starts, until they unsubscribe', async () => {
         const tasks = new PortTasks();
@@ -391,7 +414,7 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', address: '192.168.1.20:52144' });
         await api.stopPort(PORT_ID);
     });
-    it("joins a friend's BO2Rust lobby from a joinable invite and marks it joined once admitted", async () => {
+    it("joins a friend's BO2Rust lobby from a joinable invite: opens the own lobby, moves its window and marks it joined", async () => {
         const api = new MockApi(0, { now: () => 1_000_000 });
         api.setPortScenario('ready');
         const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
@@ -401,10 +424,9 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect(JSON.stringify(invite)).not.toMatch(/code|protocol|prepared/);
         await expect(api.joinPort(invite.inviteId, { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         await expect(api.joinPort('f'.repeat(32), { confirmed: true })).rejects.toThrow('SIGNAL_FLOW');
-        expect(await api.joinPort(invite.inviteId, { confirmed: true })).toEqual({ package: 'bo2rust', sessionId: 'example-session-3', inviteId: invite.inviteId });
-        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'join', join: { state: 'joining' } });
-        await new Promise(resolve => setTimeout(resolve, 5));
-        expect((await api.getPortStatus(PORT_ID)).session.join).toEqual({ state: 'admitted' });
+        const joined = await api.joinPort(invite.inviteId, { confirmed: true });
+        expect(joined).toMatchObject({ package: 'bo2rust', sessionId: 'example-session-2', op: 'join', state: 'admitted', inviteId: invite.inviteId });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', connection: { state: 'remote', server: joined.server } });
         expect((await api.getInvites()).received.find(entry => entry.inviteId === invite.inviteId)!.state.state).toBe('joined');
         // A BO2Rust invite you sent never takes typed join details.
         const sent = (await api.getInvites()).hosted.find(entry => entry.packageId === PORT_ID)!;
@@ -449,28 +471,36 @@ describe('TauriApi: BO2Rust commands', () => {
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel: class {} } } });
         return { api: new TauriApi(), invoke };
     }
-    it('SD13: a confirmed join stops a Play still opening, waits for it to end, then joins with replace', async () => {
-        const cliJoin = { package: 'bo2rust', sessionId: 's-3', inviteId: '4'.repeat(32) };
+    it('SD13: a join waits for a Play still opening, then moves its window; nothing is stopped', async () => {
+        const cliJoin = { package: 'bo2rust', sessionId: 's-2', op: 'join', state: 'admitted', server: '192.168.1.30:4567', inviteId: '4'.repeat(32) };
+        const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };
         const { api, invoke } = host({ port_stop: cliStop, port_join: cliJoin });
         let finishHost!: () => void;
-        invoke.mockImplementationOnce(() => new Promise<never>((_, reject) => { finishHost = () => reject('CANCELLED: the session was stopped (CLI exit 1)'); }));
-        const hosting = api.hostPort(PORT_ID, { confirmed: true }).catch(() => 'ended');
-        const joined = api.joinPort('4'.repeat(32), { confirmed: true, replaceRunning: true });
+        invoke.mockImplementationOnce(() => new Promise(resolve => { finishHost = () => resolve(cliHost); }));
+        const hosting = api.hostPort(PORT_ID, { confirmed: true });
+        const joined = api.joinPort('4'.repeat(32), { confirmed: true });
         for (let i = 0; i < 5; i++) await Promise.resolve();
         const names = () => invoke.mock.calls.map(call => call[0]);
-        // The lobby is still opening: Stop runs at once, the join waits.
-        expect(names()).toEqual(['port_host', 'port_stop']);
+        // The lobby is still opening: the join waits; nothing is stopped.
+        expect(names()).toEqual(['port_host']);
         finishHost();
-        expect(await hosting).toBe('ended');
+        expect(await hosting).toEqual(cliHost);
         expect(await joined).toEqual(cliJoin);
-        expect(names()).toEqual(['port_host', 'port_stop', 'port_join']);
-        expect(invoke.mock.calls[2]).toEqual(['port_join', { inviteId: '4'.repeat(32), confirmed: true, replace: true }]);
-        // Without the confirmation nothing is stopped and a running action keeps the join out.
-        const { api: other, invoke: otherInvoke } = host({ port_stop: cliStop, port_join: cliJoin });
+        expect(names()).toEqual(['port_host', 'port_join']);
+        expect(invoke.mock.calls[1]).toEqual(['port_join', { inviteId: '4'.repeat(32), confirmed: true }]);
+        // A build is never waited for: the join reports PORT_BUSY.
+        const { api: other, invoke: otherInvoke } = host({ port_join: cliJoin });
         otherInvoke.mockImplementationOnce(() => new Promise<never>(() => {}));
-        void other.hostPort(PORT_ID, { confirmed: true });
+        void other.preparePort(PORT_ID, { confirmed: true });
         await expect(other.joinPort('4'.repeat(32), { confirmed: true })).rejects.toThrow(/^PORT_BUSY/);
-        expect(otherInvoke.mock.calls.map(call => call[0])).toEqual(['port_host']);
+        expect(otherInvoke.mock.calls.map(call => call[0])).toEqual(['port_prepare']);
+    });
+    it('SD13: Back to my lobby and Leave send only the package and the op', async () => {
+        const cliHome = { package: 'bo2rust', sessionId: 's-2', op: 'home', state: 'admitted', server: '192.168.1.20:52144' };
+        const { api, invoke } = host({ port_switch: cliHome });
+        expect(await api.switchPort(PORT_ID, 'home')).toEqual(cliHome);
+        await expect(api.switchPort(PORT_ID, 'stop' as 'home')).rejects.toThrow(/^UNKNOWN_SWITCH/);
+        expect(invoke.mock.calls).toEqual([['port_switch', { package: 'bo2rust', op: 'home' }]]);
     });
     it.each(['getPortStatus', 'getPortFolders'] as const)('%s can retry an IPC call that never returned', async method => {
         vi.useFakeTimers();
@@ -527,7 +557,7 @@ describe('TauriApi: BO2Rust commands', () => {
             ['port_assets_import', { package: 'bo2rust', path: 'E:\\Prepared', confirmed: true }],
             ['port_host', { package: 'bo2rust', confirmed: true }],
             // Only the invite id leaves the window for a join.
-            ['port_join', { inviteId: '4'.repeat(32), confirmed: true, replace: false }],
+            ['port_join', { inviteId: '4'.repeat(32), confirmed: true }],
         ]);
     });
     it('keeps CLI errors verbatim and remembers a failed build for the page', async () => {

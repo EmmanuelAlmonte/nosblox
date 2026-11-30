@@ -321,9 +321,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const primaryBusy = busy || planning || port.phase !== null;
     const primaryDisabled = primary?.kind === 'blocked' || primary?.kind === 'ready' || primary?.kind === 'playing' || primary?.kind === 'checking';
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
-    // LX5: while a confirmed join closes this PC's own lobby, the page must not read "In your lobby".
+    // LX5, SD13: while a confirmed join moves the window, the page must not read "In your lobby".
     const portProgress = !portPage ? '' : port.phase === 'joining' ? portTexts.joining
-        : port.view?.status.session.running ? `${sessionLabel(port.view.status.session)} ${sessionText(port.view.status.session)}` : '';
+        : port.view?.status.session.running ? `${sessionLabel(port.view.status.session, port.view.lobbyHost)} ${sessionText(port.view.status.session)}` : '';
     const componentNames = pkg ? pkg.components.map(component => component.name ?? component.title).join(itemTexts.update.namesJoin) : '';
     const gameNames = pkg ? pkg.games.map(game => Object.hasOwn(gameLookup, game) ? gameLookup[game].name : game) : [];
     const kindLine = pkg ? [itemTexts.kind[pkg.kind], gameNames.length ? itemTexts.kindFor(gameNames.join(itemTexts.gamesJoin)) : '', extras.platforms ?? ''].filter(Boolean).join(' · ') : '';

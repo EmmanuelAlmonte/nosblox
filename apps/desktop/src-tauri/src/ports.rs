@@ -55,6 +55,8 @@ pub(crate) struct Bounds {
     pub prepare: Bound,
     pub import: Bound,
     pub launch: Bound,
+    /// `port-switch`: the CLI waits at most 90 s for the window's final status.
+    pub switch: Bound,
     pub stop: Bound,
     /// `remove`: moves the runtime and prepared folder (about 2 GiB) aside, then deletes them.
     pub remove: Bound,
@@ -77,6 +79,8 @@ impl Default for Bounds {
             // Host and join: verify (at most 300 s) plus the joiner's identity build
             // (at most 180 s), P4.6. Play runs the same verify first.
             launch: bound(10, false),
+            // Above the CLI's own 90 s join wait (`bo2rust-client-control/v1`).
+            switch: bound(2, false),
             stop: bound(2, false),
             // Nothing these start may outlive them.
             remove: bound(30, true),
@@ -349,24 +353,21 @@ pub(crate) fn host_args(
     Ok(args)
 }
 
-/// `launch bo2rust --join-stdin --yes [--game-dir <p>] --json` (JF3). The friend's
-/// request goes on stdin only, never into an argument (SD9).
-pub(crate) fn join_args(game_dir: Option<&Path>, confirmed: bool) -> Result<Vec<OsString>, String> {
-    if !confirmed {
-        return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
-    }
-    let mut args: Vec<OsString> = vec![
-        "launch".into(),
+/// `port-switch bo2rust --join|--home|--leave --json` (SD13): moves the running
+/// lobby host's window. A join's request goes on stdin only (SD9).
+pub(crate) fn switch_args(op: &str) -> Result<Vec<OsString>, String> {
+    let flag = match op {
+        "join" => "--join",
+        "home" => "--home",
+        "leave" => "--leave",
+        _ => return Err("UNKNOWN_SWITCH: choose join, home or leave".into()),
+    };
+    Ok(vec![
+        "port-switch".into(),
         PORT_PACKAGE.into(),
-        "--join-stdin".into(),
-        "--yes".into(),
-    ];
-    if let Some(dir) = game_dir {
-        existing_dir(dir)?;
-        args.extend(["--game-dir".into(), dir.into()]);
-    }
-    args.push("--json".into());
-    Ok(args)
+        flag.into(),
+        "--json".into(),
+    ])
 }
 
 /// `port-invite <package> --json` (JF2). Its output holds the join code; only this
@@ -620,9 +621,33 @@ fn text_of(value: impl IpcResponse) -> Result<String, String> {
 pub(crate) struct SessionFacts {
     pub running: bool,
     pub id: Option<String>,
-    pub admitted: bool,
     /// A running lobby host.
     pub hosting: bool,
+    /// The lobby host's window plays in a friend's lobby (`session.connection`).
+    pub away: bool,
+}
+
+/// `session.connection` (`bo2rust-client-control/v1` `current.json`, read by the
+/// CLI) is admitted when its state is known, its server a canonical IPv4 address (or
+/// null on the menu) and its player a small number or null.
+fn connection_admitted(
+    state: Option<&str>,
+    server: Option<Option<&str>>,
+    player: Option<Option<u64>>,
+) -> bool {
+    let canonical = |text: &str| {
+        text.parse::<SocketAddrV4>()
+            .is_ok_and(|address| address.to_string() == text)
+    };
+    match (state, server, player) {
+        (Some(state), Some(server), Some(player)) => {
+            ["own", "remote", "menu"].contains(&state)
+                && server.is_none_or(canonical)
+                && (state == "menu" || server.is_some())
+                && player.is_none_or(|player| player <= u64::from(u32::MAX))
+        }
+        _ => false,
+    }
 }
 
 /// Outputs whose report and diff may reach the window (verification-and-tips.md 2.7).
@@ -658,7 +683,7 @@ const MAX_SOURCE_LINE: usize = 300;
 pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> {
     let view = project(
         json,
-        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[],"reports":{},"diffs":{},"unavailable":[],"sourceSignature":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null},"evidence":null}"#,
+        r#"{"package":null,"content":{"gameDir":null,"missing":[]},"runtime":{"rev":null,"built":false,"approved":false,"outputs":[],"reports":{},"diffs":{},"unavailable":[],"sourceSignature":[]},"prepared":{"imported":false,"complete":false,"seeded":false,"digest":null,"dropped":[]},"session":{"running":false,"id":null,"kind":null,"address":null,"join":null,"connection":null},"evidence":null}"#,
         &[
             "/package",
             "/content/gameDir",
@@ -705,6 +730,41 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
             *slot = failure.clone();
         }
         view["session"]["join"] = join;
+    }
+    // Where a lobby host's window is: only while that session runs, and only the
+    // three members the window reads.
+    let connection = cli.pointer("/session/connection");
+    let member = |name: &str| connection.map(|connection| &connection[name]);
+    let server = member("server").and_then(|value| {
+        if value.is_null() {
+            Some(None)
+        } else {
+            value.as_str().map(Some)
+        }
+    });
+    let player = member("player").and_then(|value| {
+        if value.is_null() {
+            Some(None)
+        } else {
+            value.as_u64().map(Some)
+        }
+    });
+    let state = member("state").and_then(|value| value.as_str());
+    if view["session"]["running"].as_bool() == Some(true)
+        && view["session"]["kind"] == "host"
+        && connection_admitted(state, server, player)
+    {
+        let InvokeBody::Json(mut shown) =
+            parse(r#"{"state":null,"server":null,"player":null}"#.into())?
+        else {
+            return Err("CLI_JSON: missing result".into());
+        };
+        for name in ["state", "server", "player"] {
+            if let Some(value) = member(name) {
+                shown[name] = value.clone();
+            }
+        }
+        view["session"]["connection"] = shown;
     }
     // Reports and diffs: only under the SHA-256 of a listed output, for at most 16
     // outputs, each an object of at most 64 KiB of JSON. The outputs are walked,
@@ -800,10 +860,9 @@ pub(crate) fn status_view(json: &str) -> Result<(String, SessionFacts), String> 
     let facts = SessionFacts {
         running: view["session"]["running"].as_bool() == Some(true),
         id: view["session"]["id"].as_str().map(str::to_owned),
-        admitted: view["session"]["kind"] == "join"
-            && view["session"]["join"]["state"] == "admitted",
         hosting: view["session"]["running"].as_bool() == Some(true)
             && view["session"]["kind"] == "host",
+        away: view["session"]["connection"]["state"] == "remote",
     };
     Ok((text_of(view)?, facts))
 }
@@ -817,27 +876,35 @@ pub(crate) fn host_view(json: &str) -> Result<String, String> {
     )
 }
 
-/// `launch --join-stdin --json` → `PortJoinResult` `{package, sessionId, inviteId}`:
-/// the CLI does not know the invite; this backend does. Returns the session id too.
-pub(crate) fn join_view(json: &str, invite_id: &str) -> Result<(String, String), String> {
+/// `port-switch --json` → `PortSwitchResult` `{package, sessionId, op, state, server}`;
+/// a join adds the invite the backend joined (the CLI does not know it).
+pub(crate) fn switch_view(json: &str, invite_id: Option<&str>) -> Result<String, String> {
     let view = project(
         json,
-        r#"{"package":null,"sessionId":null,"inviteId":null}"#,
-        &["/package", "/sessionId"],
+        r#"{"package":null,"sessionId":null,"op":null,"state":null,"server":null}"#,
+        &["/package", "/sessionId", "/op", "/state", "/server"],
     )?;
     let InvokeBody::Json(mut view) = parse(view)? else {
         return Err("CLI_JSON: missing result".into());
     };
-    let session = view["sessionId"]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "CLI_JSON: the CLI result has no session id".to_string())?;
-    let InvokeBody::Json(invite) = parse(text_of(invite_id)?)? else {
-        return Err("CLI_JSON: missing result".into());
-    };
-    view["inviteId"] = invite;
-    Ok((text_of(view)?, session))
+    let known = ["join", "home", "leave"].contains(&view["op"].as_str().unwrap_or_default())
+        && ["admitted", "left"].contains(&view["state"].as_str().unwrap_or_default())
+        && view["sessionId"].as_str().is_some_and(|id| !id.is_empty())
+        && (view["server"].is_null()
+            || view["server"].as_str().is_some_and(|text| {
+                text.parse::<SocketAddrV4>()
+                    .is_ok_and(|address| address.to_string() == text)
+            }));
+    if !known {
+        return Err("CLI_JSON: the switch result is not one the window knows".into());
+    }
+    if let Some(invite) = invite_id {
+        let InvokeBody::Json(invite) = parse(text_of(invite)?)? else {
+            return Err("CLI_JSON: missing result".into());
+        };
+        view["inviteId"] = invite;
+    }
+    text_of(view)
 }
 
 /// `prepare --json` as the desktop's `PortPrepareResult`: exactly `package`, `rev`,
@@ -1445,14 +1512,25 @@ impl Ports {
         host_view(&self.bridge.run_bounded(args, Some(self.bounds.launch))?)
     }
 
-    /// Starts the joiner with the request on stdin (JF3); returns the CLI's JSON.
-    /// Its errors never hold the join code.
-    pub(crate) fn join(&self, request: &JoinRequest, confirmed: bool) -> Result<String, String> {
-        let game_dir = self.saved()?.game_dir;
-        let args = join_args(game_dir.as_deref(), confirmed)?;
+    /// Moves the running lobby host's window into the friend's lobby with the request
+    /// on stdin (SD13); returns the CLI's JSON. Its errors never hold the join code.
+    pub(crate) fn switch_join(&self, request: &JoinRequest) -> Result<String, String> {
         self.bridge
-            .run_with_input(args, Some(self.bounds.launch), Some(request.payload()))
+            .run_with_input(
+                switch_args("join")?,
+                Some(self.bounds.switch),
+                Some(request.payload()),
+            )
             .map_err(|error| scrub(&error, request.code()))
+    }
+
+    /// The window back to its own lobby (`home`) or to the menu (`leave`).
+    pub(crate) fn switch(&self, op: &str) -> Result<String, String> {
+        if op == "join" {
+            return Err("UNKNOWN_SWITCH: a join needs the friend's invite".into());
+        }
+        self.bridge
+            .run_bounded(switch_args(op)?, Some(self.bounds.switch))
     }
 
     /// Deletes the runtime and the prepared folder (P4.4); saves only with `remove_saves`.
@@ -1519,15 +1597,19 @@ impl Ports {
             .run_bounded(catalog_args(package)?, Some(self.bounds.status))
     }
 
-    /// The running lobby host's `port-lobby` join, or None while none runs. Errors
-    /// keep only the CLI's error code.
+    /// The running lobby host's `port-lobby` join, or None while none runs or while
+    /// its window plays in a friend's lobby (`LOBBY_AWAY`: join details for this
+    /// lobby wait until the window is back; sent invites stay valid). Errors keep
+    /// only the CLI's error code.
     pub(crate) fn lobby(&self) -> Result<Option<Join>, String> {
         match self
             .bridge
             .run_bounded(invite_args(PORT_PACKAGE)?, Some(self.bounds.status))
         {
             Ok(output) => lobby_join(&output).map(Some),
-            Err(error) if error_code(&error) == "SESSION_NOT_RUNNING" => Ok(None),
+            Err(error) if ["SESSION_NOT_RUNNING", "LOBBY_AWAY"].contains(&error_code(&error)) => {
+                Ok(None)
+            }
             Err(error) => Err(format!(
                 "{}: the running lobby's join details could not be read",
                 error_code(&error)
@@ -1563,9 +1645,6 @@ impl Ports {
 pub(crate) struct PortRuntime(Mutex<RuntimeState>);
 #[derive(Default)]
 struct RuntimeState {
-    /// The joiner session this desktop started and the invite it came from: the CLI
-    /// does not know the invite (P4.6).
-    join: Option<(String, String)>,
     /// `session.running` at the last look, so a change refreshes presence once.
     running: Option<bool>,
     /// A [`watch`] task runs.
@@ -1574,21 +1653,6 @@ struct RuntimeState {
 impl PortRuntime {
     fn with<T>(&self, task: impl FnOnce(&mut RuntimeState) -> T) -> T {
         task(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-    pub(crate) fn track_join(&self, session: String, invite: String) {
-        self.with(|state| state.join = Some((session, invite)));
-    }
-    /// The invite to mark joined once the tracked joiner session is admitted.
-    pub(crate) fn admitted(&self, facts: &SessionFacts) -> Option<String> {
-        self.with(|state| match &state.join {
-            Some((session, invite)) if facts.admitted && facts.id.as_deref() == Some(session) => {
-                Some(invite.clone())
-            }
-            _ => None,
-        })
-    }
-    pub(crate) fn forget_join(&self) {
-        self.with(|state| state.join = None);
     }
     pub(crate) fn set_running(&self, running: bool) {
         self.with(|state| state.running = Some(running));
@@ -1655,6 +1719,20 @@ pub(crate) async fn host(
     confirmed: bool,
     candidates: Vec<Candidate>,
 ) -> Result<String, String> {
+    open_lobby(hub, runtime, ports, package, confirmed, candidates, "play").await
+}
+
+/// Play's steps, logged as `action` (`play`, or `join-opens-lobby` for a Join that
+/// found no game running).
+async fn open_lobby(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+    confirmed: bool,
+    candidates: Vec<Candidate>,
+    action: &str,
+) -> Result<String, String> {
     port_package(&package)?;
     if !confirmed {
         return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
@@ -1662,7 +1740,7 @@ pub(crate) async fn host(
     let lan = lan_address(&candidates)?;
     let log = ports.clone();
     let result = off_runtime(move || ports.host(&package, lan, confirmed)).await;
-    log.record("play", None, &result);
+    log.record(action, None, &result);
     let result = result?;
     runtime.set_running(true);
     log.sent(hub, hub.send_port_sessions().await);
@@ -1670,57 +1748,80 @@ pub(crate) async fn host(
     Ok(result)
 }
 
-/// What `port_join` adds when it closed this PC's own session before a join that then
-/// failed: the player must know their lobby is gone (ports-m4.md SD13).
-pub(crate) const CLOSED_FIRST: &str = " Your own BO2Rust session was closed first.";
-
-/// `port_join` (P4.6): only a current, joinable BO2Rust lobby invite whose port
-/// check passes; every refusal comes before any CLI call. The request is built from
-/// the stored descriptor and reaches the CLI on stdin only.
+/// `port_join` (P4.6, SD13 as amended 2026-11-30): only a current, joinable BO2Rust
+/// lobby invite whose port check passes; every refusal comes before any CLI call. The
+/// request is built from the stored descriptor and reaches the CLI on stdin only.
 ///
-/// Session transition (ports-m4.md SD13, Emma 2026-11-29): BO2Rust runs one session
-/// per PC and its window cannot change servers, so Play's own lobby (or any other
-/// running session) blocks a join with `SESSION_RUNNING`. With `replace` (the join
-/// dialog told the player their own session closes), that session is stopped the way
-/// Stop does (its sent invites revoked, presence updated) and the join runs once more.
-/// The invite and the port check pass before anything is stopped.
+/// Every game this desktop starts is a lobby host, and its one window can change
+/// lobbies (`bo2rust-client-control/v1`). So a Join moves the running window into the
+/// friend's lobby (`port-switch --join`): nothing stops, this PC's own lobby keeps
+/// running and its sent invites stay valid (their join details wait while the window
+/// is away). With no game running, Join first opens this PC's own lobby as Play does.
+/// A Test window (two windows, developer mode) cannot change lobbies; the CLI refuses
+/// it (`SWITCH_UNSUPPORTED`) and it keeps running.
 pub(crate) async fn join(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
     ports: Ports,
     invite_id: String,
     confirmed: bool,
-    replace: bool,
+    candidates: Vec<Candidate>,
 ) -> Result<String, String> {
     if !confirmed {
         return Err("CONFIRMATION_REQUIRED: confirm the join first".into());
     }
     let request = Arc::new(hub.port_join_request(&invite_id).await?);
-    let attempt = |ports: Ports, request: Arc<JoinRequest>| {
-        off_runtime(move || ports.join(&request, confirmed))
-    };
-    let first = attempt(ports.clone(), request.clone()).await;
-    let output = match first {
-        Err(error) if replace && error_code(&error) == "SESSION_RUNNING" => {
-            ports.record("join", Some(&invite_id), &Err(error));
-            let stopped = stop(hub, runtime, ports.clone(), PORT_PACKAGE.into()).await;
-            ports.record("join-closes-own-session", Some(&invite_id), &stopped);
-            stopped?;
-            let second = attempt(ports.clone(), request)
-                .await
-                .map_err(|error| format!("{error}{CLOSED_FIRST}"));
-            ports.record("join", Some(&invite_id), &second);
-            second?
-        }
-        first => {
-            ports.record("join", Some(&invite_id), &first);
-            first?
-        }
-    };
-    let (view, session) = join_view(&output, &invite_id)?;
-    runtime.track_join(session, invite_id);
+    let looked = ports.clone();
+    let status = off_runtime(move || looked.status(PORT_PACKAGE)).await?;
+    if !status_view(&status)?.1.running {
+        open_lobby(
+            hub,
+            runtime,
+            ports.clone(),
+            PORT_PACKAGE.into(),
+            true,
+            candidates,
+            "join-opens-lobby",
+        )
+        .await?;
+    }
+    let switching = ports.clone();
+    let result = off_runtime(move || switching.switch_join(&request)).await;
+    ports.record("switch-join", Some(&invite_id), &result);
+    let view = switch_view(&result?, Some(&invite_id))?;
+    // The CLI returns once the friend's lobby admitted the window.
+    match hub.invite_mark_joined(invite_id.clone()).await {
+        Ok(_) => {}
+        // Revoked, expired or gone meanwhile: nothing to mark.
+        Err(error) if error_code(&error) == "SIGNAL_FLOW" => {}
+        Err(error) => ports.record("mark-joined", Some(&invite_id), &Err(error)),
+    }
     runtime.set_running(true);
     let _ = hub.refresh_presence_now().await;
+    Ok(view)
+}
+
+/// `port_switch` (SD13): the running window back to this PC's own lobby (`home`), or
+/// to the menu (`leave`), without restarting anything. Back home, join details for
+/// friends who accepted meanwhile go out at once.
+pub(crate) async fn switch(
+    hub: &Arc<SocialHub>,
+    ports: Ports,
+    package: String,
+    op: String,
+) -> Result<String, String> {
+    port_package(&package)?;
+    if !["home", "leave"].contains(&op.as_str()) {
+        return Err("UNKNOWN_SWITCH: choose home or leave".into());
+    }
+    let log = ports.clone();
+    let asked = op.clone();
+    let result = off_runtime(move || ports.switch(&asked)).await;
+    log.record(&format!("switch-{op}"), None, &result);
+    let view = switch_view(&result?, None)?;
+    if op == "home" {
+        log.sent(hub, hub.send_port_sessions().await);
+    }
     Ok(view)
 }
 
@@ -1775,15 +1876,6 @@ async fn look(
 ) -> Result<(String, SessionFacts), String> {
     let cli = off_runtime(move || ports.status(&package)).await?;
     let (view, facts) = status_view(&cli)?;
-    if let Some(invite) = runtime.admitted(&facts) {
-        match hub.invite_mark_joined(invite).await {
-            Ok(_) => runtime.forget_join(),
-            // Revoked, expired or gone: nothing to mark any more.
-            Err(error) if error_code(&error) == "SIGNAL_FLOW" => runtime.forget_join(),
-            // Kept for the next look.
-            Err(_) => {}
-        }
-    }
     if runtime.running_changed(facts.running) {
         if !facts.running {
             hub.revoke_port_sessions().await;
@@ -2065,20 +2157,33 @@ pub(crate) async fn port_join(
     runtime: tauri::State<'_, PortRuntime>,
     invite_id: String,
     confirmed: bool,
-    replace: Option<bool>,
 ) -> Result<Response, String> {
     let _busy = Busy::take()?;
+    let ports = Ports::locate()?;
+    // Used only when no game runs yet: a routing lookup, no packets (as port_host).
+    let candidates = off_runtime(|| Ok(nosblox_connect::lan_candidates(1))).await?;
     let result = join(
         hub.inner(),
         runtime.inner(),
-        Ports::locate()?,
+        ports,
         invite_id,
         confirmed,
-        replace.unwrap_or(false),
+        candidates,
     )
     .await?;
     spawn_watch(&app);
     Ok(Response::new(result))
+}
+#[tauri::command]
+pub(crate) async fn port_switch(
+    hub: tauri::State<'_, Arc<SocialHub>>,
+    package: String,
+    op: String,
+) -> Result<Response, String> {
+    let _busy = Busy::take()?;
+    switch(hub.inner(), Ports::locate()?, package, op)
+        .await
+        .map(Response::new)
 }
 
 /// `port_remove` (P4.4): runs one at a time with build, import and Play; the CLI

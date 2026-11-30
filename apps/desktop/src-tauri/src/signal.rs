@@ -831,7 +831,9 @@ impl SocialHub {
         if due.is_empty() {
             return vec![];
         }
-        // No lobby host (SESSION_NOT_RUNNING) or unreadable details: nothing is sent.
+        // No lobby host (SESSION_NOT_RUNNING), its window in a friend's lobby (LOBBY_AWAY,
+        // SD13: the invite stays accepted and gets its details once the window is back
+        // home) or unreadable details: nothing is sent.
         let Ok(Some(join)) = self.packages.port_lobby().await else {
             return vec![];
         };

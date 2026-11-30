@@ -339,8 +339,14 @@ export const portTexts = {
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',
-    /** LX5: from the confirmed Join until the joiner session reports (it closes this PC's own lobby first). */
-    joining: 'Joining your friend… Building the world can take 1–2 minutes, then your game window opens in their lobby.',
+    /** From the confirmed Join until the window is in the friend's lobby (SD13: it moves; nothing closes). */
+    joining: "Joining your friend… Your game window moves into their lobby. If BO2Rust wasn't running, it opens first (about 1–2 minutes).",
+    /** SD13: the running window is in a friend's lobby (named when the invite says who). */
+    inLobbyOf: (name: string | null) => name ? `Playing in ${name}'s lobby` : "Playing in a friend's lobby",
+    onMenu: 'On the game menu',
+    ownStaysOpen: 'your own lobby stays open.',
+    home: 'Back to my lobby',
+    goingHome: 'Going back…',
 } as const;
 
 /**
@@ -387,7 +393,7 @@ export const failureTexts = {
         preparedChanged: 'The imported game data changed after it was checked.',
         contractDrift: 'The imported game data was made by another BO2Rust version.',
         elevated: 'nosblox runs as administrator. Start it normally, then try again.',
-        sessionRunning: 'BO2Rust is already running on this PC. Stop it, or Join again from Invites: joining then closes it first.',
+        sessionRunning: 'BO2Rust is already running on this PC. Stop it first, then try again.',
         serverExited: 'The BO2Rust server closed while it was starting.',
         processStart: 'This PC could not start a BO2Rust program.',
         started: 'The game did not finish starting. The session log has the details.',

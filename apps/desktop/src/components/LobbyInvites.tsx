@@ -21,10 +21,10 @@ export const lobbyTexts = {
     setUp: 'Finish the steps on this page to join.',
 };
 
-/** True when BO2Rust runs on this PC, or an action is starting it: a join then closes it first (SD13). */
+/** True when BO2Rust runs on this PC, or an action is starting it: a join then moves its window (SD13). */
 export async function portRunningHere(api: LauncherApi): Promise<boolean> {
     const task = api.portTask(PORT_ID);
-    if (task?.running && ['hosting', 'starting', 'joining', 'stopping'].includes(task.kind)) return true;
+    if (task?.running && ['hosting', 'starting', 'joining', 'switching'].includes(task.kind)) return true;
     return api.getPortStatus(PORT_ID).then(status => status.session.running, () => false);
 }
 
@@ -32,8 +32,8 @@ export async function portRunningHere(api: LauncherApi): Promise<boolean> {
  * Starts the confirmed join. It runs on; the BO2Rust page shows its progress and outcome. A
  * refusal that never became the page's task (PORT_BUSY) is said here, not dropped.
  */
-export function startLobbyJoin(api: LauncherApi, invite: ReceivedInvite, running: boolean, notify: Notify): void {
-    void api.joinPort(invite.inviteId, { confirmed: true, replaceRunning: running }).catch((e: unknown) => {
+export function startLobbyJoin(api: LauncherApi, invite: ReceivedInvite, notify: Notify): void {
+    void api.joinPort(invite.inviteId, { confirmed: true }).catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
         if (api.portTask(PORT_ID)?.error !== message) notify(inviteErrorMessage(e), 'error');
     });
@@ -99,9 +99,9 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
                     : <p className="hint">{lobbyTexts.setUp}</p>}
             </li>;
         })}</ul>
-        {joining && <PortJoinDialog name={person(joining.invite)} closesOwn={joining.running} cancel={() => setJoining(null)} confirm={() => {
-            const { invite, running } = joining; setJoining(null);
-            startLobbyJoin(api, invite, running, notifyRef.current);
+        {joining && <PortJoinDialog name={person(joining.invite)} running={joining.running} cancel={() => setJoining(null)} confirm={() => {
+            const { invite } = joining; setJoining(null);
+            startLobbyJoin(api, invite, notifyRef.current);
         }}/>}
     </section>;
 }

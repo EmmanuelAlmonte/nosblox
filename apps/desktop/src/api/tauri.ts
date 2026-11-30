@@ -4,8 +4,8 @@ import type { ActionConfirmation, PortJoinConfirmation, Component, ComponentScan
 import { evidenceTrust, unavailableFiles } from './reports';
 import { readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
-import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, closeForJoin } from './ports';
+import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortSwitchResult, PortTask } from './types';
+import { PORT_ID, PortTasks, afterOpening } from './ports';
 import { ReadCache, type DataCache } from './cache';
 import { readUpdates } from './updates';
 import { readPortRemove, readReleaseApprove, readReleasePlan, readReleaseRemove, readReleaseSetup, releasePackage } from './release';
@@ -467,10 +467,13 @@ export class TauriApi implements LauncherApi, DataCache {
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
         if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');
-        const replace = confirmation.replaceRunning === true;
-        // SD13: a Play still opening holds BO2Rust; the confirmed join stops it and waits for it to end.
-        if (replace) await closeForJoin(this.portTasks, () => this.stopPort(PORT_ID));
-        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true, replace })));
+        // SD13: a Play still opening is waited for; then its window moves into the friend's lobby.
+        await afterOpening(this.portTasks);
+        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
+    }
+    switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult> {
+        if (op !== 'home' && op !== 'leave') return Promise.reject(new Error('UNKNOWN_SWITCH: choose home or leave.'));
+        return this.portTasks.run(id, 'switching', this.afterPort(id, () => this.invoke<PortSwitchResult>('port_switch', { package: id, op })));
     }
     stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', { package: id }))); }
     /** P4.4: the host runs exactly `remove <id> --yes [--remove-saves] --json`. */
