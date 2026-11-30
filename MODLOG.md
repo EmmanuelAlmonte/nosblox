@@ -1786,8 +1786,8 @@ nothing pushed.
   `port-status` (no new command, no timer): Playing, Ready to play or Needs setup;
   "Checking…" until the read arrives, "Open to check" if it fails. Diagnostics: the
   switch kind of `switch.cmd`/`switch.result` is now `switch` (`op` lost to the envelope).
-  Tested on Windows (PC 1): nosblox-core all passed (diag_privacy asserts `switch` on
-  both events, error path included), nosblox-cli diag_cli 2 passed, clippy and fmt clean;
+  Tested on Windows (PC 1): nosblox-core 696 passed, 0 failed, 15 ignored (diag_privacy
+  asserts `switch` on both events, error path included), nosblox-cli diag_cli 2 passed, clippy and fmt clean;
   vitest 1538 passed (17 new), tsc and eslint clean. Not tested: the live app; `dist`
   not rebuilt. Open: in My games a playing BO2Rust still sits under "Ready to set up"
   (`isInstalled` reads the card's state), and the hero still uses the card's policy.
