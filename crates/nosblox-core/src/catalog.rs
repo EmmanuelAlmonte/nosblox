@@ -1461,7 +1461,7 @@ mod tests {
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
         // LX7: macos.md MP6 (5211c776), lobby servers seating up to 8, in-game lobby switching.
-        assert_eq!(runtime.rev, "7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df");
+        assert_eq!(runtime.rev, "a99fe320a51676b4a553f67fa3f274c73ef93c6d");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
             && p.checked_on == "2026-11-30"));
