@@ -258,8 +258,9 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             if (invite.compat?.status !== 'ready') throw new Error('PREPARED_MISMATCH: this invite needs a matching BO2Rust (CLI exit 1)');
             if (this.port.session.running && this.port.session.kind !== 'host')
                 throw new Error('SWITCH_UNSUPPORTED: Session example-session-1 is not a lobby host (CLI exit 1)');
-            this.checkPrepared();
+            // Only a new lobby needs the setup checks (they refuse a running session, as Play does).
             if (!this.port.session.running) {
+                this.checkPrepared();
                 await this.wait();
                 this.port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
             }
