@@ -1824,3 +1824,19 @@ nothing pushed.
   Not tested: the real window on the Macs. No download: vitest, tsc, eslint and the
   build ran with `--no-install`/`--offline` through a temporary node_modules junction,
   removed afterwards.
+
+## 2026-11-30 - LX9 follow-up deployed: names, lobbies, polling, tile, invite state
+
+- Deployed 22b3ebf to all three (PC 1 CLI + app; both Macs CLI + app + dist, apps restarted
+  from `nosblox-dev.app`; games kept running). Coordinator checks: core 696/696, workspace
+  1529 passed + known va45, desktop 202, vitest 1551, clippy/fmt/tsc clean.
+- Tested live: PC 1 `port-status` calls 12/min on the BO2Rust page (was 2-4/s); stale
+  "Update required" lobbies gone on both Macs; PC 1 tile reads "Playing".
+- Run (Macs by Codex): PC 1 hosted ("Back to my lobby", game pid 21792 kept), invited
+  both; 24 GB accepted, Join button 7 s later, joined (pid 91444 kept), its list showed no
+  Accept on PC 1's invites; PC 1 started the match (`server.match` 21:34:04Z, roster
+  [5,6]); 24 GB picked a class and spawned. The 8 GB Mac was locked (screen lock, battery
+  28%): not joined.
+- Not tested: in-game names (no player has a profile name yet: saving one publishes a
+  profile, Emma's call); host-side "Joined" on sent invites (host has no roster of who
+  joined; open).
