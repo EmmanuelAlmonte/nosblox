@@ -58,6 +58,8 @@ struct Traffic {
     client_bytes: Arc<AtomicUsize>,
     queries: Arc<Mutex<Vec<Filter>>>,
     events: Arc<Mutex<Vec<Event>>>,
+    /// Milliseconds this relay waits before it answers an EVENT (a slow relay).
+    write_delay_ms: Arc<AtomicUsize>,
 }
 
 impl Traffic {
@@ -127,6 +129,10 @@ impl WritePolicy for Traffic {
     ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
         Box::pin(async move {
             self.events.lock().unwrap().push(event.clone());
+            let delay = self.write_delay_ms.load(Ordering::SeqCst) as u64;
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             WritePolicyResult::Accept
         })
     }
@@ -713,6 +719,13 @@ struct RelayCase {
     accepted: bool,
 }
 
+/// Relay selection for both inbox sources: every private write relay rides along.
+/// Invites, not presence: a presence send stops waiting a quarter of the timeout
+/// (here 500 ms) after the friend's relay accepts and reports slower relays as not
+/// answered, by design (`signal_presence_delivery.rs`). With presence this test
+/// once missed a relay under a full parallel `cargo test` (Mac, 2026-11-30), most
+/// likely one that was merely slow. One private relay here answers after 800 ms,
+/// so a send that cut slow relays short would fail every run, not once in a while.
 #[tokio::test]
 async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
     let public = ObservedRelay::new().await;
@@ -721,6 +734,10 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
     for _ in 0..9 {
         private.push(ObservedRelay::new().await);
     }
+    private[4]
+        .traffic
+        .write_delay_ms
+        .store(800, Ordering::SeqCst);
     let owner = Keys::generate();
     let nip65_peer = Keys::generate();
     let fallback_peer = Keys::generate();
@@ -741,15 +758,25 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
         .await;
     let private_urls: Vec<_> = private.iter().map(|relay| relay.url.clone()).collect();
     for (peer, source) in [(&nip65_peer, "nip65"), (&fallback_peer, "fallback")] {
-        let report = service.send(&peer.public_key(), presence()).await.unwrap();
+        let (_, report) = service
+            .invite(
+                &peer.public_key(),
+                "skycraft".into(),
+                "0.1.2".into(),
+                None,
+                None,
+                86400,
+            )
+            .await
+            .unwrap();
         let mut expected = private_urls.clone();
         if source == "nip65" {
             expected.push(recipient.url.clone());
         }
         expected.sort();
-        assert_eq!(report.inbox_source, source);
-        assert_eq!(report.accepted_by, expected);
-        assert!(report.rejected_by.is_empty());
+        assert_eq!(report.inbox_source, source, "{report:?}");
+        assert_eq!(report.accepted_by, expected, "{source}: {report:?}");
+        assert!(report.rejected_by.is_empty(), "{source}: {report:?}");
     }
     for relay in &private {
         assert_eq!(relay.traffic.events.lock().unwrap().len(), 2);
