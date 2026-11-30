@@ -78,6 +78,17 @@ pub(crate) fn note_rate_limited(url: &str) -> Duration {
         .min(MAX_WAIT);
     let wait = jitter(wait, 25);
     entry.until = now + wait;
+    let strikes = entry.strikes;
+    drop(map);
+    crate::diag::rec(
+        nosblox_diag::Level::Info,
+        "relay.backoff",
+        None,
+        serde_json::json!({
+            "url": crate::diag::url(url), "code": "RELAY_RATE_LIMITED",
+            "seconds": wait.as_secs_f64(), "strikes": strikes,
+        }),
+    );
     wait
 }
 
