@@ -13,6 +13,7 @@ import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
 import { consentTexts, failureTexts, itemTexts, portTexts, stepTexts } from './setup/setupTexts';
 import { launchKinds, portDiagnosis, type PortDiagnosis, type PortFixStep } from './portFailure';
+import { action as diagAction, state as diagState } from '../diag';
 import './ports.css';
 // BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
 // the item page's stepper shows one step at a time, the consent step approves exactly the built
@@ -443,6 +444,8 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const waiting = useRef(false);
     const refresh = () => { setChecking(true); setRevision(n => n + 1); };
     const retry = () => { setLoadError(''); refresh(); };
+    // The view came from port-status in this page's life, not from the remembered checklist.
+    const fresh = useRef(false);
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
         if (!enabled) return;
@@ -453,6 +456,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
             const lobbyHost = await lobbyHostName(api, status.session);
             if (!current) return;
             remember(api, portMemo(id), { status, folders }, generation);
+            fresh.current = true;
             setView({ status, folders, lobbyHost });
             setLoadError('');
         }, error => { if (current) setLoadError(portError(error).text); }).finally(() => {
@@ -500,6 +504,18 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         const timer = setInterval(refresh, joining ? JOINING_POLL_MS : RUNNING_POLL_MS);
         return () => clearInterval(timer);
     }, [enabled, running, joining]);
+    // ui.state (debug): the page's phase and the status line it shows. Port fields only from a
+    // fresh port-status, so the backend can compare them with its own look (state.discrepancy).
+    const statusLine = session?.running ? `${sessionLabel(session, view?.lobbyHost)} ${sessionText(session)}` : problem?.text ?? (notice || (loadError ? `error: ${loadError}` : ''));
+    useEffect(() => {
+        if (!enabled) return;
+        diagState({
+            page: id, phase: phase ?? 'idle', status: statusLine,
+            ...(fresh.current && session ? { port_running: session.running, port_window: session.connection?.state, port_session: session.id ?? undefined } : {}),
+        });
+    }, [enabled, id, phase, statusLine, session?.running, session?.connection?.state, session?.id]);
+    /** ui.action for a page button; returns the op the backend command logs with. */
+    const act = (name: string) => diagAction(name, { page: id });
     const start = (kind: PortTaskKind, work: () => Promise<unknown>) => {
         waiting.current = true;
         setProblem(null);
@@ -515,16 +531,16 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         });
     };
     const actions: PortActions = {
-        saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); setFailure(null); refresh(); },
-        ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => api.pickPortFolder!(id, kind) } : {}),
-        build: () => start('building', () => api.preparePort(id, { confirmed: true })),
-        approve: outputs => start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })),
-        importFolder: path => start('importing', () => api.importPrepared(id, path, { confirmed: true })),
-        play: () => start('hosting', () => api.hostPort(id, { confirmed: true })),
-        test: () => { if (devMode) start('starting', () => api.launchPort(id, { confirmed: true })); },
-        stop: () => start('stopping', () => api.stopPort(id)),
-        home: () => start('switching', () => api.switchPort(id, 'home')),
-        remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
+        saveFolder: async (kind, path) => { const op = act(`save-folder-${kind}`); await api.setPortFolder(id, kind, path, op); setProblem(null); setFailure(null); refresh(); },
+        ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => { act(`pick-folder-${kind}`); return api.pickPortFolder!(id, kind); } } : {}),
+        build: () => { const op = act('build'); start('building', () => api.preparePort(id, { confirmed: true, diagOp: op })); },
+        approve: outputs => { const op = act('approve'); start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs, diagOp: op })); },
+        importFolder: path => { const op = act('import'); start('importing', () => api.importPrepared(id, path, { confirmed: true, diagOp: op })); },
+        play: () => { const op = act('play'); start('hosting', () => api.hostPort(id, { confirmed: true, diagOp: op })); },
+        test: () => { if (devMode) { const op = act('test'); start('starting', () => api.launchPort(id, { confirmed: true, diagOp: op })); } },
+        stop: () => { const op = act('stop'); start('stopping', () => api.stopPort(id, op)); },
+        home: () => { const op = act('back-to-my-lobby'); start('switching', () => api.switchPort(id, 'home', op)); },
+        remove: removeSaves => { const op = act('remove'); start('removing', () => api.removePort(id, { confirmed: true, removeSaves, diagOp: op })); },
     };
     return { view, checking, loadError, phase, problem, failure, notice, devMode, retry, actions };
 }

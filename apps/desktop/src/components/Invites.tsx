@@ -8,6 +8,7 @@ import { Dialog, type Notify } from './shared';
 import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
 import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, isoTime, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
+import { action as diagAction } from '../diag';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -279,7 +280,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         && <details className="invite-earlier"><summary>Earlier ({entries.length})</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
             <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
     return <section className="panel invites-panel" aria-label="Invites">
-        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current(true)}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { diagAction('invites-sync', { page: 'together' }); void syncRef.current(true); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
             <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}
@@ -290,11 +291,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
                 const when = meta(receivedSentAt(invite), receivedDeadline(invite));
                 return <li className="invite-item" key={invite.inviteId}>
-                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}{canAct && <div className="actions"><button className="small-btn" disabled={busy} aria-label={`Accept ${name}'s invite to ${pkg}`} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} aria-label={`Not now: ${name}'s invite to ${pkg}`} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
+                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}{canAct && <div className="actions"><button className="small-btn" disabled={busy} aria-label={`Accept ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('accept', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => { const result = await api.respondInvite(invite.inviteId, true, op); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`); }}>Accept</button><button className="small-btn" disabled={busy} aria-label={`Not now: ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('not-now', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => received((await api.respondInvite(invite.inviteId, false, op)).invite), `Invite from ${name} declined.`); }}>Not now</button></div>}</>}
                     {state.state === 'accepted' && <><p>Waiting for <bdi>{name}</bdi> to send join details</p>{when}</>}
                     {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p>{when}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Lobby address">{joinText(state.descriptor.join)}</code>
-                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} aria-label={`Join ${name}'s lobby in ${pkg}`} onClick={() => void askJoin(invite)}>Join</button>
+                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} aria-label={`Join ${name}'s lobby in ${pkg}`} onClick={() => { diagAction('join', { page: 'together', corr: invite.inviteId }); void askJoin(invite); }}>Join</button>
                             : <button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Set up {pkg}</button>}</div>}
                     </>}
                     {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{when}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
@@ -313,7 +314,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const automatic = invite.packageId === PORT_ID;
                 return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
+                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
                 </li>;
             })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
         </>}{error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
@@ -327,10 +328,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             <p className="hint">{clockResetTexts.kept}</p>
             <div className="actions"><button className="btn btn-play" onClick={() => void resetClock()}>{clockResetTexts.confirm}</button><button className="btn" onClick={() => setConfirmReset(false)}>{clockResetTexts.cancel}</button></div>
         </Dialog>}
-        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} running={joining.running} cancel={() => setJoining(null)} confirm={() => {
+        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} running={joining.running} cancel={() => { diagAction('join-cancel', { page: 'together', corr: joining.invite.inviteId }); setJoining(null); }} confirm={() => {
             const { invite } = joining; setJoining(null);
+            const op = diagAction('join-confirm', { page: 'together', corr: invite.inviteId, running: joining.running });
             // The join runs on; the BO2Rust page shows its progress and outcome (Emma, 2026-11-29).
-            startLobbyJoin(api, invite, notifyRef.current);
+            startLobbyJoin(api, invite, notifyRef.current, op);
             open(invite.packageId);
         }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}

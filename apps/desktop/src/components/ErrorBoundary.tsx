@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { uiError } from '../diag';
 
 /** Plain-text report shown collapsed and selectable. The window never copies or sends it. */
 export function crashDetails(error: unknown, componentStack?: string | null): string {
@@ -34,7 +35,10 @@ export class ErrorBoundary extends Component<{ scope: 'screen' | 'window'; child
     state: { crash: Crash | null } = { crash: null };
     // Wrapped, so a falsy thrown value still counts as a crash.
     static getDerivedStateFromError(error: unknown) { return { crash: { error, componentStack: null } }; }
-    componentDidCatch(error: unknown, info: ErrorInfo) { this.setState({ crash: { error, componentStack: info.componentStack ?? null } }); }
+    componentDidCatch(error: unknown, info: ErrorInfo) {
+        uiError(error instanceof Error ? `${error.name}: ${error.message}` : String(error), { source: 'react', scope: this.props.scope });
+        this.setState({ crash: { error, componentStack: info.componentStack ?? null } });
+    }
     render() {
         const { crash } = this.state;
         if (!crash) return this.props.children;

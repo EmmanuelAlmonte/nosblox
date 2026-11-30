@@ -10,6 +10,7 @@ import './zap.css';
 import { PresenceStatus } from './PresenceStatus';
 import { presenceErrorMessage } from '../api/socialErrors';
 import type { ContactPresence } from '../api/types';
+import { action as diagAction } from '../diag';
 
 export function lastSynced(syncedAt: number | null, now = Date.now()): string {
     if (syncedAt === null) return 'Not synced yet';
@@ -97,6 +98,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     // The test harness renders without a DOM, so the ref can stay empty.
     useEffect(() => { if (adding) targetInput.current?.focus?.(); }, [adding]);
     const act = async (action: 'sync' | 'follow' | 'unfollow') => {
+        diagAction(action === 'follow' ? 'add-friend' : action === 'sync' ? 'friends-sync' : 'unfollow', { page: 'together' });
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             let report: PublishReport | SyncReport;

@@ -134,7 +134,8 @@ describe('received invite states', () => {
         const response = vi.spyOn(api, 'respondInvite'); const launch = vi.spyOn(api, 'launch'); const install = vi.spyOn(api, 'install');
         expect(text(mounted!.tree())).toContain('Alex Display invited you to SkyCraft');
         expect(mounted!.button('Not now')).toBeDefined(); mounted!.click('Accept'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true);
+        // The third argument is the Accept's diagnostics op (src/diag.ts).
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true, expect.stringMatching(/^ui-/));
         expect(text(mounted!.tree())).toContain('Waiting for Alex Display to send join details');
         expect(open).toHaveBeenCalledExactlyOnceWith('skycraft'); expect(launch).not.toHaveBeenCalled(); expect(install).not.toHaveBeenCalled();
         expect(notify).toHaveBeenCalledWith('Invite from Alex Display accepted.', 'success');
@@ -142,7 +143,7 @@ describe('received invite states', () => {
     it('Not now declines and leaves only a muted history line', async () => {
         const { api, notify } = await panel(receivedBook({ state: 'pending' }));
         const response = vi.spyOn(api, 'respondInvite'); mounted!.click('Not now'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false);
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false, expect.stringMatching(/^ui-/));
         expect(mounted!.html()).toContain('hint invite-ended'); expect(text(mounted!.tree())).toContain('Declined');
         expect(mounted!.button('Accept')).toBeUndefined(); expect(notify).toHaveBeenCalledWith('Invite from Alex Display declined.', 'success');
     });
@@ -209,7 +210,7 @@ describe('hosted invite states', () => {
         const dialog = elements(mounted!.tree()).find(el => el.type === JoinDetailsDialog)!;
         expect(dialog.props).toMatchObject({ inviteId: '2'.repeat(32), name: 'Alex Display' });
         (dialog.props.onClose as () => void)(); mounted!.render(); mounted!.click('Revoke'); await settle(); mounted!.render();
-        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32)); expect(mounted!.button('Revoke')).toBeUndefined();
+        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), expect.stringMatching(/^ui-/)); expect(mounted!.button('Revoke')).toBeUndefined();
         expect(notify).toHaveBeenCalledWith('Invite to Alex Display revoked.', 'success');
     });
 });
@@ -436,7 +437,9 @@ describe('package invite dialog and button', () => {
         expect(fixtures).not.toHaveBeenCalled(); expect(mounted!.html()).not.toContain('Invite link:'); expect(mounted!.html()).not.toContain('nosblox://');
         expect(mounted!.html()).toContain('social-avatar tint-'); expect(mounted!.html()).not.toContain('friend-avatar');
         mounted!.checkFriend('Alpha'); mounted!.render(); mounted!.checkFriend('Beta'); mounted!.render(); mounted!.click('Send invite'); await settle(); mounted!.render();
-        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft'], ['b'.repeat(64), 'skycraft']]);
+        // One Send invite is one op for every friend it goes to.
+        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)], ['b'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)]]);
+        expect(send.mock.calls[0]![3]).toBe(send.mock.calls[1]![3]);
         expect(notify).toHaveBeenCalledWith('Alpha: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.', 'error');
         expect(notify).toHaveBeenCalledWith('Invite sent to Beta.', 'success'); expect(changed).toHaveBeenCalledOnce();
         expect(mounted!.html()).toContain('Invite results'); expect(text(mounted!.tree())).toContain('Friends receive invites only through a private relay you both use.');
@@ -540,7 +543,7 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         mounted!.click('Join'); await settle(); mounted!.render();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
         expect(dialog()).toBeUndefined();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
     });
     it('an open BO2Rust page follows a join started from Invites (JF7: it stayed on Play)', async () => {
@@ -569,7 +572,7 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         expect(dialog()!.props.running).toBe(true);
         expect(renderToStaticMarkup(dialog()!)).toContain('its window moves into their lobby. Your own lobby stays open');
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust');
         expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
     });
@@ -772,7 +775,7 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(dialog()!.props.running).toBe(true);
         expect(joinPort).not.toHaveBeenCalled();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(dialog()).toBeUndefined();
     });
     it('shows nothing for other packages, ended invites or expired lobbies', async () => {
@@ -888,10 +891,27 @@ describe('invite times, order and history', () => {
         expect(text(groups[1]!)).toContain('Earlier (1)'); expect(text(groups[1]!)).toContain(`SkyCraft · Alex Display · ${supersededText} · 10 min ago`);
         // The newest pending invite from Alex is the one accepted.
         (accepts[1]!.props.onClick as () => void)(); await settle();
-        expect(response).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true);
+        expect(response).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true, expect.stringMatching(/^ui-/));
     });
     it('says when a live invite expires soon', async () => {
         await panel({ received: [got('1', INVITE_TTL_SECS - 180, now())], hosted: [] });
         expect(text(mounted!.tree())).toContain('expires in 3 min');
+    });
+});
+
+// docs/design/diagnostics.md 3 and 4.8: each invite button is one ui.action whose op the backend logs.
+import { pendingDiag, resetDiag } from '../src/diag';
+describe('invite buttons as diagnostics records', () => {
+    it('Accept and Not now record the invite as corr and pass the same op to the backend', async () => {
+        resetDiag();
+        const book = inviteFixtures(now()); book.hosted = [];
+        const pending = book.received.find(invite => invite.state.state === 'pending')!;
+        const { api } = await panel({ received: [pending], hosted: [] });
+        const response = vi.spyOn(api, 'respondInvite');
+        mounted!.click('Accept'); await settle();
+        const accept = pendingDiag().find(record => record.ev === 'ui.action' && record.name === 'accept')!;
+        expect(accept).toMatchObject({ corr: pending.inviteId, page: 'together', package: pending.packageId });
+        expect(response).toHaveBeenCalledExactlyOnceWith(pending.inviteId, true, accept.op);
+        resetDiag();
     });
 });

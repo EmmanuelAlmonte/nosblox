@@ -7,6 +7,7 @@
 import React, { isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pendingDiag, resetDiag } from '../src/diag';
 import { PackageScreen, itemPrimary } from '../src/screens/PackageScreen';
 import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { SetupStepper, currentStep } from '../src/components/setup/SetupStepper';
@@ -411,10 +412,18 @@ describe('BO2Rust on the item page', () => {
         expect(mounted!.button('Play')!.props.disabled).toBe(false);
     });
     it('ready: Play hosts the lobby with one click and no dialog', async () => {
+        resetDiag();
         const { host } = await port('ready');
         mounted!.click('Play'); await settle(); mounted!.render();
-        expect(host).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true });
+        expect(host).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(dialogs()).toHaveLength(0);
+        // docs/design/diagnostics.md 3: the backend logs Play with the op of its ui.action record.
+        const play = pendingDiag().find(record => record.ev === 'ui.action' && record.name === 'play');
+        expect(play).toMatchObject({ page: PORT_ID });
+        expect(host.mock.calls[0]![1].diagOp).toBe(play!.op);
+        // The page's phase and status line are ui.state records (debug); port fields only once port-status answered.
+        expect(pendingDiag().filter(record => record.ev === 'ui.state').map(record => [record.phase, record.port_running])).toContainEqual(['idle', 'false']);
+        resetDiag();
     });
     it('not ready: Set up opens the port steps', async () => {
         const { host } = await port('approval');
@@ -436,7 +445,7 @@ describe('BO2Rust on the item page', () => {
         expect(html).toContain('Failed check: Network');
         const launchPort = vi.spyOn(api, 'launchPort');
         mounted!.click('Test on this PC (2 windows)'); await settle();
-        expect(launchPort).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true });
+        expect(launchPort).toHaveBeenCalledExactlyOnceWith(PORT_ID, { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
     });
     it('the game line names the folder in use, and Change folder opens the game files step', async () => {
         await port('ready');

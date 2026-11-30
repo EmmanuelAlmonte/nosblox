@@ -6,6 +6,7 @@ import { PORT_ID } from '../api/ports';
 import { PortJoinDialog, compatLabel } from './Invites';
 import type { Notify } from './shared';
 import { exactTime, isoTime, receivedSentAt, relativeTime, useMinuteClock } from './inviteTimes';
+import { action as diagAction } from '../diag';
 
 /**
  * A friend's BO2Rust lobby on the BO2Rust page (LX5). Accept opens this page, so the player
@@ -33,8 +34,8 @@ export async function portRunningHere(api: LauncherApi): Promise<boolean> {
  * Starts the confirmed join. It runs on; the BO2Rust page shows its progress and outcome. A
  * refusal that never became the page's task (PORT_BUSY) is said here, not dropped.
  */
-export function startLobbyJoin(api: LauncherApi, invite: ReceivedInvite, notify: Notify): void {
-    void api.joinPort(invite.inviteId, { confirmed: true }).catch((e: unknown) => {
+export function startLobbyJoin(api: LauncherApi, invite: ReceivedInvite, notify: Notify, diagOp?: string): void {
+    void api.joinPort(invite.inviteId, diagOp ? { confirmed: true, diagOp } : { confirmed: true }).catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);
         if (api.portTask(PORT_ID)?.error !== message) notify(inviteErrorMessage(e), 'error');
     });
@@ -103,13 +104,14 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
                 <p><strong><bdi>{lobbyTexts.hosting(name)}</bdi></strong></p>
                 {sent(invite)}
                 <p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
-                {ready ? <div className="actions"><button className="btn btn-play" aria-label={`Join ${name}'s lobby`} onClick={() => void askJoin(invite)}>{lobbyTexts.join}</button></div>
+                {ready ? <div className="actions"><button className="btn btn-play" aria-label={`Join ${name}'s lobby`} onClick={() => { diagAction('join', { page: 'bo2rust', corr: invite.inviteId }); void askJoin(invite); }}>{lobbyTexts.join}</button></div>
                     : <p className="hint">{lobbyTexts.setUp}</p>}
             </li>;
         })}</ul>
-        {joining && <PortJoinDialog name={person(joining.invite)} running={joining.running} cancel={() => setJoining(null)} confirm={() => {
+        {joining && <PortJoinDialog name={person(joining.invite)} running={joining.running} cancel={() => { diagAction('join-cancel', { page: 'bo2rust', corr: joining.invite.inviteId }); setJoining(null); }} confirm={() => {
             const { invite } = joining; setJoining(null);
-            startLobbyJoin(api, invite, notifyRef.current);
+            const op = diagAction('join-confirm', { page: 'bo2rust', corr: invite.inviteId, running: joining.running });
+            startLobbyJoin(api, invite, notifyRef.current, op);
         }}/>}
     </section>;
 }

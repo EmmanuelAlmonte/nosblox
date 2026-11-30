@@ -182,7 +182,8 @@ export interface DownloadConfirmation { confirmed: boolean; expectPlan: string; 
 export interface DownloadResult { package: string; state: string; cached: { filename: string; size: number; sha256: string }[]; }
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; expectApprovals?: string; approveDownload: boolean; approveNative: boolean; }
-export interface ActionConfirmation { confirmed: boolean; }
+/** `diagOp`: the diagnostics op of the player action (src/diag.ts); the backend logs with it. */
+export interface ActionConfirmation { confirmed: boolean; diagOp?: string; }
 /** A join's confirmation. A running game is never closed by a join: its window moves (ports-m4.md SD13). */
 export type PortJoinConfirmation = ActionConfirmation;
 export interface ProgressStep {
@@ -452,14 +453,14 @@ export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
     getPortFolders(id: string): Promise<PortFolders>;
     /** Saves an absolute, existing local folder; the host refuses anything else. */
-    setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders>;
+    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string): Promise<PortFolders>;
     /** Opens the system folder picker (macOS and Windows); null when the player cancels. Saves nothing. */
     pickPortFolder?(id: string, kind: PortFolderKind): Promise<string | null>;
     /**
      * Builds the runtime from the saved BO2Rust folder. New files fail with NATIVE_APPROVAL_REQUIRED
      * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).
      */
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult>;
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult>;
     /** Copies a prepared folder (made by BO2Rust's t6-prepare) into nosblox's data folder and verifies it. */
     importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult>;
     /** Starts 1 server and 2 game windows; resolves once they are up. */
@@ -473,13 +474,13 @@ export interface PortApi {
      */
     joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult>;
     /** The running game window back to this PC's own lobby (`home`) or to the game's menu (`leave`). */
-    switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult>;
-    stopPort(id: string): Promise<PortStopResult>;
+    switchPort(id: string, op: 'home' | 'leave', diagOp?: string): Promise<PortSwitchResult>;
+    stopPort(id: string, diagOp?: string): Promise<PortStopResult>;
     /**
      * Deletes the built runtime and the prepared folder (ports-m4.md P4.4). Saves stay unless
      * `removeSaves`; session logs and native approvals always stay. Refused while a session runs.
      */
-    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult>;
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean; diagOp?: string }): Promise<PortRemoveResult>;
     /** The running or last finished long action for this port, if any. */
     portTask(id: string): PortTask | null;
     /** Calls `listener` whenever a port action starts; returns the unsubscribe function. */
@@ -630,10 +631,10 @@ export interface InviteApi {
      */
     syncInvites(manual?: boolean): Promise<InviteSyncReport>;
     /** Only a contact's hex public key and package id are supplied. Rust owns package facts. */
-    sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>>;
-    respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>>;
+    sendInvite(friend: string, packageId: string, note?: string, diagOp?: string): Promise<SentInvite<HostedInvite>>;
+    respondInvite(id: string, accept: boolean, diagOp?: string): Promise<SentInvite<ReceivedInvite>>;
     sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>>;
-    revokeInvite(id: string): Promise<SentInvite<HostedInvite>>;
+    revokeInvite(id: string, diagOp?: string): Promise<SentInvite<HostedInvite>>;
     /** Local bookkeeping only. Never launches a game. */
     markJoined(id: string): Promise<ReceivedInvite>;
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]>;

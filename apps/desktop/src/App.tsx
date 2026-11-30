@@ -11,6 +11,7 @@ import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
 import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { nav as diagNav, toast as diagToast } from './diag';
 import { Create, Discover, MyGames } from './screens/CatalogScreens';
 import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
@@ -104,6 +105,7 @@ export function App({ api, scenarios, initial }: {
     // Each Toast times itself out (TOAST_MS) and pauses while hovered or focused.
     const notify = (message: string, tone: ToastTone = 'success') => {
         const id = ++toastId.current;
+        diagToast(message, tone);
         setToasts(list => pushToast(list, { id, message, tone }));
     };
     const move = (next: (old: Route) => Route) => { setRoute(next); stage.current?.scrollTo({ top: 0 }); };
@@ -113,6 +115,13 @@ export function App({ api, scenarios, initial }: {
     const open = (id: string, play = false) => move(old => openPackage(old, id, play));
     const summary = useSocialSummary(api, revision + settingsRevision + socialRevision, page === 'together');
     useEffect(() => { stage.current?.focus(); }, [page, packageId]);
+    // ui.nav: every page change, with the package for a game page.
+    const place = page === 'package' ? `package:${packageId}` : page;
+    const lastPlace = useRef<string | null>(null);
+    useEffect(() => {
+        if (lastPlace.current !== place) diagNav(lastPlace.current ?? 'start', place);
+        lastPlace.current = place;
+    }, [place]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
             const target = reviewShortcut(event);

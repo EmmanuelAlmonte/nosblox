@@ -153,7 +153,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     }
     async getPortFolders(id: string): Promise<PortFolders> { await this.read(); this.checkPort(id); return copy(this.portFolders); }
     /** Mock mode reads no folder; it only requires an absolute drive path without "..", like the host's first check. */
-    async setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
+    async setPortFolder(id: string, kind: PortFolderKind, path: string, _diagOp?: string): Promise<PortFolders> {
         await this.read();
         this.checkPort(id);
         const folder = typeof path === 'string' ? path.trim() : '';
@@ -166,7 +166,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         else this.portFolders.source = folder;
         return copy(this.portFolders);
     }
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult> {
         const approve = options?.approve;
         return this.portTasks.run(id, approve ? 'approving' : 'building', async () => {
             this.checkPort(id);
@@ -272,7 +272,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         });
     }
     /** The running lobby's window back home or to the menu; its lobby keeps running. */
-    switchPort(id: string, op: 'home' | 'leave'): Promise<PortSwitchResult> {
+    switchPort(id: string, op: 'home' | 'leave', _diagOp?: string): Promise<PortSwitchResult> {
         return this.portTasks.run(id, 'switching', async () => {
             this.checkPort(id);
             if (op !== 'home' && op !== 'leave') throw new Error('UNKNOWN_SWITCH: choose home or leave');
@@ -286,7 +286,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, sessionId: session.id ?? 'example-session-2', op, state: op === 'home' ? 'admitted' : 'left', server: connection.server };
         });
     }
-    stopPort(id: string): Promise<PortStopResult> {
+    stopPort(id: string, _diagOp?: string): Promise<PortStopResult> {
         return this.portTasks.run(id, 'stopping', async () => {
             this.checkPort(id);
             await this.wait();
@@ -295,7 +295,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         });
     }
     /** Mock mode deletes nothing: the runtime and the prepared folder read as gone; saves are named kept unless chosen. */
-    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult> {
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean; diagOp?: string }): Promise<PortRemoveResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the removal first.'));
         return this.portTasks.run(id, 'removing', async () => {
             this.checkPort(id);
@@ -511,10 +511,11 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures.map(friend => ({ ...friend, ...(friend.packageId ? { joinability: this.packageJoinability(friend.packageId) } : {}) }))); }
     async getInvites() { await this.read(); const book = await this.inviteApi.getInvites(); return this.review === 'empty' ? { hosted: [], received: [] } : book; }
     async syncInvites() { await this.read(); return this.inviteApi.syncInvites(); }
-    async sendInvite(friend: string, packageId: string, note?: string) { await this.read(); return this.inviteApi.sendInvite(friend, packageId, note); }
-    async respondInvite(id: string, accept: boolean) { await this.read(); return this.inviteApi.respondInvite(id, accept); }
+    // `diagOp` is accepted like the desktop's; mock mode writes no diagnostics.
+    async sendInvite(friend: string, packageId: string, note?: string, _diagOp?: string) { await this.read(); return this.inviteApi.sendInvite(friend, packageId, note); }
+    async respondInvite(id: string, accept: boolean, _diagOp?: string) { await this.read(); return this.inviteApi.respondInvite(id, accept); }
     async sendJoinDetails(id: string, join: Join) { await this.read(); return this.inviteApi.sendJoinDetails(id, join); }
-    async revokeInvite(id: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
+    async revokeInvite(id: string, _diagOp?: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
     async markJoined(id: string) { await this.read(); return this.inviteApi.markJoined(id); }
     async resetSignalClockFloor(confirmed: true) { await this.wait(); return this.inviteApi.resetSignalClockFloor(confirmed); }
     async joinCandidates(port: number) { await this.read(); return this.inviteApi.joinCandidates(port); }
