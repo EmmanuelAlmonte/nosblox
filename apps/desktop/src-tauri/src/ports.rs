@@ -472,7 +472,19 @@ impl JoinRequest {
 
 /// `{"schema":"nosblox-port-join/v1","rev","prepared","invite":{t6-join-invite/v1}}`,
 /// at most 4 KiB. Refusals never quote the descriptor.
+/// Without an invite ID (tests; every join names its invite through [`join_request_for`]).
+#[cfg(test)]
 pub(crate) fn join_request(join: &Join) -> Result<JoinRequest, String> {
+    join_request_for(join, None)
+}
+
+/// [`join_request`] naming the Nostr invite it answers (`"inviteId"`, diagnostics.md
+/// section 3): the CLI, its session host and BO2Rust's control `trace` then log the
+/// invite as `corr`. An ID that does not fit `[A-Za-z0-9._:-]{1,96}` is left out.
+pub(crate) fn join_request_for(
+    join: &Join,
+    invite_id: Option<&str>,
+) -> Result<JoinRequest, String> {
     let damaged = || "INVITE_INVALID: This invite's join details are damaged".to_string();
     join.validate().map_err(|_| damaged())?;
     let Join::PortLobby {
@@ -487,9 +499,14 @@ pub(crate) fn join_request(join: &Join) -> Result<JoinRequest, String> {
         return Err(damaged());
     };
     // `validate` admits only a dotted-quad IPv4 host, Crockford code characters and
-    // lowercase hex, so no value needs JSON escaping.
+    // lowercase hex, and the invite ID is checked to `[A-Za-z0-9._:-]`, so no value
+    // needs JSON escaping.
+    let invite_id = invite_id
+        .filter(|id| crate::diag::valid_op(id))
+        .map(|id| format!(r#","inviteId":"{id}""#))
+        .unwrap_or_default();
     let payload = format!(
-        r#"{{"schema":"nosblox-port-join/v1","rev":"{rev}","prepared":"{prepared}","invite":{{"schema":"t6-join-invite/v1","address":"{host}:{port}","code":"{code}","protocol":{protocol}}}}}"#
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{rev}","prepared":"{prepared}","invite":{{"schema":"t6-join-invite/v1","address":"{host}:{port}","code":"{code}","protocol":{protocol}}}{invite_id}}}"#
     )
     .into_bytes();
     if payload.len() > spawn::MAX_STDIN_BYTES {
@@ -2447,4 +2464,4 @@ pub(crate) async fn release_remove(package: String, confirmed: bool) -> Result<R
 
 #[cfg(test)]
 #[path = "ports_tests.rs"]
-mod tests;
+pub(crate) mod tests;

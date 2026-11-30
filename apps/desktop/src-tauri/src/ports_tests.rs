@@ -268,6 +268,15 @@ impl Drop for Fake {
     }
 }
 
+/// Entries the CLI wrote in a data folder, besides its own diagnostics
+/// (`diagnostics/cli.jsonl`, written by every run; docs/design/diagnostics.md).
+pub(crate) fn written(data: &Path) -> usize {
+    fs::read_dir(data)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name() != "diagnostics")
+        .count()
+}
+
 fn os(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
 }
@@ -743,6 +752,13 @@ fn expected_request() -> String {
         r#"{{"schema":"nosblox-port-join/v1","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}}}}"#
     )
 }
+/// The request a join sends: as [`expected_request`] plus the invite (`"inviteId"`,
+/// diagnostics.md section 3).
+fn expected_request_for(invite: &str) -> String {
+    format!(
+        r#"{{"schema":"nosblox-port-join/v1","rev":"{FAKE_REV}","prepared":"{FAKE_DIGEST}","invite":{{"schema":"t6-join-invite/v1","address":"10.0.0.197:4567","code":"{FAKE_CODE}","protocol":7}},"inviteId":"{invite}"}}"#
+    )
+}
 
 fn routed(ip: &str) -> Candidate {
     let ip: IpAddr = ip.parse().unwrap();
@@ -865,6 +881,20 @@ fn hosting_binds_only_the_routed_rfc1918_ipv4_candidate() {
 
 #[test]
 fn the_join_request_is_exact_bounded_and_never_shown() {
+    // With the invite it answers; an ID outside `[A-Za-z0-9._:-]{1,96}` is left out.
+    let invite = "8b".repeat(16);
+    let named = join_request_for(&port_lobby(), Some(&invite)).unwrap();
+    assert_eq!(
+        String::from_utf8(named.payload().to_vec()).unwrap(),
+        expected_request_for(&invite)
+    );
+    for bad in ["has space", "q\"uote", ""] {
+        let request = join_request_for(&port_lobby(), Some(bad)).unwrap();
+        assert_eq!(
+            String::from_utf8(request.payload().to_vec()).unwrap(),
+            expected_request()
+        );
+    }
     let request = join_request(&port_lobby()).unwrap();
     assert_eq!(
         String::from_utf8(request.payload().to_vec()).unwrap(),
@@ -1455,13 +1485,18 @@ fn va10_real_cli_port_status_reaches_the_window_with_reasons_and_evidence() {
     // The lobby host's members still stay in the CLI.
     assert!(sent["session"].get("codeScan").is_some());
     assert!(value["session"].get("codeScan").is_none());
-    assert_eq!(fs::read_dir(&data).unwrap().count(), 0, "port-status wrote");
+    assert_eq!(written(&data), 0, "port-status wrote");
     assert_eq!(
         fs::read_dir(&steam).unwrap().count(),
         0,
         "port-status wrote"
     );
-    // Not recursive: each removal fails if anything was left behind.
+    // The CLI's own diagnostics go first; then, not recursive: each removal fails if
+    // anything else was left behind.
+    let diagnostics = data.join("diagnostics");
+    if diagnostics.exists() {
+        fs::remove_dir_all(&diagnostics).unwrap();
+    }
     for dir in [&data, &steam, &root] {
         fs::remove_dir(dir).unwrap();
     }
@@ -1933,7 +1968,7 @@ async fn ja13_host_invite_join_admit_and_stop_through_the_backend() {
         ),
     );
     let stdin = fs::read_to_string(guest_cli.root.join("stdin.json")).unwrap();
-    assert_eq!(stdin, expected_request());
+    assert_eq!(stdin, expected_request_for(&id));
     let calls = guest_cli.calls();
     let opened = calls
         .iter()
@@ -3164,7 +3199,7 @@ fn real_cli_port_remove_deletes_runtime_and_prepared_folder_and_keeps_saves() {
     // Nothing set up: nothing removed, nothing created.
     let empty = json_of!(ports.remove(PORT_PACKAGE, true, false).unwrap());
     assert_eq!(empty["removed"].as_array().unwrap().len(), 0);
-    assert_eq!(fs::read_dir(&ports.data).unwrap().count(), 0);
+    assert_eq!(written(&ports.data), 0);
     // Synthetic folders in the port's own data folder.
     let port = ports.data.join("ports").join(PORT_PACKAGE);
     for (folder, file) in [

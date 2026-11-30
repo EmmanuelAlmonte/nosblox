@@ -1086,7 +1086,7 @@ impl SocialHub {
             }),
         );
         checked?;
-        ports::join_request(&descriptor.join)
+        ports::join_request_for(&descriptor.join, Some(invite_id))
     }
 }
 

@@ -143,10 +143,9 @@ impl Fixture {
             fs::read(self.game.join("original.ini")).unwrap(),
             b"original settings"
         );
+        // Besides the CLI's own diagnostics (`diagnostics/cli.jsonl`, every run).
         assert_eq!(
-            fs::read_dir(self.bridge.data.as_ref().unwrap())
-                .unwrap()
-                .count(),
+            crate::ports::tests::written(self.bridge.data.as_ref().unwrap()),
             0
         );
     }
