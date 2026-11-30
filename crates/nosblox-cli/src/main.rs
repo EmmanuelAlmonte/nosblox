@@ -1576,8 +1576,23 @@ fn prepare_port(
     let record = runtime::check_launch(data, &package)?;
     // The native approval gate returned success.
     reports::append_lineage(data, &package.id, &view.collected.slots, &mut io::stderr());
+    // The rev-independent launch folder gets the approved outputs now; while a
+    // session runs it keeps the old ones and the next launch updates it. The
+    // output is the same on every run (no list of copied files).
+    let active = match nosblox_core::ports::active::activate(&package, data) {
+        Ok(report) => {
+            json!({"updated":true,"dir":report.dir,"rev":report.rev})
+        }
+        Err(error) => {
+            eprintln!(
+                "Launch folder not updated ({}: {}); the next launch updates it.",
+                error.code, error.message
+            );
+            json!({"updated":false,"code":error.code})
+        }
+    };
     print_json(
-        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
+        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"active":active,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
     )
 }
 fn require_skycraft(id: &str) -> Result<()> {

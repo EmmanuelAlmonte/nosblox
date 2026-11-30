@@ -521,6 +521,9 @@ struct PortStatusOut<'a> {
     package: &'a str,
     content: &'a session::ContentStatus,
     runtime: PortRuntimeOut<'a>,
+    /// The rev-independent launch folder (`active/`): path, rev and whether it holds
+    /// the pinned rev's outputs.
+    active: &'a nosblox_core::ports::active::ActiveStatus,
     prepared: &'a nosblox_core::ports::prepared::PreparedStatus,
     session: &'a session::SessionPresence,
     evidence: Value,
@@ -614,6 +617,7 @@ pub(crate) fn print_port_status(
             diffs: view.diffs_json(),
             unavailable: view.unavailable_json(),
         },
+        active: &status.active,
         prepared: &status.prepared,
         session: &status.session,
         evidence,

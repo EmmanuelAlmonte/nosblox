@@ -182,6 +182,17 @@ fn port_status_json_matches_the_contract_shape() {
             "{member}"
         );
     }
+    // The launch folder (`active/`), empty before the first launch.
+    let active = value.as_object_mut().unwrap().remove("active").unwrap();
+    assert_eq!(active["rev"], serde_json::Value::Null);
+    assert_eq!(active["current"], false);
+    assert_eq!(active["files"], serde_json::json!([]));
+    assert!(
+        active["dir"]
+            .as_str()
+            .unwrap()
+            .ends_with(&["ports", "bo2rust", "active"].join(std::path::MAIN_SEPARATOR_STR))
+    );
     for member in ["reports", "diffs", "unavailable"] {
         assert!(
             value["runtime"]

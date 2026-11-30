@@ -335,7 +335,7 @@ export const portTexts = {
         'Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.',
     ],
     /** Shown everywhere but on a Mac. */
-    firewallLine: 'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join.',
+    firewallLine: 'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join. Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.',
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',

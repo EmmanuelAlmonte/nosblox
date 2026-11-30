@@ -7,6 +7,7 @@ use nosblox_core::{
     Error, Result,
     catalog::Package,
     ports::{
+        active,
         control::{self, ConnectionState, SwitchRequest},
         join::{self, JoinRequest},
         prepared, remove,
@@ -60,6 +61,21 @@ pub fn status(
         yes_no(status.runtime.built),
         yes_no(status.runtime.approved)
     );
+    let active = &status.active;
+    match &active.rev {
+        Some(rev) => println!(
+            "Launch folder: {} (rev {rev}, current {})",
+            active.dir.display(),
+            yes_no(active.current)
+        ),
+        None => println!(
+            "Launch folder: {} (empty; the next launch fills it)",
+            active.dir.display()
+        ),
+    }
+    for file in &active.files {
+        println!("  runs {}", file.display());
+    }
     let prepared = &status.prepared;
     match &prepared.digest {
         Some(digest) => println!(
@@ -146,11 +162,11 @@ pub fn plan(
         {"step": "game", "command": format!("nosblox plan {id} --game-dir <Black Ops 2 folder>"),
          "writes": [], "done": content},
         {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout> --yes --approve-native"),
-         "writes": [layout.runtime_dir(&status.runtime.rev)], "done": built},
+         "writes": [layout.runtime_dir(&status.runtime.rev), active::dir(&layout)], "done": built},
         {"step": "import", "command": format!("nosblox port-assets {id} --import <prepared folder> --yes"),
          "writes": [layout.assets_dir()], "done": imported},
         {"step": "launch", "command": format!("nosblox launch {id} --yes"),
-         "writes": [layout.sessions_dir(), layout.saves_dir()], "done": false},
+         "writes": [active::dir(&layout), layout.sessions_dir(), layout.saves_dir()], "done": false},
     ]);
     if json {
         return print_json(serde_json::json!({

@@ -230,7 +230,7 @@ export function PortPlayControls({ view, phase, devMode, blocked = false, play, 
         </div>
         <ul className="list port-line">
             <li>Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.</li>
-            {!onMac() && <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>}
+            {!onMac() && <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join. Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.</li>}
             {devMode && <li>The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.</li>}
         </ul>
     </div>;

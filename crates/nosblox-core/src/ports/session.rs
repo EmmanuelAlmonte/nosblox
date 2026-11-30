@@ -38,6 +38,7 @@ use crate::{
     Error, Result,
     catalog::{self, GeneratedFile, Package, Port, Role},
     ports::{
+        active,
         control::{self, Connection},
         join::{self, JoinInvite, JoinOutcome, JoinRequest},
         prepared, secret,
@@ -467,6 +468,8 @@ pub struct PortStatus {
     pub package: String,
     pub content: ContentStatus,
     pub runtime: RuntimeStatus,
+    /// The rev-independent folder sessions launch from (`active/`).
+    pub active: active::ActiveStatus,
     /// From the imported folder's receipt only (JF1).
     pub prepared: prepared::PreparedStatus,
     pub session: SessionPresence,
@@ -518,6 +521,11 @@ pub fn port_status(
             check_approved(data_dir, &artifacts).is_ok()
         });
     let session = presence(&layout)?;
+    let active = active::status(
+        &layout,
+        &port.runtime.rev,
+        record.as_ref().map(|record| record.outputs.as_slice()),
+    );
     Ok(PortStatus {
         package: package.id.clone(),
         content,
@@ -527,6 +535,7 @@ pub fn port_status(
             approved,
             outputs: record.map(|record| record.outputs).unwrap_or_default(),
         },
+        active,
         prepared: prepared::status(&layout),
         session,
     })
@@ -715,7 +724,7 @@ impl SessionPlan {
     pub fn describe(&self) -> Vec<String> {
         let what = match (&self.kind, &self.lobby, &self.join) {
             (SessionKind::LobbyHost, Some(lobby), _) => format!(
-                "host for friends from the {} folder on {}, one window, two seats; Windows may ask to allow t6-session",
+                "host for friends from the {} folder on {}, one window, two seats; Windows may ask once to allow t6-session (it runs from one fixed path, so updates do not ask again)",
                 self.content_mode, lobby.bind
             ),
             (SessionKind::Joiner, _, Some(join)) => format!(
@@ -1377,7 +1386,10 @@ pub fn plan_session(
         &roots.tokens(),
         &prepared::reserved_session_names(port),
     )?;
-    let exe = |role: &Role| roots.path(&roots.runtime, &format!("/{}", role.exe.path));
+    // Every role runs from the rev-independent launch folder (`active/`), which
+    // `start` fills with this rev's approved outputs; one firewall rule fits all revs.
+    let launch_root = active::root_of(&roots.runtime)?;
+    let exe = |role: &Role| roots.path(&launch_root, &format!("/{}", role.exe.path));
     let verify_spec = ProcessSpec {
         role: verify.id.clone(),
         instance: 1,
@@ -2171,13 +2183,9 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
                 .existing(&format!("runtime/{}", plan.rev))?
                 .canonicalize()?
         || plan.assets_dir.canonicalize()? != layout.existing("assets")?.canonicalize()?
-        // Every executable is a recorded output; approvals cover exactly the outputs.
-        || [&plan.verify, &plan.server].into_iter().chain(&plan.probe).chain(&plan.clients).any(|spec| {
-            !plan.outputs.iter().any(|output| {
-                Some(spec.exe.clone())
-                    == Roots::join(&plan.runtime_dir, &output.path).ok()
-            })
-        })
+        // Every executable is a recorded output below one launch root; approvals
+        // cover exactly the outputs.
+        || launch_root(&plan).is_none()
         || plan.artifacts.len() != plan.outputs.len()
         || plan
             .artifacts
@@ -2195,6 +2203,31 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
         ));
     }
     Ok(plan)
+}
+
+/// The folder every executable of `plan` runs from, each one a recorded output
+/// below it: the launch folder (`active/`), or the rev's build folder for plans
+/// written before it existed.
+pub(crate) fn launch_root(plan: &SessionPlan) -> Option<PathBuf> {
+    let runs_from = |root: &Path| {
+        [&plan.verify, &plan.server]
+            .into_iter()
+            .chain(&plan.probe)
+            .chain(&plan.clients)
+            .all(|spec| {
+                plan.outputs
+                    .iter()
+                    .any(|output| Some(spec.exe.clone()) == Roots::join(root, &output.path).ok())
+            })
+    };
+    let active = active::root_of(&plan.runtime_dir).ok()?;
+    if runs_from(&active) {
+        Some(active)
+    } else if runs_from(&plan.runtime_dir) {
+        Some(plan.runtime_dir.clone())
+    } else {
+        None
+    }
 }
 
 /// A session whose Job still has running processes.
@@ -2413,6 +2446,16 @@ fn start_session(
         }
     }
     let prepared = (|| -> Result<()> {
+        // The launch folder gets this rev's approved bytes before the plan exists.
+        if launch_root(plan).is_some_and(|root| root != plan.runtime_dir) {
+            active::sync(
+                &layout,
+                &plan.rev,
+                &plan.runtime_dir,
+                &plan.outputs,
+                &plan.artifacts,
+            )?;
+        }
         fs::create_dir_all(layout.saves_dir())?;
         layout.existing("saves")?;
         util::atomic_write(
@@ -2427,16 +2470,19 @@ fn start_session(
             })?,
         )
     })();
-    let spawned = prepared.and_then(|()| spawn_host(&session_dir));
+    let spawned = match prepared {
+        Ok(()) => spawn_host(&session_dir).map_err(|error| ("SESSION_HOST", error)),
+        Err(error) => Err((error.code, error)),
+    };
     let mut probe = match spawned {
         Ok(probe) => probe,
-        Err(error) => {
+        Err((code, error)) => {
             // No session host owns the secret file; nothing will use it.
             let _ = secret::remove_secrets(&session_dir);
             let mut state = SessionState::starting(plan);
             state.phase = Phase::Failed;
             state.error = Some(StateError {
-                code: "SESSION_HOST".into(),
+                code: code.into(),
                 message: error.to_string(),
             });
             let _ = write_state(plan, &state);
@@ -2784,6 +2830,12 @@ pub fn host_session(data_dir: &Path, session_dir: &Path) -> Result<()> {
             "Port sessions require Windows or Unix",
         ))
     }
+}
+
+/// The launch root of a loaded plan (checked by `load_plan`).
+fn planned_root(plan: &SessionPlan) -> Result<PathBuf> {
+    launch_root(plan)
+        .ok_or_else(|| Error::new("SESSION_RECORD", "Session plan does not match its folder"))
 }
 
 /// Exact bytes of one runtime output, read through `file` (both platforms' locks).
@@ -3221,9 +3273,10 @@ pub(in crate::ports) mod sys {
     }
 
     pub(in crate::ports) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+        let root = planned_root(plan)?;
         let mut locks = vec![];
         for output in &plan.outputs {
-            let path = util::safe_join(&plan.runtime_dir, &output.path)?;
+            let path = util::safe_join(&root, &output.path)?;
             let mut file = OpenOptions::new()
                 .read(true)
                 .share_mode(0x1)
@@ -3461,9 +3514,10 @@ mod sys {
     }
 
     pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+        let root = planned_root(plan)?;
         let mut locks = vec![];
         for output in &plan.outputs {
-            let path = util::safe_join(&plan.runtime_dir, &output.path)?;
+            let path = util::safe_join(&root, &output.path)?;
             let mut file = File::open(&path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || fs::symlink_metadata(&path)?.file_type().is_symlink() {
@@ -3962,6 +4016,10 @@ mod host {
                 ));
             }
             self.locks = Some(sys::lock_outputs(self.plan)?);
+            if planned_root(self.plan)? != self.plan.runtime_dir {
+                let layout = Layout::new(data_dir, &self.plan.package)?;
+                active::check_manifest(&layout, &self.plan.rev, &self.plan.outputs)?;
+            }
             check_approved(data_dir, &self.plan.artifacts)?;
             check_prepared_unchanged(self.plan)?;
             self.environment = sys::environment()?;

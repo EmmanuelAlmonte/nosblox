@@ -1,5 +1,5 @@
 //! `nosblox remove <package>` for local-dev ports (ports-m4.md P4.4, P4.6): deletes
-//! the built runtime and the imported prepared folder. Saves stay unless the player
+//! the built runtime, the launch folder (`active/`) and the imported prepared folder. Saves stay unless the player
 //! opts in; session folders (logs) and native approvals always stay.
 
 use super::{
@@ -17,7 +17,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovalTarget {
-    /// `runtime`, `assets`, `saves`, or the name of an earlier leftover folder.
+    /// `runtime`, `active`, `assets`, `saves`, or the name of an earlier leftover folder.
     pub name: String,
     pub path: PathBuf,
     pub files: u64,
@@ -64,7 +64,7 @@ fn plan_in(layout: &Layout, remove_saves: bool) -> Result<RemovalPlan> {
     if fs::symlink_metadata(&port_dir).is_err() {
         return Ok(plan);
     }
-    let mut names = vec!["runtime", "assets"];
+    let mut names = vec!["runtime", "active", "assets"];
     if remove_saves {
         names.push("saves");
     }
@@ -93,7 +93,8 @@ fn plan_in(layout: &Layout, remove_saves: bool) -> Result<RemovalPlan> {
     Ok(plan)
 }
 
-/// Deletes the runtime and the prepared folder (and saves when `remove_saves`).
+/// Deletes the runtime, the launch folder and the prepared folder (and saves when
+/// `remove_saves`).
 /// Refused while a session runs. Every folder is first moved aside, so a file in
 /// use stops the removal before anything is deleted; then the moved folders are
 /// deleted, and any that cannot be are reported and retried by the next removal.

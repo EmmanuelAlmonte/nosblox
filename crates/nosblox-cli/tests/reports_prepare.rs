@@ -265,6 +265,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
     assert_eq!(
         value.as_object().unwrap().keys().collect::<Vec<_>>(),
         [
+            "active",
             "approved",
             "diffs",
             "evidence",

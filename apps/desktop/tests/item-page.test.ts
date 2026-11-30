@@ -429,6 +429,7 @@ describe('BO2Rust on the item page', () => {
         const { api } = await port('join-failed');
         const html = renderToStaticMarkup(mounted!.tree());
         expect(html).toContain('Windows may ask to allow t6-session through the firewall.');
+        expect(html).toContain('Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.');
         expect(html).toContain('role="alert"');
         // The failure notice is its own component now: read its rendered markup (React escapes ').
         expect(html).toContain('Can&#x27;t reach your friend&#x27;s lobby.');

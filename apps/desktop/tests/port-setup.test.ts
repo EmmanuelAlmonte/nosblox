@@ -192,6 +192,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         const page = render(await mockView('ready'));
         expect(page).toContain('Play opens your lobby and your game window.');
         expect(page).toContain('Windows may ask to allow <code>t6-session</code> through the firewall.');
+        expect(page).toContain('Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.');
         expect(page).not.toContain('2 game windows');
         expect(page).not.toContain('<dialog');
         expect(render(await mockView('ready'), { devMode: true })).toContain('The test starts 1 server and 2 game windows on this PC');

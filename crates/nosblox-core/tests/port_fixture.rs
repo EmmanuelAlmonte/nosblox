@@ -131,6 +131,7 @@ fn server(args: &[String]) {
     let keys: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
     fs::write(session.join("server-env.txt"), keys.join("\n")).unwrap();
     fs::write(session.join("server-cwd.txt"), std::env::current_dir().unwrap().to_string_lossy().as_bytes()).unwrap();
+    fs::write(session.join("server-exe.txt"), std::env::current_exe().unwrap().to_string_lossy().as_bytes()).unwrap();
     println!("fixture server stdout");
     eprintln!("fixture server stderr");
     if shutdown.exists() { std::process::exit(9); }
