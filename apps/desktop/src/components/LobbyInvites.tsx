@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
+import type { LauncherApi, PortSession, ReceivedInvite, SocialSnapshot } from '../api/types';
 import { contactName, shortNpub } from '../api/socialMapping';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { PORT_ID } from '../api/ports';
 import { PortJoinDialog, compatLabel } from './Invites';
 import type { Notify } from './shared';
-import { exactTime, isoTime, receivedSentAt, relativeTime, supersededLobbies, useMinuteClock } from './inviteTimes';
+import { exactTime, inThisLobby, isoTime, joinedLobby, receivedSentAt, relativeTime, supersededLobbies, useMinuteClock } from './inviteTimes';
 import { action as diagAction } from '../diag';
 
 /**
@@ -19,6 +19,8 @@ export const lobbyTexts = {
     waiting: (name: string) => `Waiting for ${name}'s lobby details…`,
     waitingHint: (name: string) => `They arrive here by themselves while ${name} hosts. If ${name} has not pressed Play yet, they arrive once ${name} does.`,
     hosting: (name: string) => `${name} is hosting a lobby`,
+    /** Bug 1 (2026-11-30): this PC's window is already in that lobby; no Join. */
+    inLobby: (name: string) => `You're in ${name}'s lobby`,
     join: 'Join',
     setUp: 'Finish the steps on this page to join.',
 };
@@ -64,8 +66,11 @@ export const LOBBY_READ_MS = 5_000;
 /** Otherwise it re-reads slowly, so an expired lobby leaves the list; new invites and details arrive by event. */
 export const LOBBY_IDLE_READ_MS = 30_000;
 
-export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify }) {
+/** `session`: the BO2Rust page's port-status session, so a lobby this PC's window is already in shows no Join. */
+export function LobbyInvites({ api, notify, session = null }: { api: LauncherApi; notify: Notify; session?: PortSession | null }) {
     const [invites, setInvites] = useState<ReceivedInvite[]>([]);
+    /** Every received invite: the one this PC joined is no longer a current lobby but names the lobby it is in. */
+    const [received, setReceived] = useState<ReceivedInvite[]>([]);
     const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
     const [local, setLocal] = useState(false);
     const [joining, setJoining] = useState<{ invite: ReceivedInvite; running: boolean } | null>(null);
@@ -80,7 +85,7 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
                 const [identity, lists] = await Promise.all([api.getIdentity(), api.getInvites()]);
                 if (!live.current) return;
                 setLocal(identity?.kind === 'local');
-                setInvites(currentLobbies(lists.received));
+                setInvites(currentLobbies(lists.received)); setReceived(lists.received);
             }
             catch { /* The Invites list reports errors; this panel shows what it last read. */ }
         };
@@ -99,6 +104,7 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
     // Newest first, as in Play together; each row says when it was sent (exact time on hover).
     const shown = currentLobbies(invites, Date.now()).sort((a, b) => receivedSentAt(b) - receivedSentAt(a));
     if (!local || !shown.length) return null;
+    const here = joinedLobby(received, session);
     const sent = (invite: ReceivedInvite) => { const at = receivedSentAt(invite); return <p className="hint invite-meta">Invited <time className="invite-time" dateTime={isoTime(at)} title={exactTime(at)}>{relativeTime(at, nowSec)}</time></p>; };
     const person = (invite: ReceivedInvite) => {
         const contact = snapshot?.contacts.find(entry => entry.pubkey === invite.host);
@@ -112,6 +118,10 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
         <h2>{lobbyTexts.title}</h2>
         <ul className="invite-list">{shown.map(invite => {
             const name = person(invite);
+            if (inThisLobby(invite, here)) return <li className="invite-item" key={invite.inviteId}>
+                <p role="status"><strong><bdi>{lobbyTexts.inLobby(name)}</bdi></strong></p>
+                {sent(invite)}
+            </li>;
             if (invite.state.state === 'accepted') return <li className="invite-item" key={invite.inviteId}>
                 <p role="status"><span className="loading-dot"/><bdi>{lobbyTexts.waiting(name)}</bdi></p>
                 {sent(invite)}

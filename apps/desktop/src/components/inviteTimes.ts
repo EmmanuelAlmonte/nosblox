@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { HostedInvite, ReceivedInvite } from '../api/types';
+import type { HostedInvite, PortSession, ReceivedInvite } from '../api/types';
 import { PORT_ID } from '../api/ports';
 
 /**
@@ -61,6 +61,48 @@ export function supersededLobbies(received: readonly ReceivedInvite[]): Set<stri
         if (received.some(other => other.packageId === PORT_ID && other.host === invite.host && other.expiresAt > invite.expiresAt)) replaced.add(invite.inviteId);
     }
     return replaced;
+}
+/** `host:port` of a BO2Rust lobby invite's join details, as port-status names a window's server; else null. */
+export function lobbyAddress(invite: ReceivedInvite): string | null {
+    const state = invite.state;
+    if (state.state !== 'joinable' && state.state !== 'joined') return null;
+    const join = state.descriptor.join;
+    return join.kind === 'port-lobby' ? `${join.host}:${join.port}` : null;
+}
+/** The friend whose BO2Rust lobby this PC's game window is in, and that lobby's address. */
+export interface JoinedLobby { invite: ReceivedInvite; server: string; }
+/**
+ * The received invite whose lobby the running window is in (SD13): a lobby host's window connected
+ * `remote`, at the invite's join address. Every received invite counts, replaced ones too: on
+ * 2026-11-30 the 8 GB Mac invited again while its lobby ran, so the older invite, replaced by
+ * supersededLobbies, still named the lobby the 24 GB Mac had joined. A joined invite wins over a
+ * joinable one at the same address. Null when the window is home, on the menu, or none matches.
+ */
+export function joinedLobby(received: readonly ReceivedInvite[], session: PortSession | null | undefined): JoinedLobby | null {
+    const connection = session?.connection;
+    if (!session?.running || session.kind !== 'host' || connection?.state !== 'remote' || !connection.server) return null;
+    const server = connection.server;
+    const matches = received.filter(invite => invite.packageId === PORT_ID && lobbyAddress(invite) === server);
+    const invite = matches.find(entry => entry.state.state === 'joined') ?? matches[0];
+    return invite ? { invite, server } : null;
+}
+/**
+ * True for a live BO2Rust invite from the host whose lobby this PC is already in (bug 1, 2026-11-30):
+ * a pending or accepted one (that host invited again), or join details for that same lobby. It shows
+ * "You're in this lobby" with no Accept or Join. Join details for another lobby of that host are not.
+ */
+export function inThisLobby(invite: ReceivedInvite, lobby: JoinedLobby | null): boolean {
+    if (!lobby || invite.packageId !== PORT_ID || invite.host !== lobby.invite.host) return false;
+    const state = invite.state.state;
+    return state === 'pending' || state === 'accepted' || (state === 'joinable' && lobbyAddress(invite) === lobby.server);
+}
+/**
+ * Whether the Invites panel needs port-status to tell bug 1's case: a live BO2Rust invite from a host
+ * that also sent this PC join details. Otherwise no invite can be for a lobby this PC is in.
+ */
+export function mayBeInLobby(received: readonly ReceivedInvite[]): boolean {
+    const hosts = new Set(received.filter(invite => invite.packageId === PORT_ID && lobbyAddress(invite) !== null).map(invite => invite.host));
+    return received.some(invite => invite.packageId === PORT_ID && hosts.has(invite.host) && ['pending', 'accepted', 'joinable'].includes(invite.state.state));
 }
 export interface ArrangedInvites<T> { current: T[]; earlier: EarlierInvite<T>[]; }
 

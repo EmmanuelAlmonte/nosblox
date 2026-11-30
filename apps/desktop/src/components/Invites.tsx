@@ -7,7 +7,7 @@ import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
 import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
-import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, isoTime, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
+import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, inThisLobby, isoTime, joinedLobby, mayBeInLobby, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite, type JoinedLobby } from './inviteTimes';
 import { action as diagAction, inlineError } from '../diag';
 import './invites.css';
 
@@ -144,6 +144,8 @@ export function PortJoinDialog({ name, confirm, cancel, running = false }: { nam
 export const INVITE_POLL_MS = 15_000;
 /** Faster while an accepted invite waits for its join details (JF7: they took 90 s to show). */
 export const DETAILS_POLL_MS = 5_000;
+/** A live invite from the host whose BO2Rust lobby this PC's window is already in (inThisLobby). */
+export const inLobbyText = "You're in this lobby";
 
 export function Invites({ api, revision, open, notify }: { api: LauncherApi; revision: number; open: (id: string) => void; notify: Notify }) {
     const [lists, setLists] = useState<InviteLists>({ hosted: [], received: [] });
@@ -163,6 +165,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [clockError, setClockError] = useState<string | null>(null);
     const [confirmReset, setConfirmReset] = useState(false);
     const [resetError, setResetError] = useState('');
+    /** The friend's lobby this PC's BO2Rust window is in, when an invite needs to know (bug 1, 2026-11-30). */
+    const [lobby, setLobby] = useState<JoinedLobby | null>(null);
     const session = useRef(0);
     const bookRevision = useRef(0);
     const working = useRef(false);
@@ -226,6 +230,16 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             if (request === session.current && version === bookRevision.current && !working.current) setLists(next);
         }, () => undefined);
     }), [api]);
+    // Bug 1 (2026-11-30): a host invited again while this PC played in its lobby. Port-status is read
+    // only when the invite list changed (open, sync, invites://changed) and such an invite exists; it is
+    // the shared, cached read of the BO2Rust page. A failed read keeps what was shown.
+    const lobbyCheck = mayBeInLobby(lists.received);
+    useEffect(() => {
+        if (!lobbyCheck) { setLobby(null); return; }
+        let live = true;
+        void api.getPortStatus(PORT_ID).then(status => { if (live) setLobby(joinedLobby(lists.received, status.session)); }, () => undefined);
+        return () => { live = false; };
+    }, [api, lists, lobbyCheck]);
     const clock = useMinuteClock();
     // Every error this panel shows inline (background checks never toast) is a diagnostics record.
     useEffect(() => { inlineError('invites', error); }, [error]);
@@ -292,6 +306,9 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const name = person(invite.host, invite.hostNpub); const pkg = title(invite.packageId);
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
                 const when = meta(receivedSentAt(invite), receivedDeadline(invite));
+                if (inThisLobby(invite, lobby)) return <li className="invite-item" key={invite.inviteId}>
+                    <p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}<p className="invite-ready" role="status">{inLobbyText}</p>
+                </li>;
                 return <li className="invite-item" key={invite.inviteId}>
                     {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}{canAct && <div className="actions"><button className="small-btn" disabled={busy} aria-label={`Accept ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('accept', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => { const result = await api.respondInvite(invite.inviteId, true, op); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`); }}>Accept</button><button className="small-btn" disabled={busy} aria-label={`Not now: ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('not-now', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => received((await api.respondInvite(invite.inviteId, false, op)).invite), `Invite from ${name} declined.`); }}>Not now</button></div>}</>}
                     {state.state === 'accepted' && <><p>Waiting for <bdi>{name}</bdi> to send join details</p>{when}</>}
