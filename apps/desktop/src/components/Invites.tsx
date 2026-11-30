@@ -8,7 +8,7 @@ import { Dialog, type Notify } from './shared';
 import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
 import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, isoTime, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
-import { action as diagAction } from '../diag';
+import { action as diagAction, inlineError } from '../diag';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -227,6 +227,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         }, () => undefined);
     }), [api]);
     const clock = useMinuteClock();
+    // Every error this panel shows inline (background checks never toast) is a diagnostics record.
+    useEffect(() => { inlineError('invites', error); }, [error]);
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
     useEffect(() => {
         if (!awaitingDetails) return;

@@ -248,22 +248,38 @@ fn the_inventory_tracks_game_cli_and_desktop_processes_only() {
     ] {
         assert_eq!(tracked(other), None, "{other}");
     }
-    let ps = "  101 Mon Nov 30 12:00:05 2026     /Users/x/ports/bo2rust/active/t6-client\n\
-              202 Sun Nov 29 23:59:59 2026 /bin/zsh\n\
-              303 Tue Dec  1 00:00:00 2026 /Applications/nosblox.app/Contents/MacOS/nosblox-desktop\n\
+    let ps = "  101      01:05     /Users/x/ports/bo2rust/active/t6-client\n\
+              202 1-02:03:04 /bin/zsh\n\
+              303 2-00:00:00 /Applications/nosblox.app/Contents/MacOS/nosblox-desktop\n\
+              404 bad /usr/local/bin/nosblox\n\
               garbage line\n";
-    let procs = parse_ps(ps);
+    let now = 1_796_057_568_000; // 2026-11-30T16:52:48.000Z
+    let procs = parse_ps(ps, now);
     assert_eq!(
         procs
             .iter()
             .map(|proc| (proc.pid, proc.name.as_str()))
             .collect::<Vec<_>>(),
-        [(101, "t6-client"), (303, "nosblox-desktop")]
+        [
+            (101, "t6-client"),
+            (303, "nosblox-desktop"),
+            (404, "nosblox")
+        ]
     );
+    // Start = now minus the elapsed time, in UTC; an unreadable one is unknown.
     assert_eq!(
-        procs[0].started.map(nosblox_diag::rfc3339_ms).as_deref(),
-        Some("2026-11-30T12:00:05.000Z")
+        procs
+            .iter()
+            .map(|proc| proc.started.map(nosblox_diag::rfc3339_ms))
+            .collect::<Vec<_>>(),
+        [
+            Some("2026-11-30T16:51:43.000Z".to_string()),
+            Some("2026-11-28T16:52:48.000Z".to_string()),
+            None
+        ]
     );
+    assert_eq!(etime_secs("1-02:03:04"), Some(93_784));
+    assert_eq!(etime_secs("59"), None);
     assert_eq!(procs[0].exe, "/Users/x/ports/bo2rust/active/t6-client");
     // The live listing runs and keeps only tracked names (the test binary is not one).
     assert!(processes().iter().all(|proc| tracked(&proc.exe).is_some()));

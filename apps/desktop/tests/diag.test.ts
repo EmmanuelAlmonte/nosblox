@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DIAG_BATCH, DIAG_FLUSH_MS, DIAG_QUEUE, action, errorCode, flushDiag, nav, newOp, pendingDiag, record, redactText, resetDiag, setDiagSink, state, toast, uiError, watchErrors, type DiagRecord } from '../src/diag';
+import { DIAG_BATCH, DIAG_FLUSH_MS, DIAG_QUEUE, action, errorCode, flushDiag, inlineError, nav, newOp, pendingDiag, record, redactText, resetDiag, setDiagSink, state, toast, uiError, watchErrors, type DiagRecord } from '../src/diag';
 import { TauriApi } from '../src/api/tauri';
 import { MockApi } from '../src/api/mock';
 
@@ -62,6 +62,16 @@ describe('window diagnostics', () => {
         expect(redactText('a\nb')).toBe('a b');
         expect(redactText(`id ${'8b'.repeat(16)}`)).toBe(`id ${'8b'.repeat(16)}`);
         expect(errorCode('PORT_BUSY: wait')).toBe('PORT_BUSY'); expect(errorCode('Invite sent.')).toBeUndefined();
+    });
+    it('sends an error at once and records inline errors as toasts of their own kind', () => {
+        vi.useFakeTimers();
+        const sink = vi.fn(); setDiagSink(sink);
+        nav('a', 'b'); uiError('crash');
+        expect(sink).toHaveBeenCalledOnce();
+        expect((sink.mock.calls[0]![0] as DiagRecord[]).map(r => r.ev)).toEqual(['ui.nav', 'ui.error']);
+        inlineError('invites', ''); expect(pendingDiag()).toHaveLength(0);
+        inlineError('invites', 'RELAY_RATE_LIMITED: try again soon');
+        expect(pendingDiag()).toEqual([{ ev: 'ui.toast', lvl: 'warn', text: 'RELAY_RATE_LIMITED: try again soon', kind: 'inline-error', place: 'invites', code: 'RELAY_RATE_LIMITED' }]);
     });
     it('records uncaught errors and unhandled rejections', () => {
         const listeners: Record<string, (event: unknown) => void> = {};

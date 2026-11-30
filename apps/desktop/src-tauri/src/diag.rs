@@ -253,6 +253,9 @@ const POLLED: [&str; 5] = [
     "status",
     "components",
 ];
+/// Answers of a polled command that are an expected state, not a failure: no lobby
+/// runs, or its window plays in a friend's lobby. Debug records too.
+const EXPECTED: [&str; 2] = ["SESSION_NOT_RUNNING", "LOBBY_AWAY"];
 
 /// One `cli.call` record. `stdin` is the payload's byte count; a run that carried one
 /// keeps only the error code of its stderr (the payload may hold a join code).
@@ -266,6 +269,7 @@ pub(crate) fn cli_call(
 ) {
     let cmd = args.first().map(String::as_str).unwrap_or_default();
     let level = match result {
+        Err(error) if POLLED.contains(&cmd) && EXPECTED.contains(&code_of(error)) => Level::Debug,
         Err(_) => Level::Warn,
         Ok(_) if POLLED.contains(&cmd) => Level::Debug,
         Ok(_) => Level::Info,
@@ -484,7 +488,11 @@ pub(crate) fn discrepancy_due(reason: &str) -> bool {
 }
 
 /// The running game processes (`t6-*`), compared before and after a lobby switch.
+/// Empty (and nothing listed) while warnings are not logged.
 pub(crate) fn game_pids() -> Vec<u32> {
+    if !nosblox_diag::enabled(Level::Warn) {
+        return vec![];
+    }
     processes()
         .into_iter()
         .filter(|proc| proc.name.starts_with("t6-"))
@@ -663,12 +671,15 @@ fn list_processes() -> Vec<Proc> {
     let output = Command::new("/bin/ps")
         .env_clear()
         .env("LC_ALL", "C")
-        .args(["-axww", "-o", "pid=,lstart=,comm="])
+        .args(["-axww", "-o", "pid=,etime=,comm="])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
     match output {
-        Ok(output) if output.status.success() => parse_ps(&String::from_utf8_lossy(&output.stdout)),
+        Ok(output) if output.status.success() => parse_ps(
+            &String::from_utf8_lossy(&output.stdout),
+            unix_ms(SystemTime::now()).unwrap_or(0),
+        ),
         _ => vec![],
     }
 }
@@ -678,50 +689,45 @@ fn list_processes() -> Vec<Proc> {
     vec![]
 }
 
-/// `ps -o pid=,lstart=,comm=` lines: pid, a five-word start time
-/// (`Mon Nov 30 12:00:00 2026`), then the executable.
+/// `ps -o pid=,etime=,comm=` lines: pid, the time since the process started
+/// (`[[dd-]hh:]mm:ss`), then the executable. The start is `now_ms` minus that, so it is
+/// UTC on every machine (to the second), unlike `lstart`, which is local time.
 #[cfg(any(unix, test))]
-pub(crate) fn parse_ps(text: &str) -> Vec<Proc> {
+pub(crate) fn parse_ps(text: &str, now_ms: u64) -> Vec<Proc> {
     text.lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
             let pid = words.next()?.parse().ok()?;
-            let start: Vec<&str> = words.by_ref().take(5).collect();
+            let elapsed = words.next().and_then(etime_secs);
             let exe = words.collect::<Vec<_>>().join(" ");
             let name = tracked(&exe)?;
             Some(Proc {
                 pid,
                 name,
                 exe,
-                started: (start.len() == 5).then(|| lstart_ms(&start)).flatten(),
+                started: elapsed.and_then(|secs| now_ms.checked_sub(secs * 1000)),
             })
         })
         .collect()
 }
 
-/// `Mon Nov 30 12:00:00 2026` (local time) as Unix ms, assuming UTC when the offset is
-/// unknown; good enough to tell a restarted process from the same one.
+/// `ps` elapsed time `[[dd-]hh:]mm:ss` in seconds.
 #[cfg(any(unix, test))]
-fn lstart_ms(words: &[&str]) -> Option<u64> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let month = MONTHS.iter().position(|m| *m == words[1])? as i64 + 1;
-    let day: i64 = words[2].parse().ok()?;
-    let mut hms = words[3].split(':').map(|part| part.parse::<i64>().ok());
-    let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
-    let year: i64 = words[4].parse().ok()?;
-    // Days from civil (Howard Hinnant).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(((days * 24 + h) * 60 + m) * 60 + s)
-        .ok()
-        .map(|secs| secs * 1000)
+fn etime_secs(text: &str) -> Option<u64> {
+    let (days, clock) = match text.split_once('-') {
+        Some((days, clock)) => (days.parse::<u64>().ok()?, clock),
+        None => (0, text),
+    };
+    let parts: Vec<u64> = clock
+        .split(':')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, s) = match parts[..] {
+        [m, s] => (0, m, s),
+        [h, m, s] => (h, m, s),
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + m) * 60 + s)
 }
 
 // ---- ui.* from the window --------------------------------------------------------

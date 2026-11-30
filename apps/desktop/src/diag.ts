@@ -100,7 +100,8 @@ export function record(ev: `ui.${'nav' | 'action' | 'toast' | 'state' | 'error'}
         }
         queue.push(entry);
         if (queue.length > DIAG_QUEUE) queue = queue.slice(-DIAG_QUEUE);
-        if (queue.length >= DIAG_BATCH) flushDiag(); else schedule();
+        // An error goes at once: the window may not live through the next second.
+        if (queue.length >= DIAG_BATCH || ev === 'ui.error') flushDiag(); else schedule();
     } catch { /* Diagnostics never fail the window. */ }
 }
 
@@ -121,6 +122,10 @@ export function action(name: string, context: { page?: string; corr?: string; [k
     return op;
 }
 export function nav(from: string, to: string, extra: Fields = {}): void { record('ui.nav', { from, to, ...extra }); }
+/** An error shown inline on a page (not a toast), once per new text; `place` names where. */
+export function inlineError(place: string, text: string): void {
+    if (text) record('ui.toast', { text, kind: 'inline-error', place, code: errorCode(text) }, { lvl: 'warn' });
+}
 export function toast(text: string, kind: string): void {
     record('ui.toast', { text, kind, code: errorCode(text) }, { lvl: kind === 'error' ? 'warn' : 'info' });
 }

@@ -1853,7 +1853,7 @@ pub(crate) async fn join(
         )
         .await?;
     }
-    let pids_before = off_runtime(|| Ok(crate::diag::game_pids())).await?;
+    let pids_before = game_pids().await;
     let switching = ports.clone();
     let switch_started = std::time::Instant::now();
     let result = off_runtime(move || switching.switch_join(&request)).await;
@@ -1878,7 +1878,7 @@ pub(crate) async fn join(
     let view = switch_view(&output, Some(&invite_id))?;
     // A running window moves (SD13): same session, same game processes.
     if before.running {
-        let pids_after = off_runtime(|| Ok(crate::diag::game_pids())).await?;
+        let pids_after = game_pids().await;
         crate::diag::check_switch(
             "join",
             Some(&invite_id),
@@ -1914,7 +1914,7 @@ pub(crate) async fn switch(
     }
     let log = ports.clone();
     let asked = op.clone();
-    let pids_before = off_runtime(|| Ok(crate::diag::game_pids())).await?;
+    let pids_before = game_pids().await;
     let session_before = crate::diag::last_port()
         .filter(|seen| seen.running)
         .and_then(|seen| seen.session);
@@ -1927,7 +1927,7 @@ pub(crate) async fn switch(
         Some(started.elapsed()),
     );
     let view = switch_view(&result?, None)?;
-    let pids_after = off_runtime(|| Ok(crate::diag::game_pids())).await?;
+    let pids_after = game_pids().await;
     crate::diag::check_switch(
         &op,
         None,
@@ -1939,6 +1939,14 @@ pub(crate) async fn switch(
         log.sent(hub, hub.send_port_sessions().await);
     }
     Ok(view)
+}
+
+/// The game processes for a switch's diagnostics check: off the async runtime, empty
+/// when diagnostics are off or the listing fails. Never fails the switch.
+async fn game_pids() -> Vec<u32> {
+    off_runtime(|| Ok(crate::diag::game_pids()))
+        .await
+        .unwrap_or_default()
 }
 
 /// `port_stop` (P4.6): as slice 1, then the host's session-sent BO2Rust invites are
