@@ -217,6 +217,8 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
     let guest = Keys::generate();
     let stranger = Keys::generate();
     let invite_id;
+    let second_id;
+    let short_id;
     {
         let (good, url) = relay(false).await;
         let (busy, busy_url) = relay(true).await;
@@ -273,6 +275,20 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
             .await
             .unwrap();
         invite_id = hosted.invite_id.clone();
+        // A second invite for the same package: shown as superseding the first
+        // (or superseded by it), then declined.
+        let (second, _) = host_signal
+            .invite(
+                &guest.public_key(),
+                "skycraft".into(),
+                "0.1.2".into(),
+                Some(HASH.into()),
+                None,
+                86_400,
+            )
+            .await
+            .unwrap();
+        second_id = second.invite_id;
 
         // A stranger's invite and an expired one from the host, put straight on
         // the relay: both are refused, and the logs say why and from whom.
@@ -311,8 +327,9 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
             .sync_inbox_with("manual", Some("op-test-guest-1"))
             .await
             .unwrap();
-        assert_eq!(report.flow_applied, 1);
+        assert_eq!(report.flow_applied, 2);
         guest_signal.respond(&invite_id, true).await.unwrap();
+        guest_signal.respond(&second_id, false).await.unwrap();
         host_signal
             .sync_inbox_with("check", Some("op-test-host-1"))
             .await
@@ -343,7 +360,13 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
             .await
             .unwrap();
         assert!(matches!(
-            guest_signal.invites().received[0].state,
+            guest_signal
+                .invites()
+                .received
+                .iter()
+                .find(|entry| entry.invite_id == invite_id)
+                .unwrap()
+                .state,
             ReceivedInviteState::Joinable { .. }
         ));
         guest_signal.mark_joined(&invite_id).await.unwrap();
@@ -355,6 +378,21 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
         guest_signal.sync_inbox().await.unwrap();
         // A background check: the busy relay is now in back-off.
         let _ = guest_signal.check_inbox().await;
+        // An invite with a one-second lifetime expires on the host's next sync.
+        let (short, _) = host_signal
+            .invite(
+                &guest.public_key(),
+                "skycraft".into(),
+                "0.1.2".into(),
+                None,
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        host_signal.sync_inbox().await.unwrap();
+        short_id = short.invite_id;
 
         wait_for(&diag, "presence.received", |_| true).await;
         wait_for(&diag, "signal.live", |r| r["step"] == "open").await;
@@ -432,7 +470,7 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
         r["op"] == "op-test-guest-1" && r["purpose"] == "manual"
     });
     expect(&records, "signal.sync.done", |r| {
-        r["op"] == "op-test-guest-1" && r["accepted"] == 1
+        r["op"] == "op-test-guest-1" && r["accepted"] == 2
     });
     expect(&records, "signal.sync.event", |r| {
         corr(r) && r["outcome"] == "accepted" && r["flow"] == "applied" && r["type"] == "invite"
@@ -455,7 +493,25 @@ async fn a_fixture_flow_is_traceable_by_invite_id_and_leaks_no_secret() {
         corr(r) && r["to"] == key(&guest).as_str() && r["has_note"] == true
     });
     expect(&records, "invite.received", |r| {
-        corr(r) && r["from"] == key(&host).as_str() && r["pending_from_same"] == 0
+        corr(r) && r["from"] == key(&host).as_str() && r["state"] == "pending"
+    });
+    // Whichever of the two applied second names the other as superseded.
+    let later = expect(&records, "invite.received", |r| r["pending_from_same"] == 1);
+    let (first, other) = if later["corr"] == invite_id.as_str() {
+        (&second_id, &invite_id)
+    } else {
+        (&invite_id, &second_id)
+    };
+    assert_eq!(later["corr"], other.as_str());
+    assert_eq!(later["superseded"][0], first.as_str());
+    expect(&records, "invite.decline", |r| {
+        r["corr"] == second_id.as_str() && r["direction"] == "out"
+    });
+    expect(&records, "invite.decline", |r| {
+        r["corr"] == second_id.as_str() && r["direction"] == "in"
+    });
+    expect(&records, "invite.expired", |r| {
+        r["corr"] == short_id.as_str() && r["direction"] == "out" && r["was"] == "invited"
     });
     expect(&records, "invite.accept", |r| {
         corr(r) && r["direction"] == "out"

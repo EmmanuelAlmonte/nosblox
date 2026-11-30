@@ -33,7 +33,7 @@ use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
 use nostr_sdk::relay::{Relay, RelayNotification, RelayStatus};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -204,8 +204,9 @@ impl SocialService {
         result
     }
 
-    /// `friends.sync`: contacts, which of them follow back (one extra relay
-    /// read, made only while diagnostics record info), resolved profiles.
+    /// `friends.sync`: contacts and resolved profiles; at debug also which
+    /// contacts follow back (one extra relay read per sync, made only while
+    /// diagnostics record debug, as on the development machines).
     async fn log_friends_sync(&self, report: &SyncReport, started: Instant) {
         if !enabled(Level::Info) {
             return;
@@ -227,9 +228,15 @@ impl SocialService {
         let read = self.urls(&state, true, false);
         drop(state);
         let owner = self.identity.public_key();
+        let checked = enabled(Level::Debug);
         let mut follows_back = BTreeSet::new();
         let mut back_failed = 0;
-        for chunk in contacts.chunks(PROFILE_FETCH_CHUNK) {
+        let chunks = if checked {
+            contacts.chunks(PROFILE_FETCH_CHUNK).collect()
+        } else {
+            vec![]
+        };
+        for chunk in chunks {
             let (events, answered, _) = self
                 .fetch(
                     read.clone(),
@@ -271,15 +278,20 @@ impl SocialService {
                 .filter(|pk| !follows_back.contains(pk))
                 .collect(),
         );
+        let (followers, mutual, one_way) = if checked {
+            (json!(follows_back.len()), json!(mutual), json!(one_way))
+        } else {
+            (Value::Null, Value::Null, Value::Null)
+        };
         rec(
             Level::Info,
             "friends.sync",
             None,
             json!({
                 "key": key(&owner.to_hex()),
-                "contacts": contacts.len(), "followers": follows_back.len(),
+                "contacts": contacts.len(), "followers": followers,
                 "mutual": mutual, "one_way": one_way,
-                "follow_back_checked": back_failed == 0,
+                "follow_back_checked": checked && back_failed == 0,
                 "profiles_resolved": resolved,
                 "relays": {
                     "answered": report.answered.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),

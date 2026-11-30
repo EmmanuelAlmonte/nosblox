@@ -2570,9 +2570,13 @@ impl SignalService {
         }
         accepted.sort();
         rejected.sort_by(|a, b| a.url.cmp(&b.url));
+        // Presence is refreshed every few minutes per friend: debug.
+        let presence = event.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND);
         rec(
             if accepted.is_empty() {
                 Level::Warn
+            } else if presence {
+                Level::Debug
             } else {
                 Level::Info
             },
