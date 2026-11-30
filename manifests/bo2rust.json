@@ -81,6 +81,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/a99fe320a51676b4a553f67fa3f274c73ef93c6d",
       "checked_on": "2026-11-30",
       "note": "7cbe7024 plus two commits (branch nosblox/runtime-switch, local only, not on origin): a --lobby t6-session tolerates isolated overrun batches (resync and log; still fails on one lag over 3 s, over 5 s in total or more than 4 overruns per minute) instead of ending the match after one slow batch; peer-drop warnings print before a failure exit (LX7 live run 2026-11-30: PC 1's lobby server exited after a guest left mid-match). Launch arguments and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "e6daf32152360e2feb27ee3892ba83f32e80a15a",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/e6daf32152360e2feb27ee3892ba83f32e80a15a",
+      "checked_on": "2026-11-30",
+      "note": "a99fe320 plus three commits (branch nosblox/runtime-switch, local only, not on origin): a reachable t6-session bind logs its exe path (aa954d3c); client and lobby server print DIAG JSON lines (docs/design/diagnostics.md section 5: connections, admissions, rejections, lobby and match state, control commands, stalls, exits); control commands accept an optional trace field. Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
     }
   ],
   "status": {
@@ -129,7 +138,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "a99fe320a51676b4a553f67fa3f274c73ef93c6d",
+      "rev": "e6daf32152360e2feb27ee3892ba83f32e80a15a",
       "build": {
         "tool": "cargo",
         "args": [
