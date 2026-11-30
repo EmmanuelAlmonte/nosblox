@@ -52,6 +52,9 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .env("NOSBLOX_DATA_DIR", &self.data)
             .arg("--steam-root")
             .arg(self.root.join("steam"))
@@ -1139,6 +1142,9 @@ fn run_port(setup: &Setup, args: &[&str]) -> Output {
     let steam = setup.root.join("empty-steam");
     fs::create_dir_all(&steam).unwrap();
     Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--data-dir")
         .arg(&setup.data)
         .arg("--steam-root")

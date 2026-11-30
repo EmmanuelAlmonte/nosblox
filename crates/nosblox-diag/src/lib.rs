@@ -92,6 +92,8 @@ static THRESHOLD: AtomicU8 = AtomicU8::new(255);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static IDS: AtomicU64 = AtomicU64::new(0);
+/// This process's default `op` (see [`set_op`]).
+static OP: Mutex<Option<String>> = Mutex::new(None);
 
 fn sink() -> &'static Mutex<Option<Sink>> {
     SINK.get_or_init(|| Mutex::new(None))
@@ -126,16 +128,7 @@ pub fn init(component: &str, data_dir: &Path) -> Option<PathBuf> {
         *lock() = None;
         return None;
     };
-    let host = std::env::var("NOSBLOX_DIAG_HOST")
-        .ok()
-        .filter(|host| !host.trim().is_empty())
-        .or_else(|| {
-            config
-                .get("host")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(host_name);
+    let host = label(&config);
     let _ = fs::create_dir_all(&dir);
     *lock() = Some(Sink {
         component: component.to_owned(),
@@ -146,6 +139,58 @@ pub fn init(component: &str, data_dir: &Path) -> Option<PathBuf> {
     });
     THRESHOLD.store(level as u8, Ordering::SeqCst);
     Some(dir)
+}
+
+/// The machine label records get for `data_dir`: `NOSBLOX_DIAG_HOST`, else the diag
+/// folder's `config.json` `"host"`, else the OS host name. Readers (`diag export`)
+/// use it for lines that carry no `host` of their own.
+pub fn host_label(data_dir: &Path) -> String {
+    clip(&label(&read_config(&dir_for(data_dir))), 64)
+}
+
+fn label(config: &Map<String, Value>) -> String {
+    std::env::var("NOSBLOX_DIAG_HOST")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+        .or_else(|| {
+            config
+                .get("host")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(host_name)
+}
+
+/// Sets this process's default `op`: records written without an explicit `op` get
+/// it (a CLI run started for one UI action, `NOSBLOX_DIAG_OP`). `None` clears it.
+pub fn set_op(op: Option<&str>) {
+    let mut guard = OP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = op.filter(|op| !op.is_empty()).map(|op| clip(op, 96));
+}
+
+/// This process's default `op`, if one is set.
+pub fn op() -> Option<String> {
+    OP.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// `value` when it is a safe correlation or trace ID: 1 to 96 characters of
+/// `[A-Za-z0-9._:-]` (the `trace` of `bo2rust-client-control/v1`, spec section 5).
+pub fn trace_id(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 96
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')))
+    .then_some(value)
+}
+
+/// Stops this process's sink and closes its file (a test before it deletes the
+/// folder, a process at its end). Records after it are dropped until [`init`].
+pub fn close() {
+    *lock() = None;
+    THRESHOLD.store(255, Ordering::SeqCst);
 }
 
 /// Whether a record at `level` would be written now.
@@ -165,6 +210,11 @@ pub fn record(level: Level, event: &str, corr: Option<&str>, op: Option<&str>, f
     if !enabled(level) {
         return;
     }
+    let default_op = match op {
+        Some(op) if !op.is_empty() => None,
+        _ => self::op(),
+    };
+    let op = op.filter(|op| !op.is_empty()).or(default_op.as_deref());
     let mut guard = lock();
     let Some(sink) = guard.as_mut() else {
         return;
@@ -413,6 +463,17 @@ mod tests {
     }
 
     #[test]
+    fn trace_ids_are_checked() {
+        assert_eq!(trace_id("8bbff5a5"), Some("8bbff5a5"));
+        assert_eq!(trace_id("cli-19a2b-1f0-3"), Some("cli-19a2b-1f0-3"));
+        assert_eq!(trace_id("a:b.c_d"), Some("a:b.c_d"));
+        assert_eq!(trace_id(""), None);
+        assert_eq!(trace_id("has space"), None);
+        assert_eq!(trace_id("quote\""), None);
+        assert_eq!(trace_id(&"x".repeat(97)), None);
+    }
+
+    #[test]
     fn levels_parse() {
         assert_eq!(Level::parse("off"), Some(None));
         assert_eq!(Level::parse("DEBUG"), Some(Some(Level::Debug)));
@@ -442,12 +503,29 @@ mod tests {
         assert_eq!(line["corr"], "corr-1");
         assert_eq!(line["op"], "op-1");
         assert_eq!(line["n"], 1);
+        set_op(Some("op-default"));
+        info("test.default_op", None, Value::Null);
+        record(
+            Level::Info,
+            "test.own_op",
+            None,
+            Some("op-own"),
+            Value::Null,
+        );
+        set_op(None);
+        let text = fs::read_to_string(dir.join("diagnostics").join("unit.jsonl")).unwrap();
+        let ops: Vec<Value> = text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["op"].clone())
+            .collect();
+        assert_eq!(ops, vec![json!("op-default"), json!("op-own")]);
         assert_ne!(line["ts"], "ignored");
         assert!(line["long"].as_str().unwrap().chars().count() <= MAX_TEXT + 1);
         rotate(&dir.join("diagnostics"), "unit");
         assert!(dir.join("diagnostics").join("unit.1.jsonl").exists());
-        *lock() = None;
-        THRESHOLD.store(255, Ordering::SeqCst);
+        close();
+        assert!(!enabled(Level::Error));
         let _ = fs::remove_dir_all(&dir);
     }
 }

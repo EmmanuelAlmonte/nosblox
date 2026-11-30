@@ -17,6 +17,13 @@
 //! command, a status, this module's output or an error (SD8). Status and current files
 //! come from the game, so they are read bounded and strictly, and only their closed
 //! set of values is passed on: never their free text.
+//!
+//! Each command carries an optional `trace` (at most 96 characters of
+//! `[A-Za-z0-9._:-]`): the Nostr invite ID for a join when the request names one,
+//! else this process's diagnostics `op`. The window echoes it in its `DIAG` lines, so
+//! one trace follows a switch across both programs (docs/design/diagnostics.md 3, 5).
+//! Diagnostics records: `switch.cmd`, `switch.status` (each status change this
+//! process sees), `switch.current` and `switch.result`.
 
 use super::{
     join::JoinRequest,
@@ -216,7 +223,7 @@ impl StatusState {
     pub fn is_final(self) -> bool {
         !matches!(self, Self::Connecting)
     }
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
             Self::Admitted => "admitted",
@@ -427,6 +434,7 @@ fn write_command(
     control: &Path,
     session_dir: &Path,
     request: &SwitchRequest,
+    trace: Option<&str>,
 ) -> Result<(u32, Option<PathBuf>)> {
     let mut seq = highest_seq(control, read_current(session_dir).as_ref())?;
     for _ in 0..MAX_CLAIMS {
@@ -439,6 +447,9 @@ fn write_command(
             "seq": seq,
             "op": request.op(),
         });
+        if let Some(trace) = trace.and_then(nosblox_diag::trace_id) {
+            command["trace"] = trace.into();
+        }
         if let SwitchRequest::Join(join) = request {
             command["server"] = join.invite().address().to_string().into();
             command["code_file"] = format!("join-{seq}.token").into();
@@ -506,6 +517,66 @@ pub fn switch_within(
     request: SwitchRequest,
     timeout: Duration,
 ) -> Result<SwitchReport> {
+    let started = Instant::now();
+    let invite = match &request {
+        SwitchRequest::Join(join) => join.invite_id(),
+        SwitchRequest::Home | SwitchRequest::Leave => None,
+    };
+    let op = nosblox_diag::op();
+    // The invite for a join, else this process's op; neither when it is not a safe ID.
+    let trace = invite
+        .or(op.as_deref())
+        .and_then(nosblox_diag::trace_id)
+        .map(str::to_owned);
+    let result = switch_traced(package, data_dir, request, timeout, trace.as_deref());
+    let mut fields = match &result {
+        Ok(report) => serde_json::json!({"ok": true, "session": report.session_id,
+            "switch_seq": report.seq, "state": report.state, "server": report.server,
+            "own": report.own, "player": report.player, "code_scan": report.code_scan}),
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["ok"] = false.into();
+            fields
+        }
+    };
+    fields["op"] = serde_json::to_value(request.op()).unwrap_or_default();
+    fields["trace"] = trace.clone().into();
+    fields["ms"] = super::diag::ms(started).into();
+    let corr = invite
+        .map(str::to_owned)
+        .or_else(|| result.as_ref().ok().map(|report| report.session_id.clone()));
+    nosblox_diag::record(
+        if result.is_ok() {
+            nosblox_diag::Level::Info
+        } else {
+            nosblox_diag::Level::Warn
+        },
+        "switch.result",
+        corr.as_deref(),
+        None,
+        fields,
+    );
+    result
+}
+
+/// `switch.current` for `session`: where its window is now (`current.json`).
+pub(crate) fn log_current(session: &str, current: &Connection, seen_by: &str) {
+    nosblox_diag::info(
+        "switch.current",
+        Some(session),
+        serde_json::json!({"session": session, "state": current.state,
+            "server": current.server, "player": current.player,
+            "last_seq": current.last_seq, "seen_by": seen_by}),
+    );
+}
+
+fn switch_traced(
+    package: &Package,
+    data_dir: &Path,
+    request: SwitchRequest,
+    timeout: Duration,
+    trace: Option<&str>,
+) -> Result<SwitchReport> {
     let target = find_target(package, data_dir)?;
     if let SwitchRequest::Join(join) = &request {
         check_join(&target.plan, join)?;
@@ -513,8 +584,26 @@ pub fn switch_within(
     let session_dir = target.plan.session_dir.clone();
     let control = control_dir(&session_dir);
     secret::ensure_user_only_dir(&control)?;
-    let (seq, code_file) = write_command(&control, &session_dir, &request)?;
-    let outcome = wait_final(package, data_dir, &target, seq, timeout);
+    let (seq, code_file) = write_command(&control, &session_dir, &request, trace)?;
+    let corr = match &request {
+        SwitchRequest::Join(join) => join.invite_id().unwrap_or(&target.id),
+        SwitchRequest::Home | SwitchRequest::Leave => &target.id,
+    }
+    .to_owned();
+    nosblox_diag::info(
+        "switch.cmd",
+        Some(&corr),
+        serde_json::json!({"session": target.id, "switch_seq": seq, "op": request.op(),
+            "server": match &request {
+                SwitchRequest::Join(join) => Some(join.invite().address().to_string()),
+                SwitchRequest::Home | SwitchRequest::Leave => None,
+            },
+            "trace": trace.and_then(nosblox_diag::trace_id)}),
+    );
+    let outcome = wait_final(package, data_dir, &target, seq, timeout, &corr);
+    if let Some(current) = read_current(&session_dir) {
+        log_current(&target.id, &current, "switch");
+    }
     // The friend's code is scanned for, then deleted, whatever the outcome.
     let code_scan = match (&request, &code_file) {
         (SwitchRequest::Join(join), Some(file)) => {
@@ -563,11 +652,33 @@ fn wait_final(
     target: &Target,
     seq: u32,
     timeout: Duration,
+    corr: &str,
 ) -> Result<Status> {
     let deadline = Instant::now() + timeout;
     let mut checked = Instant::now();
+    let mut seen: Option<Status> = None;
     loop {
-        if let Some(status) = read_status(&target.plan.session_dir, seq)
+        let status = read_status(&target.plan.session_dir, seq);
+        if let Some(status) = &status
+            && seen.as_ref() != Some(status)
+        {
+            // Each status change this process sees; only the closed values.
+            nosblox_diag::record(
+                if status.state == StatusState::Failed {
+                    nosblox_diag::Level::Warn
+                } else {
+                    nosblox_diag::Level::Info
+                },
+                "switch.status",
+                Some(corr),
+                None,
+                serde_json::json!({"session": target.id, "switch_seq": seq,
+                    "state": status.state.as_str(), "server": status.server,
+                    "own": status.own, "player": status.player, "error": status.failure}),
+            );
+            seen = Some(status.clone());
+        }
+        if let Some(status) = status
             && status.state.is_final()
         {
             return Ok(status);

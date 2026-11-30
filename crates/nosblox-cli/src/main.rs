@@ -12,6 +12,7 @@ use nosblox_core::{
 use serde_json::{Value, json};
 mod blocklist;
 mod bridge;
+mod diag;
 mod fetch;
 mod hub;
 mod ports;
@@ -270,6 +271,11 @@ enum Action {
         #[command(subcommand)]
         command: release::ReleaseAction,
     },
+    /// This machine's diagnostics (docs/design/diagnostics.md): `diag export`.
+    Diag {
+        #[command(subcommand)]
+        command: diag::DiagAction,
+    },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
         #[arg(long)]
@@ -333,9 +339,31 @@ enum ComponentAction {
     },
 }
 fn main() {
-    if let Err(error) = run(Cli::parse()) {
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.format(&mut Cli::command()).exit());
+    let diagnostics = diag::start(&matches, diag_data_dir(&cli).as_deref());
+    let result = run(cli);
+    diag::exit(&diagnostics, &result);
+    if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+/// The data folder this run's diagnostics go to: the one `run` uses. Commands that
+/// use no data folder (and `diag export`, which only reads) write no records.
+fn diag_data_dir(cli: &Cli) -> Option<PathBuf> {
+    match &cli.command {
+        Action::Games
+        | Action::Validate { .. }
+        | Action::Diag { .. }
+        | Action::Catalog { view: None, .. }
+        | Action::Components {
+            command: ComponentAction::List { json: false },
+        } => None,
+        _ => cli.data_dir.clone().or_else(|| util::data_dir().ok()),
     }
 }
 fn print_json(value: impl serde::Serialize) -> Result<()> {
@@ -417,6 +445,17 @@ fn print_kept_game_additions(ledger: &deploy::Ledger) {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // Reads files only; needs no catalog, so it runs from any build on any machine.
+    if let Action::Diag {
+        command: diag::DiagAction::Export { since, corr, grep },
+    } = &cli.command
+    {
+        let data = match &cli.data_dir {
+            Some(path) => path.clone(),
+            None => util::data_dir()?,
+        };
+        return diag::export(&data, since.as_deref(), corr.as_deref(), grep.as_deref());
+    }
     let catalog = cli
         .catalog_dir
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
@@ -1217,6 +1256,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Games
         | Action::Catalog { .. }
         | Action::Validate { .. }
+        | Action::Diag { .. }
         | Action::Prepare { .. }
         | Action::UserFile { .. }
         | Action::Release { .. }
