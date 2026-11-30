@@ -338,6 +338,12 @@ impl PolicyState {
     /// established socket halves here, even if their callers never poll again.
     fn replace_allowed(&mut self, allowed: HashSet<Url>) {
         self.allowed = if self.closed { HashSet::new() } else { allowed };
+        // LX9: a relay that leaves the set was closed on purpose (a send's
+        // temporary relay, a removed relay), not dropped: it forgets its
+        // reconnect strikes. Otherwise the third send within 30 s to a friend's
+        // inbox relay waited 4 s or more before connecting and lost that relay.
+        let allowed = &self.allowed;
+        self.reconnects.retain(|url, _| allowed.contains(url));
         let book = &mut self.auth;
         self.connections.retain(|url, connections| {
             if !self.allowed.contains(url) {

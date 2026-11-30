@@ -789,6 +789,41 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
     service.shutdown().await;
 }
 
+/// LX9 regression (2026-11-30): a send's temporary relay is closed at the end of
+/// the send. That close is not a dropped connection, so it must not count toward
+/// the reconnect back-off: before the fix the third send within 30 s waited 4 s
+/// in the transport, its 2 s connect timed out and the friend's own inbox relay
+/// was reported as not accepting.
+#[tokio::test]
+async fn repeated_sends_keep_the_friends_temporary_inbox_relay() {
+    let public = ObservedRelay::new().await;
+    let recipient = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    public
+        .seed(inbox_event(&peer, Kind::RelayList, &[&recipient.url]))
+        .await;
+    let dir = TempDir::new();
+    let relays = vec![entry(&public, false, true, false)];
+    let service = start(&dir, &owner, &peer, relays, &[&public]).await;
+    for send in 1..=4 {
+        let started = Instant::now();
+        let report = service.send(&peer.public_key(), presence()).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(report.inbox_source, "nip65", "send {send}: {report:?}");
+        assert_eq!(
+            report.accepted_by,
+            vec![recipient.url.clone()],
+            "send {send}: {report:?}"
+        );
+        assert!(elapsed < TIMEOUT, "send {send} took {elapsed:?}");
+        // One new connection per send: the relay is temporary.
+        assert_eq!(recipient.traffic.counts().0, send);
+    }
+    recipient.traffic.assert_deliveries(peer.public_key(), 4);
+    service.shutdown().await;
+}
+
 #[tokio::test]
 async fn mixed_nip17_union_caps_at_sixteen_without_dropping_private_writes() {
     let public = ObservedRelay::new().await;
