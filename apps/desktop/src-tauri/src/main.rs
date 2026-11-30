@@ -2,6 +2,7 @@
 
 mod admit;
 mod bridge;
+mod diag;
 mod ports;
 mod presence;
 mod signal;
@@ -16,6 +17,8 @@ use tauri::Manager;
 compile_error!("The regtest lab build (feature zap-lab) is a debug build only: it must never be built for release.");
 
 fn main() {
+    // Diagnostics first: records written before the sink starts are dropped.
+    diag::start();
     let exiting = std::sync::atomic::AtomicBool::new(false);
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let builder = tauri::Builder::default();
@@ -99,7 +102,8 @@ fn main() {
             zap::zap_status,
             zap::zap_close,
             zap::zap_history,
-            zap::zap_network
+            zap::zap_network,
+            diag::diag_ui
         ])
         .build(tauri::generate_context!())
         .expect("nosblox could not open its window")
@@ -118,6 +122,7 @@ fn main() {
                     let finished = finished.clone();
                     hub.shutdown_for_exit(move || {
                         finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                        diag::exit(0);
                         app.exit(0);
                     });
                 }

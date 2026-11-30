@@ -88,7 +88,7 @@ pub(crate) fn run_captured(
     program: &std::path::Path,
     args: &[OsString],
 ) -> Result<Captured, String> {
-    run_with_input(program, args, None, None)
+    run_with_input(program, args, None, None, None)
 }
 
 type Drained = std::sync::mpsc::Receiver<Result<Vec<u8>, String>>;
@@ -124,20 +124,41 @@ fn collect(reader: Drained, bounded: bool) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The diagnostics operation of one CLI run (docs/design/diagnostics.md section 3). The
+/// bridge sets it per run; a value inherited by the desktop is never passed on. The
+/// other diagnostics settings (`NOSBLOX_DIAG`, `NOSBLOX_DIAG_DIR`, `NOSBLOX_DIAG_HOST`)
+/// pass through unchanged, so the CLI logs at the same level, into the same folder,
+/// under the same machine label as the desktop.
+pub(crate) const DIAG_OP_ENV: &str = "NOSBLOX_DIAG_OP";
+
 /// Windows environment names are case-insensitive, so `nosblox_data_dir` is stripped too.
 pub(crate) fn is_stripped(key: &OsStr) -> bool {
     STRIPPED_ENV
         .iter()
+        .chain(Some(&DIAG_OP_ENV))
         .any(|name| key.eq_ignore_ascii_case(name))
 }
 
-/// The child's environment: the host's own environment minus the fixture overrides.
+/// The child's environment: the host's own environment minus the fixture overrides
+/// and any inherited diagnostics operation.
 pub(crate) fn child_environment(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
     vars.into_iter()
         .filter(|(key, _)| !is_stripped(key))
         .collect()
+}
+
+/// [`child_environment`] plus this run's `NOSBLOX_DIAG_OP` when the bridge gives one.
+pub(crate) fn cli_environment(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    op: Option<&str>,
+) -> Vec<(OsString, OsString)> {
+    let mut environment = child_environment(vars);
+    if let Some(op) = op.filter(|op| crate::diag::valid_op(op)) {
+        environment.push((DIAG_OP_ENV.into(), op.into()));
+    }
+    environment
 }
 
 #[cfg(any(windows, test))]
@@ -238,6 +259,7 @@ pub(crate) fn run_with_input(
     args: &[OsString],
     bound: Option<Bound>,
     input: Option<&[u8]>,
+    op: Option<&str>,
 ) -> Result<Captured, String> {
     use std::process::{Command, Stdio};
     admit_input(input)?;
@@ -246,7 +268,7 @@ pub(crate) fn run_with_input(
     command
         .args(args)
         .env_clear()
-        .envs(child_environment(std::env::vars_os()))
+        .envs(cli_environment(std::env::vars_os(), op))
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -316,7 +338,7 @@ pub(crate) use windows_transport::run_with_input;
 #[cfg(windows)]
 mod windows_transport {
     use super::{
-        admit_input, child_environment, collect, command_line, drain, environment_block, feed,
+        admit_input, cli_environment, collect, command_line, drain, environment_block, feed,
         timeout_message, Bound, Captured,
     };
     use std::{
@@ -470,6 +492,7 @@ mod windows_transport {
         args: &[OsString],
         bound: Option<Bound>,
         input: Option<&[u8]>,
+        op: Option<&str>,
     ) -> Result<Captured, String> {
         admit_input(input)?;
         let kill_tree = bound.is_some_and(|bound| bound.kill_tree);
@@ -480,7 +503,7 @@ mod windows_transport {
         let mut line = command_line(&application, &wide_args)?;
         let application: Vec<u16> = application.into_iter().chain(Some(0)).collect();
         let environment = environment_block(
-            child_environment(std::env::vars_os())
+            cli_environment(std::env::vars_os(), op)
                 .into_iter()
                 .map(|(key, value)| (key.encode_wide().collect(), value.encode_wide().collect()))
                 .collect(),

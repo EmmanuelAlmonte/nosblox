@@ -65,6 +65,7 @@ impl Fixture {
             catalog: repository,
             steam: Some(steam),
             data: Some(data),
+            op: None,
         };
         assert!(bridge.binary.is_file(), "Build the root CLI offline first");
         Self { root, game, bridge }
@@ -863,6 +864,7 @@ fn real_file_probe_through_host_arguments() {
         catalog: repository,
         steam: Some(steam.clone()),
         data: Some(data),
+        op: None,
     };
     let game_listing = || {
         let mut entries: Vec<(String, u64)> = fs::read_dir(steam.join("steamapps/common"))
@@ -1005,6 +1007,7 @@ fn real_cli_bridge_without_a_fixture_steam_root_and_data_folder_starts_nothing()
             catalog: repository.clone(),
             steam,
             data,
+            op: None,
         };
         let error = bridge.run(vec!["catalog".into()]).unwrap_err();
         assert!(error.starts_with("TEST_FIXTURE_REQUIRED:"), "{error}");
@@ -1124,6 +1127,7 @@ fn main() {
                 catalog: self.root.join("catalog dir Zoë 日本\\"),
                 steam: None,
                 data: None,
+                op: None,
             }
         }
         /// The shipped transport, bounded so a pipe deadlock fails instead of hanging.
@@ -1277,7 +1281,18 @@ fn main() {
         }
         std::env::set_var("NOSBLOX_BRIDGE_TEST_KEPT", "kept Zoë 日本");
         let report = probe.report(&[]);
-        let received: BTreeSet<OsString> = report["env"].iter().map(|entry| unhex(entry)).collect();
+        let mut received: BTreeSet<OsString> =
+            report["env"].iter().map(|entry| unhex(entry)).collect();
+        // Each run carries its own diagnostics op (a minted `cli-…` one here, as the
+        // bridge has no window op); nothing else is added.
+        let ops: Vec<OsString> = received
+            .iter()
+            .filter(|entry| entry.to_string_lossy().starts_with("NOSBLOX_DIAG_OP="))
+            .cloned()
+            .collect();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(ops[0].to_string_lossy().starts_with("NOSBLOX_DIAG_OP=cli-"));
+        received.remove(&ops[0]);
         let expected: BTreeSet<OsString> = spawn::child_environment(std::env::vars_os())
             .into_iter()
             .map(|(mut entry, value)| {
@@ -1294,6 +1309,16 @@ fn main() {
                 || entry.starts_with("NOSBLOX_DOWNLOADS_DIR=")
         }));
         assert_eq!(received, expected);
+        // A window action's op reaches the CLI as given.
+        let report = parse(
+            probe
+                .bridge()
+                .with_op(Some("ui-test-op-7"))
+                .run(vec![])
+                .unwrap(),
+        );
+        let env: Vec<OsString> = report["env"].iter().map(|entry| unhex(entry)).collect();
+        assert!(env.contains(&OsString::from("NOSBLOX_DIAG_OP=ui-test-op-7")));
     }
 
     /// SD9: the one stdin payload (`launch --join-stdin`) is written, then closed,
@@ -1383,6 +1408,7 @@ fn va44_catalog_show_standin_receives_exact_argv() {
         catalog: root.clone(),
         steam: None,
         data: None,
+        op: None,
     };
     assert!(
         catalog_show_response(bridge.run(catalog_show_args("fixture").unwrap()).unwrap()).is_ok()

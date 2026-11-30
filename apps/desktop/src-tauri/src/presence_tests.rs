@@ -1838,6 +1838,7 @@ fn hublock_ports(dir: &TestDir) -> crate::ports::Ports {
             catalog: dir.0.clone(),
             steam: None,
             data: Some(dir.0.join("data")),
+            op: None,
         },
         data: dir.0.join("data"),
         bounds: crate::ports::Bounds::default(),

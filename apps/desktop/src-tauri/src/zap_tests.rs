@@ -495,6 +495,7 @@ fn zt11_real_cli_catalog_output_reaches_the_backend_with_its_tip_recipients() {
             catalog: catalog.clone(),
             steam: Some(steam.clone()),
             data: Some(data.clone()),
+            op: None,
         },
         data: data.clone(),
         bounds: Bounds::default(),
@@ -1008,6 +1009,7 @@ fn za10a_only_test_code_can_give_a_hub_another_lnurl_client() {
         [
             "admit.rs",
             "bridge.rs",
+            "diag.rs",
             "main.rs",
             "ports.rs",
             "presence.rs",
