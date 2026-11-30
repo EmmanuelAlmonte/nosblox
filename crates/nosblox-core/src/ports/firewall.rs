@@ -90,13 +90,61 @@ pub fn check_here(plan: &SessionPlan) -> Result<()> {
     if plan.lobby.is_none() {
         return Ok(());
     }
-    let local = util::local_data_root()
-        .ok_or_else(|| Error::new("DATA_DIR", "LOCALAPPDATA is not set"))?
-        .canonicalize()?;
-    // `canonicalize` opens the file and asks Windows for its final path, which shows a
-    // sandbox redirection that the spelled path hides.
-    let real = plan.server.exe.canonicalize()?;
-    check(plan, &real, &local)
+    let mut real_seen: Option<PathBuf> = None;
+    let result = (|| {
+        let local = util::local_data_root()
+            .ok_or_else(|| Error::new("DATA_DIR", "LOCALAPPDATA is not set"))?
+            .canonicalize()?;
+        // `canonicalize` opens the file and asks Windows for its final path, which
+        // shows a sandbox redirection that the spelled path hides.
+        let real = plan.server.exe.canonicalize()?;
+        real_seen = Some(real.clone());
+        check(plan, &real, &local)
+    })();
+    // diagnostics.md 4.7: which path the lobby server resolves to, and the verdict.
+    let exe = real_seen
+        .as_deref()
+        .unwrap_or(&plan.server.exe)
+        .to_string_lossy();
+    let mut fields = match &result {
+        Ok(()) => serde_json::json!({"ok": true}),
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["ok"] = false.into();
+            fields
+        }
+    };
+    fields["exe"] = exe.strip_prefix(r"\\?\").unwrap_or(&exe).into();
+    fields["session"] = plan.session_id.clone().into();
+    fields["loopback"] = plan
+        .lobby
+        .as_ref()
+        .is_some_and(|lobby| lobby.bind.is_loopback())
+        .into();
+    fields["stable"] = plan
+        .outputs
+        .iter()
+        .map(|output| output.path.as_str())
+        .find(|relative| plan.server.exe.ends_with(relative))
+        .zip(util::local_data_root())
+        .map(|(relative, local)| {
+            stable_path(&local, &plan.package, relative)
+                .display()
+                .to_string()
+        })
+        .into();
+    nosblox_diag::record(
+        if result.is_ok() {
+            nosblox_diag::Level::Info
+        } else {
+            nosblox_diag::Level::Error
+        },
+        "firewall.check",
+        Some(super::diag::corr(plan)),
+        None,
+        fields,
+    );
+    result
 }
 
 #[cfg(not(windows))]

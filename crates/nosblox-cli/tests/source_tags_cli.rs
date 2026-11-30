@@ -11,6 +11,9 @@ use std::{
 
 fn run(f: &Fixture, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--data-dir")
         .arg(f.data())
         .arg("--catalog-dir")

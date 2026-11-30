@@ -110,6 +110,9 @@ impl Output {
 }
 fn nosblox(temp: &Temp, args: &[&std::ffi::OsStr]) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .env("NOSBLOX_DATA_DIR", temp.data())
         .arg("--catalog-dir")
         .arg(temp.0.join("catalog"))

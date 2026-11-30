@@ -336,7 +336,7 @@ pub fn launch_mode(host: bool, lan_address: Option<&str>, join_stdin: bool) -> R
             "LAN_ADDRESS",
             "--host needs --lan-address <this PC's private IPv4>",
         )),
-        (false, None, true) => Ok(LaunchMode::Join(Box::new(read_join_stdin()?))),
+        (false, None, true) => Ok(LaunchMode::Join(Box::new(read_join_stdin("launch")?))),
         _ => Err(Error::new(
             "UNSUPPORTED_OPTION",
             "Use --host with --lan-address, or --join-stdin, or neither (Play)",
@@ -345,8 +345,9 @@ pub fn launch_mode(host: bool, lan_address: Option<&str>, join_stdin: bool) -> R
 }
 
 /// The friend's `nosblox-port-join/v1` from stdin: at most 4 KiB, checked strictly.
-/// Its code stays in memory; no refusal quotes it.
-fn read_join_stdin() -> Result<JoinRequest> {
+/// Its code stays in memory; no refusal quotes it. Diagnostics get its byte count
+/// and the invite ID it names (`cli.stdin`), never its contents.
+fn read_join_stdin(purpose: &str) -> Result<JoinRequest> {
     let mut bytes = Vec::with_capacity(join::MAX_REQUEST_BYTES + 1);
     std::io::stdin()
         .lock()
@@ -358,7 +359,13 @@ fn read_join_stdin() -> Result<JoinRequest> {
                 "The join request could not be read from stdin",
             )
         })?;
-    JoinRequest::parse(&bytes)
+    let request = JoinRequest::parse(&bytes);
+    crate::diag::stdin_request(
+        purpose,
+        bytes.len(),
+        request.as_ref().ok().and_then(JoinRequest::invite_id),
+    );
+    request
 }
 
 /// What `port-switch` asks the window to do.
@@ -372,7 +379,7 @@ pub enum SwitchMode {
 /// Exactly one of `--join`, `--home` and `--leave`; `--join` reads its request first.
 pub fn switch_mode(join: bool, home: bool, leave: bool) -> Result<SwitchMode> {
     match (join, home, leave) {
-        (true, false, false) => Ok(SwitchMode::Join(Box::new(read_join_stdin()?))),
+        (true, false, false) => Ok(SwitchMode::Join(Box::new(read_join_stdin("switch")?))),
         (false, true, false) => Ok(SwitchMode::Home),
         (false, false, true) => Ok(SwitchMode::Leave),
         _ => Err(Error::new(
@@ -535,6 +542,23 @@ pub fn host(data: &Path, session_dir: &Path) -> Result<()> {
     session::host_session(data, &actual)
 }
 
+/// The session host's environment: the game allowlist plus this run's diagnostics
+/// settings (`NOSBLOX_DIAG`, `_DIR`, `_HOST`) and its op (`NOSBLOX_DIAG_OP`), so the
+/// host's records carry the op that started it. None of these hold a secret, and the
+/// host builds each game's environment from the allowlist again, so they stop there.
+fn host_environment() -> Result<Vec<(std::ffi::OsString, std::ffi::OsString)>> {
+    let mut environment = nosblox_core::supervisor::game_environment()?;
+    for key in ["NOSBLOX_DIAG", "NOSBLOX_DIAG_DIR", "NOSBLOX_DIAG_HOST"] {
+        if let Some(value) = std::env::var_os(key) {
+            environment.push((key.into(), value));
+        }
+    }
+    if let Some(op) = nosblox_diag::op() {
+        environment.push(("NOSBLOX_DIAG_OP".into(), op.into()));
+    }
+    Ok(environment)
+}
+
 /// Starts this binary as the session host: no inherited handles, the explicit
 /// environment allowlist, no console window. It outlives this CLI process. It
 /// gets this process's catalog directory, so its revocation check reads the same
@@ -546,7 +570,7 @@ fn spawn_host(catalog: &Path, data: &Path, session_dir: &Path) -> Result<HostPro
         let child = util::spawn_no_handles(
             &std::env::current_exe()?,
             &crate::host_args(catalog, data, &["__port-host"], session_dir)?,
-            &nosblox_core::supervisor::game_environment()?,
+            &host_environment()?,
         )?;
         Ok(Box::new(move || match child.try_wait() {
             Ok(Some(code)) => Some(format!("exit code {code}")),
@@ -568,7 +592,7 @@ fn spawn_host(catalog: &Path, data: &Path, session_dir: &Path) -> Result<HostPro
                 session_dir,
             )?)
             .env_clear()
-            .envs(nosblox_core::supervisor::game_environment()?)
+            .envs(host_environment()?)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
