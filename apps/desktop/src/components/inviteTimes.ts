@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { HostedInvite, ReceivedInvite } from '../api/types';
+import { PORT_ID } from '../api/ports';
 
 /**
  * nosblox sends every invite with the crate's MAX_INVITE_TTL_SECS (24 h, signal.rs `invite`), and a
@@ -45,23 +46,41 @@ export const supersededText = 'Replaced by a newer invite';
 /** When a received invite stops being usable: its session's end once joinable, else the invite's. */
 export const receivedDeadline = (invite: ReceivedInvite): number => invite.state.state === 'joinable' ? invite.state.sessionExpiresAt : invite.expiresAt;
 export interface EarlierInvite<T> { invite: T; label: string; sentAt: number; }
+
+/**
+ * Lobbies (2026-11-30): a host runs one BO2Rust lobby at a time, so a received BO2Rust invite is
+ * replaced once the same host sent a newer BO2Rust invite, in any state: that host restarted or
+ * invited again, and the older lobby is gone. Newer is a later expiry (every invite has the same
+ * 24 h lifetime); equal expiries replace nothing. The backend applies the same rule
+ * (`superseded_port_invites`, signal.rs): no port check and no Join for a replaced lobby.
+ */
+export function supersededLobbies(received: readonly ReceivedInvite[]): Set<string> {
+    const replaced = new Set<string>();
+    for (const invite of received) {
+        if (invite.packageId !== PORT_ID) continue;
+        if (received.some(other => other.packageId === PORT_ID && other.host === invite.host && other.expiresAt > invite.expiresAt)) replaced.add(invite.inviteId);
+    }
+    return replaced;
+}
 export interface ArrangedInvites<T> { current: T[]; earlier: EarlierInvite<T>[]; }
 
 /**
  * Received invites, newest first. Live ones stay current, except that an older pending invite from
  * the same sender for the same game moves to Earlier as replaced: only the newest can be accepted.
- * Accepted and joinable invites are never replaced. Ended and expired ones move to Earlier.
+ * Accepted and joinable invites stay, except a BO2Rust lobby its host replaced (supersededLobbies).
+ * Ended and expired ones move to Earlier.
  */
 export function arrangeReceived(received: ReceivedInvite[], now: number): ArrangedInvites<ReceivedInvite> {
     const result: ArrangedInvites<ReceivedInvite> = { current: [], earlier: [] };
     const newer = new Set<string>();
+    const replaced = supersededLobbies(received);
     for (const invite of newestFirst(received, receivedSentAt)) {
         const sentAt = receivedSentAt(invite);
         const state = invite.state.state;
         if (['joined', 'declined', 'revoked', 'expired'].includes(state)) { result.earlier.push({ invite, label: capitalized(state), sentAt }); continue; }
         if (now >= receivedDeadline(invite)) { result.earlier.push({ invite, label: 'Expired', sentAt }); continue; }
         const key = `${invite.host}\n${invite.packageId}`;
-        if (state === 'pending' && newer.has(key)) result.earlier.push({ invite, label: supersededText, sentAt });
+        if ((state === 'pending' && newer.has(key)) || replaced.has(invite.inviteId)) result.earlier.push({ invite, label: supersededText, sentAt });
         else result.current.push(invite);
         newer.add(key);
     }

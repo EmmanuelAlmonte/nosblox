@@ -1586,3 +1586,114 @@ async fn signal_clock_reset_requires_explicit_confirmation_and_refuses_a_busy_hu
     hub.signal_reset_clock_floor(Some(true)).await.unwrap();
     hub.signal_locked().await.unwrap().shutdown().await;
 }
+
+/// Port lookups counted: each `port_install` is a `port-status` CLI read in the app.
+#[derive(Default)]
+struct CountedPort(std::sync::atomic::AtomicUsize);
+impl PackageLookup for CountedPort {
+    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
+        Box::pin(async { Err("UNSUPPORTED_PACKAGE: fixture only".into()) })
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        // Another build than the lobbies': every current one reads "Update required".
+        Box::pin(async { Ok(Some(port_install(&"9".repeat(40), &"8".repeat(64)))) })
+    }
+}
+
+/// A BO2Rust invite from `host`, sent `ago` seconds before the newest (expiry order).
+fn port_from(
+    host: nostr_sdk::prelude::PublicKey,
+    id: char,
+    expires_at: u64,
+    state: ReceivedInviteState,
+) -> ReceivedInvite {
+    ReceivedInvite {
+        invite_id: id.to_string().repeat(32),
+        host,
+        expires_at,
+        ..received_port(state)
+    }
+}
+
+// Emma, 2026-11-30: the 8 GB Mac listed "Mac 24GB is hosting a lobby … Update required:
+// installed e6daf321, wanted 7cbe7024" for a lobby that host had replaced after a restart.
+#[test]
+fn a_newer_bo2rust_invite_from_the_same_host_supersedes_its_older_lobbies() {
+    let (mac24, other) = (Keys::generate().public_key(), Keys::generate().public_key());
+    let joinable = || ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    let mut skycraft = port_from(mac24, '7', 900, ReceivedInviteState::Pending);
+    skycraft.package_id = "skycraft".into();
+    let received = vec![
+        port_from(mac24, '1', 100, joinable()),
+        port_from(mac24, '2', 200, ReceivedInviteState::Accepted),
+        port_from(mac24, '3', 300, ReceivedInviteState::Pending),
+        // Another friend's lobby, and the same expiry from two hosts, supersede nothing.
+        port_from(other, '4', 100, joinable()),
+        port_from(other, '5', 100, ReceivedInviteState::Accepted),
+        // Another game from the same host does not replace a BO2Rust lobby.
+        skycraft,
+    ];
+    let superseded = superseded_port_invites(&received);
+    assert_eq!(
+        superseded.into_iter().collect::<Vec<_>>(),
+        vec!["1".repeat(32), "2".repeat(32)]
+    );
+    // Join refuses the replaced lobby before any CLI call; the friend's newer one is the way in.
+    let book = InviteBook {
+        received: received.clone(),
+        ..InviteBook::default()
+    };
+    assert_eq!(
+        port_join_target(book.clone(), &"1".repeat(32), 1).unwrap_err(),
+        "SIGNAL_FLOW: This lobby has ended: your friend sent you a newer invite. Use that one."
+    );
+    assert_eq!(
+        port_join_target(book, &"4".repeat(32), 1).unwrap().join,
+        lobby()
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_lobby_gets_no_port_check_and_no_update_required() {
+    let dir = TestDir::new();
+    let packages = Arc::new(CountedPort::default());
+    let hub = SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(Keys::generate()),
+        packages.clone(),
+    );
+    let host = Keys::generate().public_key();
+    let joinable = ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    // The host restarted and invited again: its old lobby is gone, its new invite waits.
+    let book = InviteBook {
+        received: vec![
+            port_from(host, '1', u64::MAX - 10, joinable.clone()),
+            port_from(host, '2', u64::MAX, ReceivedInviteState::Pending),
+        ],
+        ..InviteBook::default()
+    };
+    let lists = hub.invite_lists(book).await;
+    assert_eq!(lists.received[0].compat, None);
+    assert_eq!(packages.0.load(Ordering::SeqCst), 0, "no port-status read");
+    // Negative control: the same lobby alone is checked (and here needs the update).
+    let book = InviteBook {
+        received: vec![port_from(host, '1', u64::MAX - 10, joinable)],
+        ..InviteBook::default()
+    };
+    let lists = hub.invite_lists(book).await;
+    assert!(matches!(
+        lists.received[0].compat,
+        Some(Compat::UpdateRequired { .. })
+    ));
+    assert_eq!(packages.0.load(Ordering::SeqCst), 1);
+}

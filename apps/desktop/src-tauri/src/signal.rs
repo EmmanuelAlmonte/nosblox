@@ -11,7 +11,7 @@ use nosblox_social::signal::{
 use nosblox_social::zap::TipRecipient;
 use nosblox_social::{IdentityKind, InboxReport, SendReport};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     net::SocketAddr,
     pin::Pin,
@@ -580,9 +580,19 @@ impl SocialHub {
         // Cached reads also honor wall-clock expiry, without an inbox sync or disk write.
         book.expire(nosblox_social::util::unix_now());
         let mut cache = LedgerCache::default();
+        // A superseded lobby is gone: no port check for it (each is a CLI read) and no
+        // "Update required" for a lobby its host already replaced.
+        let superseded = superseded_port_invites(&book.received);
         let mut received = vec![];
         for invite in book.received {
-            received.push(self.received_view_with(invite, &mut cache).await);
+            received.push(if superseded.contains(&invite.invite_id) {
+                ReceivedView {
+                    invite,
+                    compat: None,
+                }
+            } else {
+                self.received_view_with(invite, &mut cache).await
+            });
         }
         InviteLists {
             hosted: book.hosted.into_iter().map(HostedView).collect(),
@@ -1321,14 +1331,36 @@ fn details_outcome(invite: &ReceivedInvite) {
     );
 }
 
+/// Lobbies (2026-11-30): a host runs one BO2Rust lobby at a time (SD13), so a received
+/// BO2Rust invite is superseded once the same host sent a newer BO2Rust invite: that
+/// host restarted or invited again, and the older lobby is gone. Newer means a later
+/// expiry; nosblox sends every invite with the same lifetime (`MAX_INVITE_TTL_SECS`).
+/// Equal expiries supersede nothing. The window applies the same rule
+/// (`supersededLobbies` in `inviteTimes.ts`). Returns the superseded invite ids.
+pub(crate) fn superseded_port_invites(received: &[ReceivedInvite]) -> BTreeSet<String> {
+    received
+        .iter()
+        .filter(|entry| {
+            entry.package_id == PORT_PACKAGE
+                && received.iter().any(|other| {
+                    other.host == entry.host
+                        && other.package_id == PORT_PACKAGE
+                        && other.expires_at > entry.expires_at
+                })
+        })
+        .map(|entry| entry.invite_id.clone())
+        .collect()
+}
+
 /// The descriptor of one current, joinable BO2Rust lobby invite; revoked, expired,
-/// unknown or other invites are refused.
+/// superseded, unknown or other invites are refused.
 pub(crate) fn port_join_target(
     mut book: InviteBook,
     invite_id: &str,
     now: u64,
 ) -> Result<SessionDescriptor, String> {
     book.expire(now);
+    let superseded = superseded_port_invites(&book.received);
     let mut matches = book
         .received
         .into_iter()
@@ -1336,6 +1368,14 @@ pub(crate) fn port_join_target(
     let (Some(entry), None) = (matches.next(), matches.next()) else {
         return Err("SIGNAL_FLOW: This invite does not exist.".into());
     };
+    if superseded.contains(&entry.invite_id)
+        && matches!(entry.state, ReceivedInviteState::Joinable { .. })
+    {
+        return Err(
+            "SIGNAL_FLOW: This lobby has ended: your friend sent you a newer invite. Use that one."
+                .into(),
+        );
+    }
     match entry.state {
         ReceivedInviteState::Joinable { descriptor, .. }
             if entry.package_id == PORT_PACKAGE

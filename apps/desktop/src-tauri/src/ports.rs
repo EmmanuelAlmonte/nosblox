@@ -1802,11 +1802,18 @@ impl PortRuntime {
     }
     /// Records `running`; true when it changed since the last look, or on the first
     /// look at a running session.
+    #[cfg(test)]
     pub(crate) fn running_changed(&self, running: bool) -> bool {
+        self.observe(running).0
+    }
+    /// [`Self::running_changed`], plus whether this was the first look of all (this
+    /// app just started, or restarted after its lobby ended without it).
+    fn observe(&self, running: bool) -> (bool, bool) {
         self.with(|state| {
+            let first = state.running.is_none();
             let changed = state.running.map_or(running, |before| before != running);
             state.running = Some(running);
-            changed
+            (changed, first)
         })
     }
 }
@@ -1873,6 +1880,10 @@ async fn open_lobby(
     log.record_timed(action, None, &result, Some(started.elapsed()));
     let result = result?;
     runtime.set_running(true);
+    // Lobbies (2026-11-30): join details still marked sent belong to an earlier lobby
+    // that ended without Stop (no lobby ran before this Play). Revoke them before the
+    // new lobby's details go out, so friends never keep a lobby that is gone.
+    hub.revoke_port_sessions().await;
     log.sent(hub, hub.send_port_sessions().await);
     let _ = hub.refresh_presence_now().await;
     Ok(result)
@@ -2078,10 +2089,14 @@ async fn look(
     let cli = off_runtime(move || ports.status(&package)).await?;
     let (view, facts) = status_view(&cli)?;
     crate::diag::port_seen(port_seen(&view));
-    if runtime.running_changed(facts.running) {
-        if !facts.running {
-            hub.revoke_port_sessions().await;
-        }
+    let (changed, first) = runtime.observe(facts.running);
+    // Lobbies (2026-11-30): the first look of an app that finds no session running
+    // revokes what it sent for its last lobby too. That lobby ended without this app
+    // (a crash, a restart), and its friends would otherwise see it for up to 12 h.
+    if !facts.running && (changed || first) {
+        hub.revoke_port_sessions().await;
+    }
+    if changed {
         let _ = hub.refresh_presence_now().await;
     }
     Ok((view, facts))

@@ -6,7 +6,7 @@ import { InviteDialog } from '../src/components/Friends';
 import { PlayTogether } from '../src/screens/PlayTogetherScreen';
 import { PackageScreen } from '../src/screens/PackageScreen';
 import { PortPlayControls, PortSection, sessionText, usePortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
-import { LOBBY_READ_MS, LobbyInvites, lobbyInvite } from '../src/components/LobbyInvites';
+import { LOBBY_IDLE_READ_MS, LOBBY_READ_MS, LobbyInvites, currentLobbies, lobbyInvite } from '../src/components/LobbyInvites';
 import type { LauncherApi } from '../src/api/types';
 /** BO2Rust's item-page port state with its setup section. */
 function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, notify, true) }); }
@@ -746,7 +746,8 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
     });
     it('lists friends\' lobbies newest first, each with its send time and a named Join', async () => {
         const book = portBook(joinable()); const at = now();
-        const older: ReceivedInvite = { ...book.received[0]!, inviteId: '9'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 600, state: { state: 'accepted' } };
+        // Another friend's lobby (one from the same host would be replaced: see the next test).
+        const older: ReceivedInvite = { ...book.received[0]!, inviteId: '9'.repeat(32), host: 'e'.repeat(64), hostNpub: 'npub1otherfriendexample', expiresAt: at + INVITE_TTL_SECS - 600, state: { state: 'accepted' } };
         book.received[0]!.expiresAt = at + INVITE_TTL_SECS - 120;
         book.received.push(older);
         await page(book);
@@ -755,6 +756,52 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(text(rows[0]!)).toContain('Invited 2 min ago'); expect(text(rows[1]!)).toContain('Invited 10 min ago');
         expect(mounted!.html()).toContain(`title="${exactTime(at - 120)}"`);
         expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+    });
+    // Emma, 2026-11-30, 8 GB Mac: "Mac 24GB is hosting a lobby · invited today 04:06 AM · Update required:
+    // installed e6daf321, wanted 7cbe7024 · Finish the steps on this page to join", for a lobby that host
+    // had replaced after a restart.
+    it('drops a lobby once its host sent a newer invite, and never asks to update for it', async () => {
+        const at = now();
+        const stale: ReceivedInvite = { ...portBook(joinable()).received[0]!, inviteId: '5'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 3 * 3600,
+            packageVersion: '7cbe7024', compat: { status: 'updateRequired', installed: 'e6daf321', wanted: '7cbe7024' } };
+        const fresh = (state: ReceivedInvite['state']): ReceivedInvite => ({ ...stale, inviteId: '6'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 60, packageVersion: 'e6daf321', state, compat: { status: 'ready' } });
+        // Negative control: alone, the old lobby shows with its update hint.
+        expect(currentLobbies([stale]).map(invite => invite.inviteId)).toEqual(['5'.repeat(32)]);
+        // The host's newer invite still waits for Accept (Play together): the old lobby is gone.
+        const book: InviteLists = { hosted: [], received: [stale, fresh({ state: 'pending' })] };
+        await page(book);
+        expect(mounted!.tree()).toBeNull();
+        expect(mounted!.html()).not.toContain('Update required');
+        // Once accepted and joinable, only the newer lobby is listed, with its named Join.
+        mounted!.unmount();
+        await page({ hosted: [], received: [stale, fresh(joinable())] });
+        const rows = elements(mounted!.tree()).filter(el => el.type === 'li');
+        expect(rows).toHaveLength(1);
+        expect(mounted!.html()).not.toContain('Update required');
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+        // The same rule in Play together: the replaced lobby moves to Earlier.
+        const arranged = arrangeReceived([stale, fresh(joinable())], at);
+        expect(arranged.current.map(invite => invite.inviteId)).toEqual(['6'.repeat(32)]);
+        expect(arranged.earlier.map(({ invite, label }) => [invite.inviteId, label])).toEqual([['5'.repeat(32), supersededText]]);
+        // Another friend's lobby, or another game from the same friend, replaces nothing.
+        const otherHost = { ...fresh(joinable()), host: 'e'.repeat(64) };
+        const otherGame = { ...fresh({ state: 'pending' }), packageId: 'skycraft' };
+        expect(currentLobbies([stale, otherHost, otherGame]).map(invite => invite.inviteId)).toEqual(['5'.repeat(32), '6'.repeat(32)]);
+    });
+    it('drops a lobby whose join details expired, at the next render', () => {
+        const lobby = portBook(joinable()).received[0]!;
+        const end = (lobby.state as { sessionExpiresAt: number }).sessionExpiresAt;
+        expect(currentLobbies([lobby], (end - 1) * 1000)).toHaveLength(1);
+        expect(currentLobbies([lobby], end * 1000)).toHaveLength(0);
+    });
+    it('re-reads the book every 30 s when no invite waits for details', async () => {
+        vi.useFakeTimers();
+        const { getInvites } = await page(portBook(joinable()));
+        const first = getInvites.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(LOBBY_READ_MS); await settle();
+        expect(getInvites.mock.calls.length).toBe(first);
+        await vi.advanceTimersByTimeAsync(LOBBY_IDLE_READ_MS - LOBBY_READ_MS); await settle();
+        expect(getInvites.mock.calls.length).toBe(first + 1);
     });
     it('without the event, the page re-reads the local book every 5 s while it waits', async () => {
         vi.useFakeTimers();

@@ -1689,3 +1689,37 @@ nothing pushed.
 - Open: every seat named "Host" in the game lobby; 24 GB shows PC 1 as npub and PC 1
   shows the 24 GB Mac as "mac"; stale "Update required … wanted 7cbe7024/a99fe320"
   lobby entries; the desktop calls `port-status` several times a second.
+
+## 2026-11-30 - Lobbies and Polling: stale friends' lobbies, port-status several times a second
+
+- Stale lobbies, root cause: the list kept every accepted or joinable BO2Rust invite until
+  its join details expired (up to 12 h). A host whose lobby ended without Stop (app
+  restart, crash) never revoked them: its first look found nothing running and counted
+  that as no change (`running_changed`). Each stale joinable invite also cost a port
+  check, so it read "Update required: installed e6daf321, wanted 7cbe7024".
+- Fix: a BO2Rust invite is replaced once the same host sent a newer one (later expiry,
+  any state). The rule is in `superseded_port_invites` (signal.rs) and
+  `supersededLobbies` (inviteTimes.ts). Replaced lobbies get no port check, Join refuses
+  them, Friends' lobbies drops them, and Play together moves them to Earlier as "Replaced
+  by a newer invite". Expired ones also drop at render. The host now revokes leftover
+  sent join details on its first look with no session running and before a new Play.
+  The panel re-reads every 5 s only while an invite waits for details, else every 30 s.
+- port-status, root cause: every caller spawned its own CLI: the page poll (10 s, plus a
+  re-read on any other screen's cache change), the session watcher (5 s), each invite
+  list read with a joinable lobby (port-status + catalog), presence and the join path.
+  Calls overlapped and repeated within a second.
+- Fix: `ports_share.rs` shares one call in flight per command and reuses a result for
+  2 s (`port-status`) or 60 s (`catalog bo2rust`). The watcher reuses one as old as its
+  5 s period. Every port mutation and folder change clears it; errors are never kept.
+  The page reads one at a time (requests during a read make one more read), polls quietly
+  (no "Checking…") every 3 s joining, 5 s running, 30 s idle, and re-reads on other
+  screens' changes only when the data generation moved (an action).
+- Tested on Windows: desktop crate 201 passed, 0 failed, 1 ignored (new: 4 shared-read
+  tests, 2 supersession tests, 1 leftover-revoke test on a local relay); clippy and fmt
+  clean. vitest 1520 passed (new: 3 lobby, 3 polling); typecheck and lint clean;
+  `apps/desktop/dist` rebuilt. Changed tests: the friends' lobbies list test now uses two
+  hosts (one host's older lobby is replaced); `za10a` lists `ports_share.rs`.
+- Not tested: live on the three machines (stale entries gone, port-status rate in
+  diagnostics, Play/Join/Stop responsiveness). Host presence is not used to close a
+  lobby: received invites carry no time for their details, so a fresh status could not
+  be ordered against them.

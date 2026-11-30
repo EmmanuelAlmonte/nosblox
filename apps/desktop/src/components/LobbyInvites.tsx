@@ -5,7 +5,7 @@ import { inviteErrorMessage } from '../api/socialErrors';
 import { PORT_ID } from '../api/ports';
 import { PortJoinDialog, compatLabel } from './Invites';
 import type { Notify } from './shared';
-import { exactTime, isoTime, receivedSentAt, relativeTime, useMinuteClock } from './inviteTimes';
+import { exactTime, isoTime, receivedSentAt, relativeTime, supersededLobbies, useMinuteClock } from './inviteTimes';
 import { action as diagAction } from '../diag';
 
 /**
@@ -49,8 +49,20 @@ export function lobbyInvite(invite: ReceivedInvite, now = Date.now()): boolean {
     return invite.state.state === 'joinable' && invite.state.descriptor.join.kind === 'port-lobby' && seconds < invite.state.sessionExpiresAt;
 }
 
+/**
+ * The friends' lobbies that can still be live (Lobbies, 2026-11-30): waiting or joinable, not
+ * expired, and not replaced by a newer invite from the same host (supersededLobbies). A replaced
+ * lobby is gone, so the panel never asks the player to update for it.
+ */
+export function currentLobbies(received: readonly ReceivedInvite[], now = Date.now()): ReceivedInvite[] {
+    const replaced = supersededLobbies(received);
+    return received.filter(invite => lobbyInvite(invite, now) && !replaced.has(invite.inviteId));
+}
+
 /** How often the panel re-reads the local invite book while one waits (no relay call; the backend fetches). */
 export const LOBBY_READ_MS = 5_000;
+/** Otherwise it re-reads slowly, so an expired lobby leaves the list; new invites and details arrive by event. */
+export const LOBBY_IDLE_READ_MS = 30_000;
 
 export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify }) {
     const [invites, setInvites] = useState<ReceivedInvite[]>([]);
@@ -60,27 +72,33 @@ export function LobbyInvites({ api, notify }: { api: LauncherApi; notify: Notify
     const notifyRef = useRef(notify); notifyRef.current = notify;
     const clock = useMinuteClock();
     const live = useRef(true);
+    const read = useRef<() => Promise<void>>(async () => undefined);
     useEffect(() => {
         live.current = true;
-        const read = async () => {
+        read.current = async () => {
             try {
                 const [identity, lists] = await Promise.all([api.getIdentity(), api.getInvites()]);
                 if (!live.current) return;
                 setLocal(identity?.kind === 'local');
-                setInvites(lists.received.filter(invite => lobbyInvite(invite)));
+                setInvites(currentLobbies(lists.received));
             }
             catch { /* The Invites list reports errors; this panel shows what it last read. */ }
         };
-        void read();
+        void read.current();
         void api.getSocial().then(social => { if (live.current) setSnapshot(social); }, () => undefined);
-        const stop = api.onInvitesChanged?.(() => void read());
-        const timer = setInterval(() => void read(), LOBBY_READ_MS);
-        return () => { live.current = false; stop?.(); clearInterval(timer); };
+        const stop = api.onInvitesChanged?.(() => void read.current());
+        return () => { live.current = false; stop?.(); };
     }, [api]);
-    if (!local || !invites.length) return null;
+    // Every 5 s while an accepted invite waits for its details, else every 30 s.
+    const waiting = invites.some(invite => invite.state.state === 'accepted');
+    useEffect(() => {
+        const timer = setInterval(() => void read.current(), waiting ? LOBBY_READ_MS : LOBBY_IDLE_READ_MS);
+        return () => clearInterval(timer);
+    }, [api, waiting]);
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     // Newest first, as in Play together; each row says when it was sent (exact time on hover).
-    const shown = [...invites].sort((a, b) => receivedSentAt(b) - receivedSentAt(a));
+    const shown = currentLobbies(invites, Date.now()).sort((a, b) => receivedSentAt(b) - receivedSentAt(a));
+    if (!local || !shown.length) return null;
     const sent = (invite: ReceivedInvite) => { const at = receivedSentAt(invite); return <p className="hint invite-meta">Invited <time className="invite-time" dateTime={isoTime(at)} title={exactTime(at)}>{relativeTime(at, nowSec)}</time></p>; };
     const person = (invite: ReceivedInvite) => {
         const contact = snapshot?.contacts.find(entry => entry.pubkey === invite.host);

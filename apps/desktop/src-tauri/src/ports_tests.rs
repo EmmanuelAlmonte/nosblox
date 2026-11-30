@@ -3517,3 +3517,109 @@ async fn diag_files_never_hold_secrets_through_a_full_journey() {
     assert!(text.contains(r#""stderr_head":"INVITE_INVALID""#), "{text}");
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// Invites `b` to BO2Rust, `b` accepts, and `a` hosts with `runtime`: join details go out.
+async fn hosted_lobby(friends: &Friends, host_cli: &Fake, runtime: &PortRuntime) -> String {
+    let (a, b) = (&friends.a, &friends.b);
+    let id = a
+        .invite_send(friends.b_pk.clone(), PORT_PACKAGE.into(), None)
+        .await
+        .unwrap()
+        .invite
+        .0
+        .invite_id
+        .clone();
+    b.invites_sync().await.unwrap();
+    b.invite_respond(id.clone(), true).await.unwrap();
+    a.invites_sync().await.unwrap();
+    host(
+        a,
+        runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    id
+}
+
+async fn hosted_state(hub: &Arc<SocialHub>, id: &str) -> HostedInviteState {
+    hub.invites_get()
+        .await
+        .unwrap()
+        .hosted
+        .iter()
+        .find(|entry| entry.0.invite_id == id)
+        .unwrap()
+        .0
+        .state
+}
+
+// Emma, 2026-11-30: friends kept seeing "Mac 24GB is hosting a lobby" for lobbies that had
+// ended without Stop (the host app restarted). The host now revokes what it sent for them.
+#[tokio::test]
+async fn a_lobby_that_ended_without_stop_is_revoked_on_the_next_look_or_play() {
+    let (_relay, url) = local_relay().await;
+    let (host_cli, guest_cli) = (Fake::port("leftover-host"), Fake::port("leftover-guest"));
+    let friends = Friends::new(&url, &host_cli, &guest_cli).await;
+    let (a, b) = (&friends.a, &friends.b);
+    let first = hosted_lobby(&friends, &host_cli, &PortRuntime::default()).await;
+    assert_eq!(sessions_sent(a).await, 1);
+    assert_eq!(
+        hosted_state(a, &first).await,
+        HostedInviteState::SessionSent
+    );
+    // Negative control: the first look of a restarted app at a lobby that still runs
+    // revokes nothing.
+    status(
+        a,
+        &PortRuntime::default(),
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hosted_state(a, &first).await,
+        HostedInviteState::SessionSent
+    );
+    // The lobby ended while no app watched it; the restarted app's first look revokes.
+    host_cli.unset("hosting");
+    status(
+        a,
+        &PortRuntime::default(),
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosted_state(a, &first).await, HostedInviteState::Revoked);
+    b.invites_sync().await.unwrap();
+    assert_eq!(
+        b.invites_get().await.unwrap().received[0].invite.state,
+        ReceivedInviteState::Revoked
+    );
+    // Play after a lobby that ended unseen (no look at all) revokes its sent details
+    // before the new lobby's go out.
+    let runtime = PortRuntime::default();
+    let second = hosted_lobby(&friends, &host_cli, &runtime).await;
+    assert_eq!(
+        hosted_state(a, &second).await,
+        HostedInviteState::SessionSent
+    );
+    host_cli.unset("hosting");
+    host(
+        a,
+        &runtime,
+        host_cli.ports.clone(),
+        PORT_PACKAGE.into(),
+        true,
+        vec![routed("10.0.0.197")],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosted_state(a, &second).await, HostedInviteState::Revoked);
+    friends.shutdown().await;
+}
