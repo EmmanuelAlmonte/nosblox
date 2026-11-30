@@ -63,6 +63,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/a0388aaef2ec248a70c299d6d21432eb5b9a9f61",
       "checked_on": "2026-11-30",
       "note": "5211c776 plus one commit (branch nosblox/max-players, local only, not on origin): a t6-session --lobby server seats up to 8 players (the authority limit) instead of the prepared Raid profile's 2, and --max-players N (1..=8) overrides, so three players can join one lobby (Emma, 2026-11-30: PC 1 and both Macs in one session). Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df",
+      "checked_on": "2026-11-30",
+      "note": "a0388aae plus two commits (branch nosblox/runtime-switch, local only, not on origin): a running t6-client --frontend obeys <session>/control/ (bo2rust-client-control/v1, derived from its --connected path) to join a friend's lobby, return to its own lobby or leave, without restarting; each target gets its own join code, the lobby-host token goes only to its own server, and a remote lobby that ends sends the player back to their own lobby instead of exiting (Emma, 2026-11-30: no game restart to join). Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
     }
   ],
   "status": {
@@ -111,7 +120,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "a0388aaef2ec248a70c299d6d21432eb5b9a9f61",
+      "rev": "7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df",
       "build": {
         "tool": "cargo",
         "args": [
