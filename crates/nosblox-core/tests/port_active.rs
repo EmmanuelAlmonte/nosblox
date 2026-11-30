@@ -510,6 +510,17 @@ fn the_client_app_bundle_is_a_verified_copy_written_once() {
             .join("BO2Rust.app/Contents/MacOS/not-an-output")
             .exists()
     );
+    // `remove` counts and deletes the bundle with the rest of the launch folder:
+    // the outputs, active.json, the bundle's executable and Info.plist.
+    let removal = remove::plan(&setup.package, &setup.data, false).unwrap();
+    assert!(
+        removal
+            .remove
+            .iter()
+            .any(|target| target.name == "active" && target.files == OUTPUTS.len() as u64 + 3)
+    );
+    remove::remove(&setup.package, &setup.data, false).unwrap();
+    assert!(!active_dir(&setup).exists());
 }
 
 /// Elsewhere than macOS nothing changes: no bundle, the client runs from its output.
