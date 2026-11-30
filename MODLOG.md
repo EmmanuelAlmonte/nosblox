@@ -1840,3 +1840,16 @@ nothing pushed.
 - Not tested: in-game names (no player has a profile name yet: saving one publishes a
   profile, Emma's call); host-side "Joined" on sent invites (host has no roster of who
   joined; open).
+
+## 2026-11-30 - Profile names saved (Emma: "Yes, save names"); in-game names live
+
+- Emma approved saving the profile names. PC 1 saved "PC 1" (kind 0 accepted by
+  wss://77.112.95.65, 21:39:52Z); Codex saved "Mac 24GB" on the 24 GB Mac (accepted, none
+  rejected). The 8 GB Mac's "Mac 8GB" is pending: its screen is locked.
+- Friends now match: the 24 GB Mac shows PC 1 (was npub17vnm…nu48); PC 1 shows Mac 24GB
+  (was its nickname "mac").
+- Games restarted once to take the name (Stop/Play): PC 1 userinfo `{"name":"PC 1"}`,
+  24 GB `{"name":"Mac 24GB"}` (pid 91444 -> 26087, from BO2Rust.app). Firewall check
+  since 16:30 local: 0 rule changes, "OK no new firewall path".
+- Live: 24 GB accepted PC 1's invite, Join 2 s later, joined without restart (pid 26087
+  kept); PC 1's game lobby lists "PC 1" and "Mac 24GB" (was "Host", "Host").
