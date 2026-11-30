@@ -28,7 +28,8 @@ export interface PortStep { id: PortStepId; title: string; done: boolean; }
 export type PortPhase = PortTaskKind | null;
 export type PortProblem = { code: string | null; text: string };
 
-export function portSteps({ status }: PortView): PortStep[] {
+/** Reads `status` only; the tiles call it without folders. */
+export function portSteps({ status }: { status: PortStatus; folders?: PortFolders }): PortStep[] {
     return [
         { id: 'files', title: 'Black Ops 2 files found', done: status.content.gameDir !== null && status.content.missing.length === 0 },
         { id: 'built', title: 'Runtime built', done: status.runtime.built },
@@ -36,7 +37,7 @@ export function portSteps({ status }: PortView): PortStep[] {
         { id: 'prepared', title: 'Prepared folder imported and verified', done: status.prepared.imported && status.prepared.complete },
     ];
 }
-export const portReady = (view: PortView): boolean => portSteps(view).every(step => step.done);
+export const portReady = (view: { status: PortStatus; folders?: PortFolders }): boolean => portSteps(view).every(step => step.done);
 /** The checkbox applies to exactly these files; a new build clears it. */
 export const outputsKey = (outputs: PortOutput[]): string => outputs.map(o => `${o.path}:${o.size}:${o.sha256}`).join('|');
 
