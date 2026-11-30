@@ -1098,6 +1098,9 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         expect(mayBeInLobby([joined(), newer])).toBe(true);
         expect(mayBeInLobby([newer])).toBe(false);
         expect(mayBeInLobby([joined()])).toBe(false);
+        // A lone joinable lobby: no port-status read on each sync.
+        expect(mayBeInLobby([{ ...newer, state: { state: 'joinable', descriptor: portDescriptor(), sessionExpiresAt: now() + 3600 } }])).toBe(false);
+        expect(mayBeInLobby([joined(), { ...newer, host: friendFixtures[1]!.id }])).toBe(false);
     });
     it('Play together: the newer invite reads "You\'re in this lobby" with no Accept while the window is in that lobby', async () => {
         const { status } = await together([joined(), lobbyInvite('b', 60, { state: 'pending' })], away());

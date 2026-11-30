@@ -98,11 +98,13 @@ export function inThisLobby(invite: ReceivedInvite, lobby: JoinedLobby | null): 
 }
 /**
  * Whether the Invites panel needs port-status to tell bug 1's case: a live BO2Rust invite from a host
- * that also sent this PC join details. Otherwise no invite can be for a lobby this PC is in.
+ * that sent this PC join details in another invite. A lone joinable lobby needs no read: its Join
+ * moves the window there.
  */
 export function mayBeInLobby(received: readonly ReceivedInvite[]): boolean {
-    const hosts = new Set(received.filter(invite => invite.packageId === PORT_ID && lobbyAddress(invite) !== null).map(invite => invite.host));
-    return received.some(invite => invite.packageId === PORT_ID && hosts.has(invite.host) && ['pending', 'accepted', 'joinable'].includes(invite.state.state));
+    const details = received.filter(invite => invite.packageId === PORT_ID && lobbyAddress(invite) !== null);
+    return received.some(invite => invite.packageId === PORT_ID && ['pending', 'accepted', 'joinable'].includes(invite.state.state)
+        && details.some(other => other.inviteId !== invite.inviteId && other.host === invite.host));
 }
 export interface ArrangedInvites<T> { current: T[]; earlier: EarlierInvite<T>[]; }
 
