@@ -185,7 +185,9 @@ fn a_repin_keeps_the_same_launch_path_and_updates_its_bytes() {
     assert_eq!(every_exe(&second), every_exe(&first), "same absolute paths");
 
     let report = active::activate(&setup.package, &setup.data).unwrap();
-    assert_eq!(report.copied.len(), OUTPUTS.len());
+    // macOS also copies the client into its app bundle.
+    let launch_files = OUTPUTS.len() + usize::from(active::APP_BUNDLES);
+    assert_eq!(report.copied.len(), launch_files);
     assert_eq!(report.rev, REV2);
     assert_eq!(second.server.exe.canonicalize().unwrap(), first_server);
     for name in OUTPUTS {
@@ -196,7 +198,7 @@ fn a_repin_keeps_the_same_launch_path_and_updates_its_bytes() {
     assert!(status.active.current);
     // A second sync finds every file in place.
     let again = active::activate(&setup.package, &setup.data).unwrap();
-    assert!(again.copied.is_empty() && again.kept.len() == OUTPUTS.len());
+    assert!(again.copied.is_empty() && again.kept.len() == launch_files);
 }
 
 #[test]
@@ -278,6 +280,7 @@ fn bytes_that_are_not_the_approved_hash_are_never_copied_or_launched() {
         &setup.runtime_dir(),
         &record.outputs,
         &artifacts,
+        active::client_bundle("bo2rust", port).as_ref(),
     )
     .unwrap_err();
     assert_eq!(refused.code, "ACTIVE_INVALID");
@@ -352,7 +355,8 @@ fn removal_deletes_the_active_folder() {
     let removal = remove::plan(&setup.package, &setup.data, false).unwrap();
     assert!(removal.remove.iter().any(|target| target.name == "active"
         && target.path == active_dir(&setup)
-        && target.files == OUTPUTS.len() as u64 + 1));
+        // active.json, plus the app bundle's executable and Info.plist on macOS.
+        && target.files == OUTPUTS.len() as u64 + 1 + 2 * u64::from(active::APP_BUNDLES)));
     remove::remove(&setup.package, &setup.data, false).unwrap();
     assert!(!active_dir(&setup).exists());
     let status = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
@@ -386,4 +390,164 @@ fn a_plan_from_before_the_launch_folder_is_refused() {
     assert!(!spawned && !active_dir(&setup).exists());
     let status = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
     assert!(!status.session.running);
+}
+
+/// The app bundle the macOS client window runs from (ports-m4.md P4.3). `sync`
+/// takes the bundle explicitly, so this runs on every OS.
+#[test]
+fn the_client_app_bundle_is_a_verified_copy_written_once() {
+    let setup = Setup::ready_to_launch("active-bundle");
+    let layout = setup.layout();
+    let port = setup.package.port.as_ref().unwrap();
+    let record = session::read_runtime(&layout, port).unwrap();
+    let artifacts: Vec<_> = record
+        .outputs
+        .iter()
+        .map(|output| session::output_artifact(port, output))
+        .collect();
+    let bundle = active::bundle_for("bo2rust", port, true).unwrap();
+    assert_eq!(bundle.output, OUTPUTS[1]);
+    assert_eq!(bundle.identifier, "dev.nosblox.port.bo2rust");
+    let file = OUTPUTS[1].rsplit('/').next().unwrap();
+    assert_eq!(
+        bundle.executable,
+        format!("BO2Rust.app/Contents/MacOS/{file}")
+    );
+    let sync = || {
+        active::sync(
+            &layout,
+            &record.rev,
+            &setup.runtime_dir(),
+            &record.outputs,
+            &artifacts,
+            Some(&bundle),
+        )
+    };
+    let exe = active_dir(&setup).join(&bundle.executable);
+    let plist = active_dir(&setup).join(&bundle.info_plist);
+
+    let first = sync().unwrap();
+    assert_eq!(first.copied.len(), OUTPUTS.len() + 1);
+    assert!(first.copied.contains(&bundle.executable));
+    assert_eq!(first.app_bundle.as_ref(), Some(&bundle));
+    let approved = util::sha256(port_fixture::fixture_bytes());
+    assert_eq!(util::sha256_file(&exe).unwrap(), approved);
+    for name in OUTPUTS {
+        // The other outputs, and the client itself, stay at their output paths.
+        assert_eq!(
+            util::sha256_file(&active_dir(&setup).join(name)).unwrap(),
+            approved
+        );
+    }
+    let text = fs::read_to_string(&plist).unwrap();
+    assert_eq!(text, bundle.plist());
+    for needle in [
+        "<key>CFBundleIdentifier</key>
+	<string>dev.nosblox.port.bo2rust</string>",
+        &format!(
+            "<key>CFBundleExecutable</key>
+	<string>{file}</string>"
+        ),
+        "<key>CFBundlePackageType</key>
+	<string>APPL</string>",
+        "<key>NSHighResolutionCapable</key>
+	<true/>",
+    ] {
+        assert!(text.contains(needle), "{needle}");
+    }
+    assert!(!text.contains("LSUIElement") && !text.contains("LSBackgroundOnly"));
+    let status = active::status(&layout, &record.rev, Some(&record.outputs), Some(&bundle));
+    assert!(status.current);
+    assert_eq!(
+        status.app.as_ref().map(|app| app.ends_with(file)),
+        Some(true)
+    );
+
+    // Idempotent: nothing is written when the bundle already matches.
+    let stamp = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let (exe_before, plist_before) = (stamp(&exe), stamp(&plist));
+    let manifest_before = stamp(&active_dir(&setup).join(active::MANIFEST_FILE));
+    let again = sync().unwrap();
+    assert!(again.copied.is_empty());
+    assert_eq!(again.kept.len(), OUTPUTS.len() + 1);
+    assert_eq!(stamp(&exe), exe_before);
+    assert_eq!(stamp(&plist), plist_before);
+    assert_eq!(
+        stamp(&active_dir(&setup).join(active::MANIFEST_FILE)),
+        manifest_before
+    );
+
+    // A wrong executable or Info.plist is replaced; the rest is kept.
+    fs::write(&exe, b"tampered").unwrap();
+    fs::write(&plist, "<plist/>").unwrap();
+    let fixed = sync().unwrap();
+    assert_eq!(fixed.copied, vec![bundle.executable.clone()]);
+    assert_eq!(util::sha256_file(&exe).unwrap(), approved);
+    assert_eq!(fs::read_to_string(&plist).unwrap(), bundle.plist());
+    assert!(active::read_manifest(&layout).unwrap().is_some());
+    active::check_plist(&plist, &bundle).unwrap();
+    fs::write(&plist, "<plist/>").unwrap();
+    assert_eq!(
+        active::check_plist(&plist, &bundle).unwrap_err().code,
+        "RUNTIME_CHANGED"
+    );
+    assert!(!active::status(&layout, &record.rev, Some(&record.outputs), Some(&bundle)).current);
+
+    // A bundle for an output that is not recorded is refused before any write.
+    let stray = active::AppBundle::new("bo2rust", "release/not-an-output").unwrap();
+    let error = active::sync(
+        &layout,
+        &record.rev,
+        &setup.runtime_dir(),
+        &record.outputs,
+        &artifacts,
+        Some(&stray),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "ACTIVE_INVALID");
+    assert!(
+        !active_dir(&setup)
+            .join("BO2Rust.app/Contents/MacOS/not-an-output")
+            .exists()
+    );
+}
+
+/// Elsewhere than macOS nothing changes: no bundle, the client runs from its output.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn no_app_bundle_outside_macos() {
+    let setup = Setup::ready_to_launch("active-no-bundle");
+    let port = setup.package.port.as_ref().unwrap();
+    assert!(active::client_bundle("bo2rust", port).is_none());
+    let plan = plan(&setup).unwrap();
+    let root = active::root_of(&plan.runtime_dir).unwrap();
+    for client in &plan.clients {
+        assert_eq!(
+            client.exe,
+            root.join(OUTPUTS[1].replace('/', std::path::MAIN_SEPARATOR_STR))
+        );
+    }
+    start(&setup, &plan).unwrap();
+    stop(&setup, &plan);
+    assert!(!active_dir(&setup).join("BO2Rust.app").exists());
+}
+
+/// macOS: every window runs from the bundle; the other roles do not.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_macos_windows_run_from_the_app_bundle() {
+    let setup = Setup::ready_to_launch("active-mac-bundle");
+    let plan = plan(&setup).unwrap();
+    let root = active::root_of(&plan.runtime_dir).unwrap();
+    let bundle = active::client_bundle("bo2rust", setup.package.port.as_ref().unwrap()).unwrap();
+    for client in &plan.clients {
+        assert_eq!(client.exe, root.join(&bundle.executable));
+    }
+    assert_eq!(plan.server.exe, root.join(OUTPUTS[0]));
+    start(&setup, &plan).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join(&bundle.info_plist)).unwrap(),
+        bundle.plist()
+    );
+    stop(&setup, &plan);
 }

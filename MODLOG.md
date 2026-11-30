@@ -1650,3 +1650,19 @@ nothing pushed.
   run on a PC that never allowed the path (Windows asks once there), the Macs
   (their firewall follows the signed app, docs/design/macos.md). Stale rules for old
   paths stay; removing them needs elevation and is Emma's.
+
+## 2026-11-30 - macOS game bundle: the BO2Rust window runs from an app bundle
+
+- macOS only: the launch folder also holds `active/BO2Rust.app/Contents/MacOS/t6-client`
+  (a verified copy of the approved client output: temp, size and SHA-256 check, rename)
+  and `Contents/Info.plist` (`dev.nosblox.port.bo2rust`, APPL, no LSUIElement), so
+  computer-use agents can list and click the game window. The client, lobby host and
+  joiner windows start from it; server, prepare and probe keep their paths. A matching
+  bundle is not rewritten; the session host hashes the bundle executable and checks the
+  plist. Windows and Linux unchanged. `ports::active::AppBundle`, ports-m4.md P4.3.
+- Tested on Windows: nosblox-core 693 passed, 0 failed, 15 ignored (new: 2 unit tests,
+  port_active bundle sync/idempotence/replace test, no-bundle test); workspace 1525
+  passed, 1 failed (known `source_tags_cli` va45 `INVALID_STEAM_METADATA`); clippy and
+  fmt clean; firewall-path-check since 13:48:37: 0 rule changes, OK.
+- Not tested: any macOS build or run (no darwin target on this PC; the cfg(unix) lock
+  code and the macOS-only test were not compiled), and whether computer-use lists the app.

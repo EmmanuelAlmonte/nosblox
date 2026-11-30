@@ -525,6 +525,7 @@ pub fn port_status(
         &layout,
         &port.runtime.rev,
         record.as_ref().map(|record| record.outputs.as_slice()),
+        active::client_bundle(&package.id, port).as_ref(),
     );
     Ok(PortStatus {
         package: package.id.clone(),
@@ -1438,6 +1439,14 @@ fn plan_checked(
     // `start` fills with this rev's approved outputs; one firewall rule fits all revs.
     let launch_root = active::root_of(&roots.runtime)?;
     let exe = |role: &Role| roots.path(&launch_root, &format!("/{}", role.exe.path));
+    // macOS: the windows run from the client's app bundle in the same folder, so the
+    // system (and computer-use agents) sees them as an app (ports-m4.md P4.3).
+    let client_exe = match active::client_bundle(&package.id, port)
+        .filter(|bundle| bundle.output == client.exe.path)
+    {
+        Some(bundle) => roots.path(&launch_root, &format!("/{}", bundle.executable))?,
+        None => exe(client)?,
+    };
     let verify_spec = ProcessSpec {
         role: verify.id.clone(),
         instance: 1,
@@ -1487,7 +1496,7 @@ fn plan_checked(
         let spec = ProcessSpec {
             role: client.id.clone(),
             instance: index as u32 + 1,
-            exe: exe(client)?,
+            exe: client_exe.clone(),
             args: roots.args(client_args, slot)?,
         };
         prepared::check_drift(receipt, client, &spec.args, &values(slot))?;
@@ -2258,25 +2267,47 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
 /// below it: the launch folder (`active/`), or the rev's build folder for plans
 /// written before it existed.
 pub(crate) fn launch_root(plan: &SessionPlan) -> Option<PathBuf> {
-    let runs_from = |root: &Path| {
+    let at_output = |root: &Path, spec: &ProcessSpec| {
+        plan.outputs
+            .iter()
+            .any(|output| Some(spec.exe.clone()) == Roots::join(root, &output.path).ok())
+    };
+    // The windows run from the app bundle (macOS) or, like every other role, from
+    // their output's path.
+    let runs_from = |root: &Path, bundle: Option<&active::AppBundle>| {
         [&plan.verify, &plan.server]
             .into_iter()
             .chain(&plan.probe)
-            .chain(&plan.clients)
-            .all(|spec| {
-                plan.outputs
-                    .iter()
-                    .any(|output| Some(spec.exe.clone()) == Roots::join(root, &output.path).ok())
+            .all(|spec| at_output(root, spec))
+            && plan.clients.iter().all(|spec| match bundle {
+                Some(bundle) => {
+                    Roots::join(root, &bundle.executable).ok().as_ref() == Some(&spec.exe)
+                }
+                None => at_output(root, spec),
             })
     };
     let active = active::root_of(&plan.runtime_dir).ok()?;
-    if runs_from(&active) {
+    if runs_from(&active, plan_bundle(plan).as_ref()) {
         Some(active)
-    } else if runs_from(&plan.runtime_dir) {
+    } else if runs_from(&plan.runtime_dir, None) {
         Some(plan.runtime_dir.clone())
     } else {
         None
     }
+}
+
+/// macOS: the app bundle in the launch folder that `plan`'s windows run from, if
+/// they do. Always `None` where nosblox builds no bundles.
+pub(crate) fn plan_bundle(plan: &SessionPlan) -> Option<active::AppBundle> {
+    if !active::APP_BUNDLES {
+        return None;
+    }
+    let root = active::root_of(&plan.runtime_dir).ok()?;
+    let first = plan.clients.first()?;
+    plan.outputs
+        .iter()
+        .filter_map(|output| active::AppBundle::new(&plan.package, &output.path).ok())
+        .find(|bundle| Roots::join(&root, &bundle.executable).ok().as_ref() == Some(&first.exe))
 }
 
 /// A session whose Job still has running processes.
@@ -2553,6 +2584,7 @@ fn start_checked(
             &plan.runtime_dir,
             &plan.outputs,
             &plan.artifacts,
+            plan_bundle(plan).as_ref(),
         )?;
         // A lobby other PCs reach starts only from the path the firewall knows.
         crate::ports::firewall::check_here(plan)?;
@@ -3715,8 +3747,11 @@ mod sys {
     pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
         let root = planned_root(plan)?;
         let mut locks = vec![];
-        for output in &plan.outputs {
-            let path = util::safe_join(&root, &output.path)?;
+        let lock = |locks: &mut Vec<(PathBuf, FileStamp)>,
+                    rel: &str,
+                    output: &RuntimeOutput|
+         -> Result<()> {
+            let path = util::safe_join(&root, rel)?;
             let mut file = File::open(&path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || fs::symlink_metadata(&path)?.file_type().is_symlink() {
@@ -3728,6 +3763,25 @@ mod sys {
             check_output_bytes(&mut file, output)?;
             let recorded = stamp(&metadata);
             locks.push((path, recorded));
+            Ok(())
+        };
+        for output in &plan.outputs {
+            lock(&mut locks, &output.path, output)?;
+        }
+        // macOS: the windows run the bundle's copy, so it is hashed too, and its
+        // Info.plist must be exactly the generated one.
+        let bundle = plan_bundle(plan);
+        if let Some(bundle) = &bundle {
+            let output = plan
+                .outputs
+                .iter()
+                .find(|output| output.path == bundle.output)
+                .ok_or_else(|| Error::new("SESSION_RECORD", "The app bundle is not an output"))?;
+            lock(&mut locks, &bundle.executable, output)?;
+            let plist = util::safe_join(&root, &bundle.info_plist)?;
+            active::check_plist(&plist, bundle)?;
+            let recorded = stamp(&fs::symlink_metadata(&plist)?);
+            locks.push((plist, recorded));
         }
         let locks = OutputLocks(locks);
         // The bytes just hashed are the ones on disk now.
