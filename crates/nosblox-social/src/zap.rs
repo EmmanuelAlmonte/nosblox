@@ -637,6 +637,8 @@ struct ZapWatch {
     changed: Notify,
     /// Set by whoever ends the watch first; only that one writes history.
     ended: AtomicBool,
+    /// The receipt client's relay logger (docs/design/diagnostics.md 4.2).
+    logger: crate::diag::Logger,
 }
 
 impl ZapWatch {
@@ -649,13 +651,15 @@ impl ZapWatch {
         now: u64,
         timeout: Duration,
     ) -> Arc<Self> {
-        let policy = ConnectionPolicy::new(timeout);
+        let policy = ConnectionPolicy::new(timeout).labelled("zap");
         let client = Client::builder()
             .websocket_transport(
                 PolicyTransport::new(policy.clone(), TransportLimits::Social)
                     .with_incoming_rate_limit(WATCH_MESSAGES_PER_SECOND, WATCH_MESSAGE_BURST),
             )
+            .monitor(crate::diag::monitor())
             .build();
+        let logger = crate::diag::Logger::start(&client, "zap");
         Arc::new(Self {
             filter: expectation.filter(),
             book: Mutex::new(ReceiptWatch::new(expectation, relays, now)),
@@ -666,6 +670,7 @@ impl ZapWatch {
             client,
             changed: Notify::new(),
             ended: AtomicBool::new(false),
+            logger,
         })
     }
 
@@ -718,6 +723,7 @@ impl ZapWatch {
         self.changed.notify_one();
         self.policy.shutdown().await;
         self.client.shutdown().await;
+        self.logger.finish().await;
     }
 }
 

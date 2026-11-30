@@ -215,6 +215,29 @@ impl Inbox {
         self.accept_opened(wrap.id, opened, now)
     }
 
+    /// `accept`, also returning the sender and message of a wrap that opened
+    /// but was refused (diagnostics only: who sent what, and why it was not
+    /// taken). Opens the wrap once, like `accept`.
+    pub(crate) fn accept_traced(
+        &mut self,
+        wrap: &Event,
+        now: u64,
+    ) -> (
+        std::result::Result<Accepted, Rejection>,
+        Option<(PublicKey, SignalMessage)>,
+    ) {
+        self.prune_expired(now);
+        let opened = match open(&self.owner, wrap) {
+            Ok(opened) => opened,
+            Err(rejection) => return (Err(rejection), None),
+        };
+        let peek = (opened.sender, opened.message.clone());
+        match self.accept_opened(wrap.id, opened, now) {
+            Ok(accepted) => (Ok(accepted), None),
+            Err(rejection) => (Err(rejection), Some(peek)),
+        }
+    }
+
     /// The sender, expiry and clock checks of `accept_opened`, without touching
     /// replay state. Live presence keeps its own per-sender replay state.
     pub(super) fn check_opened(

@@ -54,11 +54,13 @@ pub async fn connect(
     )
     .map_err(map_error)?;
     client.auth_url_handler(AuthHandler(auth));
+    let started = std::time::Instant::now();
     // Bootstrap and relay publication also count toward the connection deadline.
     let user = tokio::time::timeout(config.signer_timeout, client.get_public_key_async())
         .await
         .map_err(|_| unreachable())
         .and_then(|result| result.map_err(map_error));
+    log_signer(&client, "connect", started, user.as_ref().err()).await;
     client.shutdown().await;
     Ok(RemoteIdentity {
         user: user?,
@@ -67,6 +69,58 @@ pub async fn connect(
         client_keys,
         connect_secret: secret,
     })
+}
+
+/// `signer.request` for one NIP-46 call: method, duration, outcome. On a
+/// failure, each signer relay's connection status too (`relay.status`,
+/// client `signer`): the NIP-46 client's own relay pool is private, so no
+/// relay logger can attach to it. Never the URI, its secret or an auth URL.
+pub(crate) async fn log_signer(
+    client: &NostrConnect,
+    method: &str,
+    started: std::time::Instant,
+    error: Option<&SocialError>,
+) {
+    use nosblox_diag::Level;
+    let relays: Vec<String> = client
+        .relays()
+        .iter()
+        .map(|url| crate::diag::url(url.as_str()))
+        .collect();
+    match error {
+        None => crate::diag::rec(
+            Level::Info,
+            "signer.request",
+            None,
+            serde_json::json!({"method": method, "ok": true, "relays": relays,
+                               "ms": crate::diag::ms(started)}),
+        ),
+        Some(error) => {
+            crate::diag::rec(
+                Level::Warn,
+                "signer.request",
+                None,
+                serde_json::json!({
+                    "method": method, "ok": false, "code": error.code,
+                    "error": nosblox_diag::text(&error.to_string()), "relays": relays,
+                    "ms": crate::diag::ms(started),
+                }),
+            );
+            if nosblox_diag::enabled(Level::Info) {
+                for (url, status) in client.status().await {
+                    crate::diag::rec(
+                        Level::Info,
+                        "relay.status",
+                        None,
+                        serde_json::json!({
+                            "url": crate::diag::url(url.as_str()), "client": "signer",
+                            "status": status.to_string().to_ascii_lowercase(),
+                        }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Builds a client for an already-connected signer, using its connect secret

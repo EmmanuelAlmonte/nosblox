@@ -11,12 +11,15 @@
 
 use crate::auth::needs_sign_in;
 use crate::busy::{self, jitter};
+use crate::diag;
 use futures::StreamExt;
+use nosblox_diag::Level;
 use nostr::event::EventId;
 use nostr::filter::{Filter, MatchEventOptions};
 use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::RelayUrl;
 use nostr_sdk::relay::{Relay, RelayNotification, RelayStatus};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -165,6 +168,13 @@ impl LiveState {
                         && !self.known.contains(&event.id)
                     {
                         self.wake = true;
+                        live_record(
+                            Level::Debug,
+                            "wake",
+                            url,
+                            id,
+                            json!({"wrap": diag::short(&event.id.to_hex())}),
+                        );
                     }
                 }
                 RelayMessage::EndOfStoredEvents(subscription_id)
@@ -173,7 +183,9 @@ impl LiveState {
                     self.pending.remove(url);
                     self.failures.remove(url);
                     self.retry_at.remove(url);
-                    self.active.insert(url.clone());
+                    if self.active.insert(url.clone()) {
+                        live_record(Level::Info, "open", url, id, Value::Null);
+                    }
                     busy::note_answered(url.as_str());
                 }
                 RelayMessage::Closed {
@@ -181,10 +193,16 @@ impl LiveState {
                     message,
                 } if subscription_id.as_ref() == id => {
                     self.pending.remove(url);
-                    // Coverage was lost: a scan looks at what it may have missed.
                     if self.active.remove(url) {
                         self.wake = true;
                     }
+                    live_record(
+                        Level::Info,
+                        "closed",
+                        url,
+                        id,
+                        json!({"reason": nosblox_diag::text(message)}),
+                    );
                     if busy::is_rate_limited(message) {
                         busy::note_rate_limited(url.as_str());
                     } else if needs_sign_in(message) {
@@ -207,6 +225,13 @@ impl LiveState {
                 self.pending.remove(url);
                 if self.active.remove(url) {
                     self.wake = true;
+                    live_record(
+                        Level::Info,
+                        "closed",
+                        url,
+                        id,
+                        json!({"reason": if notification.is_some() { "disconnected" } else { "listener ended" }}),
+                    );
                 }
             }
             _ => {}
@@ -325,6 +350,15 @@ impl InboxSchedule {
             ..Self::default()
         };
     }
+}
+
+/// `signal.live`: the live gift-wrap subscription on one relay.
+fn live_record(level: Level, step: &str, url: &RelayUrl, id: &SubscriptionId, extra: Value) {
+    let mut fields = json!({"step": step, "url": diag::url(url.as_str()), "sub": id.to_string()});
+    if let (Value::Object(fields), Value::Object(extra)) = (&mut fields, extra) {
+        fields.extend(extra);
+    }
+    diag::rec(level, "signal.live", None, fields);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

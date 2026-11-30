@@ -6,6 +6,8 @@
 
 pub mod auth;
 mod busy;
+/// Diagnostics records (docs/design/diagnostics.md); `with_op` tags a caller's work.
+pub mod diag;
 pub mod error;
 pub mod identity;
 pub mod relays;
