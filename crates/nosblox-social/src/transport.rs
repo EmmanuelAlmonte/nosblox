@@ -3,6 +3,8 @@
 // Copyright (c) 2022-2023 Yuki Kishimoto; (c) 2023-2025 Rust Nostr Developers.
 // Source provenance and the full permission notice are in ADR 0009.
 
+#[path = "tag_order.rs"]
+mod tag_order;
 #[path = "auth_wire.rs"]
 pub(crate) mod wire;
 
@@ -516,6 +518,16 @@ impl PolicyStream {
             bucket.credit -= IncomingBucket::TOKEN;
         }
         drop(state);
+        // A relay may return an event's tags in another order, which breaks its
+        // id; restore the signed order before nostr-sdk verifies it (tag_order.rs).
+        let result = match result {
+            Poll::Ready(Some(Ok(Message::Text(text)))) if message_type(&text) == Some("EVENT") => {
+                Poll::Ready(Some(Ok(Message::Text(
+                    tag_order::restore_tag_order(&text).unwrap_or(text),
+                ))))
+            }
+            other => other,
+        };
         if let Poll::Ready(Some(Ok(Message::Text(text)))) = &result
             && matches!(message_type(text), Some("AUTH" | "OK"))
         {
