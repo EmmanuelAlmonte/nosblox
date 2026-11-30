@@ -323,6 +323,9 @@ Fixture checks run in CI-equivalent `cargo test` / `npm test` on this Mac.
   in and just outside each range, DNS names, CGNAT, ULA, public) has a test; the UI shows the
   warning and requires the confirmation before saving such a relay.
 
+### Relay budget (2026-11-30, LX7)
+Emma's relay (Netstr) limits REQs to 60 a minute per client IP, so every app behind one home network shares that budget; three apps polling every few seconds exceeded it and showed random "Couldn't reach any relay". One app sends at most about 2 REQs a minute per relay in steady state. Background inbox checks keep one kind-1059 subscription per read relay (`since` = start minus 2 days plus skew, limit 200). It only wakes the full-window scan: on a wake (at most 4 a minute), while a relay is not live (at most every 30 s), and every 5 min ±20%. A CLOSED or OK with `rate-limited:` is RELAY_RATE_LIMITED ("Your relay is busy right now; nosblox will retry."). Background work backs off per relay (10 s doubling, 120 s cap, ±25%) and sends that relay nothing meanwhile; it reports the error only after 3 min without a good scan and with no live subscription. Sync retries at about 2, 5 and 9 s. A send retries the same wrap twice, and once after reconnecting when it got no answer. A relay that answers `restricted:`/`blocked:` is RELAY_RESTRICTED, not unreachable.
+
 ### S8 — Production acceptance
 - S8.1 Independent review of S1–S7 (auth/key handling is high risk: one Codex and one
   Claude reviewer, finite budget of 2 waves).

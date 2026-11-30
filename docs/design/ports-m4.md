@@ -91,6 +91,7 @@ Each decision has a recommended default. **Emma accepted every recommended defau
 - Acceptance: a fixture "port" crate builds and is approved in tests; build failure and
   hash drift are reported plainly; the first real build is Emma's call (E3, gate 1 if
   crates must be fetched).
+- **Stable launch path** (amended 2026-11-30, Emma: "I should not have to approve firewall access every time you rebuild the game"). Windows Firewall app rules match the executable path only, and every rev used to run from its own `runtime/<rev>` folder, so each repin asked again. Sessions now run each approved output from `ports/<package>/active/<output path>` (Windows: `%LOCALAPPDATA%\nosblox\ports\bo2rust\active\release\t6-session.exe`), never from `runtime/<rev>`. Before a launch nosblox copies each output there through a temp file, checks its size and SHA-256 against the approved hash and renames it into place; it refuses while a session runs. The session host locks and re-hashes these files before anything starts. `remove` deletes the folder; `port-status` shows it. One Allow for that path covers every later rev; nothing about the rule is widened.
 
 ### P4.4 Assets and saves
 - `profile.json` and `transform.json` are written per run by
