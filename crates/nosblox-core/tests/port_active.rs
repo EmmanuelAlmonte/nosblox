@@ -360,10 +360,10 @@ fn removal_deletes_the_active_folder() {
 }
 
 /// A plan written before the launch folder existed (every role under
-/// `runtime/<rev>`) still loads, runs and stops, so a session started by an older
-/// nosblox stays visible and stoppable.
+/// `runtime/<rev>`) is never started again: every new session runs from the launch
+/// folder, the one path a firewall rule names (P4.3).
 #[test]
-fn a_plan_from_before_the_launch_folder_still_runs_and_stops() {
+fn a_plan_from_before_the_launch_folder_is_refused() {
     let setup = Setup::ready_to_launch("active-legacy");
     let mut plan = plan(&setup).unwrap();
     let active_root = active::root_of(&plan.runtime_dir).unwrap();
@@ -376,16 +376,14 @@ fn a_plan_from_before_the_launch_folder_still_runs_and_stops() {
     for client in &mut plan.clients {
         legacy(&mut client.exe);
     }
-    start(&setup, &plan).unwrap();
-    assert!(!active_dir(&setup).exists(), "a legacy plan is not synced");
-    let ran = fs::read_to_string(plan.session_dir.join("server-exe.txt")).unwrap();
-    assert!(
-        Path::new(&ran)
-            .canonicalize()
-            .unwrap()
-            .starts_with(setup.runtime_dir().canonicalize().unwrap())
-    );
+    let mut spawned = false;
+    let error = session::start(&plan, &setup.data, |_| {
+        spawned = true;
+        Err(nosblox_core::Error::new("TEST", "the host must not start"))
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "SESSION_RECORD", "{}", error.message);
+    assert!(!spawned && !active_dir(&setup).exists());
     let status = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
-    assert!(status.session.running);
-    stop(&setup, &plan);
+    assert!(!status.session.running);
 }

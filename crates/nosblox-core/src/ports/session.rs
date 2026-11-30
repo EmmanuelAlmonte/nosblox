@@ -2446,16 +2446,24 @@ fn start_session(
         }
     }
     let prepared = (|| -> Result<()> {
-        // The launch folder gets this rev's approved bytes before the plan exists.
-        if launch_root(plan).is_some_and(|root| root != plan.runtime_dir) {
-            active::sync(
-                &layout,
-                &plan.rev,
-                &plan.runtime_dir,
-                &plan.outputs,
-                &plan.artifacts,
-            )?;
+        // Every new session runs from the launch folder (P4.3), which gets this rev's
+        // approved bytes before the plan exists. A plan rooted in `runtime/<rev>`
+        // (written before the folder existed) is never started again.
+        if planned_root(plan)? != active::root_of(&plan.runtime_dir)? {
+            return Err(Error::new(
+                "SESSION_RECORD",
+                "This session plan runs from a build folder; plan the session again",
+            ));
         }
+        active::sync(
+            &layout,
+            &plan.rev,
+            &plan.runtime_dir,
+            &plan.outputs,
+            &plan.artifacts,
+        )?;
+        // A lobby other PCs reach starts only from the path the firewall knows.
+        crate::ports::firewall::check_here(plan)?;
         fs::create_dir_all(layout.saves_dir())?;
         layout.existing("saves")?;
         util::atomic_write(
@@ -4016,10 +4024,17 @@ mod host {
                 ));
             }
             self.locks = Some(sys::lock_outputs(self.plan)?);
-            if planned_root(self.plan)? != self.plan.runtime_dir {
-                let layout = Layout::new(data_dir, &self.plan.package)?;
-                active::check_manifest(&layout, &self.plan.rev, &self.plan.outputs)?;
+            // Only plans rooted in the launch folder start (P4.3), and a reachable
+            // lobby only from the path the firewall knows.
+            if planned_root(self.plan)? != active::root_of(&self.plan.runtime_dir)? {
+                return Err(Error::new(
+                    "SESSION_RECORD",
+                    "This session plan runs from a build folder; plan the session again",
+                ));
             }
+            let layout = Layout::new(data_dir, &self.plan.package)?;
+            active::check_manifest(&layout, &self.plan.rev, &self.plan.outputs)?;
+            crate::ports::firewall::check_here(self.plan)?;
             check_approved(data_dir, &self.plan.artifacts)?;
             check_prepared_unchanged(self.plan)?;
             self.environment = sys::environment()?;

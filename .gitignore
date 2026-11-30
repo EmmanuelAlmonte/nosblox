@@ -117,6 +117,7 @@
 !apps/desktop/scripts/*.mjs
 !apps/desktop/scripts/start-macos.sh
 !apps/desktop/scripts/sign-macos.sh
+!apps/desktop/scripts/firewall-path-check.ps1
 !apps/desktop/docs/
 !apps/desktop/docs/*.md
 !apps/desktop/docs/screenshots/

@@ -189,6 +189,29 @@ missing.
   data are disposable; anything worth keeping is committed with a reason.
 - Bridgeworks is frozen at tag `bridgeworks-final` and is reference only.
 
+## Windows Firewall: one path per port (Emma, 2026-11-30)
+
+Windows Firewall keeps a program's inbound permission by its exact path. Every new
+path makes Emma click Allow again; never cause that. ports-m4.md P4.3 ("Stable launch
+path", "One firewall path per port") is the rule; in short:
+
+- A lobby other PCs can reach runs only from
+  `%LOCALAPPDATA%\nosblox\ports\<package>\active\…`. nosblox refuses any other path
+  with `FIREWALL_PATH`. Never weaken, bypass or special-case that check, and never
+  launch a port executable from `runtime/<rev>`, a cargo `target` folder, a worktree or
+  a temp folder with a non-loopback bind.
+- Tests, probes and second profiles on one PC (`NOSBLOX_DATA_DIR`) host on
+  `127.0.0.1` only. A test never binds a LAN address or `0.0.0.0`.
+- Start the desktop app for live tests the way Emma does (Explorer, or the desktop
+  `.cmd`), never in a way that creates new top-level `%LOCALAPPDATA%` folders from a
+  sandboxed shell: Windows redirects those into another app's `LocalCache`, and that
+  is a new path.
+- Run `apps/desktop/scripts/firewall-path-check.ps1 -Since <start time>` before and
+  after every Windows build, repin, deploy or live test, and report its result. A
+  `FAIL` is a bug to fix, not something to ask Emma to approve.
+- Never create, widen, disable or delete a firewall rule, and never claim a prompt
+  "won't come back" without that script's output since the change.
+
 ## Manifest and admission
 
 - One manifest schema v1: kind passthrough or port, preserving the actual distinct
