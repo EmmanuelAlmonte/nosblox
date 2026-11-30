@@ -1529,44 +1529,58 @@ impl SignalService {
         };
         let wake = lock(&state).wake;
         let reachable = self.inbox_reachable(&urls).await;
+        let backed_off = inbox_backed_off(&urls).is_some();
         let started = Instant::now();
-        let due = lock(&self.inbox_schedule).due(started, live, wake, reachable);
-        if let Err(skip) = due {
-            rec(
-                if skip == live::Skip::NotDue {
-                    Level::Debug
-                } else {
-                    Level::Info
-                },
-                "signal.sync.skip",
-                None,
-                json!({
-                    "reason": skip.reason(), "live": live, "wake": wake,
-                    "purpose": diag::purpose().unwrap_or_else(|| "check".into()),
-                }),
-            );
-        }
+        let due = lock(&self.inbox_schedule).due(started, live, wake, reachable, backed_off);
         let mut outcome = None;
-        if due.is_ok() {
-            lock(&state).wake = false;
-            match self.sync_inbox_locked(now, Gate::Background).await {
-                Ok(report) => outcome = Some(Ok(report)),
-                Err(error) => {
-                    if wake {
-                        lock(&state).wake = true;
-                    }
-                    let quiet = error.code == ErrorCode::RelayRateLimited
-                        && (live || lock(&self.inbox_schedule).quiet(started));
-                    if quiet {
-                        rec(
-                            Level::Info,
-                            "signal.sync.quiet",
-                            None,
-                            json!({"code": error.code, "live": live,
-                                   "note": "rate-limited background check answered from saved state"}),
-                        );
+        match due {
+            Err(skip) => {
+                rec(
+                    if skip == live::Skip::NotDue {
+                        Level::Debug
                     } else {
-                        outcome = Some(Err(error));
+                        Level::Info
+                    },
+                    "signal.sync.skip",
+                    None,
+                    json!({
+                        "reason": skip.reason(), "live": live, "wake": wake,
+                        "purpose": diag::purpose().unwrap_or_else(|| "check".into()),
+                    }),
+                );
+                if skip == live::Skip::Offline {
+                    // As the scan that could not start said before (LX9).
+                    outcome = Some(Err(SocialError::new(
+                        ErrorCode::RelayUnreachable,
+                        "No inbox relay is connected; nosblox is reconnecting. Your saved messages have not changed.",
+                    )));
+                }
+            }
+            Ok(scan) => {
+                lock(&state).wake = false;
+                match self.sync_inbox_locked(now, Gate::Background).await {
+                    Ok(report) => {
+                        lock(&self.inbox_schedule).wake_answered();
+                        outcome = Some(Ok(report));
+                    }
+                    Err(error) => {
+                        if wake {
+                            lock(&state).wake = true;
+                            lock(&self.inbox_schedule).wake_failed(Instant::now(), scan);
+                        }
+                        let quiet = error.code == ErrorCode::RelayRateLimited
+                            && (live || lock(&self.inbox_schedule).quiet(started));
+                        if quiet {
+                            rec(
+                                Level::Info,
+                                "signal.sync.quiet",
+                                None,
+                                json!({"code": error.code, "live": live,
+                                       "note": "rate-limited background check answered from saved state"}),
+                            );
+                        } else {
+                            outcome = Some(Err(error));
+                        }
                     }
                 }
             }
@@ -1577,10 +1591,11 @@ impl SignalService {
 
     /// LX9: waits until the live inbox wants a scan that a check would run
     /// now, or `max` passed. True when it does: a wrap arrived, the
-    /// subscription dropped, or a read relay came back after a drop (and a
-    /// read relay is connected, and the wake limit has room). A poller calls
-    /// this in place of its sleep, then `check_inbox`: a wake is scanned at
-    /// once instead of at the next poll. No relay request.
+    /// subscription dropped, or a read relay came back after a drop; and a
+    /// read relay is connected and not in back-off, no failed scan for this
+    /// wake is pausing, and the wake limit has room. A poller calls this in
+    /// place of its sleep, then `check_inbox`: a wake is scanned at once
+    /// instead of at the next poll. No relay request.
     pub async fn wait_inbox_wake(&self, max: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + max;
         loop {
@@ -1593,11 +1608,17 @@ impl SignalService {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let mut until = deadline;
-            if lock(&state).wake && self.inbox_reachable(&self.owner_urls(true)).await {
-                let free = lock(&self.inbox_schedule).wake_free_at(Instant::now());
-                match free {
-                    None => return true,
-                    Some(at) => until = until.min(tokio::time::Instant::from_std(at)),
+            let urls = self.owner_urls(true);
+            if lock(&state).wake && self.inbox_reachable(&urls).await {
+                if let Some(left) = inbox_backed_off(&urls) {
+                    // Every read relay is in back-off: a check would send nothing.
+                    until = until.min(tokio::time::Instant::now() + left);
+                } else {
+                    let free = lock(&self.inbox_schedule).wake_free_at(Instant::now());
+                    match free {
+                        None => return true,
+                        Some(at) => until = until.min(tokio::time::Instant::from_std(at)),
+                    }
                 }
             }
             tokio::select! {
@@ -2771,6 +2792,21 @@ fn signal_client_builder_with_rate(
             PolicyTransport::new(policy, TransportLimits::Signaling)
                 .with_incoming_rate_limit(rate, burst),
         )
+}
+
+/// How long until a read relay leaves its `rate-limited:` back-off, when
+/// every one of `urls` is in it (a background scan would ask none); `None`
+/// when one may be asked now.
+fn inbox_backed_off(urls: &BTreeSet<String>) -> Option<Duration> {
+    if urls.is_empty() {
+        return None;
+    }
+    let mut least: Option<Duration> = None;
+    for url in urls {
+        let left = busy::busy_for(url)?;
+        least = Some(least.map_or(left, |least| least.min(left)));
+    }
+    least
 }
 
 /// Private relays first, so a flooded public relay never comes before them.

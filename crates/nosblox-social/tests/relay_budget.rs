@@ -56,6 +56,8 @@ struct Budget {
     gift_wraps: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
     closed: Arc<AtomicBool>,
+    /// Refuses every REQ with `error:` (no back-off on the client side).
+    failing: Arc<AtomicBool>,
     window: Arc<Mutex<Option<Window>>>,
 }
 
@@ -74,6 +76,9 @@ impl Budget {
     }
     fn close(&self, closed: bool) {
         self.closed.store(closed, Ordering::SeqCst);
+    }
+    fn fail(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
     }
     fn limit(&self, window: Duration, limit: usize) {
         *self.window.lock().unwrap() = Some((window, limit, Instant::now(), 0));
@@ -104,6 +109,13 @@ impl QueryPolicy for Budget {
         _addr: &'a SocketAddr,
     ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
         Box::pin(async move {
+            if self.failing.load(Ordering::SeqCst) {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return QueryPolicyResult::Reject {
+                    prefix: MachineReadablePrefix::Error,
+                    message: "try again later".into(),
+                };
+            }
             if !self.admit() {
                 self.refused.fetch_add(1, Ordering::SeqCst);
                 return QueryPolicyResult::Reject {
@@ -768,11 +780,12 @@ async fn after_a_drop_the_relay_is_back_in_seconds_and_the_pending_wake_is_scann
     relay.shutdown();
     until("the drop", || guest_svc.live_inbox_relays().is_empty()).await;
 
-    // Offline: checks make no request and keep the wake.
+    // Offline: checks make no request, say the relay is unreachable (as the
+    // failed scans did) and keep the wake.
     let requests = budget.admitted();
     for _ in 0..3 {
-        let report = guest_svc.check_inbox().await.unwrap();
-        assert!(report.relays.is_empty(), "offline, no scan: {report:?}");
+        let error = guest_svc.check_inbox().await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::RelayUnreachable, "{error}");
     }
     assert_eq!(budget.admitted(), requests);
     assert!(guest_svc.invites().received.is_empty());
@@ -862,4 +875,95 @@ async fn a_reconnect_with_nothing_pending_wakes_one_scan_within_seconds() {
     assert!(report.relays.is_empty(), "{report:?}");
     guest_svc.shutdown().await;
     relay.shutdown();
+}
+
+/// LX9 review: a wake whose scans fail (the relay answers `rate-limited:`,
+/// then `error:`) neither spins a wait-then-check poller nor uses up the wake
+/// limit, so the message is taken within seconds once the relay answers.
+#[tokio::test]
+async fn a_wake_on_a_busy_relay_waits_out_the_back_off_and_is_taken_when_it_ends() {
+    let _guard = TEST_LOCK.lock().await;
+    set_backoff_base_for_tests(Duration::from_millis(1500));
+    let budget = Budget::default();
+    let (relay, url) = relay(&budget, None).await;
+    let (host, guest) = (Keys::generate(), Keys::generate());
+    let (host_dir, guest_dir) = (TempDir::new(), TempDir::new());
+    let host_svc = service(&host_dir, &host, &url, &[&guest]).await;
+    let guest_svc = service(&guest_dir, &guest, &url, &[&host]).await;
+    guest_svc.check_inbox().await.unwrap();
+    until("the live subscription", || {
+        !guest_svc.live_inbox_relays().is_empty()
+    })
+    .await;
+
+    // Other apps used the budget; the wrap still arrives on the open
+    // subscription and wakes the inbox.
+    budget.close(true);
+    host_svc
+        .invite(
+            &guest.public_key(),
+            "skycraft".into(),
+            "0.1.2".into(),
+            None,
+            None,
+            MAX_INVITE_TTL_SECS,
+        )
+        .await
+        .unwrap();
+    assert!(guest_svc.wait_inbox_wake(TIMEOUT).await, "no live wake");
+
+    // The details watch: wait, then check. Six seconds of it while refused.
+    let busy_until = Instant::now() + Duration::from_secs(6);
+    let mut checks = 0;
+    while Instant::now() < busy_until {
+        let left = busy_until.saturating_duration_since(Instant::now());
+        if guest_svc.wait_inbox_wake(left).await {
+            checks += 1;
+            let _ = guest_svc.check_inbox_with("details-watch", None).await;
+        }
+    }
+    assert!(guest_svc.invites().received.is_empty());
+    assert!(checks <= 5, "the waiter spun: {checks} checks in 6 s");
+    assert!(budget.refused() <= 4, "{} refused REQs", budget.refused());
+
+    // Now it refuses with `error:`: no back-off, so only the pause after a
+    // failed wake scan keeps the poller from spinning.
+    budget.close(false);
+    budget.fail(true);
+    let failing_until = Instant::now() + Duration::from_secs(6);
+    let refused = budget.refused();
+    let mut checks = 0;
+    while Instant::now() < failing_until {
+        let left = failing_until.saturating_duration_since(Instant::now());
+        if guest_svc.wait_inbox_wake(left).await {
+            checks += 1;
+            let _ = guest_svc.check_inbox_with("details-watch", None).await;
+        }
+    }
+    assert!(guest_svc.invites().received.is_empty());
+    assert!(checks <= 4, "the waiter spun: {checks} checks in 6 s");
+    assert!(budget.refused() - refused <= 4);
+
+    // The relay answers again: the message comes within seconds, not after a
+    // minute of `wake-limit`.
+    budget.fail(false);
+    let open = Instant::now();
+    while guest_svc.invites().received.is_empty() {
+        assert!(
+            open.elapsed() < Duration::from_secs(20),
+            "the wake was never scanned after the back-off"
+        );
+        if guest_svc.wait_inbox_wake(Duration::from_secs(5)).await {
+            let _ = guest_svc.check_inbox_with("details-watch", None).await;
+        }
+    }
+    assert!(
+        open.elapsed() < Duration::from_secs(15),
+        "took {:?}",
+        open.elapsed()
+    );
+    host_svc.shutdown().await;
+    guest_svc.shutdown().await;
+    relay.shutdown();
+    set_backoff_base_for_tests(Duration::from_secs(10));
 }

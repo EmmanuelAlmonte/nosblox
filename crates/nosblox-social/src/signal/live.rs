@@ -444,6 +444,9 @@ pub(super) struct InboxSchedule {
     last_ok: Option<Instant>,
     next_safety: Option<Instant>,
     wake_scans: VecDeque<Instant>,
+    /// A pending wake scans no earlier than this after its scan failed.
+    wake_retry_at: Option<Instant>,
+    wake_failures: u32,
 }
 
 impl Default for InboxSchedule {
@@ -457,6 +460,8 @@ impl Default for InboxSchedule {
             last_ok: None,
             next_safety: None,
             wake_scans: VecDeque::new(),
+            wake_retry_at: None,
+            wake_failures: 0,
         }
     }
 }
@@ -465,8 +470,15 @@ impl Default for InboxSchedule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Skip {
     /// No read relay is connected (the SDK is reconnecting), so a scan could
-    /// not start. A wake stays pending; the reconnect wakes the inbox.
+    /// not start. A wake stays pending; the reconnect wakes the inbox. The
+    /// check answers `RELAY_UNREACHABLE`, as the failed scan did before.
     Offline,
+    /// A wake is pending but every read relay is in its `rate-limited:`
+    /// back-off: a scan would send nothing. It scans when the back-off ends.
+    BackOff,
+    /// A wake is pending, but the last scan for it failed: it scans again
+    /// after a pause (2 s, doubling to 15 s) rather than at every poll.
+    WakeRetry,
     /// A wake is pending but [`WAKE_SCANS_PER_MINUTE`] wake scans already ran
     /// in the last minute; it scans when the oldest of them is a minute old.
     WakeLimit,
@@ -478,47 +490,70 @@ impl Skip {
     pub(super) fn reason(self) -> &'static str {
         match self {
             Self::Offline => "offline",
+            Self::BackOff => "back-off",
+            Self::WakeRetry => "wake-retry",
             Self::WakeLimit => "wake-limit",
             Self::NotDue => "not-due",
         }
     }
 }
 
+/// What a due check scans for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scan {
+    /// A pending wake: counted against [`WAKE_SCANS_PER_MINUTE`] unless it
+    /// fails ([`InboxSchedule::wake_failed`]).
+    Wake,
+    /// The first scan, the safety scan or the not-live period.
+    Period,
+}
+
+/// The first pause after a failed wake scan; it doubles to [`WAKE_RETRY_MAX`].
+const WAKE_RETRY: Duration = Duration::from_secs(2);
+const WAKE_RETRY_MAX: Duration = Duration::from_secs(15);
+
 impl InboxSchedule {
-    /// Whether a background check scans now. A wake-started scan is counted.
-    /// `reachable`: a read relay is connected, or a scan may connect one. A
-    /// pending wake scans unless no relay is reachable or the wake limit is
-    /// used up; it is never [`Skip::NotDue`].
+    /// Whether a background check scans now. `reachable`: a read relay is
+    /// connected, or a scan may connect one. `backed_off`: every read relay
+    /// is in its `rate-limited:` back-off. A pending wake scans unless no
+    /// relay is reachable or in reach of a request, a scan for it just
+    /// failed, or the wake limit is used up; it is never [`Skip::NotDue`].
     pub(super) fn due(
         &mut self,
         now: Instant,
         live: bool,
         wake: bool,
         reachable: bool,
-    ) -> Result<(), Skip> {
+        backed_off: bool,
+    ) -> Result<Scan, Skip> {
         let Some(last) = self.last_scan else {
-            return Ok(());
+            return Ok(Scan::Period);
         };
         if !reachable {
             return Err(Skip::Offline);
         }
-        if wake {
+        if wake && !backed_off {
+            if self.wake_retry_at.is_some_and(|at| now < at) {
+                return Err(Skip::WakeRetry);
+            }
             if self.wake_free_at(now).is_some() {
                 return Err(Skip::WakeLimit);
             }
             self.wake_scans.push_back(now);
-            return Ok(());
+            return Ok(Scan::Wake);
         }
+        // A relay in back-off gets no request from a background scan (fetch),
+        // so a period scan here only reports it, as before.
         if now.duration_since(last) < self.unlive
             || (live && self.next_safety.is_some_and(|at| now < at))
         {
-            return Err(Skip::NotDue);
+            return Err(if wake { Skip::BackOff } else { Skip::NotDue });
         }
-        Ok(())
+        Ok(Scan::Period)
     }
 
-    /// `None` when a wake would scan now; otherwise when the wake limit frees
-    /// a scan.
+    /// `None` when a wake would scan now; otherwise when it may: after the
+    /// pause of a failed wake scan, and when the wake limit frees a scan.
     pub(super) fn wake_free_at(&mut self, now: Instant) -> Option<Instant> {
         while self
             .wake_scans
@@ -527,12 +562,40 @@ impl InboxSchedule {
         {
             self.wake_scans.pop_front();
         }
-        if self.wake_scans.len() < WAKE_SCANS_PER_MINUTE {
-            return None;
+        let limit = (self.wake_scans.len() >= WAKE_SCANS_PER_MINUTE)
+            .then(|| {
+                self.wake_scans
+                    .front()
+                    .map(|at| *at + Duration::from_secs(60))
+            })
+            .flatten();
+        let retry = self.wake_retry_at.filter(|at| now < *at);
+        match (limit, retry) {
+            (Some(limit), Some(retry)) => Some(limit.max(retry)),
+            (limit, retry) => limit.or(retry),
         }
-        self.wake_scans
-            .front()
-            .map(|at| *at + Duration::from_secs(60))
+    }
+
+    /// A background scan failed while a wake was pending; the wake stays. The
+    /// next scan for it waits a pause that doubles with each failure, and a
+    /// failed wake scan does not use up the wake limit (an offline or busy
+    /// relay must not delay the scan once it answers again).
+    pub(super) fn wake_failed(&mut self, now: Instant, scan: Scan) {
+        if scan == Scan::Wake {
+            self.wake_scans.pop_back();
+        }
+        self.last_scan = Some(now);
+        self.wake_failures = self.wake_failures.saturating_add(1);
+        let pause = WAKE_RETRY
+            .saturating_mul(1 << (self.wake_failures - 1).min(4))
+            .min(WAKE_RETRY_MAX);
+        self.wake_retry_at = Some(now + pause);
+    }
+
+    /// A background scan succeeded: a wake waits no pause.
+    pub(super) fn wake_answered(&mut self) {
+        self.wake_failures = 0;
+        self.wake_retry_at = None;
     }
 
     /// Tests: new periods; a safety scan already planned comes no later than
@@ -590,7 +653,7 @@ mod tests {
     use super::*;
 
     fn due(schedule: &mut InboxSchedule, at: Instant, live: bool, wake: bool) -> bool {
-        schedule.due(at, live, wake, true).is_ok()
+        schedule.due(at, live, wake, true, false).is_ok()
     }
 
     #[test]
@@ -641,7 +704,10 @@ mod tests {
         assert_eq!(scans, WAKE_SCANS_PER_MINUTE);
         // The fifth says why, and when it may scan.
         let fifth = start + Duration::from_secs(30);
-        assert_eq!(schedule.due(fifth, true, true, true), Err(Skip::WakeLimit));
+        assert_eq!(
+            schedule.due(fifth, true, true, true, false),
+            Err(Skip::WakeLimit)
+        );
         assert_eq!(
             schedule.wake_free_at(fifth),
             Some(start + Duration::from_secs(60))
@@ -663,32 +729,96 @@ mod tests {
         schedule.scanned(start, true);
         // A wake 1 s after a scan, live or not: it scans.
         assert_eq!(
-            schedule.due(start + Duration::from_secs(1), true, true, true),
-            Ok(())
+            schedule.due(start + Duration::from_secs(1), true, true, true, false),
+            Ok(Scan::Wake)
         );
         schedule.scanned(start + Duration::from_secs(1), true);
         // The relay drops: checks do not scan, however many, and say so.
         for second in 2..60 {
             assert_eq!(
-                schedule.due(start + Duration::from_secs(second), false, true, false),
+                schedule.due(
+                    start + Duration::from_secs(second),
+                    false,
+                    true,
+                    false,
+                    false
+                ),
                 Err(Skip::Offline)
             );
             assert_eq!(
-                schedule.due(start + Duration::from_secs(second), false, false, false),
+                schedule.due(
+                    start + Duration::from_secs(second),
+                    false,
+                    false,
+                    false,
+                    false
+                ),
                 Err(Skip::Offline)
             );
         }
         // Back after a minute: the pending wake scans at once.
         assert_eq!(
-            schedule.due(start + Duration::from_secs(60), false, true, true),
-            Ok(())
+            schedule.due(start + Duration::from_secs(60), false, true, true, false),
+            Ok(Scan::Wake)
         );
         // Without a wake, the reasons stay as before.
         let mut quiet = InboxSchedule::default();
         quiet.scanned(start, true);
         assert_eq!(
-            quiet.due(start + Duration::from_secs(1), true, false, true),
+            quiet.due(start + Duration::from_secs(1), true, false, true, false),
             Err(Skip::NotDue)
+        );
+    }
+
+    /// LX9 review: a wake whose scan fails (a relay in back-off, a refused
+    /// request) must neither spin nor use up the wake limit.
+    #[test]
+    fn failed_wake_scans_pause_and_double_and_leave_the_limit_alone() {
+        let mut schedule = InboxSchedule::default();
+        let start = Instant::now();
+        schedule.scanned(start, true);
+        let mut at = start + Duration::from_secs(1);
+        let mut pauses = vec![];
+        for _ in 0..6 {
+            assert_eq!(schedule.due(at, true, true, true, false), Ok(Scan::Wake));
+            schedule.wake_failed(at, Scan::Wake);
+            // Polls inside the pause do not scan, and say why.
+            assert_eq!(
+                schedule.due(at + Duration::from_millis(500), true, true, true, false),
+                Err(Skip::WakeRetry)
+            );
+            let free = schedule.wake_free_at(at).unwrap();
+            pauses.push((free - at).as_secs());
+            at = free;
+        }
+        assert_eq!(pauses, vec![2, 4, 8, 15, 15, 15]);
+        // Six failures in a minute left the limit untouched: once the
+        // relay answers, the wake scans at once and the limit still has room.
+        assert_eq!(schedule.due(at, true, true, true, false), Ok(Scan::Wake));
+        schedule.wake_answered();
+        schedule.scanned(at, true);
+        for second in 1..WAKE_SCANS_PER_MINUTE as u64 {
+            assert_eq!(
+                schedule.due(at + Duration::from_secs(second), true, true, true, false),
+                Ok(Scan::Wake)
+            );
+        }
+        // Every read relay in back-off: no wake scan (it would send nothing),
+        // and the reason is not `not-due`.
+        let mut busy = InboxSchedule::default();
+        busy.scanned(start, true);
+        assert_eq!(
+            busy.due(start + Duration::from_secs(1), true, true, true, true),
+            Err(Skip::BackOff)
+        );
+        assert_eq!(busy.wake_free_at(start + Duration::from_secs(1)), None);
+        // A first scan that fails with a wake pending pauses too.
+        let mut first = InboxSchedule::default();
+        assert_eq!(first.due(start, false, true, true, false), Ok(Scan::Period));
+        first.wake_failed(start, Scan::Period);
+        assert_eq!(
+            first.due(start + Duration::from_secs(1), false, true, true, false),
+            Err(Skip::WakeRetry)
         );
     }
 
