@@ -300,6 +300,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     // P4.4: a port with a built runtime or an imported prepared folder; the dialog stays off while it runs.
     const canRemovePort = portPage && !!port.view && (port.view.status.runtime.built || port.view.status.prepared.imported);
     const portRunning = portPage && !!port.view?.status.session.running;
+    // SD13: the running window is in a friend's lobby or on the menu; Back to my lobby sits next to Stop.
+    const portSession = port.view?.status.session;
+    const portAway = portRunning && portSession?.kind === 'host' && (portSession.connection?.state === 'remote' || portSession.connection?.state === 'menu');
     const canRemoveRelease = releasePage && !!release.plan?.remove.remove;
     const openPortRemove = () => { setRemoveSaves(false); setPortRemoveOpen(true); };
     // The update's first step is done once nothing of the old version is left to remove.
@@ -382,6 +385,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
                 aria-busy={primary.kind === 'checking' || undefined}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
                 onClick={onPrimary}>{primaryDisabled ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
+            {portAway && <button className="btn btn-play" disabled={port.phase !== null} onClick={port.actions.home}>{port.phase === 'switching' ? portTexts.goingHome : portTexts.home}</button>}
             {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
             {canRemove && <button className="btn btn-danger" disabled={busy} onClick={() => { setRemoveState(false); setRemoveOpen(true); }}>{itemTexts.secondary.remove}</button>}
