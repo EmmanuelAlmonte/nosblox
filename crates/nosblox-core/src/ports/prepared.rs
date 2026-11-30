@@ -52,8 +52,9 @@ const MAX_ROLE_ARGS: usize = 1_024;
 pub const MAX_WORLD_ARGS: usize = 256;
 pub const MAX_WORLD_ARG_BYTES: usize = 4096;
 /// Flags a manifest role sets itself; the receipt's world may not (JF1).
-pub const RESERVED_WORLD_FLAGS: [&str; 9] = [
+pub const RESERVED_WORLD_FLAGS: [&str; 10] = [
     "--bind",
+    "--max-players",
     "--ready",
     "--shutdown",
     "--shutdown-token",
