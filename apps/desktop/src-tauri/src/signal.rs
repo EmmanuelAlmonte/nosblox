@@ -58,9 +58,11 @@ pub(crate) async fn with_ports<T: Send + 'static>(
         .map_err(ipc_error)?
 }
 
-/// The CLI transport runs only on Windows, and only when the CLI exists.
+/// The CLI transport runs on Windows and macOS (the BO2Rust port, macos.md), and
+/// only when the CLI exists. Without it a Mac saw every friend's lobby as
+/// "Install required" and never sent join details while hosting.
 fn cli_available() -> Result<bool, String> {
-    Ok(cfg!(windows) && bridge::CliBridge::locate()?.binary.is_file())
+    Ok(cfg!(any(windows, target_os = "macos")) && bridge::CliBridge::locate()?.binary.is_file())
 }
 
 fn json_value(text: &str) -> Result<InvokeBody, String> {
