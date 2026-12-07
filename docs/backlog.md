@@ -26,10 +26,11 @@ the match result. The Air passed in-game invite, return and rejoin checks.
 The rerun invite appeared in both running Mac games in under one second.
 Both Macs returned home after PC 1 stopped. The rematch verified Air-to-PC
 aim synchronization, a PC-to-Air host switch and a revoked-invite refusal.
-The automated rerun verified the Pro's spawn alongside PC 1 and the Air in
-Raid Domination. Three-player human gameplay and the Free-for-All acceptance
+The automated rerun verified all three spawns. A separate Raid Domination
+rematch verified active gameplay and lobby return on all three machines.
+The team result remains unverified. A13 Free-for-All and Mac-to-Mac joining
 stay open. See the
-[live result](../MODLOG.md#automated-three-machine-handoff) and the
+[live result](../MODLOG.md#raid-domination-rematch-review) and the
 [one-command runbook](playtest-bo2rust.md).
 
 ## Criteria

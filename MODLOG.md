@@ -677,3 +677,27 @@ fixture that counted actual game processes. The rerun checked the new
 module and opt-in flag and isolated fake sessions from that process scan.
 The root workspace check passed formatting and Clippy, then Windows
 refused to replace the CLI executable held open by the live match.
+
+### Raid Domination rematch review
+
+The separate rematch ran on 2026-12-07 from 20:22:06Z to 20:33:09Z.
+PC 1's server ended it at the round limit with the same three seats it
+started with. All three clients recorded the level exit and returned to
+the shared lobby. The server and client logs recorded no disconnects or
+match-ending synchronization failures during the rematch.
+
+| Machine | Live gameplay evidence | Final player score |
+| --- | --- | ---: |
+| Windows PC 1 | Sent fire input, took damage and respawned | 0 |
+| MacBook Pro 24 GB | Fired, used ammunition, reloaded, took damage and respawned | 825 |
+| MacBook Air 8 GB | Fired, used ammunition, took damage and respawned | 125 |
+
+Each client recorded two flag-capture cues. The Pro received friendly
+cues and PC 1 and the Air received enemy cues. The scores above are the
+server's final individual scores. The logs establish the completed match
+and lobby return. The final team scores, winner and each client's
+victory or defeat screen remain unverified.
+
+Three-player gameplay through match completion passed for Raid
+Domination. The three-player Free-for-All criterion (A13) and
+Mac-to-Mac joining remain open.
