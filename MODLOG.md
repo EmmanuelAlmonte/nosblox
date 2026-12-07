@@ -612,3 +612,9 @@ For the rerun, PC 1 started a new lobby and sent invitations to both Macs.
 The Air joined again from its running game. The Windows launcher's Close
 control preserved the live lobby and the Air's connection. Restoring the
 launcher showed the same running lobby.
+
+The first invite reached the Air and appeared in-game about 0.5 seconds
+after the send timestamp. The Pro's launcher received it in about 9.5
+seconds, before the Pro's game was open. The rerun invites appeared in both
+running games in under one second, measured from the message timestamp to
+each client's `invite.offer` event (A11).

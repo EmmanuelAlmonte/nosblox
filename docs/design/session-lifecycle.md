@@ -79,6 +79,8 @@ of its ten-minute Raid Free-for-All. PC 1 and the Air fired and reloaded.
 The Pro's spawn and gameplay remain unverified, so A13 stays open. This
 run verified A3 and A6 on the Air, PC 1's join and leave roster (A7), both
 Macs' return after PC 1 stopped (A4), and the Air's in-game Join (SD15).
+Both Macs' running game windows received the rerun invite in under one
+second (A11).
 See the [live results](../../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
 
 ## 3. Platform identity table
