@@ -74,6 +74,13 @@ the corrected build. The 24 GB Mac started the game and verified that Quit
 followed by Keep playing preserves it. The multiplayer checks and the rest of
 A8 are open. See the [live startup evidence](../../MODLOG.md#three-machine-scope-restored).
 
+On 2026-12-07 both Macs joined PC 1 through invites and received the result
+of its ten-minute Raid Free-for-All. PC 1 and the Air fired and reloaded.
+The Pro's spawn and gameplay remain unverified, so A13 stays open. This
+run verified A3 and A6 on the Air, PC 1's join and leave roster (A7), both
+Macs' return after PC 1 stopped (A4), and the Air's in-game Join (SD15).
+See the [live results](../../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
+
 ## 3. Platform identity table
 
 A permission belongs to a program identity. A change to how a program is built, signed, placed

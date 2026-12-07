@@ -21,9 +21,11 @@ folder is saved. A fixture covers both discovery and saved-folder precedence.
 Both complete gates passed again on the corrected launcher at `2ee5c55`.
 Emma approved the runtime hashes and live launch. Live startup on the Mac
 and the corrected PC 1 launcher are recorded in [MODLOG](../MODLOG.md#approved-runtime-activation-and-launcher-startup).
-The three-machine game and SD15 still need live testing. The 8 GB Mac's signed
-launcher and exact Apple Silicon runtime are active. The three hosts reported
-the same BO2Rust revision and complete prepared assets.
+On 2026-12-07 PC 1 hosted Raid Free-for-All with both Macs connected through
+the match result. The Air passed in-game invite, return and rejoin checks.
+Both Macs returned home after PC 1 stopped. The Pro's spawn and gameplay
+remain unverified, so three-player acceptance stays open. See the
+[live result](../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
 
 ## Criteria
 

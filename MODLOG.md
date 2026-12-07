@@ -582,3 +582,33 @@ reported the client's own open lobby. The captured game frame still showed
 the main menu, so the in-game display remains unverified. PC 1's pre-play
 firewall check passed. PC 1 and the 8 GB Mac still needed their game windows
 started from the open launchers before the invite and match checks could run.
+
+## 2026-12-07 - Windows-hosted three-machine BO2Rust live test
+
+PC 1 used the launcher from `3a1cf84`. The 24 GB Mac checkout was
+`617ff98` with the same source tree. The 8 GB Mac was at `2ee5c55`;
+the differences from that revision were documentation only. Both Mac
+launchers had the same Mach-O UUID and their signatures passed verification.
+All three machines reported the approved `b135b2fa` runtime and complete
+prepared assets. The active executable hashes matched the approved hashes.
+The sibling modding guides were unavailable.
+
+| Check | Result |
+| --- | --- |
+| Real clients, Windows host and invitations | Pass. PC 1 opened Custom Games and invited both Macs via the private relay. Both joined and appeared by name in the PC roster. The Air accepted with the in-game Join control (SD15), with the same client process throughout. |
+| Voluntary leave and rejoin | Pass on the Air. Back to my lobby showed only the Air on its own game screen. PC 1's roster removed it. The Air used the original invite in Play together and the host assigned it seat 4. The same client process remained running. |
+| Roster and mode | All three names appeared in the PC and Air lobbies. Before Start, the Air showed Team Deathmatch while the host showed Free-for-All. Mode selection stays local until Start under the BO2Rust mode-selection spec. The Air showed Free-for-All on return from the match. |
+| Real Free-for-All on Raid | The host recorded seats 1 (PC 1), 3 (Pro), and 4 (Air) at both start (19:05:06Z) and time-limit end (19:15:33Z after returning to the lobby). PC 1 and the Air spawned, fired and reloaded in the same match. The Air also moved across the map. All clients received the tie result. The Pro logged match start, outcome and return to the lobby, with no spawn or active gameplay evidence. Three-player gameplay acceptance stays open. |
+| Close and reopen | Pass for the Air during the match. Closing and reopening the launcher kept both process IDs and the remote connection. The broader A8 matrix stays open. |
+| Host disconnect | Pass by structured status on both Macs. PC 1 stopped through the launcher. Both Macs returned to their own lobbies with their game process IDs intact. The Air game window showed “The host left. You're back in your lobby.” The old invite moved to Earlier as Revoked. PC 1 reported a clean code scan. |
+| Windows firewall | Pass before and after the run. The approved server stayed on the same active path, with two inbound allow rules and zero rule changes. |
+
+No game or launcher source was changed. macOS still denied remote input and
+game-window capture on the Pro. Emma joined it to the lobby. Its client log
+recorded no active play during the first match. Mac-to-Mac hosting, the host
+swap and a direct failed join were not exercised in this match.
+
+For the rerun, PC 1 started a new lobby and sent invitations to both Macs.
+The Air joined again from its running game. The Windows launcher's Close
+control preserved the live lobby and the Air's connection. Restoring the
+launcher showed the same running lobby.
