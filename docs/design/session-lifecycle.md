@@ -80,7 +80,11 @@ The Pro's spawn and gameplay remain unverified, so A13 stays open. This
 run verified A3 and A6 on the Air, PC 1's join and leave roster (A7), both
 Macs' return after PC 1 stopped (A4), and the Air's in-game Join (SD15).
 Both Macs' running game windows received the rerun invite in under one
-second (A11).
+second (A11). The same day, PC 1 and the Air swapped host roles without
+restarting either game (A5). PC 1 received a named cancellation when the
+Air stopped hosting before Join confirmation (A10). The rematch reached its
+time limit with all three connected. The Air's aimed weapon state reached
+PC 1 during play. Mac-to-Mac joining and the Pro's active gameplay are open.
 See the [live results](../../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
 
 ## 3. Platform identity table

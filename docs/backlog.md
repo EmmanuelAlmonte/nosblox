@@ -24,8 +24,10 @@ and the corrected PC 1 launcher are recorded in [MODLOG](../MODLOG.md#approved-r
 On 2026-12-07 PC 1 hosted Raid Free-for-All with both Macs connected through
 the match result. The Air passed in-game invite, return and rejoin checks.
 The rerun invite appeared in both running Mac games in under one second.
-Both Macs returned home after PC 1 stopped. The Pro's spawn and gameplay
-remain unverified, so three-player acceptance stays open. See the
+Both Macs returned home after PC 1 stopped. The rematch verified Air-to-PC
+aim synchronization, a PC-to-Air host switch and a revoked-invite refusal.
+The Pro's spawn and gameplay remain unverified, so three-player acceptance
+stays open. See the
 [live result](../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
 
 ## Criteria

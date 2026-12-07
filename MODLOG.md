@@ -618,3 +618,25 @@ after the send timestamp. The Pro's launcher received it in about 9.5
 seconds, before the Pro's game was open. The rerun invites appeared in both
 running games in under one second, measured from the message timestamp to
 each client's `invite.offer` event (A11).
+
+### Rematch, host switch and closed-lobby refusal
+
+PC 1 hosted a second Raid Free-for-All. The server recorded all three
+clients at start (19:24:38Z) and at the time-limit return to the lobby
+(19:35:04Z). The PC scoreboard listed all three with zero kills and deaths.
+PC 1 and the Air spawned and fired. When the Air held aim down sights, the
+PC game received the Air's fully aimed state. The Pro received the tie
+result again. Its game was in the foreground and logged no spawn or weapon
+activity during the rematch.
+
+The Air returned to its own lobby and sent PC 1 an invite. PC 1 accepted
+from its running game with F7. The Air roster showed both names and PC 1
+returned to its original lobby as host. Both game process IDs stayed the
+same (A5 and Windows SD15). For the refusal check, PC 1 opened the Air's
+Join dialog and the Air stopped hosting before PC 1 confirmed. The launcher
+said “Your friend cancelled this invite.” PC 1 stayed in its own running
+lobby (A10). Windows firewall scans again found zero rule changes.
+
+No source or runtime changed. Mac-to-Mac joining and active gameplay on all
+three machines still require a player on the Pro. PC 1 remained host with
+the Pro connected. The Air stopped as part of the refusal test.
