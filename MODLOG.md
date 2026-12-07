@@ -1,1463 +1,584 @@
 # MODLOG
 
-## 2026-10-05 - Step 0 reconnaissance
+Earlier entries are in the [archive through 2026-11-30](docs/archive/modlog-through-2026-11-30.md).
 
-Work Mode: high_risk for future deploy/restore; standard for other milestone work.
-Minimum Win: specified fixture tests and approved live install/launch/restore.
-Stop After: Milestone 1; no out-of-scope subsystems.
+## 2026-11-30 - Work stopped by Emma; architecture review; acceptance list approved
 
-- Read the canonical architecture, domain guides and requested Bridgeworks leaf
-  references. Bridgeworks and BO2Rust were inspected read-only.
-- Read Skyrim executable version resources and SHA-256; confirmed Steam build hint.
-- Inspected Store package registration, manifest and placeholder payload; no
-  Minecraft account or ownership assertion was made.
-- Read official current SkyCraft/SKSE/Address Library compatibility metadata.
-- With Emma's explicit approval, acquired SkyCraft-0.1.2.zip outside this repo,
-  matched its size/hash and inspected both ZIP directories and stock INI.
-- Verified log names and additional crash-dump locations against current source.
-- Inspected BO2Rust server/readiness/client contract without running it or
-  recording private configuration values in this repo.
-- Initialized this local repository with a whitelist .gitignore and documentation.
-- Stopped before code: the specified direct SKSE build download cannot currently
-  be resolved from the checked official distribution surfaces. Manual SKSE
-  acquisition is a proposed change requiring Emma's decision.
+- Found live before the stop (24 GB Mac, build d907fad): after the nosblox app was
+  restarted, the game it had started (pid 96100) was dropped from the 8 GB Mac's lobby
+  (`Broken pipe`, the socket marked defunct) and could not join again: `No route to host
+  (os error 65)` at once, kernel `reason: NECP`, charged to `dev.nosblox.desktop`, no
+  alert, permission still allowed. Seen once. Hosting was not affected. Apple documents
+  that a helper is charged to the app that started it (TN3179) but not that the app must
+  still run; Apple forum thread 856661 reports the same on macOS 26 and 27.
+- 71ee38a: the `LOCAL_NETWORK_BLOCKED` text names both causes (nosblox reopened while the
+  game ran, or the setting off). Fixture-tested. Not deployed, not seen live with this
+  wording; the one live sighting showed the older wording.
+- Mac test fixes by a delegated agent, reviewed: f0dc6dc, aeee363, f26f8cc, 87c52d3
+  (tests that assumed Windows or raced) and b5c7e61 (desktop test no longer depends on
+  `target/debug`; a pure refactor). The agent reported, on this Mac: workspace 1427
+  passed, 0 failed, 11 ignored; desktop crate 177 passed, 1 ignored; fmt and clippy
+  clean. The coordinator did not rerun the suites after 71ee38a.
+- An experiment with the private `responsibility_spawnattrs_setdisclaim` call (a
+  self-responsible "keeper" process) was started and abandoned unfinished when Emma
+  stopped the work. No result. The helper `~/dev/setup/disclaim-exp` is deleted.
+- Emma stopped the work ("It's been over 24 hours") and asked for a review of the whole
+  design and workflow instead of more fixes. Result: `docs/review-multiplayer-2026-11-30.md`
+  (a7d9acc). No code was changed, built or tested for it. Three read-only helper agents
+  read the code, the tests and outside sources; the coordinator checked the claims the
+  review rests on (TN3179 and thread 856661 read directly; invite states, join gate,
+  lobby rows and the app's exit hook read in code).
+- Emma approved ("Yes, approve") the review's 13-row acceptance list as the definition of
+  done and option A: nosblox stays open while a game runs. Today: 6 rows pass, 3 fail
+  (rejoin after leaving, host sees who joined, closing nosblox breaks a running game),
+  2 partial, 2 out of scope or accepted limits.
+- New spec `docs/design/session-lifecycle.md`: the acceptance list, a platform identity
+  table, a lifecycle table, SL1 (approved) and SL2 to SL6 (proposed, waiting for Emma's
+  read). One independent review of the spec, one fix round. Nothing in it is built.
+- Both Macs put back: test games stopped with `nosblox stop bo2rust` (24 GB session
+  11467-…, 8 GB session 58144-…), the 24 GB experimental app instance replaced by a normal
+  start (`~/dev/start-nosblox.sh`, pid 23042). The 8 GB app (pid 57269) was left running.
+- Not done: nothing pushed; 71ee38a and the test fixes are not deployed; nothing since
+  the merge was built or tested on Windows; main's docs still contradict the merged
+  presence code; `start-macos.sh` has not been run end to end.
 
-Validation: artifact size and SHA-256, in-memory ZIP inspection, source reads,
-registry/Store metadata inspection and documentation/whitespace review only.
-Automated tests: 0. Live game checks: 0. See docs/report-m1.md.
+## 2026-11-30 - Session lifecycle steps 1 and 2 built (Emma: "Yes, build 1 and 2"); A8 checked live on the 8 GB Mac
 
-## 2026-10-05 - Fixture implementation and gated handoff
+Built (all on `main`, not pushed):
+- `scripts/check.sh` (6a0cc3c): one command for fmt, clippy `-D warnings` and tests of both
+  workspaces, and the front end's type check, lint and tests; offline, stops at the first
+  failure.
+- Crash hook (edb9cfc, 1ad3060, fb85a01; delegated): `nosblox_diag::install_panic_hook`,
+  first in `main` of the CLI (so also the session host) and of the desktop app. One
+  `app.panic` record: location, and the message only when it is a compile-time string.
+- Two-player CLI test and L11 test (3ff6ede; delegated): `tests/two_player.rs` (play, join,
+  home, rejoin, home, swap, stop on loopback with the fake game; no window restarts) and
+  `tests/host_death.rs`.
+- SL1, nosblox stays open while a game runs (c6471c8; delegated, reviewed by the
+  coordinator): close button hides (macOS) or minimizes; the app's own Quit item on Cmd+Q
+  asks "Your game is still running" with Keep playing / Stop the game and quit; a reopen
+  shows the window; the app looks for a running session at start. New record
+  `app.lifecycle` (4dd60f1).
+- One start path (6a0cc3c, 1a5e1b2): `apps/desktop/scripts/start-macos.sh` took over the
+  logic of each Mac's `~/dev/start-nosblox.sh`, stops a running game first, and was read
+  against the platform identity table by a second reader (3 fixes applied). Each Mac's own
+  script is now four settings and a call (old copies: `~/dev/setup/start-nosblox.pre-sl1.bak`).
 
-- Emma approved the generic manual SKSE/Address Library acquisition path and
-  corrected the canonical design. Initial pins remain explicitly UNRESOLVED.
-- Implemented the Cargo workspace, manifest/schema/registry, bounded detection,
-  cache/ZIP/.7z/manual sanity checks, transaction ledger/restore/repair, supervisor
-  with ephemeral keeper and all requested CLI commands. BO2Rust validates only.
-- Preserved Data-relative SkyCraft member hashes and delegated Minecraft account
-  entitlement to Prism. No Store installation requirement was added.
-- Two independent transaction reviews reproduced six concrete defects; all are
-  fixed. Earlier five were independently rechecked; the final staging fix has
-  coordinator-run substitution/in-place-edit regressions. No third review loop.
-- Added canonical-installation ownership, current-transaction confirmation,
-  missing-backup revalidation and protected source/destination commit handles.
-- Actual CLI synthetic detachment smoke preserves the game/grandchild, blocks
-  mutation while active, captures isolated companion logs and restores exactly.
-- Fixed final keeper acknowledgement ordering and the source-proven SKSE numeric
-  PE version layout 0.2.3.1; Windows synthetic-resource checks pass.
-- Final cargo test: 98 passed, 0 failed, 3 ignored child-harness entrypoints that
-  are explicitly exercised by parent tests. Fault coverage: 77 install + 52
-  restore real process exits. Final clippy and formatting checks pass.
-- Read-only CLI games found the exact Skyrim fingerprint, all three flagged
-  titles and the registered Java placeholder, with zero discovery diagnostics.
-- A compiled read-only Rust smoke decoded all five actual approved SkyCraft ZIP
-  members and matched their recorded sizes/hashes. No extraction into Skyrim.
-- Four exact run-owned temporary harness roots remain outside Git: automatic
-  approval review rejected both prior recursive and coordinator's verified leaf/
-  empty-directory cleanup with "blocked by policy". Details in the final report.
+Tested:
+- Delegated runs on this Mac: root workspace 1435 passed, 0 failed, 12 ignored; desktop
+  crate 186 passed, 1 ignored; front end 1556 passed; fmt, clippy, tsc and eslint clean.
+- `scripts/check.sh`, three full runs by the coordinator: every step before it passed, then
+  "root tests" failed each time on one test from 2026-11-30 14:23 (3863596),
+  `port_active a_repin_keeps_the_same_launch_path_and_updates_its_bytes`: `IO: Operation not
+  permitted (os error 1)` at the second `activate`. Alone it passes (3 of 3), the file
+  single-threaded passes (4 of 4), the file in parallel fails about 1 run in 3. At those
+  moments syspolicyd logs a Gatekeeper/XProtect assessment of the fixture inside the test's
+  app bundle. A delegated worker is finding the exact call; see the next entry.
+- Deployed to both Macs with the new start script (24 GB app pid 82341, Mach-O UUID
+  734DF07A…; 8 GB pid 84089): same identifier `dev.nosblox.desktop`, Keychain did not
+  ask, Local Network state unchanged, no alert window.
+- A8 live on the 8 GB Mac (macOS 26.2), UI driven by its local Codex operator, build
+  1a5e1b2. The 8 GB game (pid 84833) joined the 24 GB lobby at 02:20:51Z (roster [1,2]).
+  Close button: the window hid, app pid 84089 and game pid kept, status still "joined the
+  lobby at 10.0.0.118:53416", both players listed. `open` of the bundle: the window came
+  back, still one app process; banner "nosblox stays open while your game runs. Stop the
+  game to close it." Quit nosblox from the menu: dialog "Your game is still running" / "If
+  nosblox closes, friends can't join you and your game can't join them." / Keep playing /
+  Stop the game and quit; Keep playing kept the join. Select all, copy and paste still
+  work. Back to my lobby, then a second join of the same lobby with the same join details
+  at 02:24:10Z (admitted as player 3): the real game admits the same code again. Stop the
+  game and quit: "Stopping the game…", game and app gone in about 6 s. With no game, Quit
+  exited at once (`app.lifecycle` idle/exit).
+- L11 pinned by test: after the session host is killed, `stop` still ends the game
+  processes (in about 10 s), but `port-status` and `port-invite` answer exactly as for a
+  healthy session, and the secrets stay until a second `stop`. The required-behaviour test
+  is `#[ignore]`d; no product code was changed for it.
 
-No Nexus acquisition by the agent, real Skyrim write/launch, gameplay verification,
-real uninstall, system setting change, new toolchain, remote or push occurred.
+Not tested:
+- Both joins above went through the CLI (`port-invite` on one Mac into `port-switch
+  --join` on the other), not through invites: since about 01:00Z the 24 GB Mac cannot reach
+  the relay. Its default route is a VPN (`ipsec0`), a TCP connect to the relay times out
+  from this Mac and works from the 8 GB Mac. So A8 step 3 (a hidden host still sends join
+  details) was not run.
+- The 24 GB Mac as the guest (macOS 26.7.2). A game was started on it by hand at 02:16:39Z
+  while Emma was using it; the coordinator did not drive that Mac's windows.
+- A real Dock click (only `open`, which sends the same reopen event), the Dock's own
+  Quit, Windows.
 
-## 2026-10-05 - Continuation findings and local admission boundaries
+Added after Emma unlocked the 8 GB Mac (its screen had locked at about 02:27Z), same build:
+- With no game running, the close button quit the app (8 GB, pid 88152 gone within 15 s).
+- The start script with a game running (8 GB, game pids 91416 and 91435): it printed "A
+  bo2rust game was running; stopped it before replacing nosblox.", no game process was
+  left, the app came back as pid 91579, status "Session running: no … ended", Local
+  Network state unchanged.
 
-- Checkpoint 7905c40 records the revalidated original replay/confirmation/ownership
-  fixes, absolute mutation-target regression and marker-free restore verification.
-  The stray existing.ini held 22 synthetic bytes from the old relative rename
-  probe; it is removed. No generated game tree or private data is committed.
-- Fresh Steam detection binds install/repair/uninstall to the canonical package
-  installation. Edited ledgers and disappeared installation metadata refuse writes.
-- Added startup-event reboot proof and confirmed full-image recovery with fresh
-  inventory; active/root processes and inaccessible inventory still block. No
-  recovery terminates a process.
-- Added source/commit/licence/notices provenance, format-only tip recipients and
-  required runtime-download declaration. SkyCraft explicitly declares Prism's
-  downloads; recursive payment and self-trust claims are refused.
-- Added per-hash native approval and local revocation at install/replay/launch;
-  changed hashes require approval and revoked deployments remain restorable.
-- Explicit game environment, no inherited game/keeper/helper handles, injected
-  elevation refusal and unelevated deployment checks. Existing Windows features
-  enable boot/process evidence without fetching dependencies.
-- Added ADR 0006, keeper disclosure, recovery limits and exact manual-save/import
-  instructions. No payment, vault, scanning, online revocation or port execution.
-- Current integrated tests: 152 passed, 0 failed, 3 exercised child entrypoints
-  ignored; 77 install + 52 restore crash points. Clippy/fmt and portable checks pass.
-  Independent continuation pass 2 is clean: both P1 probes now refuse safely;
-  70 independent tests and 77/52 crash points passed. Final checkpoint is the
-  commit containing this entry, after the earlier 7905c40 checkpoint. No push.
-- Exact Temp cleanup retry was rejected before execution, "blocked by policy";
-  four earlier owned roots remain. The final review's exact fifth Temp root was
-  listed to Emma before bounded cleanup, which was also rejected before execution.
-  All five remain; no workaround deletion was attempted.
+Findings logged, not fixed (backlog LX11):
+- Second Back to my lobby on the 8 GB Mac: the game's records show it home (`client.status`
+  admitted on its own server at 02:24:37Z) and status said "in its own lobby", but the
+  operator saw the game window still listing two players and "Waiting for host". Not
+  determined whether the window had redrawn.
+- `PORT_BUSY` also covers builds, so closing during a build only hides the window. With no
+  CLI the app can never confirm "no game". `tauri.conf.json` names `dev.nosblox.mock`
+  while the bundle and signature use `dev.nosblox.desktop`.
+- The start script does not stop a pinned-release game or a Play that is still starting.
 
-## 2026-10-07 - Ordinary Windows paths at the launch boundary
+## 2026-11-30 - Relay opened for the Mac's VPN address (Emma); A8 passed live on both Macs
 
-Work Mode: standard. Minimum Win: ordinary child paths, refusal tests, canonical
-fixture request coverage and all requested offline Cargo checks. Stop After:
-launch-path conversion only. Independent final review budget: one pass; completed
-with no concrete defect found.
+- Cause of the 24 GB Mac losing the relay at about 01:00Z: the relay's AWS security group
+  allows TCP 443 only from listed addresses (CloudFormation stack `nosblox-relay`,
+  us-east-2: `AllowHttpsMac`, one earlier VPN address, and `AllowHttpsWindows`, the home
+  address). The Mac's VPN had moved to another server, so it arrived from an address not
+  on the list. A connect bound to `en0` worked; through the VPN it timed out.
+- Emma: "just use the VPN and make it okay to use the VPN IP address"; she signed in
+  (`aws login --profile escape-velocity`). The coordinator added one resource,
+  `AllowHttpsMacVpn` (TCP 443 from the VPN's current address, a /32), through change set
+  `allow-mac-vpn-20261130`, whose preview listed that one `Add` and nothing else. Stack
+  `UPDATE_COMPLETE`; the existing two rules are unchanged. The Mac reached the relay through
+  the VPN again (app connected 02:45:04Z). If the VPN changes server again, that address
+  needs the same step.
+- A8 on the 24 GB Mac as guest (macOS 26.7.2, app pid 82341, game pid 82707, build
+  1a5e1b2), joined to the 8 GB lobby by invite: close button hid the window, the join held
+  (status "joined the lobby at 10.0.0.164:53315", 8 GB roster [1,2]); `open` showed the
+  window again, one app process, the banner; Quit nosblox showed the dialog; Keep playing
+  kept the join; select all, copy and paste work. Pids unchanged throughout.
+- A hidden host still sends join details (A8 step 3, L19): the 8 GB app window was hidden
+  from 02:54:52Z (`app.lifecycle` close/hide; only the BO2Rust window on screen at 02:55:05Z
+  and 02:56:25Z). The 24 GB Mac pressed Accept at 02:55:36Z; the hidden 8 GB app logged
+  `details-sent` at 02:55:41.7Z; Join showed 15 s after Accept; admitted 02:55:57Z, roster
+  [1,3]. An earlier try (02:49Z, Join after 17 s) does not count: the operator's tool had
+  shown the window again by activating the app, which is the reopen behaviour.
+- Not tested: Stop the game and quit on the 24 GB Mac (it would have ended the game
+  running there), a real Dock click, the Dock's own Quit, Windows.
+- Finding, logged (backlog LX12 item 3, now seen three times, on both Macs): after Back to
+  my lobby the game's records and `port-status` say the window is home, but the operator
+  saw the game window still drawing the lobby it left. The first Back on the 8 GB Mac
+  looked right. A game window that is covered does not redraw (known), so this may be
+  that; not determined. It touches A3.
+- State left: 24 GB app and the game started there by hand at 02:16:39Z, in its own lobby;
+  8 GB app running, no game. Nothing pushed.
 
-- Emma reported SKSE 2.3.1 / Skyrim 1.7.104 / SkyCraft 0.1.2 failing when nosblox
-  passed verbatim paths, while her manual ordinary-path launch loaded SkyCraft and
-  started Minecraft. This is Emma's live evidence, not an agent-run game test.
-- Added a Windows-only, UTF-16-preserving `ordinary_child_path` helper. It removes
-  the local drive verbatim prefix, preserves ordinary drive paths and refuses
-  UNC/device/other namespaces, paths longer than 259 UTF-16 units (260 including
-  NUL), traversal, trailing dots/spaces, reserved device names, repeated separators
-  and special characters that would change path meaning. No dependency changes.
-- Loader application name, cwd and game environment paths are converted after
-  canonical containment/hash checks. The environment allowlist stays unchanged.
-  Internal helpers also receive an ordinary application/argv[0] and cwd; keeper
-  data/session path arguments are converted explicitly without rewriting flags.
-- `report.game_image` was already canonical, and `observe` already canonicalized
-  OS-reported images before comparing. Extracted that existing comparison into
-  `matches_game_image` and tested ordinary and verbatim spellings against the same
-  synthetic image. Canonical report/recovery paths are retained. Deploy, restore,
-  ledgers and detection are unchanged.
-- Eight helper units and one synthetic canonical-root request unit were added.
-  The request test builds ordinary application/cwd/environment paths, verifies
-  their canonical identities and does not spawn or create session data. Existing
-  synthetic child tests now also assert ordinary cwd and environment values.
-- `cargo test --locked --offline`: 193 passed, 0 failed, 6 ignored (baseline 184
-  passed, 6 ignored). Breakdown: CLI units 7, CLI fixtures 21, core units 61,
-  components 35, detection 19, supervisor 23, trust 27; doc tests 0. The ignored
-  tests are three real-artifact checks and three child entrypoints exercised by
-  their parent tests. Existing fixture launch/keeper and crash matrices passed.
-- Focused `cargo test --locked --offline -p nosblox-core --lib`: 61 passed,
-  0 failed, 1 ignored child entrypoint. `cargo clippy --locked --offline
-  --all-targets -- -D warnings`, `cargo fmt --check` and `cargo build --locked
-  --offline -p nosblox-cli` each passed. One CLI binary built; zero clippy warnings.
-- Skipped: real Skyrim/gameplay retest and real-artifact checks. No downloads,
-  new crates, real Skyrim writes, real game launch, system/toolchain changes,
-  default Steam-root operations, default nosblox-data operations, remote or push.
-  Open implementation questions: none; live plugin loading through this changed
-  launcher remains untested. Review worktree and its temporary branch were removed.
-- The new path fixture removed itself. Automatic approval review rejected removal
-  of this worktree's disposable `target/` build output before execution, with
-  "blocked by policy". It remains untracked/ignored; no alternate deletion was
-  attempted. Parent goals index is absent; its workflow was skipped.
+## 2026-11-30 - The flaky repin test fixed at its cause (f9888a2); check command green
 
-## 2026-10-06/07 - Pins, desktop wiring, easy setup and live acceptance
+- Cause (delegated worker; the refusal is confirmed, the mechanism inferred): after a
+  program starts from `active/BO2Rust.app`, macOS (syspolicyd) assesses the bundle, and
+  until that result is in, creating or renaming a file inside the bundle answers
+  `Operation not permitted`. 19 refusals were captured: 15 at the temp-file create in
+  `copy_verified`, 4 at the rename; never in `active/release/`. Each cleared by itself in
+  12.6 to 124.5 ms, within about 10 ms of syspolicyd logging its scan result. No
+  permission request was logged, so no prompt. Launches are assessed one at a time, which
+  is why only parallel runs failed. The old retry never ran on macOS: the rename's error
+  code was `IO`, not `ATOMIC_REPLACE`.
+- Fix: `ports/active.rs` `while_assessed` retries only that error, only on macOS, for up
+  to 10 s (about 80 times the longest window seen; the real client is larger than the
+  fixture), then stops with `ACTIVE_IN_USE` and a message that macOS may still be checking
+  the app. It covers the temp create, the rename, the bundle's `Info.plist` write and the
+  removal of a link at a launch path. Hash checks, link rejection, modes, paths and the
+  bundle id are unchanged.
+- Tested: the `port_active` file 60 runs in a row in parallel, 60 passed (worker); the root
+  workspace twice, 1436 tests, both passed (worker); `scripts/check.sh` on f9888a2 by the
+  coordinator: all nine steps passed (root tests 607 s, desktop tests 39 s, front end 1556
+  tests).
+- Not tested: the Windows build of this change (its `cfg(windows)` branch was not compiled
+  here); a real BO2Rust repin on a Mac (none has replaced the bundle since 3863596).
+- Not deployed: f9888a2 touches repins only; both Macs still run 1a5e1b2.
+- Seen in the system log, logged only: syspolicyd reports "Terminating process due to
+  Gatekeeper rejection … Failed to terminate process" for the unsigned test fixtures; the
+  real BO2Rust client has not been checked for the same line.
+- Correction to the entries above: step 2 is not complete as the spec words it. Not done:
+  the one try to catch the Dock's own Quit (session-lifecycle.md section 5), and a live run
+  of the start-up look with a game already running (rule 5, row L9; backend-tested only).
+  A hidden window makes the Dock menu the obvious way to quit, and that path still ends
+  the app without asking. A hidden host was observed for about 90 seconds, not longer.
+- Earlier wording here named the home and VPN public addresses; this entry no longer does.
+  The local commit 1ec9e70 still holds them. Nothing is pushed; removing them from history
+  before any push is Emma's call.
+- Emma's `Documents/AWS Relay Workflow/README.md` describes two address rules; the stack
+  now has three. Not edited (her folder).
+- The coordinator drove the 24 GB Mac's nosblox window through the local operator for the
+  A8 checks (accept, join, close, quit dialog, back), which moved the game running there
+  into the 8 GB lobby and back twice. Emma had been asked and had not answered that part.
 
-- Emma acquired SKSE64 2.3.1 (Steam) and Address Library All in One
-  (1.7.104.0) v13 from Nexus on 2026-10-06; their pins are recorded in
-  manifests/components.json. Fixed the .7z encoded-header case without
-  SubStreamsInfo, the Address Library format-5 header and a writability probe
-  that wrongly required FILE_DELETE_CHILD on Steam's "Modify" ACL.
-- Desktop: Tauri commands run the CLI as a child process (ADR 0008), with a
-  plan digest bound to `install --expect-plan`; features without a backend are
-  hidden in the Tauri window. Easy setup: Get button, automatic pickup from
-  Downloads/Vortex/MO2, files already in the game folder kept in place, and
-  wrong-file diagnoses. Files are accepted only by their pinned size and SHA-256.
-- Live (Emma ran every real write and launch): install 156 adds / 0 overwrites;
-  SKSE start; SkyCraft load line; hidden Minecraft; playtest. The first launch
-  through nosblox failed: verbatim `\?\` paths made SKSE fail to load
-  SkyCraft.dll (error 2). fix/launch-paths passes ordinary drive paths and
-  refuses unsafe ones; the relaunch loaded SkyCraft. Uninstall stopped with
-  RESTORE_TREE_MISMATCH because Skyrim itself created `Debug.log` and empty
-  `Creations/`, `Mods/`, `Data/ShaderCache/`; after Emma removed them, `repair`
-  restored the 46 original files byte-identically. Details: docs/report-m1.md.
-- Repository: Emma approved the private remote EmmanuelAlmonte/nosblox.
-- Checks on main after the merges: cargo test 220 passed, 8 ignored; clippy and
-  fmt clean; src-tauri 29 passed, 1 ignored; npm 383 tests passed. Not tested:
-  `verify --full` live, the native window's Get button and drag-drop.
-- Open: uninstall should keep and list game-created additions (in progress);
-  release bundling of the CLI and catalog for the desktop app.
+## 2026-12-01 - Step 3 built (Emma: "Yes, build step 3"); Dock Quit caught; PC 1 back in; three-way match
 
-## 2026-10-07 - Uninstall keeps game-created additions
+Emma, 2026-11-30 late: "Yes, build step 3" (approving SL2 and SL4), then "You can use Windows
+again. You can include Windows again as PC1 and do the three-way multiplayer. And choose the
+game mode free for all."
 
-- Restore no longer stops on files/directories Skyrim creates during play. They
-  are recorded in the ledger as unowned additions, kept, listed by uninstall,
-  verify and status, and the restore completes. `--remove-game-additions`
-  (uninstall, repair) removes only entries created after the install started,
-  not links/reparse points, files up to 1 MiB and empty directories, through
-  handle-checked deletion with durable ledger steps. Untouched baseline files
-  rewritten by the game are preserved; removal of a baseline file still blocks.
-- Coordinator review sent one fix round: an added size/mtime check on untouched
-  baseline files would have stuck uninstall after normal game writes; removed.
-- Checks (coordinator rerun): cargo test 240 passed, 0 failed, 8 ignored
-  (415 crash points); clippy and fmt clean; src-tauri 29 passed; npm 383 passed.
-  Not tested live.
+Built (on `main`, not pushed; all delegated, reviewed by the coordinator):
+- SL2 (c4a91bf, 7e6b0da, a6692f6): a received invite that was joined stays usable while its
+  session lives (`Joined` keeps `sessionExpiresAt`; an older stored one reads as ended); Join
+  from Friends' lobbies or the invite list works again with no new invite; a host's revoke
+  ends it; the end-of-lobby revoke is retried until a relay accepts it.
+- SL4 (7e6b0da): every look compares the session facts and sends one `ports://session-changed`
+  event; pages refresh on it (their own status timers now 30 s fallbacks; a join-kind
+  session still polls every 3 s). A `state.discrepancy` record fails the backend test it
+  appears in (guard on all 33 async tests). One shared table of "replaced invite" cases
+  runs against both the Rust and the TypeScript rule.
+- Fake game (3b06128): the window returns home when the lobby it is in ends (L4), and the
+  test for the own lobby server dying while the window is away (L12). Both rows already
+  held; no product change.
+- The Dock's own Quit (7fffd2a, e49be84), the one try owed from step 2: the app adds
+  `applicationShouldTerminate:` to the live delegate through the Objective-C runtime, no new
+  dependency. With no game known it lets the quit through at once; with a game it cancels
+  and asks like Cmd+Q. Logout and shutdown take the same path.
+- Windows-only warnings fixed (c49cda0, 27a0025).
 
-## 2026-10-25 - Slice 2 lane B: port-lobby and dev relay
+Tested:
+- `scripts/check.sh` on e49be84, this Mac: all nine steps passed (root tests 617 s).
+- Windows PC 1, worktree `nosblox-dee5496` fast-forwarded to 27a0025, unelevated, in the
+  desktop session: root workspace 91 test binaries, 1553 passed, 1 failed, 15 ignored (the
+  one failure is `source_tags_cli va45…`, failing before this work); desktop crate 232
+  passed, 1 ignored; clippy `-D warnings` and fmt clean for both. A first run over ssh was
+  void: that shell is elevated and nosblox refuses to run elevated.
+- `firewall-path-check.ps1 -Since 2026-11-30T23:34:04` on PC 1 before the build, after it,
+  after the app start and after the match: 0 rule changes, "OK no new firewall path" each
+  time.
+- Deployed c49cda0 to both Macs (start script; the game running on the 24 GB Mac was
+  stopped by it, as designed) and 27a0025 to PC 1. No macOS prompt; the veto installed on
+  both Macs (`app.lifecycle` veto-setup/installed).
+- A6 live (24 GB Mac guest, 8 GB host): joined by invite, Back to my lobby, then Friends'
+  lobbies showed "Mac 8GB is hosting a lobby … Ready to join" with Join and the invite row
+  "Joined · Ready to join" with Join; Join again worked with no new invite (host admitted it
+  at 04:42:40Z and again at 04:44:29Z; game pid 70639 throughout).
+- A4 guest side live: the 8 GB host's lobby was stopped at 04:46:22Z; with no click, the 24 GB
+  status line read "In your lobby" by 04:46:29Z, the Friends' lobbies row was gone by
+  04:46:54Z, the invite read "Revoked", the game said "The host left. You're back in your
+  lobby." For about 25 s the row offered Join for the dead lobby (until the revoke arrived).
+- Quit from outside (`tell application id "dev.nosblox.desktop" to quit`, the same
+  `terminate:` the Dock sends; the operator's tool could not open the Dock menu), 8 GB Mac:
+  with no game the app quit at once (`terminate`/`now-idle`); with a game running the quit
+  was refused ("User canceled"), the dialog showed, Keep playing kept app pid 20207 and game
+  pid 20860.
+- A13 live, three machines: PC 1 hosted; both Macs accepted PC 1's invites and Join showed
+  about 9 s after Accept; PC 1's server admitted players 2 and 3 at 05:02:11Z and 05:02:16Z
+  and logged `server.match` start at 05:04:01Z with roster [1,2,3], map mp_raid, mode tdm.
+  All three players spawned (PC 1 HUD; game window titles "player=2 … HP=100" on the 24 GB
+  Mac and "player=3 … HP=100" on the 8 GB Mac). No game restarted. PC 1's clicks were made by
+  its local Codex operator (Windows computer use), started through a one-job scheduled task
+  in Emma's desktop session.
 
-Work Mode: standard. Minimum Win: JA12 and JA16 bind-parser refusal fixtures,
-requested offline Cargo checks, local commit. Stop After: lane B; no live relay
-exchange or game operations. Two focused self-review passes; no independent
-review claimed.
+Not possible as asked:
+- Game mode Free-for-All. In the lobby it reads "Not playable in BO2Rust yet." and stays on
+  Team Deathmatch; BO2Rust's `PLAYABLE_GAMETYPES` are tdm, conf and dom at the pinned rev
+  and in the newer checkout. The match above ran in Team Deathmatch. Nothing was changed in
+  BO2Rust.
 
-Changed files:
+Not tested:
+- A real click on the Dock's Quit; logout or shutdown with a game running.
+- A6 and A4 with the 8 GB Mac or PC 1 as the guest; the host's screen in A4 (SL3 not built).
+- SL1's close and Quit behaviour on Windows (PC 1 has no Quit item; close minimizes).
+- The Friends screen's presence items from the 11-30 merge.
 
-- `crates/nosblox-social/src/signal/message.rs`: `Join::PortLobby`, all D8
-  validation and redacting `Debug`; parent descriptor/message Debug delegates to it.
-- `crates/nosblox-social/src/signal/envelope.rs`: exact seven-key pre-check,
-  preserving typed `UnknownField` versus `InvalidMessage` rejections.
-- `crates/nosblox-social/src/signal/store.rs`: regression coverage of existing
-  validate-before-prune loading, for inbox, sent history and joinable/joined
-  invite descriptors. All 42 corruptions return `SIGNAL_STATE_CORRUPT`, preserve
-  bytes and create no extra file. Valid descriptors round-trip unchanged.
-- `crates/nosblox-social/src/signal/flow.rs`: targeted `large_enum_variant`
-  allowance after the larger Join triggered clippy. Keeps the public Transition
-  payloads unchanged instead of introducing a breaking Box type.
-- `crates/nosblox-social/tests/signal_port_lobby.rs`: eight integration tests
-  covering encrypted round-trip, field/boundary/type/missing/unknown/duplicate
-  refusals, Debug redaction and unchanged existing join kinds.
-- `crates/nosblox-social/examples/dev_relay.rs`: temporary in-memory LAN relay;
-  required `--bind`, RFC1918 IPv4 only, nonzero port, one flushed READY URL line.
-  Four unit tests cover the parser without opening a listener.
-- `crates/nosblox-social/Cargo.toml`: names the example `dev-relay`, enables its
-  unit-test harness. `.gitignore`: narrowly allows that authored example.
-- `docs/backlog.md`: JF4 records fixture completion and leaves live JA16 open.
-  `MODLOG.md`: this evidence record.
+Left in place, for Emma to know:
+- PC 1: scheduled task `nosblox-coord-run` (interactive, runs
+  `%TEMP%\nosblox-coord\run.ps1`), created to start the app and the operator in her desktop
+  session; the older `nosblox-close-once` task was already there. PC 1's main checkout
+  holds an unfinished merge from before 2026-11-30; untouched.
+- 8 GB Mac: two Finder notices "The application BO2Rust.app is not open anymore." (not
+  permission prompts); not clicked.
+- The three games were left running in the match.
 
-Dependency finding resolved: the standalone `nostr-relay-builder` package is not
-in this lockfile. The locked `nostr-sdk` already includes Nostr Relay Builder
-as `nostr_sdk::local_relay` (the module's own description), enabled by the existing
-dev dependency. The example uses that builder. No dependency or lockfile changed.
 
-Checks (Windows, offline; pass/fail counts refer to Rust tests):
+## 2026-12-01 - Free-for-All work started; Windows va45 fixed; start-up and Windows close checks live
 
-| Command | Result |
-|---|---|
-| `cargo test --locked --offline -p nosblox-social --test signal_port_lobby` | 8 passed, 0 failed |
-| `cargo test --locked --offline -p nosblox-social` | 445 passed, 0 failed, 0 ignored; ran before the example target was added |
-| `cargo test --locked --offline -p nosblox-social --example dev-relay` | 4 passed, 0 failed |
-| `cargo test --locked --offline` | 766 passed, 0 failed, 8 ignored; includes all 449 social/example tests on the final source |
-| `cargo clippy --locked --offline --all-targets -- -D warnings` | First run failed on Transition size; targeted allowance added; rerun passed, 0 warnings |
-| `cargo fmt --check` | Passed |
-| Tauri: `cargo test --locked --offline` | 99 passed, 0 failed, 1 ignored |
-| Tauri: `cargo clippy --locked --offline --all-targets -- -D warnings` | Passed, 0 warnings |
-| Tauri: `cargo fmt --check` | Passed |
-| `cargo run --locked --offline -p nosblox-social --example dev-relay -- --bind 127.0.0.1:7777` | Expected refusal: exit 1, no READY line |
-| `git diff --check`; lockfile diffs | Passed; both Cargo.lock files unchanged |
+Emma, 2026-12-01: implement Free-for-All in BO2Rust and run a real three-player FFA match
+with PC 1 hosting; also finish every check left untested. AGENTS.md records the exception
+(BO2Rust code on branch `nosblox/ffa` in `BO2Rust-lx7` only; da64d32).
 
-JA12 negative control actually run:
+Done:
+- Windows test failure fixed (68c5ee0). Cause: the source-tag fixture passed a canonical
+  temp path, which on Windows is `\\?\C:\…`; nosblox correctly refuses a verbatim path as a
+  Steam root (INVALID_STEAM_METADATA). The fixture now uses the ordinary form. Product code
+  unchanged. PC 1 (unelevated, desktop-session task, separate `target-test` folder because
+  the running app holds `target\debug\nosblox.exe`): `source_tags_cli` 3/3, core
+  `source_tags` 7/7. Firewall check before and after: OK, 0 rule changes.
+- Full Mac check (`scripts/check.sh`, on 68c5ee0): all nine steps ok; front end 1580/1580.
+- BO2Rust FFA design written and accepted (BO2Rust-lx7 `nosblox/ffa`, docs/designs/
+  gamemode-ffa.md, f0f40630 + df612432); implementation in progress.
 
-1. Removed only the `Some("port-lobby")` envelope key-list match arm temporarily.
-2. Ran `cargo test --locked --offline -p nosblox-social --test signal_port_lobby port_lobby_unknown_key_is_unknown_field -- --exact`.
-3. Expected failure: 0 passed, 1 failed; exit 101. Actual `InvalidMessage` versus
-   required `UnknownField` at `signal_port_lobby.rs:227`.
-4. Restored the original envelope bytes in `finally`; ran the same command.
-   Result: 1 passed, 0 failed; exit 0. The mutation is absent from this commit.
+Tested live (build of the running apps: c49cda0 desktop code; TDM match from 05:04Z still
+running):
+- L9 on the 24 GB Mac, 07:14:39Z: the app was ended with `kill -9` while the game ran (pid
+  70639), then reopened with `open` like Finder. New app pid 50336; game pid unchanged.
+  Codex operator screenshots: Home "Playing"; BO2Rust page "In your lobby · friends can join
+  with an invite." with Stop, Invite, Remove, and Join for PC 1's lobby. port-status:
+  session running, lobby open.
+- PC 1 close and minimise (WC1, about 07:17Z to 07:25Z): the X minimised the window (not
+  closed); after restore the note "nosblox stays open while your game runs. Stop the game to
+  close it." with Dismiss; the minimise button minimised; nosblox-desktop 39280, t6-client
+  43828, t6-session 38716 unchanged. Restore was done by window activation, because the
+  operator's tool cannot click the taskbar.
+- L9 on PC 1: `Stop-Process -Force` on nosblox only; t6-client 43828 kept running; nosblox
+  restarted from the desktop `.cmd` through Explorer (new pid 27028); Home "Playing";
+  BO2Rust page "In your lobby · friends can join with an invite." with Stop, Invite, Remove;
+  Play together showed both sent invites "Join details sent". Firewall check before and
+  after: OK no new firewall path.
 
-Skipped: live JA16 invite exchange on this PC's RFC1918 address (coordinator),
-all real game writes/launches, downloads, installations, system settings, UI
-checks and remote/push operations. Tauri's ignored real-file probe requires
-`NOSBLOX_DESKTOP_PROBE` with real archives and a disposable game copy. No changes
-to core, CLI, desktop, presence or either specification. Desktop IPC handling
-remains lane C1. Open questions for lane B: none.
+Not done:
+- A real click on the Dock's Quit. Codex's computer use on the 24 GB Mac returned
+  `Computer Use server error -10005: timeoutReached` for the Dock. The coordinator's own
+  desktop control needs Emma's approval at the Mac, and she is on Remote Control. No
+  scripted quit was used.
 
-The workspace's eight ignored entries comprise five opt-in real-artifact checks
-(requiring a local SKSE/Address Library artifact folder) and three child-harness entrypoints
-that their parent fixture tests exercise. No ignored real-artifact probe was run.
-The run-owned temporary check-log folder was removed; no new fixture/evidence
-leftovers were reported by these checks.
+## 2026-12-01 - The Dock's Quit, by a real click, on the 8 GB Mac (A8)
 
-## 2026-10-25 - Slice 2 lane A1: prepared folder (JF1) and manifest 0.2.0 (JF0 part)
+Emma, 2026-12-01: "you can use the scripts on the 8 gigabyte Mac." The clicks below are
+real OS mouse events (CGEvent, `~/dev/setup/mclick.js`), sent from Emma's desktop session
+through the coordinator's queue; positions read from the Dock's accessibility tree. No
+quit command was scripted.
+- 08:12:48Z: right-click on the Dock icon "nosblox-dev"; the Dock menu read nosblox,
+  Options, Show All Windows, Hide, Hide Others, Quit, Force Quit; left click on Quit.
+- The app's window came forward with "Your game is still running" / "If nosblox closes,
+  friends can't join you and your game can't join them." / Keep playing, Stop the game and
+  quit (screenshot). Diag: `app.lifecycle` trigger terminate step cancel 08:12:51.434Z, then
+  trigger quit step ask 08:12:52.023Z (pid 20207).
+- 08:13:20Z: left click on Keep playing. The dialog closed; the BO2Rust page showed Stop,
+  Back to my lobby, "Playing in PC 1's lobby"; nosblox pid 20207 and t6-client pid 20860
+  unchanged.
+Build: the 8 GB Mac's app of c49cda0 (desktop code unchanged since). Not run: logout or
+shutdown with a game running; the Dock path on the 24 GB Mac.
 
-Work Mode: standard. Minimum Win: JA1-JA4 and JA6 fixture acceptance with
-negative controls, required Cargo and npm checks, local commit on
-`slice2/join-a-friend`. Stop After: lane A1. Implemented by a Claude session (no
-Codex). Focused self-review only; no independent review claimed. All evidence is
-fixture-level (a fake `t6-prepare verify`, synthetic bytes); nothing was checked
-against a real BO2Rust build or a real prepared folder.
+## 2026-12-01 - BO2Rust Free-for-All implemented (not yet deployed or live-tested)
 
-Changed files:
+BO2Rust-lx7 branch `nosblox/ffa` (local only, not pushed): design f0f40630, df612432;
+steps 1-7 cbc57007, 9835c760, 53d1d295, 6e8f5c7a, 6add05b8, e6981878, 9c3bc606; review
+fixes f88bb471. Protocol 44. Each step was checked by the implementing agent (fmt, clippy,
+per-package tests). The final whole-workspace test and clippy run was stopped before it
+reported (usage limit), so the whole workspace is not confirmed green. Independent review,
+repin, deploy to the three machines and the live three-player match are not done.
 
-- `crates/nosblox-core/src/catalog.rs`: closed role ids, `{world}` (server roles),
-  `{bind}` (`server-lobby-host`), `{slot}` (client session-file tail), role counts,
-  five generated-file schemas with closed field mappings, `prepared-root` inputs.
-- `crates/nosblox-core/src/ports/prepared.rs` (new): receipt parsing and bounds,
-  digest, world splice, `PORT_CONTRACT_DRIFT` check, verify result mapping, and
-  `port-assets` import (checked source, census, copy, verify, crash-safe swap,
-  `recover`).
-- `crates/nosblox-core/src/ports/runtime.rs`: bounded `run_tool` for verify.
-- `crates/nosblox-core/src/ports/session.rs`: Play runs from the prepared folder;
-  the host runs verify first, rechecks the receipt hash, writes seat userinfo;
-  `port_status` reports `prepared` and session `kind`/`address`/`join`.
-- `crates/nosblox-cli`: `port-assets <id> --import <folder>`; status text and JSON.
-- `manifests/bo2rust.json` 0.2.0 and `schemas/package.schema.json`.
-- Tests: `port_prepared.rs` (new), `port_session.rs`, `port_fixture.rs` (fake
-  verify), `port_runtime.rs`, `content_source.rs`, CLI `port_cli.rs`, `prepare.rs`.
-- Docs: `ports-m4.md` (two notes below), `backlog.md` JF0/JF1.
+## 2026-12-01 - BO2Rust Free-for-All live on PC 1's lobby (repin ae427ba1)
 
-Deviations and interpretations:
+Repin 53d8da9 (BO2Rust ae427ba1, protocol 44). Runtime prepared and native hashes
+approved on PC 1, the 24 GB Mac and the 8 GB Mac; PC 1 firewall-path check OK.
+PC 1 session 3100-1796152023558715300-0, map mp_raid, mode dm, 10 min, score limit 30.
 
-- `prepared.json` bound is 4 MiB, not 1 MiB (coordinator); spec text updated.
-- Import verifies the staged copy before the swap, so a failed verify never
-  replaces `assets/`; spec JF1 text updated to this order.
-- A running Play session reports `kind: "play"` and its server address (as
-  `types.ts` expects); `join` is always null in this lane.
-- `runtime.rev`, provenance and `checked_on` still name 26e88487, which has no
-  `t6-prepare`: a real `prepare` with this manifest fails until the JF0 repin.
-- Desktop Tauri crate needed no change (it reads only `runtime.outputs`).
+Tested:
+- Match 1 (19:21:59Z-19:32:26Z) and match 2 (19:57:26Z-20:07:56Z): roster [1,2,3], all
+  spawned per the client titles; no kills; both ended on time_limit as a tie (server and
+  client agree). HUD: PC 1 "30 POINTS TO WIN"; 8 GB Mac "ELIMINATE OTHER PLAYERS", "TIED".
+- Match 3 (start 20:08:50Z): Emma, playing on PC 1, killed player 3 (8 GB Mac) at
+  20:17:48Z, tar21_mp, MOD_RIFLE_BULLET, hostile true. Server placement: player 1 kills 1,
+  score 100, points_to_win 1; player 3 deaths 1. End 20:19:30Z, reason time_limit,
+  winner 1; PC 1's client outcome "victory".
+- Emma reports she joined, saw the other players and killed them (her manual test).
 
-Checks (Windows, offline):
+Not tested: a win by score limit; kills among all three players; the 8 GB Mac's own end
+screen for match 3. Player 2 (24 GB Mac) left at 20:18:47Z ("session disconnected"); its
+game sat in the lobby unspawned during match 3, so match 3's placement lists [1,3] only.
+Logged, not fixed: after an external `nosblox stop`, apps restarted during the L9 check
+still showed "In your lobby" and Stop while port-status said the session had ended.
+Still open: rejoin without a new invite (8 GB Mac and PC 1 as guests), TDM recheck on
+ae427ba1, full check after the repin.
 
-| Command | Result |
-|---|---|
-| `cargo test --locked --offline` | 794 passed, 0 failed, 8 ignored (core 274, CLI 53, connect 18, social 449) |
-| `cargo clippy --locked --offline --all-targets -- -D warnings` | First run failed (2 test-only `type_complexity`); type aliases added; rerun passed |
-| `cargo fmt --check` | Passed |
-| Tauri: `cargo test --locked --offline` | 99 passed, 0 failed, 1 ignored |
-| Tauri: clippy `-D warnings`; `cargo fmt --check` | Passed; passed |
-| `apps/desktop`: `npm test` | 881 passed in 33 files |
-| `jsonschema` (local Python) on `manifests/*.json` | bo2rust and skycraft: 0 errors; 5 in-memory mutations each refused |
-| `git diff --check`; new files scanned for trailing whitespace/CR | Passed |
+## 2026-12-01 - BO2Rust FFA: Emma's three-player match on PC 1; in-game invites started
 
-Negative controls actually run (script mutates one check, runs the guarding test,
-restores the original bytes; SHA-256 of each source rechecked after the run):
+PC 1 session 30600-1796164973505231600-0, mp_raid, mode dm. The three games were set up
+by the agents; Emma then played the match herself on PC 1.
 
-| Check broken | Guarding test | Result |
+Tested:
+- Start 23:10:39Z (host_start), roster [1,2,3]. Emma killed player 2 (24 GB Mac) at
+  23:14:17Z and player 3 (8 GB Mac) at 23:14:28Z (MOD_RIFLE_BULLET, hostile true).
+- End 23:21:18Z on time_limit. Placement: player 1 with 2 kills and 200 points; players 2
+  and 3 each with 0 kills and 1 death. PC 1's client outcome was "victory".
+
+Finding, logged and not fixed: before START MATCH, both guests' lobby screens showed TEAM
+DEATHMATCH while PC 1 showed FREE-FOR-ALL. The mode reaches the server only at START, so
+the guests saw the old mode until then.
+
+Emma then asked for in-game invites ("Implement in-game multiplayer invitations directly
+in BO2Rust"). Spec SD15 (a4becc3) covers it, with BO2Rust design `ingame-invites`
+(BO2Rust-lx7 `nosblox/invites` 6f6a5bdb). It is in progress: not built, not tested yet.
+
+## 2026-12-04 - Phase 1 repo and host hygiene (Emma's consolidation request)
+
+Audited all 18 side branches on the Mac, removed ten merged and two
+superseded refs, and preserved six unmerged refs. Archived earlier notes and
+closed backlog rows, trimmed the project rules, and repaired the local start
+wrapper. See the [Phase 1 audit](docs/archive/repo-hygiene-2026-12-04.md) for
+the audit findings and verification.
+
+## 2026-12-04 - Phase 2 session lifecycle consolidation
+
+The detached `__port-host` now publishes the session view used by the CLI and
+desktop. The desktop watcher and SD15 bridge read through `nosblox-core`.
+Port status shares preparation and report reads without caching session state.
+The core retries a join-code scan if an atomic session update moves a file
+during enumeration. The Mac wrapper and start script use one Cargo target.
+
+### BO2Rust source and fixtures
+
+Source pin `b135b2fa` on `nosblox/invites` publishes `t6-lobby-state/v1` and
+reports native `os_error` and `ms` for failed admissions. The launcher uses
+those fields in place of the old stderr parser. Independent GPT review passed.
+The offline Mac typed-status, roster, publication and socket-switch fixtures
+passed. The seven failures from the full BO2Rust run reproduced at the previous
+pin and are listed in the BO2Rust SL3 review. The source commit is present in
+the existing PC 1 `BO2Rust-lx7` repository. Native-hash approval and the live
+multiplayer pass are pending.
+
+### Mac launcher gate
+
+`scripts/check.sh` passed all nine stages at `ba82669`. The desktop backend
+passed 218 tests with one real-game probe ignored. The signed
+`dev.nosblox.desktop` bundle passed signature verification. Shell syntax passed
+for the wrapper and canonical start script. The local build cache needed a
+targeted Tauri rebuild because it still contained absolute paths from the old
+target directory.
+
+### Windows PC 1 launcher gate
+
+`scripts/check.sh` passed all nine stages unelevated at `ba82669` in the
+existing `lx7/three-players` checkout. The first run at that revision was
+interrupted with `STATUS_CONTROL_C_EXIT`. The retry passed. Firewall scans
+before and after each run found the stable `active/` binary and two enabled
+inbound allow rules, with zero rule changes. The primary checkout still has
+its 12 unresolved paths. The BO2Rust working branch was left in place.
+
+Both launcher gates ran the regular test suite. The ignored L11 acceptance
+fixture, the real-game probes and the login-keychain test were outside these
+runs. The current roster UI, multiplayer lifecycle and SD15 still need the
+consolidated live pass after Phase 3's fixture work.
+
+## 2026-12-05 - Phase 3 lifecycle fixtures and two-machine acceptance
+
+Emma selected Windows PC 1 and the 24 GB Mac. A1–A12 and SD15 still need live
+evidence on those machines. Record the two-player Free-for-All result separately
+from the original three-player A13 criterion.
+
+### Lifecycle fixtures
+
+`b09dd02` activated the real CLI host-death test and added concurrent in-game
+invite publication and answer checks, typed join failure boundaries and relay
+recovery. The lifecycle spec maps fixture evidence to L1–L15 and SD15. The
+Windows test showed that the original game processes can remain after the
+named Job disappears. `49395c4` lets Stop recover those processes using their
+recorded executable and creation time. The privacy fixture now checks the empty
+Windows lock file by metadata. `scripts/check.sh` locates the installed Windows
+build tools and runs the installed frontend tools directly. The diagnostic trace
+test uses local and SSH fixtures with caller-supplied paths.
+
+### 24 GB Mac automated gate
+
+All ten stages of `scripts/check.sh` passed at `6ede324` when run from outside
+the repository. An earlier run stopped at the loopback relay event-cap fixture.
+The failed run delivered 1,545 distinct rejects before the two-second deadline.
+`6ede324` allows eight seconds for this fixture to reach the unchanged limit.
+The exact event-cap test also passed on its own. Real-game and login-keychain
+probes remain outside the regular gate.
+
+### Windows PC 1 automated gate
+
+All ten stages of `scripts/check.sh` passed at `6ede324` in the existing
+`lx7/three-players` checkout with `Administrator=False` and medium integrity.
+The firewall checks before and after the gate found the stable `active/`
+binary, two inbound allow rules and zero rule changes. The primary checkout
+still has 12 unresolved paths. The gate used loopback fixtures and skipped
+optional real-artifact probes.
+
+### Native hash approval for live play
+
+Both launcher candidates were built at `6ede324`. The BO2Rust runtime was
+built offline on both hosts from `b135b2fab0322575ee4f1292534410cbe1982e72`.
+PC 1's launcher and runtime builds ran separately at medium integrity.
+Each build's pre- and post-firewall scans found the same `active/` path, two
+enabled inbound allow rules and zero changes. The existing Mac bundle
+passed strict signature verification. The new launcher binaries were built
+in the existing target directories.
+
+| Host | Launcher binary | SHA-256 |
 |---|---|---|
-| JA1: unknown role id, `{…}` inside an argument, `{world}` off server, `{slot}` outside a session tail, `{bind}` off lobby host (5 controls) | `catalog::tests::world_bind_and_slot_are_refused_outside_their_roles` | Failed each time |
-| JA1: unknown generated-file schema | `generated_file_schemas_and_mappings_are_closed` | First run NOT caught (a later contract check refused instead); test now asserts the schema message on two files; rerun failed |
-| JA2: import skips verify (flipped byte) | `a_flipped_byte_in_the_copy_fails_verify` | Failed |
-| JA2: `recover` drops the rollback | `a_crash_leaves_the_old_folder_or_the_new_one_never_a_mix` | Failed |
-| JA2: `.git` ancestor; file-count bound; byte bound; failure-wins mapping | `refused_sources_write_nothing`; `sources_over_the_bounds_are_refused` (2); `verify_exit_codes_map_to_codes_and_failure_wins` | Failed each time |
-| JA2: junction above the source | `links_and_junctions_in_or_above_the_source_are_refused` | First run NOT caught (no case had a junction strictly above the source); case added; rerun failed |
-| JA3: one differing argument; reserved world flags | `identical_recipes_pass_and_one_differing_argument_is_drift`; `world_reserved_flags_tokens_escapes_and_absolute_literals_are_refused` | Failed each time |
-| JA4: digest without product hashes | `the_digest_ignores_location_and_changes_with_any_hash` | Failed |
-| JA6: host skips verify; receipt-changed check | `a_changed_product_fails_verify_before_the_server_starts`; `a_receipt_changed_after_planning_is_refused_by_the_host` | Failed each time |
-
-Skipped: JA5 secret files (lane A2), live JA17 (needs the `<PIN>` build, Emma's
-approval and her seeded folder), lobby host/joiner, `port-invite`, `--join-stdin`,
-social and desktop UI changes; real BO2 access, BO2Rust build, game launch,
-downloads and push. `%LOCALAPPDATA%\nosblox` was not written. No new temp
-leftovers; 41 older `nosblox-*` temp folders (2026-10-07 to 2026-10-14) predate
-this run and were left untouched.
-
-## 2026-10-25 - Slice 2 lane A2: lobby host (JF2) and joiner (JF3)
-
-Work Mode: standard. Minimum Win: JA5 and JA7-JA11 fixture acceptance with the
-negative controls those rows name, a control for every other new check, required
-Cargo checks, local commit on `slice2/join-a-friend`. Stop After: lane A2.
-Implemented by a Claude session (no Codex). Focused self-review only; no
-independent review claimed. All evidence is fixture-level (a fake BO2Rust program
-compiled at test time, loopback TCP, synthetic bytes); nothing was checked against
-a real BO2Rust build, a real LAN address or a firewall.
-
-Changed files:
-
-- `crates/nosblox-core/src/ports/secret.rs` (new): `new_join_code` (100 bits of OS
-  randomness, Crockford base32), `create_user_only` / `check_user_only` (create-new,
-  protected DACL, one full-access entry for the token user), `scan_for_code`
-  (canonical, grouped and lower-case forms; bounded; no links), `remove_secrets`.
-- `crates/nosblox-core/src/ports/join.rs` (new): `JoinInvite` and `JoinRequest`
-  (strict, bounded, redacting `Debug`), LAN address rule, protocol probe parsing,
-  `parse_client_line` / `FailureId`, `JoinTracker` / `JoinOutcome`, connected marker.
-- `crates/nosblox-core/src/ports/session.rs`: `SessionKind {Play, LobbyHost,
-  Joiner}`, `plan_session` (replaces `plan_launch`), `AddressRule` readiness,
-  `read_identity`, `Host::run` per kind, `start_joiner`, `port_invite`,
-  `remove_ended_secrets`, end-of-session code scan and secret removal, `port_status`
-  `host` and `codeScan`.
-- `crates/nosblox-core/src/ports/{mod.rs,prepared.rs}`: new modules; the invite file
-  is a nosblox session name.
-- `crates/nosblox-cli`: `launch --host --lan-address`, `launch --join-stdin` (stdin
-  read capped at 4 KiB + 1), `port-invite --json`, status text.
-- Tests: `port_join.rs` (new), `port_session.rs`, `port_fixture.rs` (fake probe,
-  identity, lobby server, host window, joiner), `port_prepared.rs`, CLI `port_cli.rs`.
-- Docs: `ports-m4.md` (four implementation notes), `backlog.md` JF2/JF3.
-
-Deviations and interpretations (each marked "Implementation note (A2,
-unreviewed)" in `ports-m4.md`):
-
-- `SessionKind` serializes as `play`, `host`, `join` (the desktop's
-  `PortSession.kind`). `port-status` keeps showing the latest session after it ends
-  (`running: false`), so a joiner's outcome stays readable.
-- `launch --host/--join-stdin --json` print `{package, sessionId, address}`; the
-  desktop's `inviteId` is not known to the CLI (lane C1). `--join-stdin` never
-  prompts: without `--yes` it is `CONFIRMATION_REQUIRED`.
-- The protocol refusal reads `DIFFERENT_BUILD: protocol host=<n> local=<m>` on
-  stderr (the CLI's `CODE: message` form), not `DIFFERENT_BUILD:protocol`.
-- The joiner's `stop` writes nosblox's own `shutdown.json` flag (no port reads it)
-  and ends the Job without a grace period.
-- Crash cleanup treats a session as ended when its state is terminal or its Job is
-  empty; a folder without `state.json` may be starting and is skipped.
-- A failure `arg` that holds the join code is dropped with a note.
-- BO2Rust's `join_error.rs` also emits `ADDR_FORMAT`, `GAME_ENDED` and
-  `RULES_REJECTED`; per the spec's closed set they read as `OTHER`. BO2Rust accepts
-  Tailscale 100.64/10 invite addresses; nosblox narrows to RFC 1918 and loopback as
-  the spec says. Both reported as open questions, not decided here.
-- No `windows` feature was added; two winnt.h constants are local.
-
-Checks (Windows, offline, `CARGO_BUILD_JOBS=3`, below-normal priority):
-
-| Command | Result |
-|---|---|
-| `cargo test --workspace --locked --offline` | Exit 0: 838 passed, 0 failed, 8 ignored (core 315, CLI 56, connect 18, social 449); `port_join` 28, `port_session` 41, `port_prepared` 18, `port_cli` 9 |
-| `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` | Exit 0 |
-| `cargo fmt --all -- --check` | Exit 0 |
-| Tauri: `cargo test --locked --offline` | Exit 0: 99 passed, 0 failed, 1 ignored (crate not edited) |
-| Tauri: `cargo clippy --all-targets --locked --offline -- -D warnings` | Exit 0 |
-| `git diff --check`; new files scanned for trailing whitespace/CR | Passed |
-
-Negative controls actually run (script mutates one check, runs the guarding test
-with `--exact`, requires a test failure rather than a build error, restores the
-original bytes; SHA-256 of every source rechecked after each control and after the
-run). 43 controls, all restored byte-for-byte; 41 failed their test on the first
-run and two needed a new test:
-
-| Check broken | Guarding test | Result |
-|---|---|---|
-| JA5: DACL not protected on create; 4 bits per code symbol | `user_only_files_are_created_new_with_one_protected_entry_for_this_user`; `codes_are_twenty_canonical_crockford_characters_and_distinct` | Failed each time |
-| JA5: `check_user_only` ignores the protected flag; ignores the entry count | first `user_only_files_are_created_new_…` | First run NOT caught (the `fs::write` control fails other rules too); `user_only_check_refuses_an_unprotected_or_shared_dacl` added (one-entry unprotected DACL; protected DACL with an Everyone entry); rerun failed each time |
-| JA5: scan without read overlap, without the grouped form, skipping secret names at any depth; `remove_secrets` keeps the invite; secret names not fixed | `the_code_scan_finds_every_form_and_skips_only_the_secret_files` (3); `remove_secrets_deletes_exactly_the_three_secret_files`; `secret_files_have_fixed_names_in_the_session_folder` | Failed each time |
-| JA7: LAN address not checked; readiness IP not compared; port 0 accepted; lobby never opens; secrets kept at end; no code scan; window close ignored | `the_lobby_host_plan_binds_…`; `lobby_readiness_on_another_ip_or_port_0_is_refused` (2); `the_lobby_host_runs_verify_tokens_probe_server_window_then_invite` (2); `a_host_window_that_prints_the_code_is_found_by_the_scan`; `closing_the_host_window_ends_the_session` | Failed each time |
-| JA7: `port-invite` after the server exited; invite naming another server; any host-window marker opens the lobby | `port_invite_refuses_once_the_lobby_server_exited`; `port_invite_refuses_an_invite_file_that_names_another_server`; `a_host_window_marker_for_another_server_does_not_open_the_lobby` | Failed each time |
-| Crash cleanup: `stop` leaves ended secrets; a starting folder counts as ended | `the_next_launch_or_stop_deletes_secrets_a_crash_left_behind` (2) | Failed each time |
-| JA8: invite address not narrowed, protocol 0, code unchecked, `Debug` shows the code; request unknown keys, bound doubled; no `REV_MISMATCH`, no `PREPARED_MISMATCH`; `start_joiner` accepts another invite | `invites_follow_launcher_join_and_nosblox_narrows_the_address` (4); `join_requests_are_strict_bounded_and_redacted` (2); `joiner_rev_and_digest_must_match_before_anything_starts` (3) | Failed each time |
-| JA8: probe output not canonical; probe exit ignored; protocol not compared; identity exit ignored | `protocol_probe_output_is_exactly_one_line`; `a_probe_that_hangs_or_prints_anything_else_fails_the_joiner`; `a_protocol_mismatch_stops_the_joiner_before_the_identity_build`; `an_identity_timeout_failure_or_malformed_file_fails_the_joiner` | Failed each time |
-| JA9: arg bound x100; unknown ID keeps its arg; a later failure undoes admission; any marker admits; marker schema unchecked; arg holding the code kept; joiner stop waits the grace; code file kept when the host cannot start | `client_lines_map_to_the_closed_set_…` (2); `the_tracker_keeps_admission_and_the_latest_failure`; `an_exit_with_nothing_is_cancelled`; `connected_markers_read_player_and_server_only`; `a_window_that_prints_the_code_is_found_by_the_scan_and_kept_out_of_state`; `a_marker_admits_and_stop_ends_the_joiner_at_once`; `a_joiner_whose_host_cannot_start_leaves_no_code_file` | Failed each time |
-| JA11: CLI stdin read without the +1 byte | `join_stdin_refuses_over_4_kib_non_json_and_bad_invites_before_anything` | Failed |
-
-The negative cases the spec rows name are themselves tests: `fs::write` file
-refused (JA5), code-printing client → `codeScan: found` (JA7), wrong code →
-`BAD_CODE:19` and host stopped → `HOST_NOT_RUNNING` over loopback (JA10).
-
-Skipped: real BO2Rust contract at `<PIN>` (JF0 repin is the coordinator's), real
-LAN bind and firewall, desktop wiring (lane C1), live JA18/JA19, `npm test` (no
-`apps/desktop` change); real BO2 access, BO2Rust build, game launch, downloads and
-push. `%LOCALAPPDATA%\nosblox` was not written. Seven temp folders left by
-deliberately failing negative-control runs were removed; the older `nosblox-*`
-temp folders (2026-10-07 to 2026-10-14) predate this run and were left untouched.
-
-## 2026-10-25 - Slice 2 lane C1: desktop backend for join a friend (JF5)
-
-Work Mode: standard. Minimum Win: JA13 and JA15 fixture acceptance with a negative
-control for every JA13 check, required Cargo and npm checks, local commit on
-`slice2/join-a-friend`. Stop After: lane C1. Implemented by a Claude session (no
-Codex). Focused self-review only; no independent review claimed. All evidence is
-fixture-level (a stand-in `nosblox` compiled at test time, an in-process loopback
-relay, two hubs, a synthetic code); nothing ran against the real CLI, a real BO2Rust
-build, a real LAN address, a real relay or the native window.
-
-Changed files (all in `apps/desktop/src-tauri/src`):
-
-- `ports.rs`: commands `port_assets_import`, `port_host`, `port_join`; `port_status`,
-  `port_stop` and `port_launch` take the hub and the new `PortRuntime` (tracked
-  `inviteId`, last `session.running`). `lan_address` (routed RFC1918 IPv4 only);
-  `import_args`, `host_args`, `join_args`, `invite_args`, `catalog_args`;
-  `JoinRequest`/`join_request` (stdin payload, redacting `Debug`); `lobby_join`
-  (`port-invite` output to `Join::PortLobby`, one fixed refusal); `scrub`/`holds_code`;
-  `PortInstall`/`port_install`; projections `status_view`, `host_view`, `join_view`,
-  `stop_view`, `import_view`; `Bounds.import` 30 min, `Bounds.launch` 10 min.
-- `signal.rs`: `PackageLookup::{port_install, port_lobby}`; `CliPackages` `installed`,
-  `package` and `playing` for `bo2rust`, `active_port`; `catalog_package`,
-  `repo_title` (no `.git`); `PortCheck`/`port_check`; view redaction `lobby_view`;
-  `hosted_descriptor` refuses `port-lobby` and BO2Rust invites; `port_descriptor`;
-  `send_port_sessions(_with)` (after hosting and after each `invites_sync`),
-  `revoke_port_sessions`, `port_join_request`, `port_join_target`.
-- `presence.rs`: `refresh_presence_now` (starts nothing).
-- `spawn.rs`, `bridge.rs`: `run_with_input`, `admit_input`, `MAX_STDIN_BYTES` (4 KiB):
-  the payload goes through a pipe only the child inherits, written, then closed.
-- `main.rs`: three commands and the `PortRuntime` state.
-- Tests: `ports_tests.rs` (slice 2 stand-in CLI, 12 tests), `signal_tests.rs` (5),
-  `bridge_tests.rs` (1, Windows).
-- Docs: `ports-m4.md` (implementation note C1 under P4.6), `backlog.md` JF5.
-
-Deviations and interpretations (each in "Implementation note (C1, unreviewed)" in
-`ports-m4.md`):
-
-- One `Bounds.launch` (10 min) serves Play too; import has its own 30-min bound.
-- `invite_send_session` refuses every join for a BO2Rust invite.
-- The automatic send runs after `port_host` and after each `invites_sync`; it skips an
-  invite whose version is not the current manifest version.
-- Stop revokes every session-sent BO2Rust invite, also on `SESSION_NOT_RUNNING`.
-- Port IPC results keep only the members `types.ts` names; `types.ts` is unchanged.
-- `inviteId` tracking is memory-only; `port_join` refuses watch-only identities.
-- `CliPackages::package("bo2rust")` reads `catalog bo2rust` through the port bridge.
-
-Checks (Windows, offline, `CARGO_BUILD_JOBS=3`, below-normal priority, run serially):
-
-| Command | Result |
-|---|---|
-| Tauri: `cargo test --locked` | Exit 0: 117 passed, 0 failed, 1 ignored (99 before; 18 new) |
-| Tauri: `cargo clippy --all-targets --locked -- -D warnings` | Exit 0 |
-| Tauri: `cargo fmt -- --check` | Exit 0 |
-| `cargo test --workspace --locked` | First run exit 101: `nosblox-social` `default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals` saw 1334 of 1996 deliveries (a throughput-bound relay test; no crate changed). Alone: exit 0. Full rerun with `--no-fail-fast`: exit 0, 838 passed, 0 failed, 8 ignored |
-| `apps/desktop`: `npm test` | Exit 0: 881 passed in 33 files |
-| `npm run typecheck`; `npm run lint`; `npm run build` | Exit 0 each |
-| `git diff --check` | Exit 0 |
-
-Negative controls actually run (script mutates one check, runs each guarding test
-with `--exact`, requires a test failure rather than a build error, restores the
-original bytes; SHA-256 of every source rechecked; every guarding test passed again
-afterwards). 14 controls, 23 guarded runs, all failed:
-
-| Check broken | Guarding test | Result |
-|---|---|---|
-| JA13 scan: `port-lobby` view redaction off | `port_lobby_views_show_only_where_to_join`; `ja13_host_invite_join_admit_and_stop_through_the_backend` | Failed (scan found the code) |
-| JA13 scan: `port_host` result, `port_status` result not projected | e2e (2); `port_status_maps_into_the_desktop_types_only` | Failed (scan found the code) |
-| `invite_send_session` accepts `port-lobby` | `port_lobby_details_come_only_from_the_backend`; e2e | Failed each time |
-| No automatic send after hosting; none after an invite sync | e2e; `ja13_port_join_refuses_a_revoked_invite_before_the_cli` | Failed each time |
-| Stand-in CLI hands out an invite while not hosting (shows "none when not hosting" is observed) | e2e | Failed |
-| No revoke on Stop | e2e; revoke e2e | Failed each time |
-| `port_join` target ignores expiry | `port_join_takes_only_a_current_joinable_bo2rust_lobby` | Failed |
-| Port check ignores the prepared digest | `port_compatibility_locks_package_version_rev_and_digest`; revoke e2e | Failed each time |
-| Presence title keeps `.git` | `presence_titles_and_port_sessions_come_from_the_cli`; `fixture_import_install_lobby_and_title_through_the_cli`; `ja13_presence_reads_playing_bo2rust_while_a_session_runs` | Failed each time |
-| Join errors not scrubbed of the code | `errors_of_the_join_run_never_hold_the_code`; revoke e2e | Failed each time |
-| stdin bound doubled | `windows_spawn_writes_a_bounded_stdin_payload_then_closes_it` | Failed |
-| LAN pick takes any non-loopback IPv4 | `hosting_binds_only_the_routed_rfc1918_ipv4_candidate`; e2e | Failed each time |
-
-The spec's own negative control is a test step: before the revoke, the same invite
-reaches the CLI (`ja13_port_join_refuses_a_revoked_invite_before_the_cli`). A revoked
-state holds no descriptor, so no code change can send it to the CLI; expiry has its
-own control above.
-
-Skipped: ADR 0008 stdin paragraph (coordinator, Docs lane); real CLI and BO2Rust at
-`<PIN>`, real LAN bind, firewall, relay, native window and live JA18/JA19; downloads,
-installs and push. `%LOCALAPPDATA%\nosblox` was not written; the tests' temp folders
-were removed by their own guards.
-
-## 2026-10-25 - JF0 repin to BO2Rust d60deaa7, live import (JA17) and Play checkpoint (JF1P)
-
-Coordinator (Claude), on `slice2/join-a-friend`, under Emma's 2026-10-25 approval to run
-slice 2 testing on her PC (AGENTS.md "Approved so far"). Work Mode: standard.
-
-JF0 repin. `<PIN>` = BO2Rust `d60deaa72f726455a36a8a252240f328b820aef7` (local `main`
-merge of launcher-prepare P2 after its gate; not on BO2Rust `origin`). Changed:
-`manifests/bo2rust.json` `runtime.rev` and a provenance row (`checked_on` 2026-10-25);
-the catalog test; AGENTS.md pin line; the desktop mock rev and its test; ADR 0008
-gains the bounded stdin paragraph (SD9). JA1 recheck with `git show` only: a script
-compared all seven non-verify roles with `launch_with` in
-`crates/t6-prepare/src/recipe.rs` (`{session_dir}` = `{session}`): all equal; the
-`verify --out --bo2-root` subcommand exists; client-launch members match `LaunchManifest`
-(`deny_unknown_fields`) and the receipt template; schema names found at the pin.
-Negative controls: one changed joiner argument → DIFF, exit 1; the old rev 26e88487
-(no `t6-prepare`) → exit 1.
-
-C1 acceptance rerun (coordinator, on 6e18c1a before the repin edits): workspace 838
-passed, 0 failed, 8 ignored; clippy and fmt clean; npm 881 passed. Tauri: 116 passed,
-1 failed: `fixture_scan_and_import_any_explain_wrong_files_through_real_cli` hit
-`AlreadyExists` because two parallel fixtures got the same clock value (fixture name
-from pid + nanos since 2026-10-06). Fixed with a per-process counter in
-`bridge_tests.rs`; rerun 117 passed, 1 ignored; clippy and fmt clean. C1 accepted.
-
-JA17 (live, this PC):
-- Build: `nosblox prepare bo2rust --source <BO2Rust checkout> --yes --approve-native`.
-  First try refused with `LIBCLANG_MISSING` (no LLVM in Visual Studio Build Tools; the
-  only libclang on this PC is in the BO2Rust checkout's ignored `tools/llvm`). With
-  `LIBCLANG_PATH` set for that one process to that folder: exit 0 in 92 s. Approved
-  outputs: t6-session.exe 11,578,368 bytes `28b807f8…`, t6-client.exe 19,292,160
-  `00ac529c…`, t6-prepare.exe 2,677,248 `4d65b9f5…` (full hashes in `runtime.json`).
-- `t6-client --protocol-version` prints `T6_PROTOCOL 43`, the launcher-join value.
-- `port-assets bo2rust --import %LOCALAPPDATA%\BO2Rust-prepared\p2-seeded --yes`:
-  exit 0 in 64.5 s, again in 67.6 s (copy, verify on the copy, swap); digest
-  `1167dc4b…`, seeded, dropped `client.skate_board`. The slice 1 `assets/profile.json`
-  and `transform.json` it replaced were backed up outside the repository first.
-
-JF1P (live, the real debug desktop window, driven over the WebView2 DevTools port):
-BO2Rust page shows all four checks done; Play → confirm → "Running: 1 server and 2
-game windows" about 51 s after the click. Session log: `t6-prepare verify` exit 0
-(`status complete`, no mismatches); server READY on loopback; both clients
-`CLIENT_WEAPON_SOURCE kind=zone_install`, `CLIENT_SOURCE_ADS_ADMITTED`,
-`CLIENT_WINDOW_READY`, names Host and Guest, both connected; window titles showed
-players 1 and 2 in one match with advancing ticks. Drift check (SD2) runs for every
-role on launch and did not refuse. Stop → all four processes exit 0 within 5 s,
-"Stopped.", phase finished.
-Screenshots: player 1's window shows textured mp_raid with HUD, gun and minimap. Player
-2's window captured black every time (PrintWindow; the PC was locked, so screen
-capture failed); both processes were responsive with equal CPU, so this is unproven,
-not a confirmed render failure.
-
-Checks after the repin edits: workspace `cargo test --workspace --locked --no-fail-fast` 838
-passed, 0 failed, 8 ignored; workspace clippy `-D warnings` and fmt clean; Tauri 117 passed,
-1 ignored, clippy and fmt clean; npm 881 passed, typecheck and lint clean. The two npm
-tests that pin the shown rev failed before their update (they show the pin).
-
-Findings: the BO2 path shows with its `\\?\` prefix on the setup page; "Not yet:
-Playing with friends on other PCs comes later" is stale next to Host for friends; the
-build needs a libclang that Emma's second PC must also have (JF8).
-
-## 2026-10-25 - JF7 one-PC join, live: the friend joins the host's lobby with no typing
-
-Coordinator (Claude), Emma's 2026-10-25 approval (AGENTS.md "Approved so far"); Emma
-away, PC locked. nosblox `slice2/join-a-friend` at 9af8bd3 plus the two fixes below;
-BO2Rust `d60deaa7`. Real debug desktops driven over the WebView2 DevTools port; the
-game windows driven with posted window messages (the locked screen blocks real input)
-and captured with `PrintWindow`.
-
-Setup (ports-m4.md one-PC journey): `dev-relay --bind 10.0.0.197:7777` (READY); two
-`nosblox-desktop.exe` with their own `NOSBLOX_DATA_DIR` and WebView2 folders under
-`%LOCALAPPDATA%\nosblox-dev`. Each: Create new identity (backup skipped); the three
-default public relays removed and `ws://10.0.0.197:7777` added as private with the
-plaintext confirmation before anything else, so nothing went to public relays; follow
-the other; presence on, shared with the other. BO2Rust page in each: BO2Rust folder,
-Build (2 and 2.5 min, concurrent), Approve, Import (same digest `1167dc4b…` in both).
-Q2 evidence: three builds of `d60deaa7` on this PC (CLI, host, friend) gave three
-different hash sets with identical sizes, so output hashes cannot be a lock (SD7 holds).
-
-Results:
-- Step 7 first run FAILED: Host for friends refused with `READINESS_UNSUPPORTED`. The
-  real lobby server reports `held: [death_machine, war_machine]` in its ready baseline
-  (t6-session main.rs:1093-1101 at d60deaa7), and nosblox refused any `held`. BO2Rust's
-  frontend clients set the same kinds themselves (t6-client launch.rs:169-172), and its
-  own recipe passes only the five baseline members. Fix: `session::LOBBY_HELD` is
-  accepted for a lobby plan only; everything else still refuses. The fixture lobby
-  server now reports `held` like the real one; without the fix 7 lobby tests fail
-  (negative control); with it `port_session` 42 passed (twice), plus a unit test for
-  the rule (lobby only, exact order, no other kinds, game mode still refused).
-- Step 7 after the fix: lobby on 10.0.0.197:49152, one host window; B sees A "Playing
-  BO2Rust".
-- Step 8: A invites, B accepts; A's desktop sent the join details by itself about 85 s
-  later (its invite sync cadence); B reads "Ready to join 10.0.0.197:49152". A typed
-  nothing.
-- Step 9: B Join → window 69 s, connected 87 s; B in CUSTOM GAMES, "1 Player (2 Max)",
-  Guest, "Waiting for host". A: ONLINE → CUSTOM GAMES → roster 2 (Guest, Host; B
-  non-host). A: START MATCH → both CHOOSE CLASS → both in one TDM match on Raid (same
-  tick, HUD, screenshots). One kill each: not tested (needs a player).
-- Step 10: B Stop (1 s); A keeps playing; A invites again; B accepts; ready about 90 s
-  later; Join → window 63 s → CHOOSE CLASS directly.
-- Step 11: A Stop → every process exits 0; A's invites read Revoked; B's open invite
-  reads Revoked and its Join button is gone. The `HOST_NOT_RUNNING` path: not tested.
-- Step 12: no `*.token` or `join-invite.json` under `nosblox-dev`; both session logs
-  `codeScan: clean`; while hosting, the three secret files had one ACE (the user, full
-  control). Presence FAILED: A still showed B "Playing BO2Rust" over 2 min after B's game
-  ended by itself (the host stopped), until B's desktop next asked for port status (page
-  open). Presence refreshes only every 4 min, and a session that ends by itself also
-  revoked nothing until the next Stop (C1's open note).
-  Fix: the desktop backend now watches a session it started (`ports::watch`, every 5 s,
-  gives up after 12 failed looks); `port_status` revokes the sent invites and refreshes
-  presence when a session ends. New test `watch_follows_a_session_that_ends_by_itself`
-  (two hubs, local relay, stand-in CLI): the invite is revoked and presence returns to
-  Online; negative controls (no revoke on end; watcher that never looks) fail. Tauri
-  118 passed, 1 ignored; clippy and fmt clean. Live recheck (40ddfa9, two fresh test
-  identities, same setup): A hosts and invites, B accepts and holds join details; with no
-  BO2Rust page open on either side, A's game window gets WM_CLOSE at 14:24:48. A's session
-  log: "The host window closed; nosblox ended the session", `codeScan: clean`. B sees A
-  Online by 14:24:58 and B's invite reads Revoked by 14:25:01 (before: over 2 min and
-  never). The joiner side uses the same watcher; it was not rechecked live. A's own sent
-  list still read "Join details sent" until its next sync.
-
-Other findings (not fixed): the BO2Rust page did not refresh after Join from the Invites
-panel (stale "Play / Host for friends" until reopened); saving all-private relays says
-"Not saved: no relay accepted it" although the list was saved; accept → join details
-takes about 90 s; one `port_session` run failed
-`session_verifies_then_starts_server_then_clients_and_stops_in_order` (reads
-`.userinfo.txt` after waiting only for `.seen.json`; passed alone and in two full reruns);
-no firewall prompt was answered (same-PC traffic needed none; whether a prompt is waiting
-on the locked screen is unknown).
-
-Cleanup: relay, UI server and both desktops stopped; `%LOCALAPPDATA%\nosblox-dev` (5.8 GB,
-test identities, runtimes, copies) removed after copying the session logs (236 KB) to
-the coordinator's scratch folder. Emma's own data folder keeps the approved `d60deaa7`
-runtime and the imported seeded folder from JF1P.
-
-## 2026-10-25 - Desktop page fixes from JF7 (JF6)
-
-Coordinator (Claude), at Emma's request ("fix the three desktop page issues here").
-Work Mode: standard; desktop UI only (`apps/desktop/src`).
-
-- The BO2Rust page stayed on Play after Join from the Invites panel. Cause: the page
-  adopted a running action only when it opened, and Invites only reopens the page.
-  Fix: `PortTasks.onStart` and `LauncherApi.onPortTask`; the open page adopts an action
-  it did not start. Test (DOM-free hook harness): an open page shows `joining`, then
-  the join session.
-- Saving only private relays said "Not saved: no relay accepted it". Cause: zero relays
-  asked was read as all relays refusing; nosblox-social `set_relays` saves locally and
-  publishes nothing in that case. Fix: `PublishResults` takes an `unsent` text, and the
-  relays panel passes `privateRelaysSaved` when the saved list is private-only; a
-  relay that refused is still an error. Tests for both cases and for the panel wiring.
-- The detected BO2 folder showed as `\\?\C:\…`. Fix: `plainPath` for display only
-  (drive and UNC verbatim forms; other forms unchanged); the value is not changed.
-
-Negative controls: without the subscription, without `unsent` and without `plainPath`,
-each new test fails. npm 886 passed; typecheck, lint and build clean.
-
-Live (real debug desktops, two fresh test identities, relay on 10.0.0.197:7777):
-private-only save reads "Saved on this PC. Private relays are never published, so no
-relay was asked."; the page reads "Found in C:\Program Files (x86)\Steam\…"; with the
-friend's BO2Rust page open, Join from Invites showed "Joining your friend…" after 1.5 s,
-then "Joined: … 10.0.0.197:57155" and Stop, then "Joined your friend's lobby", without
-reopening the page.
-
-Seen, not fixed: while joining, the page labels the line "Joined:" before admission
-("Joined: Joining your friend at …"); a host window still at the main menu ignores the
-orderly stop, so nosblox ends its Job after the grace period (exit 1, ended by
-nosblox; session `codeScan: clean`); "Not yet: Playing with friends on other PCs comes
-later" is still on the page. Cleanup: test desktops, relay and UI server stopped;
-`%LOCALAPPDATA%\nosblox-dev` (5.8 GB) removed after copying session logs.
-
-## 2026-10-25 - JF7 follow-ups: Stop closes a main-menu host window; join labels
-
-- A host window left on its main menu ignored Stop. Cause: Stop only writes the server's
-  shutdown file; the frontend window on its menu never connected, so it never sees the
-  server go, and nosblox ended the Job after the 15 s grace period (exit 1). Fix: `stop`
-  and the session host's own end also post `WM_CLOSE` (what the close button sends) to
-  every visible top-level window of the session's live processes, after checking each
-  PID is still in the session's Job (`IsProcessInJob`; a recorded PID may be reused). A
-  joiner whose window was asked to close now gets the grace period too; with no window
-  its Job still ends at once.
-- Test: the fixture host window gets a `menu-window` mode (a real user32 window with a
-  message loop that ignores the server). `stop` ends it with code 0 in under half the
-  grace period and no "grace period" note. Negative control: with `close_windows`
-  disabled the test fails (exit 1, "grace period expired").
-- The BO2Rust page labelled a join "Joined:" before admission. Now "Joining:
-  Connecting to your friend at ..." until the host admits it, then "Joined: Joined your
-  friend's lobby at ...". The test that asserted the old label now asserts both.
-- The page's "Not yet: Playing with friends on other PCs comes later" was stale. It now
-  describes Host for friends (invite, Ready to join, Join; no typing; same build and own
-  prepared folder) and says what is not yet supported: playing over the internet.
-
-Checks: cargo fmt, clippy `-D warnings`, `cargo test --workspace` 840 passed (8
-ignored); Tauri crate fmt, clippy, 118 passed (1 ignored); npm 886 passed (corrected in the
-next entry; this line first said 887), typecheck, lint and build clean.
-
-Live (real BO2Rust, CLI, loopback): `launch bo2rust --host` left the real host window on
-its main menu (lobby not open after 3 min; screenshot). `nosblox stop bo2rust` returned
-in 0.8 s: every exit 0, none ended by nosblox, no notes, `codeScan: clean`, no t6
-process left. Not live-tested: a joiner window's close request (the host window shows
-the real `t6-client` closes on `WM_CLOSE`).
-
-## 2026-10-25 - JF7 follow-up: join details within seconds of an accept
-
-JF7 measured about 90 s from a friend's Accept to Ready to join. Cause: both sides learn
-of the other's message only at the Invites panel's 90 s relay check (the host also only
-while that panel is open).
-
-- Host: while a lobby runs, the session watcher (every 5 s) asks the relays for answers
-  to the BO2Rust invites still waiting for one and sends join details at once
-  (`SocialHub::sync_port_invites`, `SessionFacts.hosting`). Nothing is fetched while no
-  BO2Rust invite waits; the watcher ends with the session.
-- Friend: the Invites panel checks every 5 s while an accepted, unexpired invite waits
-  for join details (`DETAILS_POLL_MS`), else every 90 s (`INVITE_POLL_MS`).
-- Tests: `watch_sends_join_details_soon_after_a_friend_accepts` (real local relay, two
-  hubs, stand-in CLI: the host's watcher alone sends the details and the friend reads
-  Ready to join while the lobby runs); `status_view` reports `hosting` only for a running
-  host; the panel test counts checks at 5 s with an accepted invite and 90 s otherwise.
-  Two older timer tests now use a pending invite or the 5 s check. Negative controls:
-  without the watcher's sync the Rust test times out; without the panel effect the
-  panel test sees 1 check instead of 4.
-
-Correction: the entry above recorded npm 887; the run at that commit was 886. With this
-change: npm 887 passed, typecheck and lint clean; Tauri crate fmt, clippy `-D warnings`,
-119 passed (1 ignored). Not live-tested yet: the time from Accept to Ready to join in
-the real desktops.
-
-## 2026-10-25 - Second-PC readiness: libclang
-
-A second PC builds BO2Rust from its own checkout and needs libclang. nosblox found it
-only through `LIBCLANG_PATH` or Visual Studio's bundled LLVM, and the error did not say
-where to get it.
-
-- `resolve_libclang` now also finds the official LLVM installer's folder
-  (`%ProgramFiles%\LLVM\bin`), after the environment value and Visual Studio's copy.
-- `LIBCLANG_MISSING` says where to get it: the LLVM for Windows installer from
-  https://github.com/llvm/llvm-project/releases, the Visual Studio Installer's "C++ Clang
-  Compiler for Windows", or `LIBCLANG_PATH`. nosblox still installs nothing; tool
-  discovery runs before the build confirmation, so the message comes at once.
-- The Build dialog lists the tools the build needs (Git, Rust, Visual Studio C++ build
-  tools, libclang) and says nosblox names a missing one.
-
-Tests: the libclang test covers the standalone folder, its order after Visual Studio's
-copy and the remedy text (negative control: without the new branch it fails); npm 887
-passed. Checks: fmt, clippy `-D warnings`, port_runtime 6 passed, nosblox-cli 56 passed.
-Live: on this PC (no Visual Studio LLVM, no `C:\Program Files\LLVM`), `nosblox prepare
-bo2rust` with a fresh data folder and no `LIBCLANG_PATH` printed the new remedy.
-
-## 2026-10-25 - S8.1 wave 2: S7.2 review and wave 1 re-check
-
-Three fresh Claude reviewers (Claude-only instruction; no Codex) reviewed S7.2 and
-re-checked the wave 1 fixes at 049bb68. Verdicts: PASS WITH FIXES, all three; no path
-sent the player's key to a relay the player did not add.
-
-Fixed:
-- A refused sign-in now has its own code, `RELAY_AUTH_REFUSED`, and desktop text that
-  says nosblox signed in and the relay refused. A sign-in that was never sent stays
-  `RELAY_AUTH_REQUIRED`.
-- A public relay added in a save is signed in to during that save.
-- When every relay failed on sign-in, social sync, social publish, signal send and
-  inbox sync report `RELAY_AUTH_REQUIRED` instead of "no relay answered".
-- Presence: the 1 s settle starts only when one of the recipient's relays accepts (a
-  fast private relay no longer cuts off the friend's inbox relay, N1), and the lookup
-  waits up to half the timeout after relays answer with no list (N2).
-- The desktop sends the player's own presence even when friends' presence cannot be
-  received, and still reports that failure (P2 desktop half).
-
-Tests: new `a_relay_added_in_a_save_is_signed_in_during_that_save`,
-`a_fast_private_relay_does_not_cut_off_the_friends_inbox_relay`,
-`an_empty_fast_answer_does_not_cut_off_a_slower_list`,
-`presence_status_is_sent_when_no_relay_takes_the_subscription`, and sign-in code
-assertions in the auth tests. Negative controls: undoing each of the five fixes fails
-its test. Runs: nosblox-social all suites passed (auth 7, presence delivery 5), Tauri
-crate 120 passed (1 ignored), npm 887 passed, typecheck; fmt and clippy `-D warnings`
-for the workspace and the Tauri crate. Open findings: backlog "S8.1 open findings".
-
-## 2026-10-25 - P4.4 and P4.6: remove and plan for bo2rust
-
-The backlog rows P4.4 and P4.6 were open because `plan bo2rust` and removal did not
-exist (both printed `UNSUPPORTED_PACKAGE`).
-
-- `nosblox remove bo2rust [--remove-saves] --yes [--json]` lists each folder it deletes
-  with file and byte counts and what it keeps, then asks for confirmation. It deletes
-  `runtime/` and `assets/`; saves stay unless `--remove-saves`; session logs and native
-  approvals always stay. It is refused while a session runs and when a declared folder
-  is a link. It moves each folder aside first, so a file in use stops it before anything
-  is deleted, and it puts back what it already moved. A folder it moved but could not
-  delete is reported (`CLEANUP_FAILED`) and retried by the next removal, as are import
-  leftovers.
-- `nosblox plan bo2rust [--json]` is read-only: each step's command and the folders it
-  writes, which steps are done, the next step, and what `remove` would delete.
-- `uninstall bo2rust` now says to use `remove`.
-
-Tests: `crates/nosblox-core/tests/port_remove.rs` (7) and two port_cli tests. Negative
-controls: always deleting saves, skipping the running-session check, skipping the
-put-back and skipping the link check each fail a named test. Runs: nosblox-core and
-nosblox-cli 382 passed, 0 failed, 8 ignored; fmt and clippy `-D warnings`; Tauri crate
-check. The old cli test that expected `plan bo2rust` to fail now expects a read-only
-success. Live: `plan bo2rust` on this PC's real data folder (next "launch"; removal would
-delete 3,073 runtime and 10,370 asset files). `remove` was not run on real data.
-
-## 2026-10-25 - Live: join details 6 s after an accept (was about 90 s)
-
-Coordinator, live on this PC at 710337c, with Emma's slice 2 testing approval. Setup as
-JF7, smaller: `dev-relay --bind 10.0.0.197:7777`, two debug desktops with their own data
-and WebView2 folders, two new test identities on the private LAN relay only (the three
-default public relays removed first), following each other, presence shared. A's data
-folder got a copy of the approved d60deaa7 runtime, its three approval records and the
-prepared folder (no rebuild); B had no runtime (B's invite therefore reads "Install
-required" with the address instead of "Ready to join"; JF7 already covered Join).
-
-- A: Host for friends, lobby open in 63 s (10.0.0.197:49626); Invite; B saw it within 3 s.
-- Cycle 1: B Accept at 19:04:07.35; the next look at B's Invites panel, 12 s later,
-  already showed "Ace is hosting a lobby, 10.0.0.197:49626". So under 12 s.
-- A Stop: all processes ended; B's invite read Revoked. A hosted again (58 s, port 56099).
-- Cycle 2, B's Invites panel watched every 250 ms: Accept at 23:08:53.6 UTC, "Waiting for
-  Ace to send join details" at 53.9, B's 5 s check at 58.9, details shown at 59.7. So
-  6.1 s from Accept to join details (JF7: about 90 s).
-- After Stop: no `*.token` or `join-invite.json` in the test folders; both session logs
-  `codeScan: clean`.
-
-Not tested here: Join (JF7 covered it). Cleanup: desktops, relay and UI server stopped;
-`%LOCALAPPDATA%\nosblox-dev` (3.1 GB) removed after the session logs (300 KB) were copied
-to the coordinator's scratch folder; an empty `nosblox-dev$n` folder from the JF7 recheck
-was removed too.
-
-
-## 2026-10-26 - MP1 and MP2: nosblox core and session host on macOS
-
-Coordinator (Claude), docs/design/macos.md MP1 and MP2. Mac: Emma's MacBook (Apple M5,
-macOS 26.6, Rust 1.95) over SSH; the PC tree mirrored to `~/dev/nosblox` for each run.
-
-- Core: user-only secret files (mode 0600, `O_NOFOLLOW`, owner and mode checked), the
-  installation lock (`flock` on a per-installation temp file), child paths, the game
-  environment allowlist, root refusal, the runtime build with `git` and `cargo` (no MSVC
-  or libclang) and executable names without `.exe` (mapped once at manifest load).
-- Session host: the Windows host logic shared; a Unix part with one process group per
-  role, `SIGTERM` as the close request and `SIGKILL` at the end, output stamps checked
-  before every start, and cross-process stop and status from the recorded PIDs, used
-  only while each still runs a planned executable (`proc_pidpath`).
-- Found and fixed: `start` failed a session that came up and ended before its first poll
-  (`came_up`); the fixtures' temp folder is canonical on Unix only (Windows' canonical
-  form is a `\\?\` path, which Steam roots refuse: 7 `port_cli` failures on the PC).
-- Fixture race fixed: a connected stand-in window whose server stopped exited 0 before
-  Stop's `SIGTERM` under load (2 failures in one Mac run); on Unix it now waits 3 s for
-  the signal, so a window Stop never signalled still fails with exit 0.
-
-Verified:
-- Mac: `port_session` 43, `port_join` 26, `port_prepared` 17, `port_remove` 5,
-  `port_scan` 7, `port_unix` 5 and `nosblox-cli` `port_cli` 11, three runs in a row with
-  no failure; `port_runtime` 5 (its libclang test is Windows-only). `cargo fmt --check`
-  clean; clippy `-D warnings` clean on `nosblox-core` (lib and those tests) and
-  `nosblox-cli` with `-A clippy::nonminimal_bool` (Rust 1.95 flags two existing
-  SkyCraft expressions, `deploy.rs` and `supervisor.rs`, that Rust 1.99 on the PC
-  accepts; not changed).
-- `port_unix` negative controls, each run on the Mac copy and restored: a signal to the
-  PID instead of its group leaves the window's child running (test failed); no
-  executable check signals an unrelated program (failed); ignoring group and other mode
-  bits accepts 0640 (failed); no lock lets a second holder in (failed); no stamp check
-  starts a changed client (failed).
-- PC: full workspace 846 passed before the fixes; after them `port_cli` 11, the port
-  suites 114 and `port_runtime` 6. `cargo fmt --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` clean.
-
-Not tested: root refusal on the Mac (needs root); SkyCraft, deploy, components and
-trust tests on the Mac (Windows-only, out of scope); a real BO2Rust session through
-nosblox on the Mac (MP7). Known difference: Stop ends Mac windows with `SIGTERM` (exit
-143); BO2Rust has no handler for it yet.
-
-## 2026-10-26 - MP3: Nostr identity key at rest on macOS (Keychain)
-
-Coordinator (Claude), docs/design/macos.md MP3.
-
-- `KeychainProtector` (`nosblox-social` `identity.rs`): XChaCha20-Poly1305 with the
-  associated data `nosblox-identity-v1` under a random 256-bit wrapping key, a generic
-  password in the login keychain (service `nosblox`, account `identity-wrap-v1`). The
-  item is only ever added (`SecItemAdd`), never replaced; a process that loses the race
-  to create it uses the existing key; an unlock never creates it. Random bytes from
-  `SecRandomCopyBytes`. The keychain access sits behind a small private trait so the
-  logic is tested with an in-memory item.
-- Desktop: `IdentityStore::macos` and the data folder `~/Library/Application Support/
-  nosblox/social` on macOS (`LOCALAPPDATA` on Windows, unchanged).
-- Dependencies (ADR 0011): `security-framework` 3.5.1 and `core-foundation` 0.10.1
-  (macOS only) and `chacha20poly1305` 0.10.1 (already locked). Both lockfiles resolved
-  with `--offline` on the Mac from its existing cargo cache; nothing was downloaded.
-  `cargo fmt` also reformatted one existing assertion in `presence_tests.rs`.
-
-Verified: Mac `nosblox-social` lib 131 passed, 1 ignored. Negative controls on the Mac
-copy, each restored: a fixed key instead of the item's (round trip failed); keeping
-its own key after losing the race (failed); an unlock that creates the item (failed);
-decrypting without the associated data (failed). PC: `nosblox-social` 128 passed with
-`--offline` (no macOS package fetched).
-
-Not tested: the real login keychain. From SSH, `SecItemAdd` returns -25308 (no user
-interaction in that session), so `login_keychain_round_trip` is `#[ignore]` and runs
-from a Terminal on the Mac; the Mac app's first identity (MP4) also exercises it.
-
-## 2026-10-26 - MP4: the desktop app builds and its tests pass on the Mac
-
-Coordinator (Claude), docs/design/macos.md MP4.
-
-- Data folder `~/Library/Application Support/nosblox` (ports) as the CLI uses; opening
-  official pages and signer approvals with `/usr/bin/open` and the admitted `https://`
-  address as its only argument (no shell); running as root is refused (effective user
-  0); a `kill_tree` CLI run leads its own process group, killed on timeout. The CLI's
-  own limits (build 3 h, tools 120 s, verify 300 s) are shorter than the desktop's, so
-  cargo and `t6-prepare`, which the CLI starts in groups of their own, stop first.
-- `icons/icon.png` (32x32, converted from `icon.ico` with macOS `sips`): Tauri needs a
-  PNG off Windows. Whitelisted in `.gitignore`.
-- Tests: SkyCraft bridge tests and their helpers are `#[cfg(windows)]` (SkyCraft is
-  Windows-only); the folder and social tests use each platform's paths and variable.
-
-Verified: Mac (offline, nothing downloaded; Tauri 2.12.1, wry 0.57.0 and tao 0.37.1
-were already in the Mac's cargo cache; the frontend `dist` came from `npm run build` on
-the PC): `cargo build`, Tauri tests 95 passed, 1 ignored, clippy `-D warnings` and fmt
-clean. One Windows run had a timing failure in
-`presence_offline_and_refresh_reach_second_friend_while_first_relay_stalls` (relay
-deadline under full-suite load); it passed 4 of 4 alone and is unrelated to this change.
-
-Not run: the app's window on the Mac. An SSH session has no access to Emma's desktop
-session (keychain status -25308, no window server), so Build, Approve, Import, Host and
-Join in the real window wait for Emma or a desktop-session run (MP7).
-
-## 2026-10-26 - Mac app: a debug build needs the embedded frontend
-
-Coordinator (Claude), docs/design/macos.md MP4.
-
-- Emma opened the Mac app from a Terminal window and saw only a white page. Cause: a
-  plain `cargo build` of a Tauri 2 app is a dev build, which loads `devUrl`
-  (`http://127.0.0.1:1420`, the Vite server), and no dev server runs on the Mac.
-- Fix (build command, no code change): `cargo build --features tauri/custom-protocol`
-  in `apps/desktop/src-tauri`, which embeds `../dist` as a release build does. The app
-  was rebuilt that way at 08:00 and restarted from the same Terminal launcher.
-
-Not verified: what the window shows now; the SSH session cannot capture the screen.
-
-## 2026-10-26 - Mac app: stuck on Loading (CSP blocked Tauri's IPC replies)
-
-Coordinator (Claude), docs/design/macos.md MP4.
-
-- After the embedded-frontend rebuild Emma saw the app stay on Loading. Evidence: the
-  Rust side was idle (`sample` of the process: no command running) and a logging
-  wrapper around the CLI (`NOSBLOX_CLI`, debug builds only) recorded one `catalog` call
-  and none of the `games`, `components list` and `status` calls the page makes as soon
-  as that reply arrives. The page sent its command but never received the reply.
-- Cause: the production CSP had `connect-src 'none'`. Tauri's IPC needs its own origins
-  there (`ipc:` on macOS, `http://ipc.localhost` on Windows; Tauri CSP documentation).
-  Only the embedded build uses this CSP; Windows dev builds worked through Tauri's
-  postMessage fallback, which does not deliver replies under it on macOS.
-- Fix: `connect-src ipc: http://ipc.localhost` (dev CSP: the same plus the Vite origin
-  and HMR socket). No other origin. ADR 0007 amended; `security.test.mjs` now requires
-  exactly those origins.
-
-Verified: Mac, rebuilt with the fix: the wrapper logged `catalog`, `games`,
-`components list --json` and `status --json` within the same second (before: `catalog`
-only). `npx vitest run tests/security.test.mjs` 19 passed; with the old
-`tauri.conf.json` the two CSP tests fail (negative control).
-Emma, at the Mac: "The Mac app shows the Library now."
-
-## 2026-10-26 - MP5 done, MP6 repin to BO2Rust 5211c776
-
-Coordinator (Claude), docs/design/macos.md MP5 and MP6.
-
-- BO2Rust `main` 5211c776 = mac-native (adac19b6; gate mac-native-1 PASS) plus mac-audio
-  (Core Audio output; independent review ACCEPT WITH FIXES, fixes applied; gate
-  mac-audio-4 PASS after mac-audio-1 failed only its ledger step, -2 lost a client test
-  process to exception 0x87D and -3 hit a Dom script shadow divergence, both recorded
-  as open BO2Rust issues and not caused by the lane, whose Windows code is unchanged).
-- Since d60deaa7 the launch contract files (t6-prepare recipe.rs, t6-client launch.rs,
-  t6-session main.rs) are unchanged (`git diff` empty); T6_PROTOCOL 43.
-- Repin: manifest `runtime.rev` and a provenance row, the catalog test, the AGENTS pin
-  line, the desktop example rev and its setup test.
-
-Verified: `cargo test -p nosblox-core --lib catalog` 26 passed;
-`npx vitest run tests/port-setup.test.ts` 28 passed. Not yet: the builds and approvals
-of 5211c776 on the PC and the Mac (rest of MP6).
-
-## 2026-10-26 - MP6 done; MP7 Play on the Mac
-
-Coordinator (Claude), docs/design/macos.md MP6 and MP7.
-
-- MP6: `prepare bo2rust` built 5211c776 and approved its native outputs on the Mac
-  (t6-session 613ae4b8…, t6-client f05b0085…, t6-prepare 3f44387d…) and on a separate
-  PC test profile with its own data folder and Nostr identity (t6-session e9b68806…,
-  t6-client 9f78d749…, t6-prepare eb0eaee9…). Both imported a prepared folder with
-  digest 1167dc4b… (`client.skate_board` dropped), so a join cannot hit
-  `PREPARED_MISMATCH`.
-- The Mac has no Steam: Black Ops 2 sits in a Steam-style library folder with a minimal
-  `appmanifest_202990.acf` (no account data); `games` reports it content-complete with
-  `--steam-root`, and the Mac app's launcher sets `NOSBLOX_STEAM_ROOT`.
-- MP7 Play through the nosblox CLI on the Mac (`launch bo2rust --yes`): session running
-  and both windows' connected markers within 3 s of the launch returning; each window
-  logged `CLIENT_AUDIO_READY` and `CLIENT_AUDIO_DEVICE_WRITE`. `stop bo2rust` returned
-  `stopped: true`: prepare-verify 0, windows 143 (`SIGTERM`), server 1 (`PASS
-  cooperative shutdown requested`, then `FAIL session I/O: Connection reset by peer`).
-  On Windows the same Stop ends all with 0 (JF1P). Cause: BO2Rust has no `SIGTERM`
-  handler, so a window closes its socket without a goodbye; tracked as BO2Rust
-  GAP-MAC-NATIVE-SIGTERM, not changed here.
-
-Not tested yet: the lobby host window started from the Mac app (MP8's first step).
-
-## 2026-10-26 - MP2/MP3 review fixes
-
-Coordinator (Claude), docs/design/macos.md: the one fresh review of MP2 and MP3 (a Claude
-reviewer, code only; no Codex) and its one fix round. Nothing signals the wrong process.
-Fixed:
-
-- A refused or locked login keychain (a denied prompt, -25293, -25308) read as
-  `IDENTITY_CORRUPT`, whose only remedy in Settings is Remove: an identity without a
-  backup could be thrown away. Keychain status errors are now `KEYCHAIN_UNAVAILABLE`
-  (the page's Retry, identity kept); a blob that does not open, or a missing item, stays
-  corrupt. Windows unchanged (no keychain).
-- Output stamps on Unix lacked the change time, so a same-size rewrite with the old
-  modification time put back passed the check before each start. The stamp now holds
-  `ctime`, which a writer cannot set.
-- The session folder was created with the umask (usually 0755); it is now 0700 as
-  macos.md states. Its secret files were 0600 already.
-- The desktop's comment on tool groups claimed the CLI's limits always end them; it now
-  says what happens when the desktop kills the CLI (open finding in macos.md).
-
-Open, with reasons, in macos.md "Open review findings": group-leader-only watching (no
-BO2Rust role forks today), the desktop backstop orphaning build tools (only when the CLI
-hangs; not Windows), and the lock file following `TMPDIR`.
-
-Verified on the Mac (separate worktree of this commit's parent plus the diff): fmt
-clean; clippy `-D warnings` on `nosblox-core` (lib, port_unix, port_session, port_join),
-`nosblox-social` and `nosblox-cli` clean; `nosblox-social` 132 passed 1 ignored,
-`port_unix` 6, `port_session` 43, `port_join` 26, `port_cli` 11; port_unix and
-port_session again twice in a row. Negative controls, each failing its new test:
-stamp without `ctime`, folder mode 0755, keychain errors mapped to corrupt. Real Play
-with the fixed CLI: both windows connected in 3 s, session folder 0700, no
-`RUNTIME_CHANGED` (running the real server leaves the planned outputs' change times
-alone). Windows: `nosblox-social` 128, `port_session` 43, `port_join` 28, clippy
-`-D warnings` on both crates, `social-api.test.ts` 39.
-
-Not tested: a real denied keychain prompt on the Mac (the logic runs against an
-in-memory item); the Mac app is still the build from 4f7fde4 and gets these fixes at
-its next build.
-
-## 2026-11-15 - Mod verification and zap tips, first slice
-
-Coordinator (Claude), docs/design/verification-and-tips.md. Emma asked for both on
-2026-11-14 and chose the Rust libraries for zaps on 2026-11-15 (ADR 0012). Added:
-
-- Analyser (`nosblox-core`, `inspect.rs`, `inspect_pe.rs`, `inspect_jvm.rs`,
-  `inspect_archive.rs`): reads the exact bytes of a file and lists what its code can
-  do, from PE import tables, Java class constant pools and nested ZIP, JAR and 7z
-  archives. Bounded and in memory; nothing is executed or written. Mach-O and ELF are
-  recognised and not analysed. A report is never a safety result.
-- Report store and lineage (`reports.rs`): reports under `<data>/reports/`, a record
-  of which hash was approved in each slot, and a diff of capabilities against the
-  version approved before. `install` and `prepare` store reports before the consent
-  prompt and append lineage after the approval gate. A store or lineage failure is a
-  warning and changes no approval, plan digest, ledger or exit code.
-- Evidence: nine local checks per package and a level that is `unverified`, or
-  `blocked` for a hash on the local blocklist. No other level can be reached.
-- CLI commands: `inspect`, `fetch` (the download step, apart from install) and
-  `blocklist add|remove|list`; new JSON members on `plan`, `status`, `port-status` and
-  `prepare`. Existing members and error codes are unchanged.
-- Zap client in Rust (`nosblox-social`, `zap.rs` and `zap_*.rs`): address policy and
-  one bounded HTTPS client, LNURL pay request, NIP-57 zap request (public, anonymous)
-  and private tip, invoice checks, receipt watch, local history and the package split.
-  nosblox never pays and holds no funds or wallet secret. A provider is contacted only
-  after the player has seen its domain and pressed Continue.
-- Desktop UI: per-file reports, diff and local records in the plan dialog and in
-  BO2Rust checklist step 3; a tip dialog for friends and packages with QR, wallet
-  handoff and copy; an "Invoices shown" list in Settings. The window still makes no
-  network request.
-
-Dependencies (ADR 0012 has the lines and the lockfile record): the analyser adds none.
-The zap client uses TLS and parsing crates that were already locked, plus
-`lightning-invoice` and `qrcode` with their dependencies (nine crates, Emma's approval
-of 2026-11-15), and the `rustls` 0.23.46 security update she approved the same day. No
-npm package changed.
-
-Tested, on Windows, before the review: root workspace 1,097 tests, desktop backend
-143, frontend 1,069, with the required clippy, formatting, typecheck, lint and build
-checks.
-
-Review corrections, made after that run (one independent review of each area, one fix
-round; the spec states each rule in full):
-
-- Analyser: a ZIP with bytes after its end record is reported as an archive that was
-  not read, not as a plain unknown file. A PE section layout that a loader may map
-  differently is never `full`. A ZIP member is charged the larger of its declared and
-  its compressed size. A ZIP64 block beside real 32-bit fields, or a second ZIP64
-  block, closes the archive. The `zip` crate parses a directory inside a byte
-  allowance. A 7z coder with no input or no output stream is refused. That last rule
-  is in the shared 7z guard, so it also changes the install path: `read_archive`
-  returns `INVALID_ARCHIVE` there (the fix agent reports that the 7z crate panicked on
-  such an archive before).
-- Reports and CLI: a lineage key the reader would refuse is left out with one warning.
-  `plan --json` takes its blocklist outcome from every hash `install` checks, so it
-  can succeed with `level: blocked`.
-- Zap client: connect attempts alternate IPv4 and IPv6 inside a 4-second connect
-  budget. Of two overlapping opens the later one stays live. A history file that
-  cannot be read is never taken for an empty one; a failed history write is the new
-  code `ZAP_HISTORY_FAILED` (27 codes); nothing is written to the history after
-  shutdown. The tests no longer spell the address of the NIP-57 example.
-- Desktop: the tip dialog stops saying that no provider was contacted once Continue is
-  pressed, has no Back after the first invoice request, and clears the comment when
-  the chosen mode takes none. Backend tests refuse to start the repository's CLI build
-  without a fixture Steam root and a data folder; one test had set no Steam root,
-  which the review found leaves game detection to this PC's Steam library (a read, no
-  write; the scan itself was not observed).
-
-Tested, on Windows, after the corrections (coordinator, one full run): root workspace
-1,128 tests (12 ignored), desktop backend 144 (1 ignored; run after the root build, so
-with the corrected CLI), frontend 1,073, with clippy, formatting, typecheck, lint and
-build. The real-archive check (VA16 a) was run once, read-only, against the cached
-`SkyCraft-0.1.2.zip`: `full`, 3,630 members (37 PE, 2,556 class, 52 archives, 0
-skipped), as expected. The 7z guard is shared with the install path, so the cached
-SKSE 2.3.1 archive was read through it once as well, read-only: 129 members, loader
-present. No install ran with the corrected reader.
-
-Coordinator follow-ups after the fix round: the window has a fixed text for
-`ZAP_HISTORY_FAILED`; the SkyCraft plan dialog turns consent off, with the fixed
-notice, when the plan's evidence says `blocked`; the `not-checked` outcome reads "Not
-compared on this PC yet". `ANALYZER` stays 1: no build with this analyser was
-committed before the corrections.
-
-Not tested: macOS (not compiled, not run); any real Lightning provider, invoice or
-payment (ZT10: Emma only, approval gate 5); a `fetch` that downloads (gate 1);
-`inspect` on built BO2Rust outputs (VA16 b: no build of the pinned revision on this
-PC); the dialogs in a running window; public and anonymous zaps through the desktop backend. No real
-package lists tip recipients, so no real package can be tipped.
-
-## 2026-11-16 - Regtest Lightning lab and the lab build
-
-Emma asked for a real test environment in place of fixtures ("Can't we set up a proper
-test environment using Lightning Network testnet accounts, wallets, and nodes?",
-"permanently set up the test accounts and necessary Lightning infrastructure"). Spec
-3.15 and ADR 0013.
-
-- Why regtest and not the public testnet: a public test network is other people's
-  nodes and hosted providers. Regtest is a private chain on this PC: real Bitcoin Core,
-  real LND nodes, a real channel, real invoices and payments, coins without value.
-- The lab (`lab/lightning`): `bitcoin/bitcoin:32.1` and two `lightninglabs/lnd:v0.21.8-beta`
-  containers, pinned by digest, no port published, no internet route; a lab provider
-  (`crates/nosblox-social/examples/lab_provider.rs`) on `127.0.0.1:443` with a
-  certificate from the lab's own name-constrained CA; an in-memory relay on port 7447;
-  two throwaway Nostr keys. Emma approved the two image downloads ("Yes, download").
-- The lab build: cargo feature `zap-lab`, off by default. It replaces the production
-  LNURL client: regtest invoices only, one name resolved to `127.0.0.1` only, the lab
-  CA as the only root. The normal build is unchanged and tests pin that.
-- nosblox still never pays: `pay.ps1` tells the lab's second node to pay.
-- Also today: the dev server no longer watches `src-tauri` (it crashed with EBUSY while
-  the app binary was being linked).
-
-One independent review of the lab work found 12 points; all are corrected or written
-down as limits. The main ones: a lab build could be given public relays from its own
-window (now refused at the relay transport); the lab rule followed the desktop's own
-feature flag (now the social crate's build); a release lab build would have used the
-real CLI data folder (now a compile error); the lab app saw the real Steam library
-(now an empty folder); one older source-scan test was stale and failed.
-
-Tested, on Windows (coordinator, one full run on the final tree): root workspace 1,152 tests (13 ignored); `nosblox-social` with `--features zap-lab` 589 (1 ignored); desktop backend 155 (1 ignored) and 151 with the feature (1 ignored); frontend 1,088; clippy for both builds, formatting, typecheck, lint and build all clean.
-
-Tested for real, once: `up.ps1` from nothing, then `check.ps1 -Sats 21`: pay request
-over TLS 1.3, a real invoice that passed the 3.6 checks, "PAID, 21000 msat, fee 0
-msat" from the payer node, and a receipt that passed the 3.7 checks. LND 0.21.8-beta
-runs against Bitcoin Core 32.1.
-
-Not tested: the same tip through the lab build's window; macOS (the lab is Windows
-only); a third-party provider; a second start after a reboot; `reset.ps1 -Yes` against
-the real stack. ZT10 (the first real mainnet tip, Emma only) stays open: the lab does
-not check the bundled web roots, a real provider or a phone wallet.
-
-## 2026-11-28 - Playtest apps rebuilt from e907c0e; PC 1 has no Skyrim
-
-Coordinator (Claude), docs/playtest-kit.md, backlog MP4 and S8.2.
-
-- The Mac playtest app was stale: built from 68cee59, before TV6 (approvals digest sent
-  by the front end, `--expect-approvals` in the CLI) and HX16. The Mac CLI binary
-  `~/dev/nosblox-target/debug/nosblox` was missing. Both rebuilt offline (`--locked
-  --offline`; the app with `--features tauri/custom-protocol`, MODLOG 2026-10-26). The
-  front end `dist` came from `npm run build` on the PC at e907c0e (vitest 1385 passed,
-  typecheck, lint) and was copied; SHA-256 of `index.html`, the JS and the CSS match on
-  both machines, and the JS asset name is in the app binary. The Mac cannot build `dist`:
-  no `node_modules`, and its npm cache lacks the locked packages (gate 1).
-- The PC app was from 2026-11-19 and would have refused the new install confirmation;
-  CLI and app rebuilt there from the same code (the app with the front end embedded).
-- Mac at e907c0e: workspace 1327 passed, 0 failed, 11 ignored; Tauri 148 passed, 1
-  ignored; clippy and fmt clean; the slow VA12 7z test passed alone (140 s). A `cargo
-  test -- --list` diff of both machines names the Windows-only cases recorded in the
-  TV and ZT rows. `port-status bo2rust` with the new CLI: 5211c776 built and approved,
-  prepared folder 1167dc4b…, Black Ops II found.
-- PC 1, read-only: `G:\SteamLibrary\steamapps\common\Skyrim Special Edition` holds only
-  the files of nosblox's 2026-10-07 install (owner marker, SKSE loader and DLL,
-  `Data\Scripts`, `Data\SKSE`); `SkyrimSE.exe` is gone and `G:\SteamLibrary\steamapps`
-  has no `.acf` manifest. `nosblox games` finds no Skyrim; `nosblox status` still says
-  SkyCraft `deployed` (transaction 34728-1791360254747088700-0) with a drift error.
-  This contradicts AGENTS.md ("SkyCraft is not installed now"). The ledger and
-  transaction folders are unchanged since 2026-10-07 03:04, so no nosblox command wrote
-  there afterwards; the cause of the 2026-11-20 removal is unknown (consistent with a
-  Steam uninstall, not confirmed). PC 1 facts for the kit: 10.0.0.197, network "MONT2.4" Private, identity
-  kind `local`, the three archives in the cache with pinned SHA-256; the two component
-  archives copied to `Downloads\nosblox-pc2-components` and hash-checked.
-
-- Windows tests over SSH are not valid evidence: the PC's SSH session is elevated (High
-  Mandatory Level), so the CLI refuses with `ELEVATED_REFUSED` and the desktop with
-  `ELEVATED_PROCESS`, by design. A re-run that way failed 7 CLI and 31 Tauri tests; fmt
-  and clippy were clean. The refusal codes were seen in the failures read, but not every
-  failure message was checked, so not all 38 are shown to be elevation refusals. A later
-  `--no-fail-fast` workspace run over SSH failed many `deploy` unit tests and hung in
-  `replacement_retry_preserves_intervening_writer_edits` for over 35 minutes; it was
-  stopped before the failure messages printed. `runas /trustlevel:0x20000` did not start a
-  process from SSH. The last valid Windows run is the unelevated one after the TV6 merge
-  (backlog TV6), on the same code.
-
-Not run: either app's window and the Mac keychain prompt (SSH sessions have no window
-server); the push of the docs commits (no GitHub sign-in over SSH on either machine).
-
-## 2026-11-28 - RV2 and HX16 desktop merged
-
-- RV2 (a deployment whose game vanished) merged into `main` (896284e). The `verify`
-  command lists the game folder once and fails with `GAME_FILES_MISSING`; launch and
-  `Engine::verify` refuse only a missing game executable (`GAME_MISSING`), before the
-  session and drift checks, so a removed game is no longer called an update; a gone game
-  folder gives `GAME_FOLDER_MISSING` (NotFound only) and `status` still lists that
-  package instead of failing for all of them; the window shows "Game missing · reinstall
-  it" with the remedy and offers no update guide or Remove. Two independent reviews;
-  the remaining low findings are in backlog RV2. Fixture-tested only; not run on Windows.
-- HX16 desktop surface merged (62b9955): `port-status --json` carries `sourceSignature`
-  and `sourceSignatureLines`; the backend passes at most two printable ASCII lines of at
-  most 300 bytes; the port page shows them as "Signature" details of the build fact. One
-  independent review; fixes applied.
-- Checks on merged `main` (62b9955), Mac: root workspace 1333 passed, 11 ignored; Tauri
-  149 passed, 1 ignored; clippy and fmt clean. PC 1 (over SSH; these tests do not run
-  nosblox elevated): vitest 1391 passed in 47 files, `tsc` and eslint clean, and
-  `npm run build` made `assets/index-CFBwNaZF.js` (SHA-256 58195909…), copied to the Mac
-  with matching hashes.
-
-## 2026-11-28 - RV3 and RV4: the next reliability gaps after RV2
-
-- RV3 (932019a): the second RV2 review's open findings. `verify` and `repair` with no
-  package id survive a gone game folder and report every failing package; a deployment
-  whose game is missing is not offered for invites; an interrupted install whose game is
-  missing offers no Repair that would fail (page, start-up banner, Updates link);
-  `verify` names a listing failure (`GAME_FILES_UNLISTED`). A case-insensitive file match
-  was tried and reverted after an independent review: uninstall compares names exactly,
-  so `verify` must too. Mac: workspace 1336 passed, 11 ignored; PC 1: vitest 1392
-  passed, `tsc` and eslint clean. Negative controls for the listing code, the case rule
-  and the banner each fail their test.
-- RV4 (0c4c753): two full Tauri runs failed in different presence tests with
-  "Address already in use"; the test relays found a port by closing a probe socket, so a
-  parallel test could take it. The desktop test relays now retry with a fresh port;
-  three full Tauri runs then passed (149 each). Of the root-crate sites, only one test in
-  `nosblox-social` `src/signal/service.rs` started a relay on a probed port; it now
-  retries the same way. The others want a closed port on purpose and are unchanged.
-  `nosblox-social` tests passed in three full runs after the fix.
-- Mac and PC 1 apps and CLIs rebuilt from these commits (playtest kit, "Mac app build").
-  The stray BO2Rust server (pid 25090) had stopped by 13:39; no agent here stopped it.
-
-## 2026-11-28 - The Mac set up for development
-
-Emma asked to continue development on macOS and approved the installs (AGENTS.md,
-approvals list).
-- Front end: `npm ci` in `apps/desktop` (npm 11.21.1, 213 packages, 91 MB). npm 11 did
-  not run the install scripts of `esbuild` and `fsevents` (not in an allow list); none
-  was needed. On the working tree of that moment (RV3 then uncommitted): `tsc` clean,
-  eslint clean, vitest 47 files and 1392 tests passed, `vite build` to a scratch folder
-  passed. `dist/` was not touched. The Mac no longer needs the PC for front-end checks.
-- Docker: Homebrew colima 0.10.3, docker 29.10.1, docker-compose 5.8.1 (lima 2.3.0).
-  The old `~/.docker/config.json` (left by an uninstalled Docker Desktop; its
-  `credsStore: desktop` no longer works) was not changed: nosblox's Docker use takes
-  `DOCKER_CONFIG=~/.docker-nosblox`, which only adds the compose plugin folder. colima
-  runs with vz, 2 CPUs, 4 GB, 40 GB disk (server 29.5.2, Ubuntu 24.04, aarch64). The
-  lab's two images pulled by their pinned digests (arm64 layers 99,811,179 and
-  58,818,036 bytes; the amd64 layer sums match the approved sizes exactly).
-- Not done: the lab scripts are PowerShell only, so the lab does not run on the Mac
-  yet (macos.md). GitHub sign-in on the Mac is still broken (`gh` cannot log in), so
-  the Mac cannot push or pull `origin`; that sign-in is Emma's.
-
-## 2026-11-28 - RV5: installation lock files no longer pile up on the Mac
-
-- Found 11,855 empty `nosblox-installation-<hash>.lock` files in the Mac's temp folder,
-  all from that day's test runs: the unix installation lock never removed its file.
-- Lane `deploy/rv5-lock-files`: the holder removes the file before releasing; a taker
-  re-checks the file after locking and starts over if it was removed; a link at the
-  lock path is refused. Windows unchanged. Four tests and four negative controls.
-- Full Mac run passed (workspace 1339, Tauri 149); passing runs leave nothing in the
-  temp folder. One independent review: nothing blocking. Merged into `main` with Emma's
-  yes ("Yes, merge RV5", 2026-11-28). The old files were removed lock-first; none was
-  held.
-
-## 2026-11-28 - The Lightning lab runs on the Mac
-
-Emma: "Yes, port them" (the lab scripts).
-- `lab/lightning/lab.sh`: the PowerShell scripts' steps and refusals in bash 3.2
-  (`setup`, `up`, `status`, `pay`, `check`, `down`, `reset`). `run-app` refuses on
-  macOS: a lab build of the app would share the real app's login-keychain item.
-- Port: macOS refused `127.0.0.1:443` to the provider ("Permission denied (os error
-  13)"); it allows a non-root listener below 1024 only on the wildcard address, which
-  the lab must not use. `zap_lab::LAB_HTTPS_PORT` is now 443 on Windows and 8443
-  elsewhere; the lab client dials it (`ZapClient.port`; every other client 443) and the
-  provider listens on it. URL, Host header and TLS name are unchanged. Spec 3.15 says so.
-- Tested on the Mac: `lab.sh up` from nothing in about 11 s after the first build;
-  `lab.sh check --sats 21` PASSED (pay request, regtest invoice, "PAID, 21000 msat, fee 0
-  msat", receipt); refusals of a mainnet invoice and a non-invoice; `reset` dry run.
-  `nosblox-social` 622 passed (lab build) and 620 passed (normal build), clippy clean
-  in both, fmt clean; desktop backend `cargo check --features zap-lab` clean.
-- Not tested: the Windows lab after the port change (Windows keeps 443, by `cfg`); the
-  lab window on the Mac (refused).
-- Independent review (a subagent, read-only): no rule broken; a normal build still dials
-  443 only. Its `lab.sh` findings were fixed: `reset --yes` and `down` now stop when
-  compose fails (before, `reset` deleted the certificates while the volumes stayed);
-  `bash lab.sh ...` works (the script calls itself by its own path, not `$0`); `check`
-  ends the whole cargo tree on failure or Ctrl-C; `pay` needs lncli's exit 0 and reads
-  its stdout only, as `pay.ps1`; `reset` matches folder entries by exact name and sees
-  every dot name; `--sats` and `--wait` refuse anything but a number in range, as
-  `check.ps1`; setup's key-wipe cleanup no longer embeds the path in a trap string.
-  Added to `zl2`: the normal constructors dial the fixed 443 and only the gated lab
-  constructor takes `LAB_HTTPS_PORT`. After the fixes: `bash lab.sh check --sats 21`
-  PASSED again ("PAID, 21000 msat, fee 0 msat", "receipt ok"); the refusals probed by
-  hand; `zap_net` 23 passed (normal) and 27 passed (lab build); clippy and fmt clean.
-  Not tested: `reset --yes` against the real stack; `check` interrupted mid-run (the
-  tree kill was probed on its own).
-
-## 2026-11-28 - RV6: an elevated Windows test run no longer hangs
-
-- `replacement_retry_preserves_intervening_writer_edits` (Windows only) waited forever
-  when the install stopped before its hook fired, as it does in an elevated SSH session.
-  The test now releases its writer thread and fails at once with the real error.
-- PC 1 over SSH: hung past 90 s before the fix; failed in 0.05 s with `ELEVATED_REFUSED`
-  after it. A full `nosblox-core` run then finished: 118 of 131 failure reports name an
-  elevation refusal; 13 do not and are not explained yet (they passed unelevated after
-  TV6). No unelevated run today.
-
-## 2026-11-28 - RV7: every elevated-run failure names its cause
-
-- Ten Windows tests stopped on a check that hid the real error when the session is
-  elevated; they now print it, and two supervisor hosts keep their output in a log.
-- PC 1 over SSH: the whole `nosblox-core` run finished (534 passed, 131 failure
-  reports). 130 name an elevation refusal. The last is a rights test that sees the SSH
-  token's enabled Backup and Restore privileges through backup-semantics folder opens.
-  Test-only change. Still no unelevated Windows run today.
-
-## 2026-11-28 - Step 2: both machines on Emma's own relay; PC 1 code synced
-
-Emma approved Step 2 with the coordinator's defaults ("yes"): D2 both machines use only
-her relay, D3 home network only, D4 stay on BO2Rust 5211c776, D5 lobby settings stay in
-the game. Earlier the same day she named the relay and asked to drop the LAN dev relay.
-- Relay: `wss://77.112.95.65`, Emma's Netstr v2.0.1 on AWS. NIP-11 lists NIPs 42 and
-  59; reading and publishing need NIP-42 sign-in (a REQ got `AUTH`, then `CLOSED
-  auth-required`). Its Let's Encrypt certificate is for the IP address and valid from
-  2026-11-28 to 2026-12-05, so it must renew by itself.
-- `relay-privacy.json` written by hand (the app was not running on either machine), with a
-  backup beside each: Mac private-only with this relay only (the `ws://10.0.0.118:7777`
-  entry removed); PC 1 new file, private-only with this relay only. Both files load
-  through `RelayPrivacyStore::load` (a scratch program outside the repo, deleted after).
-  The PC 1 file's owner was set back to the user (written from the elevated SSH session).
-- Friends: each machine's npub is in a text file on the other machine's Desktop. The two
-  real identities do not follow each other yet; that needs the apps (Emma).
-- PC 1: checkout fast-forwarded f10fb35 to b20e538 from a git bundle (no GitHub); CLI and
-  app rebuilt `--locked --offline` (CLI 91a41b79…, app 837b9a61…, front end
-  `index-KMnkVnRM.js` unchanged). The Mac app and CLI stay at their 6c1a391 build: the
-  code since then changes no behaviour these apps use, and a rebuild would cost another
-  Keychain prompt.
-
-Not tested: an invite or presence through the relay, sign-in by the real identities, and
-whether the relay passes ephemeral (kind 21059) presence.
-
-## 2026-11-28 - HX12 candidates prepared; one unapproved fetch
-
-- `docs/design/hx12-pin-candidates.md` lists each first pick's official files for
-  Windows x64 and macOS. OpenTTD and OpenRCT2 fit (`.zip`); OpenMW does not (`.exe`
-  installer, `.dmg`). Nothing pinned; `registry/catalog/` unchanged.
-- Mistake: a 1-byte range request for OpenTTD's macOS zip got the whole file (HTTP 200).
-  About 15.5 MB was read and discarded, unhashed. That was outside gate 1. Agents here
-  now make no requests to artifact URLs before Emma's yes.
-
-## 2026-11-28 - RV8: failing desktop tests no longer leave temp folders
-
-- Eight desktop test folders were removed only when the test passed. A guard now
-  removes each one when the test fails too. A deliberate failure left 0 folders with the
-  guard and 2 without it. Tauri 149 passed after the change.
-
-## 2026-11-28 - PC 1: BO2Rust 5211c776 built, approved and launched
-
-Emma's request: set up BO2Rust on PC 1 through nosblox. Unelevated local session.
-- libclang: none on PC 1 (`LIBCLANG_MISSING`). Emma installed LLVM 23.1.6 herself
-  (`winget install --id LLVM.LLVM --version 23.1.6 -e`, the official 610 MB MSI).
-- Build: `nosblox prepare bo2rust --source <BO2Rust checkout> --yes`, exit after 77 s,
-  `LIBCLANG_PATH` found at `C:\Program Files\LLVM\bin`. Approved by Emma ("Yes, approve"),
-  then `--approve-native` (no rebuild): t6-session.exe 11,579,392 bytes `c958ab86…`,
-  t6-client.exe 19,293,184 `ced9928d…`, t6-prepare.exe 2,693,632 `da3ce08d…`.
-- Black Ops II: found in Steam (`C:\Program Files (x86)\Steam\...\Call of Duty Black Ops II`),
-  missing none. Prepared folder already imported, digest `1167dc4b…`, matching the Mac.
-- Launch (gate 3, Emma 2026-10-25 for this PC): `launch bo2rust --host --lan-address
-  10.0.0.197 --yes` started t6-session and t6-client; `port-invite` returned a protocol-43
-  invite; `stop bo2rust` stopped both (client exit 0). Gameplay not looked at (Emma's).
-- Mac: 5211c776 built and approved, digest `1167dc4b…`, no missing files (over SSH).
-- Not tested: a Nostr invite between machines (playtest kit Part C, C12-C27, Emma's).
-
-## 2026-11-28 - Playtest kit rewritten BO2Rust-first; SkyCraft kit parked
-
-Emma asked why SkyCraft blocked BO2Rust testing, then "Yes, rewrite it".
-- Finding: Skyrim blocked only old Part B (S8.2, S6.4: SkyCraft's own join; P3 bundled in).
-  BO2Rust's MP8 depended only on Part A (MP7). The coupling was the kit's layout: BO2Rust
-  labelled "optional", and its friend steps borrowed from the SkyCraft part.
-- docs/playtest-kit.md: Part A (Mac, MP4/MP7), Part B (friends F1-F9, new), Part C (MP8),
-  Part D (P3, was B50-B55, no game), Part E (JF8, PC 2). A and C step numbers kept.
-  PC 1 state updated (5211c776 built and approved, launch checked).
-- docs/playtest-kit-skycraft.md: old Part B verbatim, marked parked and not needed for BO2Rust.
-- Not changed: S8.2 still names SkyCraft (multiplayer-m3.md:329), so S8.3 still waits on it;
-  amending that is Emma's decision. backlog.md not edited: it holds other work staged but not
-  committed on PC 1, which a commit by path would have swept in.
-
-## 2026-11-28 - Mac invites refused with INSTALL_REQUIRED: fixed in the working tree
-
-Emma's first Mac ↔ PC 1 test showed "npub17vnm…nu48: Install or update this game on
-this PC to the invited version first." npub17vnm… is PC 1.
-- Cause: `cli_available()` in `apps/desktop/src-tauri/src/signal.rs` was
-  `cfg!(windows) && …` (since slice 2, 3eb7c89, 2026-10-25). Off Windows every
-  installed/port lookup for invites returned "not installed", so a Mac can neither send
-  a BO2Rust invite nor check one. The Mac's CLI itself reports 5211c776 built, approved,
-  imported, complete (`port-status`, 21:40 EST).
-- Fix: `cfg!(any(windows, target_os = "macos"))`. Applied to the Mac's tree and PC 1's
-  tree, not committed: both trees hold another lane's uncommitted edits to `signal.rs`.
-  Mac app rebuilt (3 s, offline) and restarted from `~/dev/start-nosblox.sh`; signing
-  over SSH failed (`errSecInternalComponent`), so the binary is ad-hoc and the keychain
-  will ask again.
-- Not tested: no unit test added; the window flow is Emma's live test.
-
-## 2026-11-28 - BO2Rust page: failed launch names the check and offers its fix
-
-Emma: "Prism → clearer launch failures ... I'd start with BO2Rust's launch errors."
-Built by a Claude subagent (8d83a1d, 353583d); Prism's ordered launch steps taken as an
-idea only (GPL-3; no code or text copied).
-- `components/portFailure.ts` maps CLI and join codes to one of six checks (game files,
-  runtime built, runtime approved, game data, network, game start) and at most one fix step
-  (Locate game files, Build again, Review approval, Re-import game data). Unknown codes keep
-  the old notice. The primary button reads "Checking…" until the first port-status.
-- Coordinator re-ran on PC 1: typecheck and lint clean; vitest 48 files, 1453 passed.
-  Mapping read and accepted. Not tested: a running window (neither app was rebuilt).
-- Not done: backlog row (backlog.md holds the other lane's staged edits); the Legendary-
-  style My Games / Verify files idea (later).
-
-## 2026-11-28 - Launch-failure UI merged with the Mac's readiness fix; both apps rebuilt
-
-- The Mac had f7d394a ("Fix and speed up BO2Rust readiness checks", another session at
-  Emma's request): its own "Checking…" state plus Retry, a shared read cache, and
-  opt-level for `sha2`/`nosblox-core` in dev builds. It conflicted with 8d83a1d.
-- Resolved in worktree `../nosblox-lx3`, branch `ux/lx3-launch-failures` from mac/main:
-  kept f7d394a's loading/Retry logic, added the failure diagnosis on top (a4276af,
-  f55e394). One test of ours expected "Set up" after a failed status read; it now expects
-  f7d394a's "Retry". typecheck and lint clean; vitest 48 files, 1464 passed.
-- Mac: `main` fast-forwarded to f55e394 (its uncommitted lane work and the `signal.rs`
-  invite fix stay in its working tree). App and CLI rebuilt offline; app restarted.
-- PC 1: app and CLI built from the worktree branch (PC 1 `main` still holds another lane's
-  staged work, so it was not merged). The slowness Emma saw was the old debug CLI:
-  `port-status bo2rust` now 0.94 s on PC 1 (was 4.4 s) and 0.37 s on the Mac.
-- Not tested: either window after the rebuild.
+| 24 GB Mac | `nosblox` | `ae57836afb317586f0c78e637715f32aefd94bd8b79f20872e9e0a6503a5de22` |
+| 24 GB Mac | `nosblox-desktop` | `95ceab6952ebb83574c6c2ffeb01cfb559d03fbfd7668a85448c221db380ec4d` |
+| Windows PC 1 | `nosblox.exe` | `2ca66c6786eca23fa6210ddeef119bcfd3a08cec06a3891d6667624057190a31` |
+| Windows PC 1 | `nosblox-desktop.exe` | `012980e1cf48762e323a65950374d370c63a06c4543fa759424c63d269fdcd19` |
+
+The following BO2Rust outputs were shown to Emma for native-hash consent.
+
+| Host | BO2Rust output | Bytes | SHA-256 |
+|---|---|---:|---|
+| 24 GB Mac | `t6-session` | 11056304 | `b35a538b8c83f2406bbb22ab21c5748bdd66cb7c051745a528141d28e82f7bf4` |
+| 24 GB Mac | `t6-client` | 18979504 | `113271793f8413794e68fa680ef8ec331607966a9515d702383207cfbef6211d` |
+| Windows PC 1 | `t6-session.exe` | 11789312 | `7d6322e42b792c16263fd5345e61df712ddb2f8b256151b31c21609d0c7b2d0d` |
+| Windows PC 1 | `t6-client.exe` | 19472384 | `778e0100bbba643012965c4057f863ae7306c348d5d535f96196a733a723c0bf` |
+| Windows PC 1 | `t6-prepare.exe` | 2694144 | `cbe54be5975c27b2e05c18648b618666782ebb3f994177367a61ee4e03d33f82` |
+
+After consent, recheck the hashes and activate the kept runtimes with
+`nosblox prepare bo2rust --source <existing BO2Rust-lx7> --yes --approve-native --json`.
+On the Mac, start the signed launcher with
+`NOSBLOX_SKIP_BUILD=1 "$HOME/dev/start-nosblox.sh"`. On PC 1, open the existing
+`nosblox-dee5496.cmd` from Explorer under the normal account. In each launcher,
+choose BO2Rust and press **Play** to start the supervised lobby. The sibling
+modding guide 05 was unavailable locally.
+
+### Approved runtime activation and launcher startup
+
+Emma approved the five hashes and live launch on 2026-12-05. Each host
+rechecked the approval list and activated the existing `b135b2fa` runtime.
+PC 1's activation and launch scans found two inbound allow rules and zero rule
+changes. The first Explorer launch exposed an old `src-tauri/target` path in
+the desktop shortcut. After the shortcut was pointed at the shared target, the
+verified launcher opened under the normal account. The 24 GB Mac opened with
+the signed `dev.nosblox.desktop` identity.
+
+The Mac's BO2Rust page then asked for a game folder despite the CLI finding the
+installed content and prepared assets. The direct desktop status read skipped
+Steam discovery when the saved folder was empty. It now uses the existing core
+discovery with the same roots as the CLI. The regression fixture also verifies
+that a saved folder takes precedence.
+
+### 24 GB Mac corrected launcher
+
+All ten stages of `scripts/check.sh` passed on `2ee5c55`. The rebuilt signed
+launcher found the owned files through Steam and enabled Play without a saved
+folder. Pressing Play started the `b135b2fa` game and its session host. The
+launcher showed the game menu and said the local lobby was open. Cmd+Q displayed
+the running-game warning. The game window capture failed, and the test ended
+before verifying Keep playing or completing A8.
+
+The configured private relay initially timed out on the Mac's VPN route while
+PC 1 could connect and validate its TLS certificate. A later Mac probe passed
+TCP and TLS checks against the same relay. Invite delivery still needs a live
+check in the launcher and game.
+
+### Windows PC 1 corrected launcher
+
+All ten stages of `scripts/check.sh` passed on `2ee5c55` at medium integrity.
+The launcher rebuilt offline and opened through the corrected Explorer shortcut
+in the normal account. The active BO2Rust server matched the approved hash.
+Firewall scans before and after the gate, rebuild and Explorer startup found
+two inbound allow rules and zero changes. PC 1's game and multiplayer actions
+still need an operator at its controls. The primary checkout still has its
+12 unresolved paths.
+
+### Three-machine scope restored
+
+Emma reported on 2026-12-05 that all three machines should be available. PC 1
+and both Macs answered directly. The 8 GB Mac's clean launcher checkout was
+fast-forwarded to `2ee5c55` with a local Git transfer. Both Apple Silicon launcher
+executables were copied from the tested 24 GB Mac build and matched its hashes
+in the 8 GB Mac's existing target. The wrapper now points both executables at
+that target. The 8 GB Mac's owned content, prepared assets, signed launcher
+identity and private relay transport passed their readiness checks.
+
+Emma confirmed the three-machine approval. The 8 GB Mac imported `b135b2fa`
+into its existing Git object store. The original BO2Rust branch, tip and clean
+working tree were verified afterwards. The runtime used exact Apple Silicon
+build outputs from the 24 GB Mac. Its `t6-session` and `t6-client` hashes match
+the Mac entries above, and its 2,793,120-byte `t6-prepare` has SHA-256
+`b35e49101cd7212dd167ff1c6a3866132c5e442e623ef1d4ff550e80f336c7e5`.
+The normal `prepare` command verified and approved those hashes locally and
+activated the retained candidate. The same signed launcher identity opened
+the new build from the existing desktop session. PC 1 reopened through Explorer
+at medium integrity. Its before and after firewall scans found the approved
+active server, two inbound allow rules and zero changes. The 24 GB Mac saw
+both friends online through the configured relay. All three reported approved
+`b135b2fa` runtimes, zero missing content files and complete prepared assets.
+
+The 24 GB Mac started the game through Play. Cmd+Q displayed the running-game
+warning. Choosing Keep playing and using the launcher Close control preserved
+the launcher, client and server processes. The launcher and structured status
+reported the client's own open lobby. The captured game frame still showed
+the main menu, so the in-game display remains unverified. PC 1's pre-play
+firewall check passed. PC 1 and the 8 GB Mac still needed their game windows
+started from the open launchers before the invite and match checks could run.

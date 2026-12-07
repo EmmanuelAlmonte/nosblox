@@ -1,5 +1,6 @@
 //! Typed signaling transport, using its own unsigned SDK client and state file.
 
+use super::live::{self, InboxSchedule, LiveInbox};
 use super::store::{SignalStore, StoredSignal};
 use super::{
     Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
@@ -7,9 +8,11 @@ use super::{
     SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
-    RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, send_with_sign_in,
-    send_without_sign_in,
+    ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
+    send_with_sign_in, send_without_sign_in,
 };
+use crate::busy::{self, RATE_LIMITED};
+use crate::diag::{self, Deferred, rec};
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
@@ -18,6 +21,7 @@ use crate::{
     RelayAuthReport, RelayEntry, RelayFailure, Result, SocialError, npub,
 };
 use futures::StreamExt;
+use nosblox_diag::{Level, enabled, key, text, unix};
 use nostr::event::{Event, EventId, Kind};
 use nostr::filter::{Filter, MatchEventOptions};
 use nostr::key::{Keys, PublicKey};
@@ -26,12 +30,13 @@ use nostr::types::{RelayUrl, Timestamp};
 use nostr_sdk::client::{Client, ClientBuilder, ReqTarget};
 use nostr_sdk::relay::{Relay, RelayLimits, RelayMessageLimits, RelayNotification, RelayStatus};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::{JoinHandle, JoinSet};
 
 pub const MAX_INBOX_EVENTS_PER_SYNC: usize = 2000;
@@ -186,7 +191,12 @@ impl PresenceCarriers {
         if let Some(reason) = closed {
             self.active.remove(url);
             let sign_in = needs_sign_in(reason);
-            let error = if !sign_in {
+            let error = if refuses_account(reason) {
+                ACCOUNT_REFUSED
+            } else if busy::is_rate_limited(reason) {
+                busy::note_rate_limited(url.as_str());
+                RATE_LIMITED
+            } else if !sign_in {
                 "The relay closed the presence subscription."
             } else if self.signed_in.contains(url) {
                 SIGN_IN_REFUSED
@@ -307,6 +317,8 @@ struct PresenceMemory {
     latest: HashMap<PublicKey, SignalMessage>,
     floor: HashMap<PublicKey, PresenceKey>,
     last_received: HashMap<PublicKey, u64>,
+    /// Senders whose latest status was already reported as expired.
+    expired: HashSet<PublicKey>,
     budget_second: u64,
     budget_used: usize,
     high_water_now: u64,
@@ -321,6 +333,7 @@ impl PresenceMemory {
             latest: HashMap::new(),
             floor: HashMap::new(),
             last_received: HashMap::new(),
+            expired: HashSet::new(),
             budget_second: 0,
             budget_used: 0,
             high_water_now: 0,
@@ -383,8 +396,52 @@ impl PresenceMemory {
         }
         self.floor.insert(sender, key);
         self.last_received.insert(sender, now);
+        self.expired.remove(&sender);
+        if let SignalMessage::Presence {
+            state,
+            package_id,
+            sent_at,
+            ..
+        } = &opened.message
+        {
+            let changed = self.latest.get(&sender).is_none_or(
+                |old| !matches!(old, SignalMessage::Presence { state: old, .. } if old == state),
+            );
+            rec(
+                if changed { Level::Info } else { Level::Debug },
+                "presence.received",
+                None,
+                json!({
+                    "key": nosblox_diag::key(&sender.to_hex()), "state": state,
+                    "package": package_id, "age_s": now.saturating_sub(*sent_at),
+                    "msg": opened.message.id(), "changed": changed,
+                }),
+            );
+        }
         self.latest.insert(sender, opened.message);
         true
+    }
+
+    /// `presence.expired`, once per status that ran out without a newer one.
+    fn note_expired(&mut self, now: u64) {
+        if !enabled(Level::Info) {
+            return;
+        }
+        for (sender, message) in &self.latest {
+            if message.expires_at() <= now && self.expired.insert(*sender) {
+                rec(
+                    Level::Info,
+                    "presence.expired",
+                    None,
+                    json!({
+                        "key": nosblox_diag::key(&sender.to_hex()),
+                        "expires_at": unix(message.expires_at()),
+                    }),
+                );
+            }
+        }
+        self.expired
+            .retain(|sender| self.latest.contains_key(sender));
     }
 
     fn view(&self, now: u64) -> Vec<ContactPresence> {
@@ -527,6 +584,21 @@ pub struct SignalService {
     courier_policy: ConnectionPolicy,
     presence_memory: Arc<Mutex<Option<PresenceMemory>>>,
     presence_subscription: Mutex<PresenceSubscription>,
+    /// Relay budget (2026-11-30): the gift-wrap subscription that wakes
+    /// background inbox checks, and when those checks scan.
+    live_inbox: Mutex<LiveInbox>,
+    inbox_schedule: Mutex<InboxSchedule>,
+    /// Relay loggers of `client` and `courier` (docs/design/diagnostics.md 4.2).
+    logger: diag::Logger,
+    courier_logger: diag::Logger,
+}
+
+/// Who asked for an inbox scan. Background work leaves a relay that answered
+/// `rate-limited:` alone until its back-off ends; the player may still ask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Player,
+    Background,
 }
 
 impl SignalService {
@@ -569,9 +641,31 @@ impl SignalService {
         }
         config.discovery_relays = discovery.into_iter().collect();
         let own = own_urls(&own, config.allow_loopback_ws);
-        let policy = ConnectionPolicy::new(config.timeout);
+        let policy = ConnectionPolicy::new(config.timeout).labelled("signal");
         let auth = RelayAuth::new(identity.keys().cloned(), policy.clone(), config.timeout);
-        let courier_policy = ConnectionPolicy::new(config.timeout);
+        let courier_policy = ConnectionPolicy::new(config.timeout).labelled("courier");
+        let client = signal_client_builder(policy.clone()).build();
+        let courier = signal_client_builder(courier_policy.clone()).build();
+        let logger = diag::Logger::start(&client, "signal");
+        let courier_logger = diag::Logger::start(&courier, "courier");
+        rec(
+            Level::Info,
+            "signal.start",
+            None,
+            json!({
+                "key": key(&identity.public_key().to_hex()),
+                "identity": identity_kind(&identity),
+                "relays": relays.iter().map(|r| json!({
+                    "url": diag::url(&r.url), "read": r.read, "write": r.write, "private": r.private,
+                })).collect::<Vec<_>>(),
+                "own": own.len(),
+                "discovery": config.discovery_relays.len(),
+                "allowlist": allowlist.len(),
+                "received": state.received.len(),
+                "sent": state.sent.len(),
+            }),
+        );
+        log_allowlist(&HashSet::new(), &allowlist);
         let service = Self {
             config,
             clock: Arc::new(unix_now),
@@ -586,13 +680,17 @@ impl SignalService {
             operation: tokio::sync::Mutex::new(()),
             // ClientBuilder applies these limits to every relay before it can
             // forward events into SDK notification and subscription buffers.
-            client: signal_client_builder(policy.clone()).build(),
+            client,
             policy,
             auth,
-            courier: signal_client_builder(courier_policy.clone()).build(),
+            courier,
             courier_policy,
             presence_memory: Arc::new(Mutex::new(None)),
             presence_subscription: Mutex::new(PresenceSubscription::default()),
+            live_inbox: Mutex::new(LiveInbox::default()),
+            inbox_schedule: Mutex::new(InboxSchedule::default()),
+            logger,
+            courier_logger,
         };
         let startup = service.policy.scope();
         let result = async {
@@ -621,7 +719,8 @@ impl SignalService {
                 HashSet::new()
             });
         }
-        lock(&self.settings).allowlist = allowlist;
+        let previous = std::mem::replace(&mut lock(&self.settings).allowlist, allowlist);
+        log_allowlist(&previous, &lock(&self.settings).allowlist);
     }
 
     /// Updates only this service's local relay choices; publishes no social event.
@@ -643,6 +742,8 @@ impl SignalService {
         let own = own_urls(&own, self.config.allow_loopback_ws);
         let _operation = self.operation.lock().await;
         self.close_presence_subscription().await;
+        self.close_live_inbox().await;
+        lock(&self.inbox_schedule).restart();
         let urls = base_urls(&relays, &self.config.discovery_relays);
         let (previous, previous_own) = {
             let mut settings = lock(&self.settings);
@@ -730,10 +831,42 @@ impl SignalService {
             .into_iter()
             .map(|to| seal(keys, &to, &message).map(|wrap| (to, wrap)))
             .collect::<Result<Vec<_>>>()?;
+        let started = Instant::now();
         let mut reports = Vec::with_capacity(wraps.len());
         for (to, wrap) in wraps {
-            reports.push(self.send_wrap(&to, &message, &wrap).await?);
+            let sent = Instant::now();
+            match self.send_wrap(&to, &message, &wrap).await {
+                Ok(report) => {
+                    log_send(&message, &to, Some(&wrap), Some(&report), None, sent);
+                    reports.push(report);
+                }
+                Err(error) => {
+                    log_send(&message, &to, Some(&wrap), None, Some(&error), sent);
+                    rec(
+                        Level::Warn,
+                        "presence.send",
+                        None,
+                        json!({"state": state, "to": recipients.len(), "sent": reports.len(),
+                               "code": error.code, "error": text(&error.to_string()),
+                               "ms": diag::ms(started)}),
+                    );
+                    return Err(error);
+                }
+            }
         }
+        rec(
+            Level::Info,
+            "presence.send",
+            None,
+            json!({
+                "state": state, "to": reports.len(), "msg": message.id(), "ms": diag::ms(started),
+                "reached": reports.iter().filter(|r| !r.accepted_by.is_empty()).count(),
+                "relays": reports.iter().map(|r| json!({
+                    "to": key(&r.recipient_npub), "accepted": r.accepted_by.len(),
+                    "rejected": r.rejected_by.len(), "inbox_source": r.inbox_source,
+                })).collect::<Vec<_>>(),
+            }),
+        );
         Ok(PresenceReport {
             recipients: reports,
         })
@@ -840,8 +973,11 @@ impl SignalService {
             return vec![];
         }
         lock(&self.presence_memory)
-            .as_ref()
-            .map_or_else(Vec::new, |memory| memory.view(now))
+            .as_mut()
+            .map_or_else(Vec::new, |memory| {
+                memory.note_expired(now);
+                memory.view(now)
+            })
     }
 
     async fn stop_presence_locked(&self) {
@@ -1033,8 +1169,25 @@ impl SignalService {
                 .active
                 .retain(|url| report.success.contains_key(url));
             carriers.ready = true;
+            rec(
+                Level::Info,
+                "presence.subscribe",
+                None,
+                json!({
+                    "live": carriers.active.iter().map(|u| diag::url(u.as_str())).collect::<Vec<_>>(),
+                    "failed": carriers.failed.iter().map(|(u, e)| json!({
+                        "url": diag::url(u.as_str()), "error": text(e),
+                    })).collect::<Vec<_>>(),
+                }),
+            );
             return Ok(());
         }
+        rec(
+            Level::Warn,
+            "presence.subscribe",
+            None,
+            json!({"live": [], "error": "No read relay could subscribe to presence."}),
+        );
         self.close_presence_subscription().await;
         Err(SocialError::new(
             ErrorCode::RelayUnreachable,
@@ -1063,22 +1216,47 @@ impl SignalService {
 
     /// Transport only; the caller holds the operation lock and owns the commit.
     async fn send_message(&self, to: &PublicKey, message: &SignalMessage) -> Result<SendReport> {
+        let started = Instant::now();
         let keys = self.signing_keys()?;
         if !lock(&self.settings).allowlist.contains(to) {
-            return Err(SocialError::new(
+            let error = SocialError::new(
                 ErrorCode::SignalNotContact,
                 "The recipient is not on your current follow list.",
-            ));
+            );
+            log_send(message, to, None, None, Some(&error), started);
+            return Err(error);
         }
         // Validation and encryption must finish before discovery or publication.
-        let wrap = seal(keys, to, message)?;
-        let report = self.send_wrap(to, message, &wrap).await?;
+        let wrap = match seal(keys, to, message) {
+            Ok(wrap) => wrap,
+            Err(error) => {
+                log_send(message, to, None, None, Some(&error), started);
+                return Err(error);
+            }
+        };
+        let report = match self.send_wrap(to, message, &wrap).await {
+            Ok(report) => report,
+            Err(error) => {
+                log_send(message, to, Some(&wrap), None, Some(&error), started);
+                return Err(error);
+            }
+        };
         if report.accepted_by.is_empty() {
-            return Err(crate::auth::every_relay_needs_sign_in(
+            let error = crate::auth::every_relay_refused(
                 report.rejected_by.iter().map(|f| f.error.as_str()),
             )
-            .unwrap_or_else(publish_failed));
+            .unwrap_or_else(publish_failed);
+            log_send(
+                message,
+                to,
+                Some(&wrap),
+                Some(&report),
+                Some(&error),
+                started,
+            );
+            return Err(error);
         }
+        log_send(message, to, Some(&wrap), Some(&report), None, started);
         Ok(report)
     }
 
@@ -1132,7 +1310,7 @@ impl SignalService {
         note: Option<String>,
         ttl_secs: u64,
     ) -> Result<(HostedInvite, SendReport)> {
-        self.send_flow(|book, now| {
+        self.send_flow("send", None, |book, now| {
             let (message, entry) = book.create_invite(
                 *to,
                 package_id,
@@ -1152,7 +1330,8 @@ impl SignalService {
         invite_id: &str,
         accept: bool,
     ) -> Result<(ReceivedInvite, SendReport)> {
-        self.send_flow(|book, now| {
+        let action = if accept { "accept" } else { "decline" };
+        self.send_flow(action, Some(invite_id), |book, now| {
             let (message, entry) = if accept {
                 book.accept(invite_id, now)?
             } else {
@@ -1168,7 +1347,7 @@ impl SignalService {
         invite_id: &str,
         descriptor: SessionDescriptor,
     ) -> Result<(HostedInvite, SendReport)> {
-        self.send_flow(|book, now| {
+        self.send_flow("session", Some(invite_id), |book, now| {
             let (message, entry) = book.send_session(invite_id, descriptor, now)?;
             Ok((message, entry.invitee, entry))
         })
@@ -1180,7 +1359,7 @@ impl SignalService {
         invite_id: &str,
         reason: Option<String>,
     ) -> Result<(HostedInvite, SendReport)> {
-        self.send_flow(|book, now| {
+        self.send_flow("revoke", Some(invite_id), |book, now| {
             let (message, entry) = book.revoke(invite_id, reason, now)?;
             Ok((message, entry.invitee, entry))
         })
@@ -1189,6 +1368,28 @@ impl SignalService {
 
     async fn send_flow<T>(
         &self,
+        action: &'static str,
+        invite_id: Option<&str>,
+        build: impl FnOnce(
+            &mut InviteBook,
+            u64,
+        ) -> std::result::Result<(SignalMessage, PublicKey, T), FlowError>,
+    ) -> Result<(T, SendReport)> {
+        let result = self.send_flow_inner(action, build).await;
+        if let Err(error) = &result {
+            rec(
+                Level::Warn,
+                flow_event(action),
+                invite_id,
+                json!({"result": error.code, "error": text(&error.to_string()), "direction": "out"}),
+            );
+        }
+        result
+    }
+
+    async fn send_flow_inner<T>(
+        &self,
+        action: &'static str,
         build: impl FnOnce(
             &mut InviteBook,
             u64,
@@ -1212,9 +1413,13 @@ impl SignalService {
         // InviteBook builders mutate their book. Only this staged clone changes
         // until the shared send path has a relay acceptance and a durable save.
         let (message, to, entry) = build(&mut next.invites, wall).map_err(flow_error)?;
+        let sent = enabled(Level::Info).then(|| message.clone());
         let report = self
             .send_and_commit(next, &to, message, wall.max(floor))
             .await?;
+        if let Some(message) = sent {
+            self.log_flow_send(action, &message, &to, &report, wall);
+        }
         Ok((entry, report))
     }
 
@@ -1224,12 +1429,29 @@ impl SignalService {
         let _operation = self.operation.lock().await;
         let mut next = lock(&self.state).clone();
         let now = unix_now().max(next.high_water_now);
-        let entry = next
-            .invites
-            .mark_joined(invite_id, now)
-            .map_err(flow_error)?;
+        let entry = match next.invites.mark_joined(invite_id, now).map_err(flow_error) {
+            Ok(entry) => entry,
+            Err(error) => {
+                rec(
+                    Level::Warn,
+                    "invite.joined",
+                    Some(invite_id),
+                    json!({"result": error.code, "error": text(&error.to_string())}),
+                );
+                return Err(error);
+            }
+        };
         next.prune(now);
         self.commit(next)?;
+        rec(
+            Level::Info,
+            "invite.joined",
+            Some(invite_id),
+            json!({
+                "from": key(&entry.host.to_hex()), "package": entry.package_id,
+                "age_s": self.received_sent_at(invite_id, &entry.host).map(|at| now.saturating_sub(at)),
+            }),
+        );
         Ok(entry)
     }
 
@@ -1262,11 +1484,393 @@ impl SignalService {
         self.sync_inbox_at((self.clock)()).await
     }
 
+    /// `sync_inbox`, with the diagnostics purpose (`manual`, `live-wake`,
+    /// `details-watch`, `before-join`, …) and the caller's operation ID, so the
+    /// records of this scan carry them (docs/design/diagnostics.md 4.4).
+    pub async fn sync_inbox_with(&self, purpose: &str, op: Option<&str>) -> Result<InboxReport> {
+        diag::with_op_purpose(op, purpose, self.sync_inbox()).await
+    }
+
+    /// `check_inbox`, with a diagnostics purpose and operation ID.
+    pub async fn check_inbox_with(&self, purpose: &str, op: Option<&str>) -> Result<InboxReport> {
+        diag::with_op_purpose(op, purpose, self.check_inbox()).await
+    }
+
     /// Clock injection for deterministic policy tests. Production uses sync_inbox.
     #[doc(hidden)]
     pub async fn sync_inbox_at(&self, now: u64) -> Result<InboxReport> {
-        let keys = self.signing_keys()?;
+        self.signing_keys()?;
         let _operation = self.operation.lock().await;
+        self.sync_inbox_locked(now, Gate::Player).await
+    }
+
+    /// Relay budget (2026-11-30): the inbox check for pollers. It scans the
+    /// relays (as `sync_inbox`) only when the live gift-wrap subscription saw a
+    /// new wrap, when a read relay has no live subscription (at most every
+    /// 30 s), or every 5 minutes as a safety net; otherwise it answers from
+    /// saved state with no relay request. A relay that answered
+    /// `rate-limited:` is left alone until its back-off ends, and that refusal
+    /// is an error only once no scan has succeeded for 3 minutes and the
+    /// subscription is not live. A watch-only identity is refused as by sync.
+    pub async fn check_inbox(&self) -> Result<InboxReport> {
+        self.check_inbox_at((self.clock)()).await
+    }
+
+    /// Clock injection for deterministic policy tests. Production uses check_inbox.
+    #[doc(hidden)]
+    pub async fn check_inbox_at(&self, now: u64) -> Result<InboxReport> {
+        self.signing_keys()?;
+        let _operation = self.operation.lock().await;
+        let urls = self.owner_urls(true);
+        let (state, live) = {
+            let live = lock(&self.live_inbox);
+            let covered = live.running() && live.urls == urls && lock(&live.state).covers(&urls);
+            (live.state.clone(), covered)
+        };
+        let wake = lock(&state).wake;
+        let reachable = self.inbox_reachable(&urls).await;
+        let backed_off = inbox_backed_off(&urls).is_some();
+        let started = Instant::now();
+        let due = lock(&self.inbox_schedule).due(started, live, wake, reachable, backed_off);
+        let mut outcome = None;
+        match due {
+            Err(skip) => {
+                rec(
+                    if skip == live::Skip::NotDue {
+                        Level::Debug
+                    } else {
+                        Level::Info
+                    },
+                    "signal.sync.skip",
+                    None,
+                    json!({
+                        "reason": skip.reason(), "live": live, "wake": wake,
+                        "purpose": diag::purpose().unwrap_or_else(|| "check".into()),
+                    }),
+                );
+                if skip == live::Skip::Offline {
+                    // As the scan that could not start said before (LX9).
+                    outcome = Some(Err(SocialError::new(
+                        ErrorCode::RelayUnreachable,
+                        "No inbox relay is connected; nosblox is reconnecting. Your saved messages have not changed.",
+                    )));
+                }
+            }
+            Ok(scan) => {
+                lock(&state).wake = false;
+                match self.sync_inbox_locked(now, Gate::Background).await {
+                    Ok(report) => {
+                        lock(&self.inbox_schedule).wake_answered();
+                        outcome = Some(Ok(report));
+                    }
+                    Err(error) => {
+                        if wake {
+                            lock(&state).wake = true;
+                            lock(&self.inbox_schedule).wake_failed(Instant::now(), scan);
+                        }
+                        let quiet = error.code == ErrorCode::RelayRateLimited
+                            && (live || lock(&self.inbox_schedule).quiet(started));
+                        if quiet {
+                            rec(
+                                Level::Info,
+                                "signal.sync.quiet",
+                                None,
+                                json!({"code": error.code, "live": live,
+                                       "note": "rate-limited background check answered from saved state"}),
+                            );
+                        } else {
+                            outcome = Some(Err(error));
+                        }
+                    }
+                }
+            }
+        }
+        self.ensure_live_inbox(&urls).await;
+        outcome.unwrap_or_else(|| Ok(self.saved_inbox_report(&urls)))
+    }
+
+    /// LX9: waits until the live inbox wants a scan that a check would run
+    /// now, or `max` passed. True when it does: a wrap arrived, the
+    /// subscription dropped, or a read relay came back after a drop; and a
+    /// read relay is connected and not in back-off, no failed scan for this
+    /// wake is pausing, and the wake limit has room. A poller calls this in
+    /// place of its sleep, then `check_inbox`: a wake is scanned at once
+    /// instead of at the next poll. No relay request.
+    pub async fn wait_inbox_wake(&self, max: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + max;
+        loop {
+            let (notify, state) = {
+                let live = lock(&self.live_inbox);
+                (live.notify.clone(), live.state.clone())
+            };
+            // Registered before the flag is read, so a wake in between is not lost.
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let mut until = deadline;
+            let urls = self.owner_urls(true);
+            if lock(&state).wake && self.inbox_reachable(&urls).await {
+                if let Some(left) = inbox_backed_off(&urls) {
+                    // Every read relay is in back-off: a check would send nothing.
+                    until = until.min(tokio::time::Instant::now() + left);
+                } else {
+                    let free = lock(&self.inbox_schedule).wake_free_at(Instant::now());
+                    match free {
+                        None => return true,
+                        Some(at) => until = until.min(tokio::time::Instant::from_std(at)),
+                    }
+                }
+            }
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep_until(until) => {
+                    if until >= deadline {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a scan of `urls` could start now: one of them is connected, or
+    /// idle so the scan connects it. False while every one is disconnected
+    /// (the SDK's reconnect loop owns it; a scan's connect does nothing then)
+    /// or connecting. No relay request.
+    async fn inbox_reachable(&self, urls: &BTreeSet<String>) -> bool {
+        if urls.is_empty() {
+            return true;
+        }
+        for url in urls {
+            let Ok(Some(relay)) = self.client.relay(url.as_str()).await else {
+                return true;
+            };
+            if !matches!(
+                relay.status(),
+                RelayStatus::Disconnected
+                    | RelayStatus::Connecting
+                    | RelayStatus::Banned
+                    | RelayStatus::Shutdown
+            ) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Tests only: the safety-scan period (5 minutes), the least time between
+    /// background scans while a relay has no live subscription (30 s) and how
+    /// long a rate-limited background check stays quiet (3 minutes).
+    #[doc(hidden)]
+    pub fn set_inbox_schedule(&self, safety: Duration, unlive: Duration, quiet: Duration) {
+        lock(&self.inbox_schedule).set(safety, unlive, quiet);
+    }
+
+    /// Read relays whose live inbox subscription is up now. No network.
+    pub fn live_inbox_relays(&self) -> Vec<String> {
+        let live = lock(&self.live_inbox);
+        if !live.running() {
+            return vec![];
+        }
+        let state = lock(&live.state);
+        live.urls
+            .iter()
+            .filter(|url| RelayUrl::parse(url).is_ok_and(|url| state.active.contains(&url)))
+            .cloned()
+            .collect()
+    }
+
+    /// A check that made no relay request: nothing new, the live relays as
+    /// answered and the relays in back-off as rate-limited.
+    fn saved_inbox_report(&self, urls: &BTreeSet<String>) -> InboxReport {
+        let answered = self.live_inbox_relays();
+        let failed = urls
+            .iter()
+            .filter(|url| !answered.contains(url) && busy::busy_for(url).is_some())
+            .map(|url| failure(url.clone(), RATE_LIMITED))
+            .collect();
+        InboxReport {
+            accepted: 0,
+            rejected: BTreeMap::new(),
+            flow_applied: 0,
+            flow_refused: BTreeMap::new(),
+            answered,
+            failed,
+            relays: vec![],
+            truncated: false,
+        }
+    }
+
+    async fn close_live_inbox(&self) {
+        let id = {
+            let mut live = lock(&self.live_inbox);
+            if let Some(task) = live.task.take() {
+                task.abort();
+            }
+            lock(&live.state).reset_connections();
+            live.urls.clear();
+            live.id.clone()
+        };
+        if let Some(id) = id {
+            let closed = tokio::time::timeout(self.config.timeout, async {
+                self.client.unsubscribe(&id).await
+            })
+            .await;
+            if matches!(closed, Ok(Ok(_))) {
+                lock(&self.live_inbox).id = None;
+            }
+        }
+    }
+
+    /// Opens the live inbox subscription on each read relay that lacks one and
+    /// may be asked now: not in back-off, not waiting for a sign-in scan, and
+    /// connected (a scan connects). The caller holds the operation lock.
+    async fn ensure_live_inbox(&self, urls: &BTreeSet<String>) {
+        if urls.is_empty() {
+            self.close_live_inbox().await;
+            return;
+        }
+        let restart = {
+            let live = lock(&self.live_inbox);
+            !live.running() || live.urls != *urls
+        };
+        if restart {
+            self.close_live_inbox().await;
+            if lock(&self.live_inbox).id.is_some() {
+                // The old subscription could not close in time; try next check.
+                return;
+            }
+            let mut relays = Vec::with_capacity(urls.len());
+            for url in urls {
+                if let Ok(Some(relay)) = self.client.relay(url.as_str()).await {
+                    relays.push((relay.url().clone(), relay));
+                }
+            }
+            let id = SubscriptionId::generate();
+            let filter = Filter::new()
+                .kind(Kind::GiftWrap)
+                .pubkey(self.identity.public_key())
+                .since(Timestamp::from_secs(
+                    unix_now().saturating_sub(live::LIVE_LOOKBACK_SECS),
+                ))
+                .limit(live::LIVE_REPLAY_LIMIT);
+            rec(
+                Level::Info,
+                "signal.live",
+                None,
+                json!({
+                    "step": "start", "sub": id.to_string(),
+                    "relays": urls.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                    "connected": relays.len(),
+                }),
+            );
+            let mut live = lock(&self.live_inbox);
+            lock(&live.state).reset_connections();
+            live.task = Some(live::spawn_listener(
+                relays,
+                live::Listener {
+                    id: id.clone(),
+                    filter: filter.clone(),
+                    state: live.state.clone(),
+                    notify: live.notify.clone(),
+                    auth: self.auth.clone(),
+                    timeout: self.config.timeout,
+                },
+            ));
+            live.id = Some(id);
+            live.filter = Some(filter);
+            live.urls = urls.clone();
+        }
+        let (id, filter, state) = {
+            let live = lock(&self.live_inbox);
+            (live.id.clone(), live.filter.clone(), live.state.clone())
+        };
+        let (Some(id), Some(filter)) = (id, filter) else {
+            return;
+        };
+        let now = Instant::now();
+        let due: Vec<RelayUrl> = {
+            let mut state = lock(&state);
+            urls.iter()
+                .filter_map(|url| RelayUrl::parse(url).ok())
+                .filter(|url| {
+                    state.expire_pending(url, now, self.config.timeout);
+                    state.due(url, now)
+                })
+                .collect()
+        };
+        for url in due {
+            let Ok(Some(relay)) = self.client.relay(&url).await else {
+                continue;
+            };
+            if !relay.status().is_connected() {
+                continue;
+            }
+            lock(&state).sent(&url, now);
+            let sent = tokio::time::timeout(
+                self.config.timeout,
+                relay.subscribe(vec![filter.clone()]).with_id(id.clone()),
+            )
+            .await;
+            let failed = !matches!(sent, Ok(Ok(_)));
+            rec(
+                if failed { Level::Info } else { Level::Debug },
+                "signal.live",
+                None,
+                json!({
+                    "step": if failed { "subscribe-failed" } else { "subscribe" },
+                    "url": diag::url(url.as_str()), "sub": id.to_string(),
+                    "error": match &sent {
+                        Ok(Ok(_)) => None,
+                        Ok(Err(error)) => Some(text(&error.to_string())),
+                        Err(_) => Some("timed out".to_owned()),
+                    },
+                }),
+            );
+            if failed {
+                lock(&state).not_sent(&url, now);
+            }
+        }
+    }
+
+    /// The scan behind `sync_inbox` and `check_inbox`; the caller holds the
+    /// operation lock.
+    async fn sync_inbox_locked(&self, now: u64, gate: Gate) -> Result<InboxReport> {
+        let op = diag::op().unwrap_or_else(|| nosblox_diag::new_id("sync"));
+        diag::with_op(op.clone(), async {
+            let purpose = diag::purpose().unwrap_or_else(|| {
+                match gate {
+                    Gate::Player => "manual",
+                    Gate::Background => "check",
+                }
+                .into()
+            });
+            rec(
+                Level::Info,
+                "signal.sync.start",
+                None,
+                json!({
+                    "purpose": purpose,
+                    "window_start": unix(now.saturating_sub(WRAP_EXPIRATION_SECS)),
+                    "relays": self.owner_urls(true).iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                    "live": self.live_inbox_relays().iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                    "allowlist": lock(&self.settings).allowlist.len(),
+                }),
+            );
+            let mut guard = SyncGuard {
+                op,
+                started: Instant::now(),
+                done: false,
+            };
+            let result = self.scan_inbox(now, gate).await;
+            guard.done = true;
+            log_sync_done(&result, guard.started);
+            result
+        })
+        .await
+    }
+
+    async fn scan_inbox(&self, now: u64, gate: Gate) -> Result<InboxReport> {
+        let keys = self.signing_keys()?;
         let mut next = lock(&self.state).clone();
         if next.high_water_now.saturating_sub(now) > MAX_FUTURE_SKEW_SECS {
             return Err(clock_behind(now, next.high_water_now));
@@ -1284,11 +1888,13 @@ impl SignalService {
             .pubkey(self.identity.public_key())
             .since(Timestamp::from_secs(window_start))
             .until(Timestamp::from_secs(now));
+        let scan_started = Instant::now();
         let fetched = self
-            .fetch(self.owner_urls(true), filter, Some(window_start))
+            .fetch(self.owner_urls(true), filter, Some(window_start), gate)
             .await;
         if fetched.answered.is_empty() {
-            return Err(crate::auth::every_relay_needs_sign_in(
+            lock(&self.inbox_schedule).scanned(scan_started, false);
+            return Err(crate::auth::every_relay_refused(
                 fetched.failed.iter().map(|f| f.error.as_str()),
             )
             .unwrap_or_else(|| {
@@ -1321,14 +1927,25 @@ impl SignalService {
             truncated: fetched.truncated,
         };
         let mut newly_accepted = vec![];
+        let mut traces = vec![];
+        let tracing = enabled(Level::Info);
+        let seen: Vec<EventId> = fetched.events.values().map(|event| event.id).collect();
         for event in fetched.events.into_values() {
             // Live ephemeral wraps are never inbox messages, even if a relay
             // violates the stored request filter.
             if event.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND) {
                 continue;
             }
-            match inbox.accept(&event, now) {
+            let (result, peek) = inbox.accept_traced(&event, now);
+            match result {
                 Ok(accepted) => {
+                    if tracing {
+                        traces.push(WrapTrace::new(
+                            &event,
+                            "accepted".into(),
+                            Some((accepted.sender, &accepted.message)),
+                        ));
+                    }
                     report.accepted += 1;
                     next.received.push(StoredMessage {
                         sender: accepted.sender.to_hex(),
@@ -1341,14 +1958,28 @@ impl SignalService {
                     // S1's stable Display prefix is the typed rejection code.
                     let text = rejection.to_string();
                     let code = text.split_once(':').map_or(text.as_str(), |(code, _)| code);
+                    if tracing {
+                        traces.push(WrapTrace::new(
+                            &event,
+                            code.to_owned(),
+                            peek.as_ref().map(|(sender, message)| (*sender, message)),
+                        ));
+                    }
                     *report.rejected.entry(code.to_owned()).or_default() += 1;
                 }
             }
         }
+        let mut flow = FlowTrace::default();
         // A full invite or pending-revocation list is temporary. Like a full
         // replay set, it must not consume the message: forget its replay key
         // and stored copy so the next sync applies it once space is free.
-        for (sender, id) in apply_flow(&mut next.invites, newly_accepted, now, &mut report) {
+        for (sender, id) in apply_flow_traced(
+            &mut next.invites,
+            newly_accepted,
+            now,
+            &mut report,
+            &mut flow,
+        ) {
             inbox.forget(&sender, &id);
             let sender = sender.to_hex();
             next.received
@@ -1357,7 +1988,13 @@ impl SignalService {
         }
         next.set_replay(inbox.replay_entries());
         next.prune(now);
-        self.commit(next)?;
+        let committed = self.commit(next);
+        log_wraps(&traces, &flow);
+        committed?;
+        flow.changes.emit();
+        lock(&self.inbox_schedule).scanned(scan_started, true);
+        let state = lock(&self.live_inbox).state.clone();
+        lock(&state).scanned(seen, &report.answered);
         Ok(report)
     }
 
@@ -1387,11 +2024,14 @@ impl SignalService {
     pub async fn shutdown(&self) {
         let _operation = self.operation.lock().await;
         self.stop_presence_locked().await;
+        self.close_live_inbox().await;
         *lock(&self.presence_memory) = None;
         self.policy.shutdown().await;
         self.client.shutdown().await;
         self.courier_policy.shutdown().await;
         self.courier.shutdown().await;
+        self.logger.finish().await;
+        self.courier_logger.finish().await;
     }
 
     fn require_local_encryption(&self) -> Result<()> {
@@ -1415,9 +2055,68 @@ impl SignalService {
     }
 
     fn commit(&self, next: StoredSignal) -> Result<()> {
+        let before = enabled(Level::Info).then(|| lock(&self.state).invites.clone());
         self.store.save(&next)?;
+        let now = unix_now().max(next.high_water_now);
+        let after = before.as_ref().map(|_| next.invites.clone());
         *lock(&self.state) = next;
+        if let (Some(before), Some(after)) = (before, after) {
+            log_book_changes(&before, &after, now);
+        }
         Ok(())
+    }
+
+    /// `sent_at` of a received invite, from the stored copy of its message.
+    fn received_sent_at(&self, invite_id: &str, host: &PublicKey) -> Option<u64> {
+        let host = host.to_hex();
+        lock(&self.state)
+            .received
+            .iter()
+            .find(|stored| {
+                stored.sender == host
+                    && matches!(&stored.message, SignalMessage::Invite { invite_id: id, .. } if id == invite_id)
+            })
+            .map(|stored| stored.message.sent_at())
+    }
+
+    /// `invite.send`, `invite.accept`, `invite.decline`, `details.send` or
+    /// `invite.revoke` after the message was accepted and saved.
+    fn log_flow_send(
+        &self,
+        action: &'static str,
+        message: &SignalMessage,
+        to: &PublicKey,
+        report: &SendReport,
+        now: u64,
+    ) {
+        let corr = diag::corr(message);
+        let mut fields = diag::message_fields(message);
+        fields.insert("to".into(), key(&to.to_hex()).into());
+        fields.insert("direction".into(), "out".into());
+        fields.insert(
+            "relays".into(),
+            json!({
+                "accepted": report.accepted_by.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                "rejected": report.rejected_by.len(),
+                "inbox_source": report.inbox_source,
+            }),
+        );
+        let age_from = match action {
+            "accept" | "decline" => corr.and_then(|corr| self.received_sent_at(corr, to)),
+            "revoke" | "session" => corr.and_then(|corr| {
+                lock(&self.state)
+                    .invites
+                    .hosted
+                    .iter()
+                    .find(|entry| entry.invite_id == corr && entry.invitee == *to)
+                    .map(|entry| entry.created_at)
+            }),
+            _ => None,
+        };
+        if let Some(at) = age_from {
+            fields.insert("age_s".into(), now.saturating_sub(at).into());
+        }
+        rec(Level::Info, flow_event(action), corr, Value::Object(fields));
     }
 
     fn owner_urls(&self, read: bool) -> BTreeSet<String> {
@@ -1466,11 +2165,17 @@ impl SignalService {
     async fn add_urls(&self, urls: &BTreeSet<String>) -> Result<()> {
         self.policy.extend_allowed(urls);
         for url in urls {
-            self.client
+            let added = self
+                .client
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
                 .map_err(|_| internal())?;
+            if added {
+                log_pool("relay.add", "signal", url);
+            }
         }
         self.client.connect().await;
         Ok(())
@@ -1507,11 +2212,17 @@ impl SignalService {
         }
         self.courier_policy.extend_allowed(&urls);
         for url in urls {
-            self.courier
+            if self
+                .courier
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
-                .map_err(|_| internal())?;
+                .map_err(|_| internal())?
+            {
+                log_pool("relay.add", "courier", url);
+            }
         }
         self.courier.connect().await;
         Ok(())
@@ -1524,7 +2235,9 @@ impl SignalService {
             .set_allowed(std::iter::empty::<&str>())
             .await;
         for url in self.courier.relays().all().await.keys() {
-            let _ = self.courier.remove_relay(url).force().await;
+            if self.courier.remove_relay(url).force().await.is_ok() {
+                log_pool("relay.remove", "courier", url.as_str());
+            }
         }
     }
 
@@ -1582,8 +2295,10 @@ impl SignalService {
             .filter_map(|url| RelayUrl::parse(url).ok())
             .collect();
         for url in self.client.relays().all().await.keys() {
-            if !keep.contains(url) || signed_out.contains(url) {
-                let _ = self.client.remove_relay(url).force().await;
+            if (!keep.contains(url) || signed_out.contains(url))
+                && self.client.remove_relay(url).force().await.is_ok()
+            {
+                log_pool("relay.remove", "signal", url.as_str());
             }
         }
     }
@@ -1657,6 +2372,7 @@ impl SignalService {
         urls: BTreeSet<String>,
         filter: Filter,
         window_start: Option<u64>,
+        gate: Gate,
     ) -> Fetched {
         let private = lock(&self.settings)
             .relays
@@ -1666,6 +2382,8 @@ impl SignalService {
             .collect();
         let urls = scan_order(urls, &private);
         let mut fetched = Fetched::default();
+        let fetch_started = Instant::now();
+        let mut per_relay = vec![];
         let (mut used_events, mut used_bytes) = (0, 0);
         // Scan one relay at a time, so other relays never retain independent
         // multi-megabyte batches. Each relay gets an equal share of what is
@@ -1684,8 +2402,21 @@ impl SignalService {
                 bytes: 0,
                 error: None,
             };
+            if gate == Gate::Background && busy::busy_for(&url).is_some() {
+                // In back-off: no request at all (relay budget, 2026-11-30).
+                per_relay.push(json!({
+                    "url": diag::url(&url), "answered": false, "skipped": "back-off",
+                    "seconds_left": busy::busy_for(&url).map(|left| left.as_secs()),
+                }));
+                scan.error = Some(RATE_LIMITED.into());
+                fetched.failed.push(failure(url, RATE_LIMITED));
+                fetched.relays.push(scan);
+                continue;
+            }
             let mut events = EventBatch::new();
             let mut budget = FetchBudget::share(used_events, used_bytes, count - index);
+            let relay_started = Instant::now();
+            let mut detail = None;
             match tokio::time::timeout(
                 self.config.timeout,
                 fetch_relay(
@@ -1696,6 +2427,7 @@ impl SignalService {
                     &mut scan,
                     &mut events,
                     &mut budget,
+                    &mut detail,
                 ),
             )
             .await
@@ -1710,6 +2442,18 @@ impl SignalService {
             }
             used_events += budget.events;
             used_bytes += budget.bytes;
+            per_relay.push(json!({
+                "url": diag::url(&url), "answered": scan.answered, "complete": scan.complete,
+                "eose": scan.eose, "pages": scan.pages, "events": scan.events,
+                "kept": events.len(), "ignored": scan.ignored, "stopped_by": scan.stopped_by,
+                "error": scan.error.as_deref().map(text), "reason": detail.as_deref().map(text),
+                "ms": diag::ms(relay_started),
+            }));
+            if scan.answered {
+                busy::note_answered(&url);
+            } else if scan.error.as_deref().is_some_and(busy::is_rate_limited) {
+                busy::note_rate_limited(&url);
+            }
             if scan.answered {
                 fetched.answered.push(url);
             } else {
@@ -1725,6 +2469,23 @@ impl SignalService {
         if fetched.answered.is_empty() {
             fetched.events.clear();
         }
+        rec(
+            if fetched.answered.is_empty() {
+                Level::Warn
+            } else {
+                Level::Info
+            },
+            "relay.fetch",
+            None,
+            json!({
+                "purpose": "inbox", "client": "signal", "gate": match gate {
+                    Gate::Player => "player",
+                    Gate::Background => "background",
+                },
+                "relays": per_relay, "events": fetched.events.len(),
+                "truncated": fetched.truncated, "ms": diag::ms(fetch_started),
+            }),
+        );
         fetched
     }
 
@@ -1738,6 +2499,8 @@ impl SignalService {
         urls: BTreeSet<String>,
         settle: Option<(Duration, &BTreeSet<String>)>,
     ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
+        let publish_started = Instant::now();
+        let mut details: BTreeMap<String, Value> = BTreeMap::new();
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
         for url in urls {
@@ -1753,7 +2516,10 @@ impl SignalService {
             let reported_url = url.clone();
             let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
-                let result = tokio::time::timeout(timeout, async {
+                let relay_started = Instant::now();
+                let mut detail: Option<String> = None;
+                let mut tries = 0_u32;
+                let result = tokio::time::timeout(timeout + PUBLISH_RETRY_WINDOW, async {
                     let relay = client
                         .relay(url.as_str())
                         .await
@@ -1765,42 +2531,86 @@ impl SignalService {
                         .timeout(timeout)
                         .await
                         .map_err(|_| None)?;
-                    let sent = match route {
-                        Route::Private => {
-                            send_with_sign_in(&client, &relay, &auth, &event, &url, timeout).await
-                        }
-                        Route::Plain | Route::Courier => {
-                            let sent = send_without_sign_in(&client, &event, &url, timeout).await;
-                            // Only a relay that asked for sign-in gets this note;
-                            // any other send error says nothing about AUTH.
-                            if sent
-                                .as_ref()
-                                .is_err_and(|error| crate::auth::is_sign_in_failure(error))
-                            {
-                                auth.note_not_answered(
-                                    &url,
-                                    if route == Route::Courier {
-                                        "Messages to friends are sent without sign-in."
-                                    } else {
-                                        "Not a relay you added."
-                                    },
-                                );
+                    // Relay budget (2026-11-30): the same sealed wrap is sent
+                    // again, never a new message. A `rate-limited:` answer is
+                    // tried twice more after a jittered pause; a send that got no
+                    // answer on a stale connection once more on a fresh one.
+                    let mut busy_tries = 0;
+                    let mut reconnected = false;
+                    loop {
+                        tries += 1;
+                        let sent = match route {
+                            Route::Private => {
+                                send_with_sign_in(&client, &relay, &auth, &event, &url, timeout)
+                                    .await
                             }
-                            sent
+                            Route::Plain | Route::Courier => {
+                                let sent =
+                                    send_without_sign_in(&client, &event, &url, timeout).await;
+                                // Only a relay that asked for sign-in gets this note;
+                                // any other send error says nothing about AUTH.
+                                if sent
+                                    .as_ref()
+                                    .is_err_and(|error| crate::auth::is_sign_in_failure(error))
+                                {
+                                    auth.note_not_answered(
+                                        &url,
+                                        if route == Route::Courier {
+                                            "Messages to friends are sent without sign-in."
+                                        } else {
+                                            "Not a relay you added."
+                                        },
+                                    );
+                                }
+                                sent
+                            }
+                        };
+                        let failure = match sent {
+                            Ok(output) if !output.success.is_empty() => return Ok(()),
+                            Ok(output) => {
+                                output.failed.into_values().collect::<Vec<_>>().join("; ")
+                            }
+                            Err(error) => error,
+                        };
+                        detail = Some(failure.clone());
+                        // Only a sign-in failure keeps its own text (S7.2).
+                        if crate::auth::is_sign_in_failure(&failure) {
+                            return Err(Some(failure));
                         }
-                    };
-                    // Only a sign-in failure keeps its own text (S7.2).
-                    let output = sent.map_err(|error| {
-                        crate::auth::is_sign_in_failure(&error).then_some(error)
-                    })?;
-                    if output.success.is_empty() {
-                        Err(None)
-                    } else {
-                        Ok(())
+                        if busy::is_rate_limited(&failure) {
+                            busy::note_rate_limited(&url);
+                            if busy_tries < PUBLISH_BUSY_RETRIES {
+                                busy_tries += 1;
+                                let pause = Duration::from_secs(2 * u64::from(busy_tries));
+                                tokio::time::sleep(busy::jitter(pause, 25)).await;
+                                continue;
+                            }
+                            return Err(Some(RATE_LIMITED.to_owned()));
+                        }
+                        if !reconnected && stale_connection(&failure) {
+                            reconnected = true;
+                            relay.disconnect();
+                            relay
+                                .try_connect()
+                                .timeout(timeout)
+                                .await
+                                .map_err(|_| None)?;
+                            continue;
+                        }
+                        return Err(None);
                     }
                 })
                 .await;
-                (url, result)
+                let route = match route {
+                    Route::Private => "private",
+                    Route::Plain => "plain",
+                    Route::Courier => "courier",
+                };
+                let trace = json!({
+                    "route": route, "tries": tries, "ms": diag::ms(relay_started),
+                    "reason": detail.as_deref().map(text),
+                });
+                (url, result, trace)
             });
             pending.insert(handle.id(), reported_url);
         }
@@ -1821,8 +2631,9 @@ impl SignalService {
                 break;
             };
             match result {
-                Ok((id, (url, result))) => {
+                Ok((id, (url, result, trace))) => {
                     pending.remove(&id);
+                    details.insert(url.clone(), trace);
                     match result {
                         Ok(Ok(())) => {
                             if let Some((settle, selected)) = settle
@@ -1855,6 +2666,32 @@ impl SignalService {
         }
         accepted.sort();
         rejected.sort_by(|a, b| a.url.cmp(&b.url));
+        // Presence is refreshed every few minutes per friend: debug.
+        let presence = event.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND);
+        rec(
+            if accepted.is_empty() {
+                Level::Warn
+            } else if presence {
+                Level::Debug
+            } else {
+                Level::Info
+            },
+            "relay.publish",
+            None,
+            json!({
+                "purpose": "signal", "event": diag::short(&event.id.to_hex()),
+                "kind": event.kind.as_u16(),
+                "accepted_by": accepted.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                "rejected_by": rejected.iter().map(|f| json!({
+                    "url": diag::url(&f.url), "error": text(&f.error),
+                })).collect::<Vec<_>>(),
+                "relays": details.into_iter().map(|(url, mut trace)| {
+                    trace["url"] = diag::url(&url).into();
+                    trace
+                }).collect::<Vec<_>>(),
+                "settle": settle.is_some(), "ms": diag::ms(publish_started),
+            }),
+        );
         Ok((accepted, rejected))
     }
 }
@@ -1862,6 +2699,9 @@ impl SignalService {
 impl Drop for SignalService {
     fn drop(&mut self) {
         if let Some(task) = lock(&self.presence_subscription).task.take() {
+            task.abort();
+        }
+        if let Some(task) = lock(&self.live_inbox).task.take() {
             task.abort();
         }
     }
@@ -1885,6 +2725,26 @@ fn own_urls(own: &[String], allow_loopback_ws: bool) -> BTreeSet<String> {
     own.iter()
         .filter_map(|url| validate_relay_url(url, allow_loopback_ws).ok())
         .collect()
+}
+
+/// How long a send may keep retrying after its first try's timeout.
+const PUBLISH_RETRY_WINDOW: Duration = Duration::from_secs(10);
+/// Further tries after a `rate-limited:` answer to a send (about 2 s, then 4 s).
+const PUBLISH_BUSY_RETRIES: u32 = 2;
+
+/// A send that got no relay answer: the connection may have gone stale (a
+/// router dropped it) while the SDK still counted it as connected.
+fn stale_connection(failure: &str) -> bool {
+    let failure = failure.to_ascii_lowercase();
+    [
+        "timeout",
+        "timed out",
+        "not connected",
+        "premature exit",
+        "connection",
+    ]
+    .iter()
+    .any(|text| failure.contains(text))
 }
 
 fn publish_failed() -> SocialError {
@@ -1926,11 +2786,27 @@ fn signal_client_builder_with_rate(
     burst: u32,
 ) -> ClientBuilder {
     Client::builder()
+        .monitor(diag::monitor())
         .relay_limits(signal_relay_limits())
         .websocket_transport(
             PolicyTransport::new(policy, TransportLimits::Signaling)
                 .with_incoming_rate_limit(rate, burst),
         )
+}
+
+/// How long until a read relay leaves its `rate-limited:` back-off, when
+/// every one of `urls` is in it (a background scan would ask none); `None`
+/// when one may be asked now.
+fn inbox_backed_off(urls: &BTreeSet<String>) -> Option<Duration> {
+    if urls.is_empty() {
+        return None;
+    }
+    let mut least: Option<Duration> = None;
+    for url in urls {
+        let left = busy::busy_for(url)?;
+        least = Some(least.map_or(left, |least| least.min(left)));
+    }
+    least
 }
 
 /// Private relays first, so a flooded public relay never comes before them.
@@ -2074,6 +2950,8 @@ fn record_inbox_delivery(
     Ok(())
 }
 
+// `detail` carries the relay's verbatim reason to the diagnostics record only.
+#[allow(clippy::too_many_arguments)]
 async fn fetch_relay(
     client: &Client,
     auth: &RelayAuth,
@@ -2082,6 +2960,7 @@ async fn fetch_relay(
     scan: &mut RelayScan,
     events: &mut EventBatch,
     budget: &mut FetchBudget,
+    detail: &mut Option<String>,
 ) -> std::result::Result<(), &'static str> {
     let relay = client
         .relay(scan.url.as_str())
@@ -2125,7 +3004,15 @@ async fn fetch_relay(
                             record_inbox_delivery(event, &filter, window_start.is_some(), scan, events, budget, &mut page)?;
                         },
                         Some(Err(error)) => {
-                            if !needs_sign_in(&error.to_string()) {
+                            let error = error.to_string();
+                            *detail = Some(error.clone());
+                            if refuses_account(&error) {
+                                return Err(ACCOUNT_REFUSED);
+                            }
+                            if busy::is_rate_limited(&error) {
+                                return Err(RATE_LIMITED);
+                            }
+                            if !needs_sign_in(&error) {
                                 return Err("The relay event stream failed.");
                             }
                             if signed_in {
@@ -2147,6 +3034,13 @@ async fn fetch_relay(
                                 scan.answered = true;
                             },
                             RelayMessage::Closed { subscription_id, message } if subscription_id.as_ref() == &id => {
+                                *detail = Some(message.to_string());
+                                if refuses_account(message) {
+                                    return Err(ACCOUNT_REFUSED);
+                                }
+                                if busy::is_rate_limited(message) {
+                                    return Err(RATE_LIMITED);
+                                }
                                 if !needs_sign_in(message) {
                                     return Err("The relay closed the inbox request.");
                                 }
@@ -2216,6 +3110,9 @@ async fn lookup_relay_lists(
     recipient: &PublicKey,
 ) -> (bool, Vec<Event>) {
     let mut found = vec![];
+    if busy::busy_for(url).is_some() {
+        return (false, found);
+    }
     let Ok(Some(relay)) = client.relay(url).await else {
         return (false, found);
     };
@@ -2236,8 +3133,16 @@ async fn lookup_relay_lists(
                     keep_newest_relay_list(&mut found, event);
                 }
             }
-            Some(Err(_)) => return (false, found),
-            None => return (true, found),
+            Some(Err(error)) => {
+                if busy::is_rate_limited(&error.to_string()) {
+                    busy::note_rate_limited(url);
+                }
+                return (false, found);
+            }
+            None => {
+                busy::note_answered(url);
+                return (true, found);
+            }
         }
     }
     (true, found)
@@ -2373,11 +3278,24 @@ fn flow_error(error: FlowError) -> SocialError {
 
 /// Returns the (sender, message id) of messages refused only for lack of
 /// space. Their replay keys must be released so the next sync retries them.
+#[cfg(test)]
 fn apply_flow(
+    book: &mut InviteBook,
+    accepted: Vec<Accepted>,
+    now: u64,
+    report: &mut InboxReport,
+) -> Vec<(PublicKey, String)> {
+    apply_flow_traced(book, accepted, now, report, &mut FlowTrace::default())
+}
+
+/// `apply_flow`, also noting each message's flow outcome and the invite
+/// records its change causes (written once the change is saved).
+fn apply_flow_traced(
     book: &mut InviteBook,
     mut accepted: Vec<Accepted>,
     now: u64,
     report: &mut InboxReport,
+    trace: &mut FlowTrace,
 ) -> Vec<(PublicKey, String)> {
     let mut retry = vec![];
     // The wrap clock is deliberately randomized. State transitions use the
@@ -2393,7 +3311,13 @@ fn apply_flow(
         if matches!(entry.message, SignalMessage::Presence { .. }) {
             continue;
         }
-        match book.apply_incoming(entry.sender, &entry.message, now) {
+        let same = enabled(Level::Info)
+            .then(|| pending_from_same(book, entry.sender, &entry.message, now));
+        let result = book.apply_incoming(entry.sender, &entry.message, now);
+        if let Some(same) = same {
+            trace.note(&entry, &result, same, now);
+        }
+        match result {
             Ok(Transition::Noop) => {}
             Ok(_) => report.flow_applied += 1,
             Err(error) => {
@@ -2417,6 +3341,468 @@ fn flow_rank(message: &SignalMessage) -> u8 {
         SignalMessage::Session { .. } => 2,
         SignalMessage::Revoke { .. } => 3,
         SignalMessage::Presence { .. } => 4,
+    }
+}
+
+// --- Diagnostics (docs/design/diagnostics.md 4.2 to 4.6) ----------------------
+
+fn identity_kind(identity: &LoadedIdentity) -> &'static str {
+    match identity {
+        LoadedIdentity::Local(_) => "local",
+        LoadedIdentity::ReadOnly(_) => "read-only",
+        LoadedIdentity::Remote(_) => "remote-signer",
+    }
+}
+
+/// `friends.allowlist`: who may send to this inbox, and what changed.
+fn log_allowlist(previous: &HashSet<PublicKey>, next: &HashSet<PublicKey>) {
+    if !enabled(Level::Info) || (previous == next && !previous.is_empty()) {
+        return;
+    }
+    let short = |keys: Vec<&PublicKey>| {
+        let mut keys: Vec<String> = keys.into_iter().map(|k| key(&k.to_hex())).collect();
+        keys.sort();
+        keys
+    };
+    let added = short(next.difference(previous).collect());
+    let removed = short(previous.difference(next).collect());
+    rec(
+        Level::Info,
+        "friends.allowlist",
+        None,
+        json!({"count": next.len(), "added": added, "removed": removed}),
+    );
+    rec(
+        Level::Debug,
+        "friends.allowlist",
+        None,
+        json!({"count": next.len(), "keys": short(next.iter().collect())}),
+    );
+}
+
+fn log_pool(event: &str, client: &str, url: &str) {
+    rec(
+        Level::Debug,
+        event,
+        None,
+        json!({"url": diag::url(url), "client": client}),
+    );
+}
+
+/// `signal.send`: one wrap to one recipient, with each relay's answer.
+fn log_send(
+    message: &SignalMessage,
+    to: &PublicKey,
+    wrap: Option<&Event>,
+    report: Option<&SendReport>,
+    error: Option<&SocialError>,
+    started: Instant,
+) {
+    let presence = matches!(message, SignalMessage::Presence { .. });
+    let level = match (error, presence) {
+        (Some(_), _) => Level::Warn,
+        (None, true) => Level::Debug,
+        (None, false) => Level::Info,
+    };
+    if !enabled(level) {
+        return;
+    }
+    let mut fields = diag::message_fields(message);
+    fields.insert("to".into(), key(&to.to_hex()).into());
+    fields.insert("ms".into(), diag::ms(started).into());
+    if let Some(wrap) = wrap {
+        fields.insert("wrap".into(), diag::short(&wrap.id.to_hex()).into());
+    }
+    if let Some(report) = report {
+        fields.insert(
+            "accepted_by".into(),
+            report
+                .accepted_by
+                .iter()
+                .map(|u| Value::String(diag::url(u)))
+                .collect(),
+        );
+        fields.insert(
+            "rejected_by".into(),
+            report
+                .rejected_by
+                .iter()
+                .map(|f| json!({"url": diag::url(&f.url), "error": text(&f.error)}))
+                .collect(),
+        );
+        fields.insert("inbox_source".into(), report.inbox_source.as_str().into());
+    }
+    if let Some(error) = error {
+        fields.insert("code".into(), json!(error.code));
+        fields.insert("error".into(), text(&error.to_string()).into());
+    }
+    rec(
+        level,
+        "signal.send",
+        diag::corr(message),
+        Value::Object(fields),
+    );
+}
+
+fn flow_event(action: &str) -> &'static str {
+    match action {
+        "send" => "invite.send",
+        "accept" => "invite.accept",
+        "decline" => "invite.decline",
+        "session" => "details.send",
+        "revoke" => "invite.revoke",
+        _ => "invite.flow",
+    }
+}
+
+fn hosted_state(state: super::HostedInviteState) -> &'static str {
+    use super::HostedInviteState as S;
+    match state {
+        S::Invited => "invited",
+        S::Accepted => "accepted",
+        S::SessionSent => "session-sent",
+        S::Declined => "declined",
+        S::Revoked => "revoked",
+        S::Expired => "expired",
+    }
+}
+
+fn received_state(state: &super::ReceivedInviteState) -> &'static str {
+    use super::ReceivedInviteState as S;
+    match state {
+        S::Pending => "pending",
+        S::Accepted => "accepted",
+        S::Joinable { .. } => "joinable",
+        S::Joined { .. } => "joined",
+        S::Declined => "declined",
+        S::Revoked => "revoked",
+        S::Expired => "expired",
+    }
+}
+
+/// `invite.expired` for each entry a saved change expired, and `invite.book`
+/// (debug) when the book changed.
+fn log_book_changes(before: &InviteBook, after: &InviteBook, now: u64) {
+    if before == after {
+        return;
+    }
+    use super::{HostedInviteState, ReceivedInviteState};
+    for entry in &after.hosted {
+        let was = before
+            .hosted
+            .iter()
+            .find(|old| old.invite_id == entry.invite_id && old.invitee == entry.invitee);
+        if entry.state == HostedInviteState::Expired
+            && was.is_some_and(|old| old.state != HostedInviteState::Expired)
+        {
+            rec(
+                Level::Info,
+                "invite.expired",
+                Some(&entry.invite_id),
+                json!({
+                    "direction": "out", "to": key(&entry.invitee.to_hex()),
+                    "package": entry.package_id, "was": was.map(|old| hosted_state(old.state)),
+                    "age_s": now.saturating_sub(entry.created_at),
+                    "expires_at": unix(entry.expires_at),
+                }),
+            );
+        }
+    }
+    for entry in &after.received {
+        let was = before
+            .received
+            .iter()
+            .find(|old| old.invite_id == entry.invite_id && old.host == entry.host);
+        if entry.state == ReceivedInviteState::Expired
+            && was.is_some_and(|old| old.state != ReceivedInviteState::Expired)
+        {
+            rec(
+                Level::Info,
+                "invite.expired",
+                Some(&entry.invite_id),
+                json!({
+                    "direction": "in", "from": key(&entry.host.to_hex()),
+                    "package": entry.package_id, "was": was.map(|old| received_state(&old.state)),
+                    "expires_at": unix(entry.expires_at),
+                }),
+            );
+        }
+    }
+    if enabled(Level::Debug) {
+        let mut hosted: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &after.hosted {
+            *hosted.entry(hosted_state(entry.state)).or_default() += 1;
+        }
+        let mut received: BTreeMap<&str, usize> = BTreeMap::new();
+        for entry in &after.received {
+            *received.entry(received_state(&entry.state)).or_default() += 1;
+        }
+        rec(
+            Level::Debug,
+            "invite.book",
+            None,
+            json!({
+                "hosted": hosted, "received": received,
+                "pending_revocations": after.pending_revocations.len(),
+            }),
+        );
+    }
+}
+
+/// Writes `signal.sync.done` with `cancelled` if a scan's future is dropped.
+struct SyncGuard {
+    op: String,
+    started: Instant,
+    done: bool,
+}
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            nosblox_diag::record(
+                Level::Warn,
+                "signal.sync.done",
+                None,
+                Some(&self.op),
+                json!({"cancelled": true, "ms": diag::ms(self.started)}),
+            );
+        }
+    }
+}
+
+fn log_sync_done(result: &Result<InboxReport>, started: Instant) {
+    match result {
+        Ok(report) => rec(
+            if report.answered.is_empty() {
+                Level::Warn
+            } else {
+                Level::Info
+            },
+            "signal.sync.done",
+            None,
+            json!({
+                "accepted": report.accepted, "rejected": report.rejected,
+                "flow_applied": report.flow_applied, "flow_refused": report.flow_refused,
+                "answered": report.answered.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                "failed": report.failed.iter().map(|f| json!({
+                    "url": diag::url(&f.url), "error": text(&f.error),
+                })).collect::<Vec<_>>(),
+                "truncated": report.truncated, "ms": diag::ms(started),
+            }),
+        ),
+        Err(error) => rec(
+            Level::Warn,
+            "signal.sync.done",
+            None,
+            json!({
+                "code": error.code, "error": text(&error.to_string()), "ms": diag::ms(started),
+            }),
+        ),
+    }
+}
+
+/// Type, invite ID, message ID and whitelisted fields of an opened message.
+type MessageTrace = (
+    &'static str,
+    Option<String>,
+    String,
+    serde_json::Map<String, Value>,
+);
+
+/// One fetched wrap's outcome, before the flow ran.
+struct WrapTrace {
+    wrap: String,
+    outcome: String,
+    sender: Option<PublicKey>,
+    message: Option<MessageTrace>,
+}
+
+impl WrapTrace {
+    fn new(wrap: &Event, outcome: String, opened: Option<(PublicKey, &SignalMessage)>) -> Self {
+        Self {
+            wrap: diag::short(&wrap.id.to_hex()),
+            outcome,
+            sender: opened.map(|(sender, _)| sender),
+            message: opened.map(|(_, message)| {
+                (
+                    diag::type_name(message),
+                    diag::corr(message).map(str::to_owned),
+                    message.id().to_owned(),
+                    diag::message_fields(message),
+                )
+            }),
+        }
+    }
+}
+
+/// Flow outcomes by (sender, message ID), and the records of saved changes.
+#[derive(Default)]
+struct FlowTrace {
+    outcomes: HashMap<(PublicKey, String), String>,
+    changes: Deferred,
+}
+
+impl FlowTrace {
+    fn note(
+        &mut self,
+        entry: &Accepted,
+        result: &std::result::Result<Transition, FlowError>,
+        same: Vec<String>,
+        now: u64,
+    ) {
+        let message = &entry.message;
+        let outcome = match result {
+            Ok(Transition::Noop) => "noop".to_owned(),
+            Ok(_) => "applied".to_owned(),
+            Err(error) => diag::code_of(&error.to_string()),
+        };
+        self.outcomes
+            .insert((entry.sender, message.id().to_owned()), outcome.clone());
+        let corr = diag::corr(message);
+        let mut fields = diag::message_fields(message);
+        fields.insert("from".into(), key(&entry.sender.to_hex()).into());
+        fields.insert("direction".into(), "in".into());
+        fields.insert("outcome".into(), outcome.as_str().into());
+        let failed = result.is_err();
+        let level = if failed { Level::Warn } else { Level::Info };
+        let event = match (message, result) {
+            (SignalMessage::Invite { .. }, Ok(Transition::Received(received))) => {
+                fields.insert("state".into(), received_state(&received.state).into());
+                fields.insert("pending_from_same".into(), same.len().into());
+                fields.insert("superseded".into(), json!(same));
+                Some("invite.received")
+            }
+            (SignalMessage::Invite { .. }, Err(_)) => Some("invite.received"),
+            (SignalMessage::InviteResponse { accept, .. }, result) => {
+                if let Ok(Transition::Hosted(hosted)) = result {
+                    fields.insert("age_s".into(), now.saturating_sub(hosted.created_at).into());
+                }
+                Some(if *accept {
+                    "invite.accept"
+                } else {
+                    "invite.decline"
+                })
+            }
+            (SignalMessage::Session { .. }, result) => {
+                if let Ok(Transition::Received(received)) = result {
+                    fields.insert("outcome".into(), "ready".into());
+                    if let super::ReceivedInviteState::Joinable {
+                        session_expires_at, ..
+                    } = &received.state
+                    {
+                        fields.insert(
+                            "session_expires_at".into(),
+                            unix(*session_expires_at).into(),
+                        );
+                    }
+                }
+                (!matches!(result, Ok(Transition::Noop))).then_some("details.received")
+            }
+            (SignalMessage::Revoke { .. }, result) => {
+                if let Ok(Transition::PendingRevocation(_)) = result {
+                    fields.insert("pending".into(), true.into());
+                }
+                (!matches!(result, Ok(Transition::Noop))).then_some("invite.revoke")
+            }
+            _ => None,
+        };
+        if let Some(event) = event {
+            self.changes.push(level, event, corr, Value::Object(fields));
+        }
+    }
+}
+
+/// Other open invites from the same sender for the same package (shown as
+/// superseded by a newer one; acceptance itself is unchanged).
+fn pending_from_same(
+    book: &InviteBook,
+    sender: PublicKey,
+    message: &SignalMessage,
+    now: u64,
+) -> Vec<String> {
+    let SignalMessage::Invite {
+        invite_id,
+        package_id,
+        ..
+    } = message
+    else {
+        return vec![];
+    };
+    book.received
+        .iter()
+        .filter(|entry| {
+            entry.host == sender
+                && entry.package_id == *package_id
+                && entry.invite_id != *invite_id
+                && entry.expires_at > now
+                && (matches!(
+                    entry.state,
+                    super::ReceivedInviteState::Pending
+                        | super::ReceivedInviteState::Accepted
+                        | super::ReceivedInviteState::Joinable { .. }
+                ) || entry.joined_live(now))
+        })
+        .map(|entry| entry.invite_id.clone())
+        .collect()
+}
+
+/// True the first time this process notes a refused wrap: a refusal is not
+/// remembered by the inbox, so every rescan of the window meets it again.
+fn first_note(wrap: &str) -> bool {
+    static NOTED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let mut noted = lock(&NOTED);
+    let noted = noted.get_or_insert_with(HashSet::new);
+    if noted.len() >= 4096 {
+        noted.clear();
+    }
+    noted.insert(wrap.to_owned())
+}
+
+/// `signal.sync.event` (debug) for every fetched wrap; an invite or session
+/// refused before the flow (expired, not allowed, …) is also said at warn,
+/// once per wrap and process.
+fn log_wraps(traces: &[WrapTrace], flow: &FlowTrace) {
+    for trace in traces {
+        let mut fields = serde_json::Map::new();
+        fields.insert("wrap".into(), trace.wrap.as_str().into());
+        fields.insert("outcome".into(), trace.outcome.as_str().into());
+        if let Some(sender) = trace.sender {
+            fields.insert("from".into(), key(&sender.to_hex()).into());
+        }
+        let mut corr = None;
+        if let Some((kind, invite, msg, message)) = &trace.message {
+            fields.extend(message.clone());
+            corr = invite.as_deref();
+            if let Some(sender) = trace.sender
+                && let Some(outcome) = flow.outcomes.get(&(sender, msg.clone()))
+            {
+                fields.insert("flow".into(), outcome.as_str().into());
+            }
+            if trace.outcome != "accepted"
+                && trace.outcome != "SIGNAL_DUPLICATE"
+                && matches!(*kind, "invite" | "session" | "invite-response")
+                && first_note(&trace.wrap)
+            {
+                let mut note = message.clone();
+                note.insert("outcome".into(), trace.outcome.as_str().into());
+                note.insert("direction".into(), "in".into());
+                if let Some(sender) = trace.sender {
+                    note.insert("from".into(), key(&sender.to_hex()).into());
+                }
+                let event = match *kind {
+                    "invite" => "invite.received",
+                    "session" => "details.received",
+                    _ => "invite.response.received",
+                };
+                rec(Level::Warn, event, corr, Value::Object(note));
+            }
+        }
+        rec(
+            Level::Debug,
+            "signal.sync.event",
+            corr,
+            Value::Object(fields),
+        );
     }
 }
 
@@ -2962,7 +4348,7 @@ mod tests {
         let closed = |id| RelayNotification::Message {
             message: Box::new(RelayMessage::Closed {
                 subscription_id: std::borrow::Cow::Owned(id),
-                message: std::borrow::Cow::Borrowed("blocked: closed"),
+                message: std::borrow::Cow::Borrowed("error: closed"),
             }),
         };
         assert!(!lock(&live.carriers).observe(
@@ -3024,6 +4410,18 @@ mod tests {
             &id,
             Some(&closed(&id, "blocked: auth-required is not a prefix"))
         ));
+        // A relay that refuses the account (a whitelist) is reported as such.
+        assert_eq!(carriers.failed[&relay], ACCOUNT_REFUSED);
+        carriers.active.insert(relay.clone());
+        assert!(!carriers.observe(
+            &relay,
+            &id,
+            Some(&closed(
+                &id,
+                "restricted: your public key is not in the whitelist"
+            ))
+        ));
+        assert_eq!(carriers.failed[&relay], ACCOUNT_REFUSED);
         carriers.active.insert(relay.clone());
         assert!(carriers.observe(&relay, &id, Some(&closed(&id, "auth-required: sign in"))));
         assert!(!carriers.active.contains(&relay));
@@ -3748,12 +5146,14 @@ mod tests {
         assert_eq!(flow_snapshot(&service, &dir), before);
         fs::remove_dir(&temp_path).unwrap();
         let sent = service.sent();
-        assert_eq!(
-            service.mark_joined(JOINABLE_ID).await.unwrap().state,
-            ReceivedInviteState::Joined {
-                descriptor: flow_descriptor()
-            }
-        );
+        let joined = service.mark_joined(JOINABLE_ID).await.unwrap();
+        assert!(matches!(
+            &joined.state,
+            ReceivedInviteState::Joined { descriptor, session_expires_at }
+                if *descriptor == flow_descriptor() && *session_expires_at > unix_now()
+        ));
+        // SL2: joining again from the same live invite succeeds and changes nothing.
+        assert_eq!(service.mark_joined(JOINABLE_ID).await.unwrap(), joined);
         assert_eq!(service.sent(), sent);
         let book = serde_json::to_vec(&service.invites()).unwrap();
         let saved: serde_json::Value =

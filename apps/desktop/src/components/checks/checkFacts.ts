@@ -114,7 +114,6 @@ export const checkTexts = {
             { name: 'Rebuilt and matched', shows: 'A signer recorded a rebuild with identical bytes.', not: 'What the code does, or a rebuild by nosblox.' },
             { name: 'Hash pinned', shows: 'The file on your PC is the exact file recorded from its official page. Its SHA-256, a fingerprint of every byte, matches the recorded one.', not: 'What the file does. A file can match its fingerprint and still do things you do not want.' },
             { name: 'Official source', shows: "The file's fingerprint was recorded from the project's own release page, not from a mirror or a re-upload.", not: 'Who wrote the code or what it does.' },
-            { name: 'Licence', shows: "The licence the package's manifest names, and where its source code lives.", not: 'Whether the licence fits what you want to do with it.' },
             { name: 'Built from pinned commit', shows: 'For ports that nosblox builds on your PC: the files were built from the exact commit recorded for them.', not: 'What that code does.' },
             { name: 'Capabilities', shows: 'What the code can do, read from the files: use the network, run other programs, load more code, and more. The list is neutral.', not: 'Code that is downloaded later. A package that downloads at run time says so, and nosblox cannot read what comes later.' },
             { name: 'Your approval', shows: 'You approved these exact file hashes on this PC. nosblox never runs native code you have not approved.', not: 'Anything about the code itself. Approval is your consent.' },
@@ -319,12 +318,6 @@ export function deriveCheckFacts(input: CheckInput): CheckFact[] {
         kind: 'source', tone: 'recorded', label: checkTexts.source.label, description: checkTexts.source.description(untrustedText(input.officialSource.url, MAX_TEXT)),
         details: [detail(checkTexts.detail.source, untrustedText(input.officialSource.url, MAX_TEXT), true), detail(checkTexts.detail.checkedOn, input.officialSource.checkedOn && untrustedText(input.officialSource.checkedOn, MAX_SHORT))], blocks: false,
     });
-    const licence = input.pkg.licence?.trim();
-    const repo = input.pkg.repo ? untrustedText(input.pkg.repo, MAX_SHORT) : null;
-    facts.push(licence && licence !== 'Not provided'
-        ? { kind: 'licence', tone: 'recorded', label: checkTexts.licence.label(untrustedText(licence, MAX_SHORT)), description: checkTexts.licence.description,
-            details: [detail(checkTexts.detail.repository, repo), detail(checkTexts.detail.notices, null)], blocks: false }
-        : { kind: 'licence', tone: 'missing', ...checkTexts.licence.none, details: [detail(checkTexts.detail.repository, repo)], blocks: false });
     if (outcome('built-from-pinned-source') === 'recorded') facts.push({
         kind: 'build', tone: 'recorded', label: checkTexts.build.label, description: checkTexts.build.description,
         details: [

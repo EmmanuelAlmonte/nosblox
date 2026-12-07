@@ -76,7 +76,8 @@ function contact(pubkey: string, fields: { displayName?: string; name?: string; 
         ? { displayName: fields.displayName ?? null, name: fields.name ?? null, about: null, nip05: fields.nip05 ?? null } : null;
     return { pubkey, npub: `npub1${pubkey}example${pubkey}tail`, petname: fields.petname ?? null, relayHint: null, profile, followsMe: true };
 }
-const snapshotOf = (contacts: Contact[]): SocialSnapshot => ({ owner: 'owner', ownProfile: null, relays: [], contacts, followers: [], syncedAt: null, relayListPublished: false, privateOnly: false });
+// The player has a name unless a test says otherwise (no 'Your name' prompt).
+const snapshotOf = (contacts: Contact[]): SocialSnapshot => ({ owner: 'owner', ownProfile: { displayName: 'Me', name: null, about: null, nip05: null }, relays: [], contacts, followers: [], syncedAt: null, relayListPublished: false, privateOnly: false });
 const many = (count: number) => Array.from({ length: count }, (_, i) => contact(`p${i}`, { displayName: `Person ${i}` }));
 async function panel(snapshot: SocialSnapshot | null, identity: Identity | null = local, settings = () => {}) {
     const api = new MockApi(0);
@@ -216,5 +217,33 @@ describe('friends panel actions', () => {
         expect(mounted!.html()).toContain('<p>Add a Nostr identity to see your friends.</p><button class="btn">Open Settings</button>');
         expect(mounted!.html()).not.toContain('class="count"');
         mounted!.click('Open Settings'); expect(settings).toHaveBeenCalledOnce();
+    });
+});
+
+// Names (2026-11-30): with no kind 0 profile, each friend saw only the nickname they
+// typed (or the key), so one player had a different name on every machine.
+describe('your name and friends\' names', () => {
+    it('shows a friend\'s own profile name over the nickname you gave them', async () => {
+        await panel(snapshotOf([contact('m', { displayName: 'Mac 24GB', petname: 'mac' }), contact('p', { petname: 'PC 1' })]));
+        expect(names()).toEqual(['Mac 24GB', 'PC 1']);
+    });
+    it('asks a player with no profile name for one and saves it as the display name', async () => {
+        const { api } = await panel({ ...snapshotOf([]), ownProfile: null });
+        expect(mounted!.html()).toContain('You have no name yet');
+        expect(mounted!.button('Save name')!.props.disabled).toBe(true);
+        const named = { ...snapshotOf([]), ownProfile: { displayName: 'Mac 24GB', name: null, about: null, nip05: null } };
+        const update = vi.spyOn(api, 'updateProfile').mockResolvedValue({ snapshot: named, acceptedBy: ['wss://relay.test'], rejectedBy: [] });
+        mounted!.change('Your name', '  Mac 24GB '); mounted!.render();
+        mounted!.submit(); await settle(); mounted!.render();
+        expect(update).toHaveBeenCalledExactlyOnceWith({ displayName: 'Mac 24GB' });
+        expect(mounted!.html()).not.toContain('You have no name yet');
+        expect(mounted!.input('Your name')).toBeUndefined();
+    });
+    it('does not ask when the profile has a name, or a watch-only identity', async () => {
+        await panel({ ...snapshotOf([]), ownProfile: { displayName: null, name: 'pc1', about: null, nip05: null } });
+        expect(mounted!.input('Your name')).toBeUndefined();
+        mounted!.unmount(); hooks.states = []; hooks.dependencies = []; hooks.cleanups = [];
+        await panel({ ...snapshotOf([]), ownProfile: null }, { kind: 'read-only', pubkey: 'owner', npub: 'npub1exampleowner' });
+        expect(mounted!.input('Your name')).toBeUndefined();
     });
 });

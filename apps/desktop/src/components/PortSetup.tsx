@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { LauncherApi, PortFolderKind, PortFolders, PortOutput, PortSession, PortStatus, PortTask, PortTaskKind } from '../api/types';
 import { joinFailureText, plainPath, portError } from '../api/ports';
+import { contactName, shortNpub } from '../api/socialMapping';
 import { messageOf, type Notify } from './shared';
+import { joinedLobby } from './inviteTimes';
 import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
 import { hasFolderPicker, onMac, pathPlaceholder } from '../platform';
@@ -10,8 +12,9 @@ import { consentShown, readEvidence, reportTexts, reportViews } from '../api/rep
 import { CheckPanel } from './checks/CheckBadges';
 import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
-import { consentTexts, failureTexts, itemTexts, stepTexts } from './setup/setupTexts';
+import { consentTexts, failureTexts, itemTexts, portTexts, stepTexts } from './setup/setupTexts';
 import { launchKinds, portDiagnosis, type PortDiagnosis, type PortFixStep } from './portFailure';
+import { action as diagAction, state as diagState } from '../diag';
 import './ports.css';
 // BO2Rust's setup steps and Play (docs/design/ports-m4.md, slices 1 and 2; hub redesign HX5):
 // the item page's stepper shows one step at a time, the consent step approves exactly the built
@@ -19,13 +22,15 @@ import './ports.css';
 // run is a test, shown only in Developer mode. Every fact comes from `nosblox port-status`; every
 // action runs one CLI command.
 
-export interface PortView { status: PortStatus; folders: PortFolders; }
+/** `lobbyHost`: the friend whose lobby the running window is in (SD13), when the invite names them. */
+export interface PortView { status: PortStatus; folders: PortFolders; lobbyHost?: string | null; }
 export type PortStepId = 'files' | 'built' | 'approved' | 'prepared';
 export interface PortStep { id: PortStepId; title: string; done: boolean; }
 export type PortPhase = PortTaskKind | null;
 export type PortProblem = { code: string | null; text: string };
 
-export function portSteps({ status }: PortView): PortStep[] {
+/** Reads `status` only; the tiles call it without folders. */
+export function portSteps({ status }: { status: PortStatus; folders?: PortFolders }): PortStep[] {
     return [
         { id: 'files', title: 'Black Ops 2 files found', done: status.content.gameDir !== null && status.content.missing.length === 0 },
         { id: 'built', title: 'Runtime built', done: status.runtime.built },
@@ -33,7 +38,7 @@ export function portSteps({ status }: PortView): PortStep[] {
         { id: 'prepared', title: 'Prepared folder imported and verified', done: status.prepared.imported && status.prepared.complete },
     ];
 }
-export const portReady = (view: PortView): boolean => portSteps(view).every(step => step.done);
+export const portReady = (view: { status: PortStatus; folders?: PortFolders }): boolean => portSteps(view).every(step => step.done);
 /** The checkbox applies to exactly these files; a new build clears it. */
 export const outputsKey = (outputs: PortOutput[]): string => outputs.map(o => `${o.path}:${o.size}:${o.sha256}`).join('|');
 
@@ -45,9 +50,13 @@ const droppedNames: Record<string, string> = {
 export const droppedName = (id: string): string => Object.hasOwn(droppedNames, id) ? droppedNames[id]! : id;
 
 /** The checklist itself shows a finished build, approval, import or start; only Stop needs a word. */
-const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', stopping: 'Stopped.', removing: 'Removed.' };
-/** CLI codes that are join checks (SD7, JF3), shown with the join texts rather than the CLI's own words. */
-const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS']);
+const doneText: Record<PortTaskKind, string> = { building: '', approving: '', importing: 'Imported and verified.', starting: '', hosting: '', joining: '', switching: '', stopping: 'Stopped.', removing: 'Removed.' };
+/**
+ * CLI codes that are join checks (SD7, JF3) or a moving window's outcome (SD13,
+ * `bo2rust-client-control/v1`), shown with the join texts rather than the CLI's own words.
+ */
+const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS',
+    'HOST_UNREACHABLE', 'JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'GAME_ENDED', 'CODE_FILE_UNREADABLE', 'BAD_COMMAND', 'LOCAL_NETWORK_BLOCKED', 'SWITCH_TIMEOUT', 'SWITCH_SUPERSEDED', 'SWITCH_UNSUPPORTED', 'SESSION_ENDED', 'OWN_LOBBY']);
 /** What the page says when an action ends. A new build that needs approval is the expected next step, not an error. */
 export function portOutcome(kind: PortTaskKind, failure: string | null): { notice: string; problem: PortProblem | null } {
     if (!failure) return { notice: doneText[kind], problem: null };
@@ -94,21 +103,38 @@ export function PortFailureNotice({ text, failure, onFix }: { text: string; fail
     </div>;
 }
 
-/** The running session's label: a join reads "Joined:" only once the host admitted it. */
-export function sessionLabel(session: PortSession): string {
+/**
+ * The running session's label: a join reads "Joined:" only once the host admitted it. A lobby
+ * host whose window moved (SD13) reads where it is now; `lobbyHost` names the friend.
+ */
+export function sessionLabel(session: PortSession, lobbyHost?: string | null): string {
+    if (session.kind === 'host' && session.connection?.state === 'remote') return `${portTexts.inLobbyOf(lobbyHost ?? null)} ·`;
+    if (session.kind === 'host' && session.connection?.state === 'menu') return `${portTexts.onMenu} ·`;
     if (session.kind === 'host') return 'In your lobby ·';
     if (session.kind === 'join') return session.join?.state === 'admitted' ? 'Joined:' : 'Joining:';
     return 'Test running:';
 }
 
+/** The roster belongs to the local server, even while this window is away. */
+export function LocalLobbyRoster({ session }: { session: PortSession }) {
+    const lobby = session.lobby;
+    if (!session.running || session.kind !== 'host' || !lobby) return null;
+    const ownSeat = session.connection?.state === 'own' ? session.connection.player : null;
+    return <p role="status">In your lobby: {lobby.players.map(({ seat, name }, index) => (
+        <span key={seat}>{index > 0 ? ', ' : ''}<bdi>{name}</bdi>{seat === ownSeat ? ' (you)' : ''}</span>
+    ))}{lobby.players.length > 0 ? ' · ' : ''}{lobby.players.length} of {lobby.max}</p>;
+}
+
 /** One line for a running session, or for the join that ended last. */
 export function sessionText(session: PortSession): string {
-    const address = session.address ?? 'an unknown address';
+    // The joiner's address is unknown until its session reports it: say nothing rather than "an unknown address".
+    const at = session.address ? ` at ${session.address}` : '';
+    if (session.kind === 'host' && (session.connection?.state === 'remote' || session.connection?.state === 'menu')) return portTexts.ownStaysOpen;
     if (session.kind === 'host') return 'friends can join with an invite.';
     if (session.kind === 'join') {
-        if (session.join?.state === 'admitted') return `Joined your friend's lobby at ${address}.`;
+        if (session.join?.state === 'admitted') return `Joined your friend's lobby${at}.`;
         if (session.join?.state === 'failed') return joinFailureText(session.join.failure);
-        return `Connecting to your friend at ${address}… Building the world can take 1–2 minutes.`;
+        return `Connecting to your friend${at}… Building the world can take 1–2 minutes.`;
     }
     return '1 server and 2 game windows on this PC (Developer mode).';
 }
@@ -188,20 +214,29 @@ export interface PortActions {
     /** Developer mode only: 1 server and 2 windows on this PC (the launch command). */
     test: () => void;
     stop: () => void;
+    /** SD13: the running window back to this PC's own lobby. */
+    home: () => void;
     /** P4.4: deletes the runtime and the prepared folder; saves only when the player chose it. */
     remove: (removeSaves: boolean) => void;
 }
 
 /** The Play step and the item page's Play: the running session with Stop, or Play (and the dev test). */
-export function PortPlayControls({ view, phase, devMode, blocked = false, play, test, stop }: {
+export function PortPlayControls({ view, phase, devMode, blocked = false, play, test, stop, home }: {
     view: PortView; phase: PortPhase; devMode: boolean;
     /** A check blocks use (local blocklist): Play stays off. */
     blocked?: boolean;
-} & Pick<PortActions, 'play' | 'test' | 'stop'>) {
+} & Pick<PortActions, 'play' | 'test' | 'stop'> & Partial<Pick<PortActions, 'home'>>) {
     const session = view.status.session;
     const ready = portReady(view);
     const busy = phase !== null;
-    if (session.running) return <div className="actions port-actions"><p role="status"><b>{sessionLabel(session)}</b> {sessionText(session)}</p><button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
+    // SD13: the window is in a friend's lobby or on the menu; this PC's own lobby still runs.
+    const away = session.kind === 'host' && (session.connection?.state === 'remote' || session.connection?.state === 'menu');
+    if (session.running) return <div className="actions port-actions"><p role="status">{session.hostLost
+        ? 'The session host ended. Stop the remaining game before playing again.'
+        : phase === 'joining' ? portTexts.joining : <><b>{sessionLabel(session, view.lobbyHost)}</b> {sessionText(session)}</>}</p>
+        <LocalLobbyRoster session={session}/>
+        {away && home && <button className="btn btn-play" disabled={busy} onClick={home}>{phase === 'switching' ? portTexts.goingHome : portTexts.home}</button>}
+        <button className="btn" disabled={phase === 'stopping'} onClick={stop}>{phase === 'stopping' ? 'Stopping…' : 'Stop'}</button></div>;
     return <div className="port-play">
         <div className="actions port-actions">
             <button className="btn btn-play" disabled={!ready || busy || blocked} onClick={play}>{phase === 'hosting' ? 'Opening lobby…' : 'Play'}</button>
@@ -211,7 +246,7 @@ export function PortPlayControls({ view, phase, devMode, blocked = false, play, 
         </div>
         <ul className="list port-line">
             <li>Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.</li>
-            {!onMac() && <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join.</li>}
+            {!onMac() && <li>Windows may ask to allow <code>t6-session</code> through the firewall. Allow it on private networks so friends can join. Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.</li>}
             {devMode && <li>The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.</li>}
         </ul>
     </div>;
@@ -284,7 +319,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
                     <ImportField busy={busy} chosen={actions.importFolder}/>
                 </>}
         </div>;
-        case 'play': return <PortPlayControls view={view} phase={phase} devMode={devMode} blocked={checksBlock(facts)} play={actions.play} test={actions.test} stop={actions.stop}/>;
+        case 'play': return <PortPlayControls view={view} phase={phase} devMode={devMode} blocked={checksBlock(facts)} play={actions.play} test={actions.test} stop={actions.stop} home={actions.home}/>;
     }
 }
 
@@ -372,10 +407,42 @@ export function PortChecklist({ view, phase, problem, failure = null, notice, de
     </div>;
 }
 
-/** How often the page re-reads port-status while a session runs, to notice when it ends. */
-export const RUNNING_POLL_MS = 10_000;
+/** The running-session poll for a host without session events. */
+export const RUNNING_POLL_MS = 5_000;
+/** A slow fallback lets a page restart a watcher after a read failure. */
+export const RUNNING_FALLBACK_MS = 30_000;
 /** A join reports its outcome within seconds of the window opening, so the page reads it more often. */
 export const JOINING_POLL_MS = 3_000;
+/** With nothing running the page still notices a change made elsewhere, slowly. */
+export const IDLE_POLL_MS = 30_000;
+
+/**
+ * The friend whose lobby the running window is in (SD13): the received BO2Rust invite whose join
+ * address is the window's server (joinedLobby, replaced invites included), named as the friends
+ * list names them. Null when none matches or the invite list cannot be read.
+ */
+export async function lobbyHostName(api: LauncherApi, session: PortSession): Promise<string | null> {
+    const connection = session.connection;
+    if (!session.running || session.kind !== 'host' || connection?.state !== 'remote' || !connection.server) return null;
+    try {
+        const [lists, social] = await Promise.all([api.getInvites(), api.getSocial().catch(() => null)]);
+        const invite = joinedLobby(lists.received, session)?.invite;
+        if (!invite) return null;
+        const contact = social?.contacts.find(entry => entry.pubkey === invite.host);
+        return contact ? contactName(contact) : shortNpub(invite.hostNpub);
+    } catch { return null; }
+}
+/**
+ * Status (2026-11-30, 24 GB Mac): the name stays while the window stays in that lobby. A lookup that
+ * finds nobody (the invite list unreadable, or its invite expired) keeps the name already shown for
+ * the same session and server, so the line never falls back to "a friend's lobby" mid-game.
+ */
+export function keptLobbyHost(found: string | null, session: PortSession, previous: PortView | null | undefined): string | null {
+    if (found) return found;
+    const before = previous?.status.session;
+    const server = session.connection?.state === 'remote' ? session.connection.server : null;
+    return server && before?.running && before.id === session.id && before.connection?.state === 'remote' && before.connection.server === server ? previous?.lobbyHost ?? null : null;
+}
 
 /** Where the port state remembers its last checklist for a package. */
 export const portMemo = (id: string): string => `port:${id}`;
@@ -391,6 +458,8 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const [devMode] = useState(readDevMode);
     // A revisit shows the last checklist at once; port-status refreshes it (src/api/cache.ts).
     const [view, setView] = useState<PortView | null>(() => enabled ? recall<PortView>(api, portMemo(id)) ?? null : null);
+    const viewRef = useRef(view); viewRef.current = view;
+    const [checking, setChecking] = useState(enabled);
     const [loadError, setLoadError] = useState('');
     const [revision, setRevision] = useState(0);
     const [phase, setPhase] = useState<PortPhase>(() => { if (!enabled) return null; const task = api.portTask(id); return task?.running ? task.kind : null; });
@@ -400,22 +469,69 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const mounted = useRef(true);
     // An action this page waits for, whether it started it or found it running.
     const waiting = useRef(false);
-    const refresh = () => setRevision(n => n + 1);
+    // Polling (2026-11-30): one read at a time. A request while one runs waits for it and then
+    // reads once more (several requests make one read). A poll is quiet: it never shows
+    // "Checking…" or disables Play; an action's refresh does until its fresh status arrives.
+    const inflight = useRef<object | null>(null);
+    const queued = useRef<'quiet' | 'visible' | null>(null);
+    const quietNext = useRef(false);
+    const request = (visible: boolean) => {
+        if (visible) setChecking(true);
+        if (inflight.current) { queued.current = visible || queued.current === 'visible' ? 'visible' : 'quiet'; return; }
+        quietNext.current = !visible;
+        setRevision(n => n + 1);
+    };
+    const refresh = () => request(true);
+    const poll = () => request(false);
+    const retry = () => { setLoadError(''); refresh(); };
+    // The view came from port-status in this page's life, not from the remembered checklist.
+    const fresh = useRef(false);
     // Keeps the last status on screen while it reloads, so actions never blank the page.
     useEffect(() => {
         if (!enabled) return;
         let current = true;
+        const token = {};
+        inflight.current = token;
+        queued.current = null;
+        const quiet = quietNext.current;
+        quietNext.current = false;
+        if (!quiet) setChecking(true);
         const generation = dataCache(api)?.dataGeneration() ?? 0;
-        void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(([status, folders]) => {
+        void Promise.all([api.getPortStatus(id), api.getPortFolders(id)]).then(async ([status, folders]) => {
+            const found = await lobbyHostName(api, status.session);
             if (!current) return;
-            remember(api, portMemo(id), { status, folders }, generation);
-            setView({ status, folders });
+            const lobbyHost = keptLobbyHost(found, status.session, viewRef.current);
+            // The name is remembered with the checklist: a revisit shows it at once (Status, 2026-11-30).
+            remember(api, portMemo(id), { status, folders, lobbyHost } satisfies PortView, generation);
+            fresh.current = true;
+            setView({ status, folders, lobbyHost });
             setLoadError('');
-        }, error => { if (current) setLoadError(portError(error).text); });
-        return () => { current = false; };
+        }, error => { if (current) setLoadError(portError(error).text); }).finally(() => {
+            if (inflight.current !== token) return;
+            inflight.current = null;
+            if (!current) return;
+            const next = queued.current;
+            queued.current = null;
+            if (next) { quietNext.current = next === 'quiet'; setRevision(n => n + 1); }
+            else setChecking(false);
+        });
+        return () => { current = false; if (inflight.current === token) inflight.current = null; };
     }, [api, id, revision, enabled]);
-    // A background refresh that found different data, or an action that changed it, re-reads.
-    useEffect(() => enabled ? dataCache(api)?.onDataChange(refresh) : undefined, [api, enabled]);
+    // An action elsewhere that changed data (the API's data generation moved on) re-reads. Other
+    // screens' background refreshes do not: port-status reads always wait for fresh data, so
+    // they never change it in the background, and re-reading on every one of them made
+    // port-status run several times a second (Polling, 2026-11-30).
+    useEffect(() => {
+        const cache = enabled ? dataCache(api) : null;
+        if (!cache) return;
+        let seen = cache.dataGeneration();
+        return cache.onDataChange(() => {
+            const generation = cache.dataGeneration();
+            if (generation === seen) return;
+            seen = generation;
+            refresh();
+        });
+    }, [api, enabled]);
     const finish = (kind: PortTaskKind, failure: string | null) => {
         waiting.current = false;
         api.clearPortTask(id);
@@ -449,11 +565,35 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
     const session = view?.status.session;
     const running = session?.running ?? false;
     const joining = running && session?.kind === 'join' && session.join?.state === 'joining';
+    // No idle poll while an action runs (a build can take hours): its end re-reads anyway.
+    const acting = phase !== null;
+    // SL4 rule 2: the backend's session watcher says when the session started or ended, its window
+    // moved or its lobby opened or closed; the page re-reads quietly at once.
+    const evented = typeof api.onSessionChanged === 'function';
     useEffect(() => {
-        if (!enabled || !running) return;
-        const timer = setInterval(refresh, joining ? JOINING_POLL_MS : RUNNING_POLL_MS);
+        if (!enabled) return;
+        return api.onSessionChanged?.(() => poll());
+    }, [api, enabled]);
+    // Keep looking while idle for games opened outside the app. A running session
+    // uses watcher events, including admission changes.
+    useEffect(() => {
+        if (!enabled || (!running && acting)) return;
+        const period = !running ? IDLE_POLL_MS : evented ? RUNNING_FALLBACK_MS : joining ? JOINING_POLL_MS : RUNNING_POLL_MS;
+        const timer = setInterval(poll, period);
         return () => clearInterval(timer);
-    }, [enabled, running, joining]);
+    }, [enabled, running, joining, acting, evented]);
+    // ui.state (debug): the page's phase and the status line it shows. Port fields only from a
+    // fresh port-status, so the backend can compare them with its own look (state.discrepancy).
+    const statusLine = session?.running ? `${sessionLabel(session, view?.lobbyHost)} ${sessionText(session)}` : problem?.text ?? (notice || (loadError ? `error: ${loadError}` : ''));
+    useEffect(() => {
+        if (!enabled) return;
+        diagState({
+            page: id, phase: phase ?? 'idle', status: statusLine,
+            ...(fresh.current && session ? { port_running: session.running, port_window: session.connection?.state, port_session: session.id ?? undefined } : {}),
+        });
+    }, [enabled, id, phase, statusLine, session?.running, session?.connection?.state, session?.id]);
+    /** ui.action for a page button; returns the op the backend command logs with. */
+    const act = (name: string) => diagAction(name, { page: id });
     const start = (kind: PortTaskKind, work: () => Promise<unknown>) => {
         waiting.current = true;
         setProblem(null);
@@ -469,24 +609,25 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         });
     };
     const actions: PortActions = {
-        saveFolder: async (kind, path) => { await api.setPortFolder(id, kind, path); setProblem(null); setFailure(null); refresh(); },
-        ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => api.pickPortFolder!(id, kind) } : {}),
-        build: () => start('building', () => api.preparePort(id, { confirmed: true })),
-        approve: outputs => start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs })),
-        importFolder: path => start('importing', () => api.importPrepared(id, path, { confirmed: true })),
-        play: () => start('hosting', () => api.hostPort(id, { confirmed: true })),
-        test: () => { if (devMode) start('starting', () => api.launchPort(id, { confirmed: true })); },
-        stop: () => start('stopping', () => api.stopPort(id)),
-        remove: removeSaves => start('removing', () => api.removePort(id, { confirmed: true, removeSaves })),
+        saveFolder: async (kind, path) => { const op = act(`save-folder-${kind}`); await api.setPortFolder(id, kind, path, op); setProblem(null); setFailure(null); refresh(); },
+        ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => { act(`pick-folder-${kind}`); return api.pickPortFolder!(id, kind); } } : {}),
+        build: () => { const op = act('build'); start('building', () => api.preparePort(id, { confirmed: true, diagOp: op })); },
+        approve: outputs => { const op = act('approve'); start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs, diagOp: op })); },
+        importFolder: path => { const op = act('import'); start('importing', () => api.importPrepared(id, path, { confirmed: true, diagOp: op })); },
+        play: () => { const op = act('play'); start('hosting', () => api.hostPort(id, { confirmed: true, diagOp: op })); },
+        test: () => { if (devMode) { const op = act('test'); start('starting', () => api.launchPort(id, { confirmed: true, diagOp: op })); } },
+        stop: () => { const op = act('stop'); start('stopping', () => api.stopPort(id, op)); },
+        home: () => { const op = act('back-to-my-lobby'); start('switching', () => api.switchPort(id, 'home', op)); },
+        remove: removeSaves => { const op = act('remove'); start('removing', () => api.removePort(id, { confirmed: true, removeSaves, diagOp: op })); },
     };
-    return { view, loadError, phase, problem, failure, notice, devMode, refresh, actions };
+    return { view, checking, loadError, phase, problem, failure, notice, devMode, retry, actions };
 }
 
 /** The port's setup section: a loading or error box until port-status answers, then the stepper. */
 export function PortSection({ port, title, selected = null, onOpenStep, facts = [], onHowChecks }: {
     port: PortSetupState; title?: string; selected?: PortStepKey | null; onOpenStep?: (step: PortFixStep) => void; facts?: readonly CheckFact[]; onHowChecks?: () => void;
 }) {
-    if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.refresh}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
+    if (!port.view) return <div className="panel port-setup">{port.loadError ? <div className="state-box error" role="alert"><p>{port.loadError}</p><button className="btn" onClick={port.retry}>Retry</button></div> : <div className="state-box" role="status"><span className="loading-dot"/>Checking BO2Rust…</div>}</div>;
     return <>
         {port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
         <PortChecklist view={port.view} phase={port.phase} problem={port.problem} failure={port.failure} notice={port.notice} devMode={port.devMode} selected={selected} onOpenStep={onOpenStep} title={title} facts={facts} onHowChecks={onHowChecks} actions={port.actions}/>

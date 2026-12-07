@@ -1,14 +1,14 @@
 use super::*;
-use crate::signal::{CliPackages, Lookup, PackageLookup};
+use crate::signal::{Lookup, PackageLookup};
 use nosblox_social::{
-    signal::InstalledPackage, ContactPresenceState, LoadedIdentity, ProfileEdit, RelayEntry,
-    SocialConfig,
+    signal::InstalledPackage, ContactPresenceState, ErrorCode, LoadedIdentity, ProfileEdit,
+    RelayEntry, SocialConfig,
 };
 use nostr_sdk::{
     local_relay::{LocalRelay, LocalRelayBuilderNip42},
     prelude::{
-        Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, MachineReadablePrefix, QueryPolicy,
-        QueryPolicyResult, Tag, Timestamp, WritePolicy, WritePolicyResult,
+        Event, EventBuilder, Filter, FinalizeEvent, Keys, Kind, MachineReadablePrefix, PublicKey,
+        QueryPolicy, QueryPolicyResult, Tag, Timestamp, WritePolicy, WritePolicyResult,
     },
 };
 use std::{
@@ -46,7 +46,7 @@ impl Drop for TestDir {
 }
 
 #[derive(Default)]
-struct Packages(AtomicBool);
+struct Packages;
 impl PackageLookup for Packages {
     fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
         Box::pin(async { panic!("presence never reads invite package facts") })
@@ -54,14 +54,71 @@ impl PackageLookup for Packages {
     fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
         Box::pin(async { panic!("presence never reads invite ledger facts") })
     }
-    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
-        Box::pin(async {
-            Ok(self
-                .0
-                .load(Ordering::SeqCst)
-                .then(|| ("skycraft".into(), "SkyCraft".into())))
-        })
+}
+
+/// A refresh interval no test reaches: only the refreshes a test asks for run.
+const QUIET: Duration = Duration::from_secs(3600);
+
+/// A hub whose refresh task never ticks during the test (the tick is 60 s).
+fn hub_with(config: SocialConfig, identity: LoadedIdentity) -> Arc<SocialHub> {
+    let hub = SocialHub::from_loaded(config, identity, Arc::new(Packages));
+    hub.presence.lock().unwrap().refresh = Some(QUIET);
+    hub
+}
+
+type Sent = Arc<Mutex<Vec<(String, PresenceState)>>>;
+
+/// Every status send is accepted and recorded, in order.
+fn record_sends(hub: &Arc<SocialHub>) -> Sent {
+    let sent = Sent::default();
+    let record = sent.clone();
+    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+        record.lock().unwrap().push((key.clone(), state));
+        Box::pin(async move { Ok(accepted(&key)) })
+    }));
+    sent
+}
+
+fn hex(keys: &[Keys]) -> Vec<String> {
+    let mut keys: Vec<String> = keys.iter().map(|k| k.public_key().to_hex()).collect();
+    keys.sort();
+    keys
+}
+
+fn now() -> u64 {
+    nosblox_social::util::unix_now()
+}
+
+/// A kind-3 follow list of `author`, signed at `created_at`.
+fn follow_list(author: &Keys, follows: &[PublicKey], created_at: u64) -> Event {
+    EventBuilder::new(Kind::ContactList, "")
+        .tags(follows.iter().map(|key| Tag::public_key(*key)))
+        .custom_created_at(Timestamp::from_secs(created_at))
+        .finalize(author)
+        .unwrap()
+}
+
+/// Publishes `events` to the relay at `url`, as another app would.
+async fn publish(url: &str, events: Vec<Event>) {
+    let client = nostr_sdk::client::Client::default();
+    client.add_relay(url).await.unwrap();
+    client.connect().await;
+    for event in events {
+        client.send_event(&event).await.unwrap();
     }
+    client.shutdown().await;
+}
+
+/// Each peer follows `owner` back on the relay at `url`.
+async fn follow_back(url: &str, owner: PublicKey, peers: &[Keys]) {
+    publish(
+        url,
+        peers
+            .iter()
+            .map(|peer| follow_list(peer, &[owner], now()))
+            .collect(),
+    )
+    .await;
 }
 
 #[test]
@@ -73,22 +130,29 @@ fn presence_settings_atomic_strict_and_bounded() {
         PresenceSettings::default()
     );
     let chosen = PresenceSettings {
-        enabled: true,
-        shared: vec!["a".repeat(64)],
+        appear_offline: true,
     };
     chosen.save(&path).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        r#"{"version":2,"appearOffline":true}"#
+    );
     assert_eq!(PresenceSettings::load(&path).unwrap(), chosen);
     PresenceSettings::default().save(&path).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        r#"{"version":2,"appearOffline":false}"#
+    );
     assert_eq!(
         PresenceSettings::load(&path).unwrap(),
         PresenceSettings::default()
     );
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
-    for invalid in [
-        r#"{"version":2,"enabled":true,"shared":[]}"#.to_string(),
-        r#"{"version":1,"enabled":"true","shared":[]}"#.into(),
-        r#"{"version":1,"enabled":true,"shared":[],"extra":0}"#.into(),
-        r#"{"version":1,"enabled":false,"enabled":true,"shared":[]}"#.into(),
+    // A version-1 file of the old per-friend picker means online, whatever it
+    // picked: status now goes to friends automatically.
+    for old in [
+        r#"{"version":1,"enabled":false,"shared":[]}"#.to_string(),
+        r#"{"version":1,"enabled":true,"shared":[]}"#.into(),
         r#"{"version":1,"enabled":true,"shared":["npub1bad"]}"#.into(),
         format!(
             r#"{{"version":1,"enabled":true,"shared":["{}","{}"]}}"#,
@@ -102,13 +166,43 @@ fn presence_settings_atomic_strict_and_bounded() {
                 .collect::<Vec<_>>()
                 .join(",")
         ),
+    ] {
+        fs::write(&path, &old).unwrap();
+        assert_eq!(
+            PresenceSettings::load(&path).unwrap(),
+            PresenceSettings::default(),
+            "{old}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+    }
+    for invalid in [
+        r#"{"version":2,"appearOffline":"true"}"#.to_string(),
+        r#"{"version":2,"appearOffline":true,"extra":0}"#.into(),
+        r#"{"version":2,"appearOffline":false,"appearOffline":true}"#.into(),
+        r#"{"version":2,"enabled":true}"#.into(),
+        r#"{"version":2}"#.into(),
+        r#"{"version":3,"appearOffline":false}"#.into(),
+        r#"{"appearOffline":false}"#.into(),
+        r#"{"version":2,"enabled":true,"shared":[]}"#.into(),
+        r#"{"version":1,"enabled":"true","shared":[]}"#.into(),
+        r#"{"version":1,"enabled":true,"shared":[],"extra":0}"#.into(),
+        r#"{"version":1,"enabled":false,"enabled":true,"shared":[]}"#.into(),
+        r#"{"version":1,"enabled":true,"shared":{}}"#.into(),
+        "[]".into(),
+        format!(
+            r#"{{"version":2,"appearOffline":false{}}}"#,
+            " ".repeat(8193)
+        ),
         "x".repeat(8193),
         "broken".into(),
     ] {
         fs::write(&path, &invalid).unwrap();
-        assert!(PresenceSettings::load(&path)
-            .unwrap_err()
-            .starts_with("PRESENCE_SETTINGS:"));
+        assert!(
+            PresenceSettings::load(&path)
+                .unwrap_err()
+                .starts_with("PRESENCE_SETTINGS:"),
+            "{invalid}"
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
     }
     // Failed replacement retains the previous destination and removes our temp.
@@ -120,100 +214,106 @@ fn presence_settings_atomic_strict_and_bounded() {
     assert!(PresenceSettings::load(&path).is_err());
 }
 
+fn contact(key: &PublicKey, follows_me: bool) -> nosblox_social::Contact {
+    nosblox_social::Contact {
+        pubkey: key.to_hex(),
+        npub: nosblox_social::npub(key),
+        petname: None,
+        relay_hint: None,
+        profile: None,
+        follows_me,
+    }
+}
+
+/// Friends are mutual follows only, sorted, at most 64 of them.
 #[test]
-fn presence_validates_limit_and_current_contacts_before_any_send() {
-    let contacts = (0..65)
-        .map(|i| {
-            let key = Keys::generate().public_key();
-            nosblox_social::Contact {
-                pubkey: key.to_hex(),
-                npub: nosblox_social::npub(&key),
-                petname: Some(i.to_string()),
-                relay_hint: None,
-                profile: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let snapshot = SocialSnapshot {
-        owner: "owner".into(),
+fn presence_friends_are_mutual_follows_sorted_and_capped_at_64() {
+    let mutual: Vec<Keys> = (0..65).map(|_| Keys::generate()).collect();
+    let one_way: Vec<Keys> = (0..3).map(|_| Keys::generate()).collect();
+    let mut contacts: Vec<_> = one_way
+        .iter()
+        .map(|key| contact(&key.public_key(), false))
+        .collect();
+    contacts.extend(mutual.iter().map(|key| contact(&key.public_key(), true)));
+    // A follower the owner does not follow is no friend either.
+    let fan = Keys::generate().public_key();
+    // Not a lowercase hex key: never a recipient.
+    let mut odd = contact(&Keys::generate().public_key(), true);
+    odd.pubkey = odd.pubkey.to_uppercase();
+    contacts.push(odd);
+    let mut snapshot = SocialSnapshot {
+        owner: Keys::generate().public_key().to_hex(),
         own_profile: None,
         contacts,
+        followers: vec![contact(&fan, true)],
         relays: vec![],
         synced_at: None,
         relay_list_published: false,
         private_only: false,
     };
-    let keys: Vec<_> = snapshot
+    let expected = hex(&mutual)[..64].to_vec();
+    assert_eq!(friends(&snapshot), expected);
+    // A contact listed twice counts once.
+    snapshot
         .contacts
-        .iter()
-        .map(|contact| contact.pubkey.clone())
-        .collect();
-    assert_eq!(
-        validate_shared(keys[..64].to_vec(), &snapshot)
-            .unwrap()
-            .len(),
-        64
-    );
-    assert!(validate_shared(keys, &snapshot)
-        .unwrap_err()
-        .starts_with("SIGNAL_INVALID:"));
-    assert!(validate_shared(vec!["a".repeat(64)], &snapshot)
-        .unwrap_err()
-        .starts_with("SIGNAL_NOT_CONTACT:"));
-    assert!(validate_shared(vec!["npub1bad".into()], &snapshot)
-        .unwrap_err()
-        .starts_with("INVALID_KEY:"));
-    assert!(validate_shared(vec![], &snapshot).unwrap().is_empty());
+        .push(contact(&mutual[0].public_key(), true));
+    assert_eq!(friends(&snapshot), expected);
+    snapshot.contacts.retain(|contact| !contact.follows_me);
+    assert!(friends(&snapshot).is_empty());
 }
 
+/// Older apps may still send Away or Playing: both read as Online, no game.
 #[test]
-fn presence_cli_active_session_is_rust_status_only() {
-    for (json, expected) in [
-        (
-            r#"[{"package":"skycraft","session_active":true}]"#,
-            Some("skycraft".to_string()),
-        ),
-        (r#"[{"package":"skycraft","session_active":false}]"#, None),
-        (r#"[{"package":"skycraft","session_active":"true"}]"#, None),
-        (
-            r#"[{"package":"skycraft","session_active":true,"session_error":"unverified"}]"#,
-            None,
-        ),
-        (r#"[{"package":"unknown","session_active":true}]"#, None),
+fn presence_received_away_and_playing_read_as_online_without_a_game() {
+    for (received, shown) in [
+        (ContactPresenceState::Online, ContactPresenceState::Online),
+        (ContactPresenceState::Playing, ContactPresenceState::Online),
+        (ContactPresenceState::Away, ContactPresenceState::Online),
+        (ContactPresenceState::Offline, ContactPresenceState::Offline),
+        (ContactPresenceState::Unknown, ContactPresenceState::Unknown),
     ] {
-        assert_eq!(
-            CliPackages::active_package(InvokeResponseBody::Json(json.into())).unwrap(),
-            expected
-        );
+        let presence = two_states(ContactPresence {
+            npub: "npub1friend".into(),
+            state: received,
+            package_id: Some("skycraft".into()),
+            package_title: Some("SkyCraft".into()),
+            sent_at: 10,
+            expires_at: 20,
+        });
+        assert_eq!(presence.state, shown);
+        assert_eq!(presence.package_id, None);
+        assert_eq!(presence.package_title, None);
+        assert_eq!((presence.sent_at, presence.expires_at), (10, 20));
     }
-    assert!(CliPackages::active_package(InvokeResponseBody::Json("{}".into())).is_err());
 }
 
 #[tokio::test]
-async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
+async fn presence_strict_failure_appears_offline_and_public_ipc_has_no_secrets() {
     let dir = TestDir::new();
+    let owner = Keys::generate();
+    let friend = Keys::generate();
+    let hub = offline_hub(&dir, &owner, std::slice::from_ref(&friend));
     fs::write(dir.0.join(SETTINGS_FILE), b"broken").unwrap();
-    let keys = Keys::generate();
-    let hub = SocialHub::from_loaded(
-        dir.config("ws://127.0.0.1:9"),
-        LoadedIdentity::Local(keys.clone()),
-        Arc::new(Packages::default()),
-    );
+    let sent = record_sends(&hub);
     let view = hub.presence_get().await.unwrap();
-    assert!(!view.enabled && !view.live && view.shared.is_empty() && view.contacts.is_empty());
+    // Fail closed: the player appears offline, and says why.
+    assert!(view.appear_offline && !view.live && view.contacts.is_empty());
     assert!(view
         .settings_error
         .unwrap()
         .starts_with("PRESENCE_SETTINGS:"));
-    assert!(!hub.presence.lock().unwrap().settings.enabled);
-    assert!(hub.presence.lock().unwrap().task.is_none());
+    assert!(hub.presence.lock().unwrap().settings.appear_offline);
+    // Friends' status is still received: the refresh task runs.
+    assert!(hub.presence.lock().unwrap().task.is_some());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let signal = hub.signal.lock().await.clone().unwrap();
+    let _ = hub.refresh_presence_with(signal).await;
+    assert!(sent.lock().unwrap().is_empty(), "a status was sent");
+    assert_eq!(fs::read(dir.0.join(SETTINGS_FILE)).unwrap(), b"broken");
     hub.shutdown().await;
+    assert!(sent.lock().unwrap().is_empty(), "exit sent a status");
     let view = PresenceView {
-        enabled: true,
-        shared: vec![BTreeMap::from([
-            ("pubkey".into(), keys.public_key().to_hex()),
-            ("npub".into(), nosblox_social::npub(&keys.public_key())),
-        ])],
+        appear_offline: true,
         contacts: vec![],
         live: true,
         // S7.2a rule 4: the per-relay report is a URL, a flag and a reason.
@@ -228,9 +328,11 @@ async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
     else {
         panic!("JSON");
     };
-    assert_eq!(value.as_object().unwrap().len(), 6);
+    assert_eq!(value.as_object().unwrap().len(), 5);
+    assert_eq!(value["appearOffline"], true);
+    assert_eq!(value["live"], true);
     assert!(value["settingsError"].is_null());
-    assert_eq!(value["shared"][0].as_object().unwrap().len(), 2);
+    assert!(value["contacts"].as_array().unwrap().is_empty());
     let relay = value["relays"][0].as_object().unwrap();
     assert_eq!(relay.len(), 3);
     assert_eq!(relay["url"], "wss://relay.example");
@@ -239,15 +341,124 @@ async fn presence_strict_failure_stays_off_and_public_ipc_has_no_secrets() {
         .as_str()
         .unwrap()
         .starts_with("RELAY_AUTH_REQUIRED:"));
-    for name in ["secret", "keys", "nsec", "password", "token"] {
+    for name in [
+        "secret", "keys", "nsec", "password", "token", "shared", "enabled",
+    ] {
         assert!(value.get(name).is_none());
-        assert!(value["shared"][0].get(name).is_none());
         assert!(relay.get(name).is_none());
     }
 }
 
+/// A file of the old picker loads as online, an Appear offline choice is kept,
+/// and a file that cannot be read safely makes the player appear offline with
+/// an error until they choose again. Loading never rewrites the file.
 #[tokio::test]
-async fn presence_remote_and_read_only_get_empty_and_enable_refused() {
+async fn presence_settings_files_at_the_hub_v1_online_v2_kept_invalid_appear_offline() {
+    let oversized = format!(
+        r#"{{"version":2,"appearOffline":false{}}}"#,
+        " ".repeat(8200)
+    );
+    let files: [(Option<&str>, bool, bool); 8] = [
+        (None, false, false),
+        (
+            Some(r#"{"version":1,"enabled":false,"shared":[]}"#),
+            false,
+            false,
+        ),
+        (
+            Some(r#"{"version":1,"enabled":true,"shared":["npub1bad"]}"#),
+            false,
+            false,
+        ),
+        (Some(r#"{"version":2,"appearOffline":false}"#), false, false),
+        (Some(r#"{"version":2,"appearOffline":true}"#), true, false),
+        (
+            Some(r#"{"version":2,"appearOffline":true,"appearOffline":false}"#),
+            true,
+            true,
+        ),
+        (Some(&oversized), true, true),
+        (Some("broken"), true, true),
+    ];
+    for (file, appear_offline, error) in files {
+        let dir = TestDir::new();
+        let owner = Keys::generate();
+        let bob = Keys::generate();
+        let hub = offline_hub(&dir, &owner, std::slice::from_ref(&bob));
+        let path = dir.0.join(SETTINGS_FILE);
+        if let Some(file) = file {
+            fs::write(&path, file).unwrap();
+        }
+        let sent = record_sends(&hub);
+        let view = hub.presence_get().await.unwrap();
+        assert_eq!(view.appear_offline, appear_offline, "{file:?}");
+        assert_eq!(view.settings_error.is_some(), error, "{file:?}");
+        if error {
+            assert!(view
+                .settings_error
+                .unwrap()
+                .starts_with("PRESENCE_SETTINGS:"));
+        }
+        let bob_hex = bob.public_key().to_hex();
+        if appear_offline {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let signal = hub.signal.lock().await.clone().unwrap();
+            let _ = hub.refresh_presence_with(signal).await;
+            assert!(sent.lock().unwrap().is_empty(), "{file:?}");
+        } else {
+            // The service start sends Online to the friend.
+            until("Online reached the friend", || {
+                sent.lock()
+                    .unwrap()
+                    .contains(&(bob_hex.clone(), PresenceState::Online))
+            })
+            .await;
+        }
+        assert_eq!(fs::read_to_string(&path).ok().as_deref(), file, "{file:?}");
+        if error {
+            // Choosing again clears the error and saves version 2.
+            let chosen = hub.presence_set(false).await.unwrap();
+            assert!(chosen.presence.settings_error.is_none());
+            assert!(!chosen.presence.appear_offline);
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                r#"{"version":2,"appearOffline":false}"#
+            );
+        }
+        hub.shutdown().await;
+    }
+
+    // Appear offline is kept across a restart, and nothing is sent after it.
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let bob = Keys::generate();
+    let hub = offline_hub(&dir, &owner, std::slice::from_ref(&bob));
+    let sent = record_sends(&hub);
+    hub.presence_set(true).await.unwrap();
+    hub.shutdown().await;
+    let path = dir.0.join(SETTINGS_FILE);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        r#"{"version":2,"appearOffline":true}"#
+    );
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![(bob.public_key().to_hex(), PresenceState::Offline)]
+    );
+    let restarted = hub_with(
+        offline_config(&dir, Duration::from_millis(300)),
+        LoadedIdentity::Local(owner),
+    );
+    let sent = record_sends(&restarted);
+    let view = restarted.presence_get().await.unwrap();
+    assert!(view.appear_offline && view.settings_error.is_none());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    restarted.shutdown().await;
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn presence_remote_and_read_only_get_empty_and_send_nothing() {
     for remote in [false, true] {
         let dir = TestDir::new();
         let user = Keys::generate().public_key();
@@ -262,22 +473,29 @@ async fn presence_remote_and_read_only_get_empty_and_enable_refused() {
         } else {
             LoadedIdentity::ReadOnly(user)
         };
-        let hub = SocialHub::from_loaded(
-            dir.config("ws://127.0.0.1:9"),
-            identity,
-            Arc::new(Packages::default()),
-        );
+        let mut config = dir.config("ws://127.0.0.1:9");
+        config.timeout = Duration::from_millis(300);
+        let hub = hub_with(config, identity);
+        let sent = record_sends(&hub);
         let view = hub.presence_get().await.unwrap();
-        assert!(!view.enabled && !view.live && view.contacts.is_empty());
-        let error = hub.presence_set(true, vec![]).await.unwrap_err();
-        assert!(error.starts_with(if remote {
-            "IDENTITY_REMOTE:"
-        } else {
-            "IDENTITY_READ_ONLY:"
-        }));
-        assert!(hub.signal.lock().await.is_none());
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+        assert!(!view.appear_offline && !view.live && view.contacts.is_empty());
+        assert!(hub.presence.lock().unwrap().task.is_none());
+        for appear_offline in [true, false] {
+            // The choice is saved, but without a key on this PC there is no
+            // status to send or receive.
+            let result = hub.presence_set(appear_offline).await.unwrap();
+            assert_eq!(result.presence.appear_offline, appear_offline);
+            assert!(!result.presence.live && result.presence.contacts.is_empty());
+            assert!(result.offline_undelivered.is_empty());
+            assert!(result.status_error.is_none());
+            assert_eq!(
+                PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
+                PresenceSettings { appear_offline }
+            );
+            assert!(hub.presence.lock().unwrap().task.is_none());
+        }
         hub.shutdown().await;
+        assert!(sent.lock().unwrap().is_empty());
     }
 }
 
@@ -303,7 +521,40 @@ fn accepted(key: &str) -> nosblox_social::PresenceReport {
     }
 }
 
-/// A hub whose stored follow list holds `contacts`, on an unreachable relay.
+/// Stores the owner's follow list (`contacts`) and the people who follow the
+/// owner back (`followers`), as the last sync left them.
+fn store_social(dir: &TestDir, owner: &Keys, contacts: &[PublicKey], followers: &[PublicKey]) {
+    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
+    stored.contacts_event = Some(
+        EventBuilder::new(Kind::ContactList, "")
+            .tags(contacts.iter().map(|key| Tag::public_key(*key)))
+            .finalize(owner)
+            .unwrap(),
+    );
+    stored.followers = followers.iter().map(|key| (key.to_hex(), 1)).collect();
+    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
+        .save(&stored)
+        .unwrap();
+}
+
+fn offline_config(dir: &TestDir, timeout: Duration) -> SocialConfig {
+    let mut config = dir.config("ws://127.0.0.1:9");
+    config.timeout = timeout;
+    config
+}
+
+/// A hub on `config` whose friends (mutual follows) are `friends`.
+fn seeded_hub(
+    dir: &TestDir,
+    config: SocialConfig,
+    owner: &Keys,
+    friends: &[PublicKey],
+) -> Arc<SocialHub> {
+    store_social(dir, owner, friends, friends);
+    hub_with(config, LoadedIdentity::Local(owner.clone()))
+}
+
+/// A hub whose friends are `contacts`, all mutual, on an unreachable relay.
 fn offline_hub(dir: &TestDir, owner: &Keys, contacts: &[Keys]) -> Arc<SocialHub> {
     offline_hub_with(dir, owner, contacts, Duration::from_millis(300))
 }
@@ -314,23 +565,8 @@ fn offline_hub_with(
     contacts: &[Keys],
     timeout: Duration,
 ) -> Arc<SocialHub> {
-    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
-    stored.contacts_event = Some(
-        EventBuilder::new(Kind::ContactList, "")
-            .tags(contacts.iter().map(|key| Tag::public_key(key.public_key())))
-            .finalize(owner)
-            .unwrap(),
-    );
-    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
-        .save(&stored)
-        .unwrap();
-    let mut config = dir.config("ws://127.0.0.1:9");
-    config.timeout = timeout;
-    SocialHub::from_loaded(
-        config,
-        LoadedIdentity::Local(owner.clone()),
-        Arc::new(Packages::default()),
-    )
+    let friends: Vec<PublicKey> = contacts.iter().map(Keys::public_key).collect();
+    seeded_hub(dir, offline_config(dir, timeout), owner, &friends)
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -343,7 +579,7 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("not reached in time: {what}"));
 }
 
-/// A hub sharing its status with `count` friends through a recorded test send
+/// A hub sending its status to `count` friends through a recorded test send
 /// that takes `pace` per friend once `slow` is set.
 async fn paced_hub(
     dir: &TestDir,
@@ -358,10 +594,8 @@ async fn paced_hub(
     let owner = Keys::generate();
     let peers: Vec<Keys> = (0..count).map(|_| Keys::generate()).collect();
     let hub = offline_hub_with(dir, &owner, &peers, Duration::from_secs(2));
-    hub.presence_get().await.unwrap();
     hub.presence.lock().unwrap().start = Some(Arc::new(|| Box::pin(async { Ok(()) })));
-    let mut keys: Vec<String> = peers.iter().map(|k| k.public_key().to_hex()).collect();
-    keys.sort();
+    let keys = hex(&peers);
     let slow = Arc::new(AtomicBool::new(false));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let (is_slow, record) = (slow.clone(), sent.clone());
@@ -375,15 +609,16 @@ async fn paced_hub(
             Ok(accepted(&key))
         })
     }));
-    // No relay takes the subscription here; sharing is on and the task runs.
-    hub.presence_set(true, keys.clone()).await.unwrap();
+    // The first command on a cold hub: Online goes to every friend in line,
+    // and the refresh task runs. No relay takes the subscription here.
+    hub.presence_set(false).await.unwrap();
     assert_eq!(sent.lock().unwrap().len(), count);
     sent.lock().unwrap().clear();
     slow.store(true, Ordering::SeqCst);
     (hub, keys, slow, sent)
 }
 
-/// S8.1 hub lock. While a status refresh works through the chosen friends, the
+/// S8.1 hub lock. While a status refresh works through the friends, the
 /// commands that need the hub lock (the invite list, the BO2Rust invite
 /// watcher) must not wait for the whole batch. Before the fix the refresh kept
 /// the lock until the last friend was done.
@@ -391,7 +626,7 @@ async fn paced_hub(
 async fn presence_refresh_does_not_make_other_commands_wait_for_the_batch() {
     let dir = TestDir::new();
     let (hub, keys, _slow, sent) = paced_hub(&dir, 6, Duration::from_millis(300)).await;
-    // The refresh the port commands start; the 4-minute task runs the same steps.
+    // The refresh the port commands start; the 1-minute task runs the same steps.
     let refresh = {
         let hub = Arc::clone(&hub);
         tokio::spawn(async move { hub.refresh_presence_now().await })
@@ -401,7 +636,7 @@ async fn presence_refresh_does_not_make_other_commands_wait_for_the_batch() {
     })
     .await;
     hub.invites_get().await.unwrap();
-    assert_eq!(hub.sync_port_invites().await, 0);
+    assert!(hub.sync_port_invites().await.is_empty());
     let done = sent.lock().unwrap().len();
     assert!(
         done < keys.len(),
@@ -504,7 +739,7 @@ async fn a_superseded_status_batch_stops_and_a_cut_batch_resumes_once() {
 /// a status refresh that was not stopped would go on sending meanwhile.
 #[derive(Debug, Clone)]
 struct SocialGate {
-    owner: nostr_sdk::prelude::PublicKey,
+    owner: PublicKey,
     steps: Arc<Mutex<Vec<String>>>,
     record: Arc<AtomicBool>,
     hold: Arc<AtomicBool>,
@@ -537,7 +772,8 @@ impl QueryPolicy for SocialGate {
         _: &'a SocketAddr,
     ) -> Pin<Box<dyn Future<Output = QueryPolicyResult> + Send + 'a>> {
         Box::pin(async move {
-            // The owner's own events only: not a friend's relay-list lookup.
+            // The owner's own events only: not a friend's relay-list lookup,
+            // nor the follow lists that name the owner (no author).
             let owner = query
                 .authors
                 .as_ref()
@@ -579,19 +815,7 @@ async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_ne
     .await;
     let url = relay.url().await.to_string();
     let dir = TestDir::new();
-    let hub = SocialHub::from_loaded(
-        dir.config(&url),
-        LoadedIdentity::Local(owner.clone()),
-        Arc::new(Packages::default()),
-    );
-    let mut keys: Vec<String> = (0..4)
-        .map(|_| Keys::generate().public_key().to_hex())
-        .collect();
-    keys.sort();
-    for key in &keys {
-        hub.social_follow(key.clone(), None).await.unwrap();
-    }
-    hub.presence_get().await.unwrap();
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner.clone()));
     let pace = Duration::from_millis(400);
     let slow = Arc::new(AtomicBool::new(false));
     let (is_slow, record) = (slow.clone(), steps.clone());
@@ -607,8 +831,20 @@ async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_ne
         })
     });
     hub.presence.lock().unwrap().send = Some(send.clone());
-    let enabled = hub.presence_set(true, keys.clone()).await.unwrap();
-    assert_eq!(enabled.status_error, None);
+    // Online with no friends yet: the cold path, nothing left in flight.
+    hub.presence_set(false).await.unwrap();
+    let peers: Vec<Keys> = (0..4).map(|_| Keys::generate()).collect();
+    let keys = hex(&peers);
+    for key in &keys {
+        hub.social_follow(key.clone(), None).await.unwrap();
+    }
+    // They follow back, so the sync makes all four friends. Every later "sync"
+    // command reads the same follow lists again.
+    follow_back(&url, owner.public_key(), &peers).await;
+    hub.social_sync().await.unwrap();
+    assert_eq!(friends(&hub.presence_snapshot().await.unwrap()), keys);
+    let online = hub.presence_set(false).await.unwrap();
+    assert_eq!(online.status_error, None);
     hub.presence.lock().unwrap().steps = Some(steps.clone());
     let sends = |keys: &[String]| {
         keys.iter()
@@ -702,13 +938,9 @@ async fn a_social_change_stops_the_status_refresh_first_and_updates_signaling_ne
     hub.shutdown().await;
 
     // A cold hub: the command itself starts the service, and the service
-    // start sends a refresh for the saved sharing. That refresh is stopped
-    // too: the stop comes after the service start, right before the call.
-    let hub = SocialHub::from_loaded(
-        dir.config(&url),
-        LoadedIdentity::Local(owner),
-        Arc::new(Packages::default()),
-    );
+    // start sends a refresh to the friends. That refresh is stopped too: the
+    // stop comes after the service start, right before the call.
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner));
     {
         let mut runtime = hub.presence.lock().unwrap();
         runtime.send = Some(send);
@@ -751,11 +983,7 @@ async fn the_hub_names_the_own_relays_to_signaling_in_all_three_places() {
     };
 
     // The control: as a default relay only, it is not signed in to.
-    let hub = SocialHub::from_loaded(
-        dir.config(&url),
-        LoadedIdentity::Local(owner.clone()),
-        Arc::new(Packages::default()),
-    );
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner.clone()));
     hub.social_get().await.unwrap();
     let refused = inbox(&hub).await.unwrap_err();
     assert_eq!(refused.code, ErrorCode::RelayAuthRequired, "{refused}");
@@ -777,11 +1005,7 @@ async fn the_hub_names_the_own_relays_to_signaling_in_all_three_places() {
     hub.shutdown().await;
 
     // The service start of a new hub on the same data folder.
-    let hub = SocialHub::from_loaded(
-        dir.config(&url),
-        LoadedIdentity::Local(owner),
-        Arc::new(Packages::default()),
-    );
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner));
     hub.social_get().await.unwrap();
     own(inbox(&hub).await, "after the service start");
     hub.shutdown().await;
@@ -795,7 +1019,8 @@ async fn presence_batch_stall_cannot_starve_a_later_recipient() {
     peers.sort_by_key(|key| key.public_key().to_hex());
     let [stalled, reachable] = peers.clone().map(|key| key.public_key().to_hex());
     let hub = offline_hub(&dir, &owner, &peers);
-    hub.presence_get().await.unwrap();
+    record_sends(&hub);
+    hub.presence_set(false).await.unwrap();
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let recorded = attempts.clone();
     let stuck = stalled.clone();
@@ -818,42 +1043,38 @@ async fn presence_batch_stall_cannot_starve_a_later_recipient() {
     .expect("each send is bounded by the configured timeout");
     assert_eq!(failed, vec![stalled.clone()]);
     assert_eq!(attempts.lock().unwrap().as_slice(), &[stalled, reachable]);
+    hub.presence.lock().unwrap().send = None;
     hub.shutdown().await;
 }
 
+/// The choice applies in memory before the save: a failed save of Online still
+/// sends Online this session, and reports the IO error as settingsError.
 #[tokio::test]
-async fn presence_enable_with_failed_save_still_shares_this_session() {
+async fn presence_online_with_failed_save_still_sends_this_session() {
     let dir = TestDir::new();
     let owner = Keys::generate();
     let bob = Keys::generate();
     let hub = offline_hub(&dir, &owner, std::slice::from_ref(&bob));
-    hub.presence_get().await.unwrap();
-    let attempts = Arc::new(Mutex::new(Vec::new()));
-    let recorded = attempts.clone();
-    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
-        recorded.lock().unwrap().push((key.clone(), state));
-        Box::pin(async move { Ok(accepted(&key)) })
-    }));
+    let path = dir.0.join(SETTINGS_FILE);
+    PresenceSettings {
+        appear_offline: true,
+    }
+    .save(&path)
+    .unwrap();
+    let attempts = record_sends(&hub);
     hub.presence.lock().unwrap().fail_save = true;
-    let error = hub
-        .presence_set(true, vec![bob.public_key().to_hex()])
-        .await
-        .unwrap_err();
+    let error = hub.presence_set(false).await.unwrap_err();
     assert!(error.starts_with("IO:"), "{error}");
-    // The switch reads on, and it is on: the refresh task runs and status was sent.
+    // The choice reads Online, and it is: the task runs and status was sent.
     let view = hub.presence_get().await.unwrap();
-    assert!(view.enabled);
+    assert!(!view.appear_offline);
     assert!(view.settings_error.unwrap().starts_with("IO:"));
     assert!(hub.presence.lock().unwrap().task.is_some());
     assert_eq!(
         attempts.lock().unwrap().as_slice(),
         &[(bob.public_key().to_hex(), PresenceState::Online)]
     );
-    assert!(
-        !PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
-            .unwrap()
-            .enabled
-    );
+    assert!(PresenceSettings::load(&path).unwrap().appear_offline);
     hub.shutdown().await;
 }
 
@@ -881,18 +1102,14 @@ async fn presence_refresh_uses_one_relay_client_for_every_friend() {
     let peers = ConnectionPeers::default();
     let relay = relay_on_free_port(|builder| builder.write_policy(peers.clone())).await;
     let dir = TestDir::new();
-    let hub = SocialHub::from_loaded(
+    let friends: Vec<PublicKey> = (0..8).map(|_| Keys::generate().public_key()).collect();
+    let hub = seeded_hub(
+        &dir,
         dir.config(relay.url().await.as_str()),
-        LoadedIdentity::Local(Keys::generate()),
-        Arc::new(Packages::default()),
+        &Keys::generate(),
+        &friends,
     );
-    let friends: Vec<String> = (0..8)
-        .map(|_| Keys::generate().public_key().to_hex())
-        .collect();
-    for friend in &friends {
-        hub.social_follow(friend.clone(), None).await.unwrap();
-    }
-    let result = hub.presence_set(true, friends).await.unwrap();
+    let result = hub.presence_set(false).await.unwrap();
     assert_eq!(result.status_error, None);
     let writers = peers.presence_writers.lock().unwrap().len();
     hub.shutdown().await;
@@ -909,14 +1126,10 @@ async fn presence_status_is_sent_when_no_relay_takes_the_subscription() {
     let dir = TestDir::new();
     let mut config = dir.config(relay.url().await.as_str());
     config.default_relays = vec![RelayEntry::public(relay.url().await.as_str(), false, true)];
-    let hub = SocialHub::from_loaded(
-        config,
-        LoadedIdentity::Local(Keys::generate()),
-        Arc::new(Packages::default()),
-    );
-    let friend = Keys::generate().public_key().to_hex();
-    hub.social_follow(friend.clone(), None).await.unwrap();
-    let result = hub.presence_set(true, vec![friend]).await.unwrap();
+    // No read relay, so no sync could learn the follow-back: it is stored.
+    let friend = Keys::generate().public_key();
+    let hub = seeded_hub(&dir, config, &Keys::generate(), &[friend]);
+    let result = hub.presence_set(false).await.unwrap();
     let writers = peers.presence_writers.lock().unwrap().len();
     hub.shutdown().await;
     assert!(
@@ -926,62 +1139,63 @@ async fn presence_status_is_sent_when_no_relay_takes_the_subscription() {
     assert_eq!(writers, 1, "the status was sent anyway");
 }
 
+/// A save that failed leaves the choice dirty. Saving the same choice again is
+/// not a new choice: it must not cut an offline batch read under it. A
+/// different choice does cut it.
 #[tokio::test]
-async fn presence_injected_save_failure_revokes_all_stale_picks_and_retries() {
+async fn presence_retrying_the_same_dirty_save_does_not_cut_an_offline_batch() {
     let dir = TestDir::new();
-    let mut config = dir.config("ws://127.0.0.1:9");
-    config.timeout = Duration::from_millis(100);
-    let packages = Arc::new(Packages::default());
-    packages.0.store(true, Ordering::SeqCst);
-    let hub = SocialHub::from_loaded(config, LoadedIdentity::Local(Keys::generate()), packages);
-    hub.presence_get().await.unwrap();
-    let previous = PresenceSettings {
-        enabled: true,
-        shared: vec![
-            Keys::generate().public_key().to_hex(),
-            Keys::generate().public_key().to_hex(),
-        ],
-    };
+    let owner = Keys::generate();
+    let peers = [Keys::generate(), Keys::generate()];
+    let keys = hex(&peers);
+    let hub = offline_hub_with(&dir, &owner, &peers, Duration::from_millis(100));
+    let sent = record_sends(&hub);
+    hub.presence_set(false).await.unwrap();
+    sent.lock().unwrap().clear();
     let path = dir.0.join(SETTINGS_FILE);
-    previous.save(&path).unwrap();
-    {
-        let mut runtime = hub.presence.lock().unwrap();
-        runtime.settings = previous.clone();
-        runtime.fail_save = true;
-    }
-    let snapshot = hub.presence_snapshot().await.unwrap();
-    assert!(snapshot.contacts.is_empty());
-    assert!(hub
-        .prune_presence_locked(&snapshot)
-        .await
-        .unwrap_err()
-        .starts_with("IO:"));
-    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
+    hub.presence.lock().unwrap().fail_save = true;
+    assert!(hub.presence_set(true).await.unwrap_err().starts_with("IO:"));
     assert!(hub.presence.lock().unwrap().dirty);
-    assert_eq!(PresenceSettings::load(&path).unwrap(), previous);
-    let view = hub.presence_get().await.unwrap();
-    assert!(view.enabled && view.shared.is_empty());
-    assert!(view.settings_error.unwrap().starts_with("IO:"));
+    assert!(hub.presence.lock().unwrap().settings.appear_offline);
+    assert!(!PresenceSettings::load(&path).unwrap().appear_offline);
+    let offline: Vec<_> = keys
+        .iter()
+        .map(|key| (key.clone(), PresenceState::Offline))
+        .collect();
+    assert_eq!(*sent.lock().unwrap(), offline);
+    // A refresh sees the in-memory choice, not the older file: nothing is sent.
+    sent.lock().unwrap().clear();
     let signal = hub.signal.lock().await.clone().unwrap();
-    // A refresh sees the safe in-memory set, even with old disk consent and a
-    // still-failing save. Transport availability does not alter that authority.
     let _ = hub.refresh_presence_with(signal).await;
-    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
-    assert!(hub
-        .presence_get()
-        .await
-        .unwrap()
-        .settings_error
-        .unwrap()
-        .starts_with("IO:"));
+    assert!(sent.lock().unwrap().is_empty());
+
+    // The same choice saved again while a batch is pending.
+    let batch = hub
+        .prepare_offline_locked(keys.clone(), hub.presence_snapshot().await.unwrap())
+        .await;
     hub.presence.lock().unwrap().fail_save = false;
-    hub.presence_set(false, vec![]).await.unwrap();
-    assert_eq!(
-        PresenceSettings::load(&path).unwrap(),
-        PresenceSettings::default()
-    );
+    hub.persist_presence(PresenceSettings {
+        appear_offline: true,
+    })
+    .await
+    .unwrap();
     assert!(!hub.presence.lock().unwrap().dirty);
     assert!(hub.presence.lock().unwrap().error.is_none());
+    assert!(PresenceSettings::load(&path).unwrap().appear_offline);
+    assert!(hub.deliver_offline(batch).await.is_empty());
+    assert_eq!(*sent.lock().unwrap(), offline);
+
+    // A different choice cuts a batch read before it.
+    sent.lock().unwrap().clear();
+    let batch = hub
+        .prepare_offline_locked(keys.clone(), hub.presence_snapshot().await.unwrap())
+        .await;
+    hub.persist_presence(PresenceSettings::default())
+        .await
+        .unwrap();
+    assert_eq!(hub.deliver_offline(batch).await, keys);
+    assert!(sent.lock().unwrap().is_empty());
+    assert!(hub.presence_get().await.unwrap().settings_error.is_none());
     hub.shutdown().await;
 }
 
@@ -993,71 +1207,32 @@ struct PresencePolicy {
     attempted: Arc<Mutex<Vec<String>>>,
 }
 
+/// Appear offline with a failed save: every read shows the actual choice and
+/// the error, the receiving task keeps running, each friend got Offline once,
+/// and nothing more is sent until the player goes online again.
 #[tokio::test]
-async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_task() {
+async fn presence_appear_offline_save_failure_get_keeps_actual_choice_and_task() {
     let dir = TestDir::new();
     let owner = Keys::generate();
-    let bob = Keys::generate().public_key();
-    let charlie = Keys::generate().public_key();
-    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
-    stored.contacts_event = Some(
-        EventBuilder::new(Kind::ContactList, "")
-            .tags([Tag::public_key(bob), Tag::public_key(charlie)])
-            .finalize(&owner)
-            .unwrap(),
+    let (bob, charlie) = (Keys::generate(), Keys::generate());
+    let hub = offline_hub_with(
+        &dir,
+        &owner,
+        &[bob.clone(), charlie.clone()],
+        Duration::from_millis(100),
     );
-    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
-        .save(&stored)
-        .unwrap();
-    let mut config = dir.config("ws://127.0.0.1:9");
-    config.timeout = Duration::from_millis(100);
-    let hub = SocialHub::from_loaded(
-        config,
-        LoadedIdentity::Local(owner),
-        Arc::new(Packages::default()),
-    );
-    let attempts = Arc::new(Mutex::new(Vec::new()));
-    let recorded = attempts.clone();
-    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
-        let recorded = recorded.clone();
-        Box::pin(async move {
-            recorded.lock().unwrap().push((key.clone(), state));
-            Ok(nosblox_social::PresenceReport {
-                recipients: vec![nosblox_social::SendReport {
-                    message_id: new_id(),
-                    recipient_npub: nosblox_social::npub(
-                        &nosblox_social::parse_public_key(&key).unwrap(),
-                    ),
-                    accepted_by: vec!["wss://accepted.test".into()],
-                    rejected_by: vec![],
-                    inbox_source: "fallback".into(),
-                }],
-            })
-        })
-    }));
-    hub.presence_set(true, vec![bob.to_hex(), charlie.to_hex()])
-        .await
-        .unwrap();
+    let attempts = record_sends(&hub);
+    hub.presence_set(false).await.unwrap();
     let path = dir.0.join(SETTINGS_FILE);
     let saved = PresenceSettings::load(&path).unwrap();
-    assert_eq!(saved.shared.len(), 2);
+    assert!(!saved.appear_offline);
+    let keys = hex(&[bob, charlie]);
     attempts.lock().unwrap().clear();
     hub.presence.lock().unwrap().fail_save = true;
-    assert!(hub
-        .presence_set(true, vec![charlie.to_hex()])
-        .await
-        .unwrap_err()
-        .starts_with("IO:"));
+    assert!(hub.presence_set(true).await.unwrap_err().starts_with("IO:"));
     for _ in 0..2 {
         let view = hub.presence_get().await.unwrap();
-        assert!(view.enabled);
-        assert_eq!(
-            view.shared,
-            vec![BTreeMap::from([
-                ("pubkey".into(), charlie.to_hex()),
-                ("npub".into(), nosblox_social::npub(&charlie)),
-            ])]
-        );
+        assert!(view.appear_offline);
         assert!(view.contacts.is_empty());
         assert!(view.settings_error.as_ref().unwrap().starts_with("IO:"));
         assert!(hub.presence.lock().unwrap().task.is_some());
@@ -1065,37 +1240,33 @@ async fn presence_two_friend_unpick_save_failure_get_keeps_actual_sharing_and_ta
         else {
             panic!("JSON")
         };
-        assert_eq!(value["enabled"], true);
-        assert_eq!(value["shared"][0]["pubkey"], charlie.to_hex());
+        assert_eq!(value["appearOffline"], true);
         assert!(value["settingsError"].as_str().unwrap().starts_with("IO:"));
     }
     assert_eq!(PresenceSettings::load(&path).unwrap(), saved);
     assert_eq!(
-        attempts
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(key, state)| key == &bob.to_hex() && *state == PresenceState::Offline)
-            .count(),
-        1
+        *attempts.lock().unwrap(),
+        keys.iter()
+            .map(|key| (key.clone(), PresenceState::Offline))
+            .collect::<Vec<_>>()
     );
-    // The failed save still refreshed the change it applies in memory.
-    assert!(attempts
-        .lock()
-        .unwrap()
-        .contains(&(charlie.to_hex(), PresenceState::Online)));
     attempts.lock().unwrap().clear();
     let signal = hub.signal.lock().await.clone().unwrap();
-    hub.refresh_presence_with(signal).await.unwrap();
-    assert_eq!(
-        attempts.lock().unwrap().as_slice(),
-        &[(charlie.to_hex(), PresenceState::Online)]
-    );
+    let _ = hub.refresh_presence_with(signal).await;
+    assert!(attempts.lock().unwrap().is_empty());
     hub.presence.lock().unwrap().fail_save = false;
-    hub.presence_set(false, vec![charlie.to_hex()])
-        .await
-        .unwrap();
+    // Saving the same choice again sends no second Offline.
+    hub.presence_set(true).await.unwrap();
+    assert!(attempts.lock().unwrap().is_empty());
+    assert!(PresenceSettings::load(&path).unwrap().appear_offline);
+    hub.presence_set(false).await.unwrap();
     assert!(hub.presence_get().await.unwrap().settings_error.is_none());
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        keys.iter()
+            .map(|key| (key.clone(), PresenceState::Online))
+            .collect::<Vec<_>>()
+    );
     hub.shutdown().await;
 }
 impl WritePolicy for PresencePolicy {
@@ -1128,77 +1299,74 @@ async fn policy_relay(policy: PresencePolicy) -> LocalRelay {
 }
 
 #[tokio::test]
-async fn presence_rejected_offline_returns_public_failures_for_disable_and_unpick() {
-    for enabled in [false, true] {
-        let policy = PresencePolicy::default();
-        let relay = policy_relay(policy.clone()).await;
-        let dir = TestDir::new();
-        let key = Keys::generate().public_key();
-        let hub = SocialHub::from_loaded(
-            dir.config(relay.url().await.as_str()),
-            LoadedIdentity::Local(Keys::generate()),
-            Arc::new(Packages::default()),
-        );
-        hub.social_follow(key.to_hex(), None).await.unwrap();
-        assert!(hub
-            .presence_set(true, vec![key.to_hex()])
-            .await
-            .unwrap()
-            .status_error
-            .is_none());
-        policy.reject.store(true, Ordering::SeqCst);
-        let result = hub.presence_set(enabled, vec![]).await.unwrap();
-        assert_eq!(result.presence.enabled, enabled);
-        assert!(result.presence.shared.is_empty());
-        assert!(result.status_error.is_none());
-        assert_eq!(
-            result.offline_undelivered,
-            vec![BTreeMap::from([
-                ("pubkey".into(), key.to_hex()),
-                ("npub".into(), nosblox_social::npub(&key))
-            ])]
-        );
-        assert_eq!(
-            PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
-            PresenceSettings {
-                enabled,
-                shared: vec![]
-            }
-        );
-        let InvokeBody::Json(value) =
-            InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
-        else {
-            panic!("JSON");
-        };
-        assert_eq!(value.as_object().unwrap().len(), 3);
-        assert_eq!(value["presence"]["enabled"], enabled);
-        assert_eq!(value["offlineUndelivered"][0]["pubkey"], key.to_hex());
-        assert_eq!(
-            value["offlineUndelivered"][0]["npub"],
-            nosblox_social::npub(&key)
-        );
-        assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
-        let repeated = hub.presence_set(enabled, vec![]).await.unwrap();
-        assert!(repeated.offline_undelivered.is_empty());
-        assert_eq!(policy.attempted.lock().unwrap().len(), 2);
-        assert!(!dir.0.join("presence-outbound").exists());
-        hub.shutdown().await;
-    }
+async fn presence_rejected_offline_returns_public_failures_for_appear_offline() {
+    let policy = PresencePolicy::default();
+    let relay = policy_relay(policy.clone()).await;
+    let dir = TestDir::new();
+    let key = Keys::generate().public_key();
+    let hub = seeded_hub(
+        &dir,
+        dir.config(relay.url().await.as_str()),
+        &Keys::generate(),
+        &[key],
+    );
+    assert!(hub
+        .presence_set(false)
+        .await
+        .unwrap()
+        .status_error
+        .is_none());
+    policy.reject.store(true, Ordering::SeqCst);
+    let result = hub.presence_set(true).await.unwrap();
+    assert!(result.presence.appear_offline);
+    assert!(result.status_error.is_none());
+    assert_eq!(
+        result.offline_undelivered,
+        vec![BTreeMap::from([
+            ("pubkey".into(), key.to_hex()),
+            ("npub".into(), nosblox_social::npub(&key))
+        ])]
+    );
+    assert_eq!(
+        PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
+        PresenceSettings {
+            appear_offline: true
+        }
+    );
+    let InvokeBody::Json(value) = InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+    else {
+        panic!("JSON");
+    };
+    assert_eq!(value.as_object().unwrap().len(), 3);
+    assert_eq!(value["presence"]["appearOffline"], true);
+    assert_eq!(value["presence"].as_object().unwrap().len(), 5);
+    assert_eq!(value["offlineUndelivered"][0]["pubkey"], key.to_hex());
+    assert_eq!(
+        value["offlineUndelivered"][0]["npub"],
+        nosblox_social::npub(&key)
+    );
+    assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
+    let repeated = hub.presence_set(true).await.unwrap();
+    assert!(repeated.offline_undelivered.is_empty());
+    assert_eq!(policy.attempted.lock().unwrap().len(), 2);
+    assert!(!dir.0.join("presence-outbound").exists());
+    hub.shutdown().await;
+    assert_eq!(policy.attempted.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
-async fn presence_rejected_offline_unfollow_returns_failures_and_revokes_once() {
+async fn presence_rejected_offline_unfollow_returns_failures_and_sends_once() {
     let policy = PresencePolicy::default();
     let relay = policy_relay(policy.clone()).await;
     let dir = TestDir::new();
     let friend = Keys::generate().public_key();
-    let hub = SocialHub::from_loaded(
+    let hub = seeded_hub(
+        &dir,
         dir.config(relay.url().await.as_str()),
-        LoadedIdentity::Local(Keys::generate()),
-        Arc::new(Packages::default()),
+        &Keys::generate(),
+        &[friend],
     );
-    hub.social_follow(friend.to_hex(), None).await.unwrap();
-    hub.presence_set(true, vec![friend.to_hex()]).await.unwrap();
+    hub.presence_set(false).await.unwrap();
     policy.reject.store(true, Ordering::SeqCst);
     let result = hub.social_unfollow(friend.to_hex()).await.unwrap();
     assert!(result.snapshot.contacts.is_empty());
@@ -1225,11 +1393,13 @@ async fn presence_rejected_offline_unfollow_returns_failures_and_revokes_once() 
         nosblox_social::npub(&friend)
     );
     assert_eq!(value["offlineUndelivered"][0].as_object().unwrap().len(), 2);
-    assert!(hub.presence_get().await.unwrap().shared.is_empty());
-    assert!(PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
-        .unwrap()
-        .shared
-        .is_empty());
+    // An unfollow never changes the status choice.
+    assert!(!hub.presence_get().await.unwrap().appear_offline);
+    assert!(
+        !PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
+            .unwrap()
+            .appear_offline
+    );
     assert!(hub
         .social_unfollow(friend.to_hex())
         .await
@@ -1242,101 +1412,87 @@ async fn presence_rejected_offline_unfollow_returns_failures_and_revokes_once() 
 
 #[tokio::test]
 async fn presence_offline_delivery_fixture_reports_rejection_and_keeps_choices() {
-    for enabled in [false, true] {
-        for accepted in [false, true] {
-            let dir = TestDir::new();
-            let owner = Keys::generate();
-            let friend = Keys::generate().public_key();
-            let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
-            stored.contacts_event = Some(
-                EventBuilder::new(Kind::ContactList, "")
-                    .tags([Tag::public_key(friend)])
-                    .finalize(&owner)
-                    .unwrap(),
-            );
-            nosblox_social::snapshot::SnapshotStore::new(&dir.0)
-                .save(&stored)
-                .unwrap();
-            let mut config = dir.config("ws://127.0.0.1:9");
-            config.timeout = Duration::from_millis(100);
-            let hub = SocialHub::from_loaded(
-                config,
-                LoadedIdentity::Local(owner),
-                Arc::new(Packages::default()),
-            );
-            let attempts = Arc::new(Mutex::new(Vec::new()));
-            let recorded = attempts.clone();
-            hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
-                let recorded = recorded.clone();
-                Box::pin(async move {
-                    recorded.lock().unwrap().push((key.clone(), state));
-                    let recipient = nosblox_social::parse_public_key(&key).unwrap();
-                    Ok(nosblox_social::PresenceReport {
-                        recipients: vec![nosblox_social::SendReport {
-                            message_id: new_id(),
-                            recipient_npub: nosblox_social::npub(&recipient),
-                            accepted_by: if state != PresenceState::Offline || accepted {
-                                vec!["wss://accepted.test".into()]
-                            } else {
-                                vec![]
-                            },
-                            rejected_by: vec![nosblox_social::RelayFailure {
-                                url: "wss://rejected.test".into(),
-                                error: "fixture rejection".into(),
-                            }],
-                            inbox_source: "fallback".into(),
+    for accepted in [false, true] {
+        let dir = TestDir::new();
+        let owner = Keys::generate();
+        let friend = Keys::generate();
+        let hub = offline_hub_with(
+            &dir,
+            &owner,
+            std::slice::from_ref(&friend),
+            Duration::from_millis(100),
+        );
+        let friend = friend.public_key();
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let recorded = attempts.clone();
+        hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push((key.clone(), state));
+                let recipient = nosblox_social::parse_public_key(&key).unwrap();
+                Ok(nosblox_social::PresenceReport {
+                    recipients: vec![nosblox_social::SendReport {
+                        message_id: new_id(),
+                        recipient_npub: nosblox_social::npub(&recipient),
+                        accepted_by: if state != PresenceState::Offline || accepted {
+                            vec!["wss://accepted.test".into()]
+                        } else {
+                            vec![]
+                        },
+                        rejected_by: vec![nosblox_social::RelayFailure {
+                            url: "wss://rejected.test".into(),
+                            error: "fixture rejection".into(),
                         }],
-                    })
+                        inbox_source: "fallback".into(),
+                    }],
                 })
-            }));
-            hub.presence_set(true, vec![friend.to_hex()]).await.unwrap();
-            let result = hub.presence_set(enabled, vec![]).await.unwrap();
-            assert_eq!(result.presence.enabled, enabled);
-            assert!(result.presence.shared.is_empty());
-            let expected = if accepted {
-                vec![]
-            } else {
-                vec![BTreeMap::from([
-                    ("pubkey".into(), friend.to_hex()),
-                    ("npub".into(), nosblox_social::npub(&friend)),
-                ])]
-            };
-            assert_eq!(result.offline_undelivered, expected);
-            let InvokeBody::Json(value) =
-                InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
-            else {
-                panic!("JSON");
-            };
+            })
+        }));
+        hub.presence_set(false).await.unwrap();
+        let result = hub.presence_set(true).await.unwrap();
+        assert!(result.presence.appear_offline);
+        let expected = if accepted {
+            vec![]
+        } else {
+            vec![BTreeMap::from([
+                ("pubkey".into(), friend.to_hex()),
+                ("npub".into(), nosblox_social::npub(&friend)),
+            ])]
+        };
+        assert_eq!(result.offline_undelivered, expected);
+        let InvokeBody::Json(value) =
+            InvokeBody::Json(result.body().unwrap().deserialize().unwrap())
+        else {
+            panic!("JSON");
+        };
+        assert_eq!(
+            value["offlineUndelivered"].as_array().unwrap().len(),
+            usize::from(!accepted)
+        );
+        if !accepted {
+            assert_eq!(value["offlineUndelivered"][0]["pubkey"], friend.to_hex());
             assert_eq!(
-                value["offlineUndelivered"].as_array().unwrap().len(),
-                usize::from(!accepted)
+                value["offlineUndelivered"][0]["npub"],
+                nosblox_social::npub(&friend)
             );
-            if !accepted {
-                assert_eq!(value["offlineUndelivered"][0]["pubkey"], friend.to_hex());
-                assert_eq!(
-                    value["offlineUndelivered"][0]["npub"],
-                    nosblox_social::npub(&friend)
-                );
-            }
-            assert_eq!(
-                PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
-                PresenceSettings {
-                    enabled,
-                    shared: vec![]
-                }
-            );
-            hub.presence_set(enabled, vec![]).await.unwrap();
-            assert_eq!(
-                attempts
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, state)| *state == PresenceState::Offline)
-                    .count(),
-                1
-            );
-            hub.shutdown().await;
         }
+        assert_eq!(
+            PresenceSettings::load(&dir.0.join(SETTINGS_FILE)).unwrap(),
+            PresenceSettings {
+                appear_offline: true
+            }
+        );
+        hub.presence_set(true).await.unwrap();
+        assert_eq!(
+            attempts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, state)| *state == PresenceState::Offline)
+                .count(),
+            1
+        );
+        hub.shutdown().await;
     }
 }
 
@@ -1356,17 +1512,10 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
     let owner = Keys::generate();
     let mut config = da.config(&url);
     config.timeout = Duration::from_secs(2);
-    let packages = Arc::new(Packages::default());
-    let a = SocialHub::from_loaded(
-        config,
-        LoadedIdentity::Local(owner.clone()),
-        packages.clone(),
-    );
-    let b = SocialHub::from_loaded(
-        db.config(&url),
-        LoadedIdentity::Local(reachable.clone()),
-        Arc::new(Packages::default()),
-    );
+    let a = hub_with(config, LoadedIdentity::Local(owner.clone()));
+    let b = hub_with(db.config(&url), LoadedIdentity::Local(reachable.clone()));
+    a.presence_set(false).await.unwrap();
+    b.presence_set(false).await.unwrap();
     a.social_follow(stalled.public_key().to_hex(), None)
         .await
         .unwrap();
@@ -1376,18 +1525,17 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
     b.social_follow(owner.public_key().to_hex(), None)
         .await
         .unwrap();
-    b.presence_set(true, vec![]).await.unwrap();
-    let shared = vec![
-        stalled.public_key().to_hex(),
-        reachable.public_key().to_hex(),
-    ];
-    a.presence_set(true, shared.clone()).await.unwrap();
+    follow_back(&url, owner.public_key(), std::slice::from_ref(&stalled)).await;
+    a.social_sync().await.unwrap();
+    let shared = hex(&[stalled.clone(), reachable.clone()]);
+    assert_eq!(friends(&a.presence_snapshot().await.unwrap()), shared);
+    a.presence_set(false).await.unwrap();
     let npub = nosblox_social::npub(&owner.public_key());
     sees(&b, &npub, ContactPresenceState::Online).await;
+    let first = sent_at(&b, &npub).await;
     // Refresh status must also be independent. Let the receive rate limit pass.
     tokio::time::sleep(Duration::from_secs(11)).await;
     policy.stall.store(true, Ordering::SeqCst);
-    packages.0.store(true, Ordering::SeqCst);
     let hub = a.clone();
     let refresh = tauri::async_runtime::spawn(async move {
         let _mutation = hub.identity_mutation.lock().await;
@@ -1397,10 +1545,11 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
     // The stalled send times out (2 s) and retires its sender; a fresh sender
     // then reaches the second friend in the same refresh.
     // 20 s, not 8: under full-suite load on both machines 8 s was too short.
-    sees_within(
+    sees_after(
         &b,
         &npub,
-        ContactPresenceState::Playing,
+        ContactPresenceState::Online,
+        first,
         Duration::from_secs(20),
     )
     .await;
@@ -1410,7 +1559,7 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
         .unwrap_err()
         .starts_with("PRESENCE_DELIVERY:"));
     let hub = a.clone();
-    let disable = tauri::async_runtime::spawn(async move { hub.presence_set(false, shared).await });
+    let hide = tauri::async_runtime::spawn(async move { hub.presence_set(true).await });
     sees_within(
         &b,
         &npub,
@@ -1418,8 +1567,8 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
         Duration::from_secs(20),
     )
     .await;
-    let result = disable.await.unwrap().unwrap();
-    assert!(!result.presence.enabled);
+    let result = hide.await.unwrap().unwrap();
+    assert!(result.presence.appear_offline);
     assert_eq!(
         result.offline_undelivered,
         vec![BTreeMap::from([
@@ -1431,8 +1580,12 @@ async fn presence_offline_and_refresh_reach_second_friend_while_first_relay_stal
     b.shutdown().await;
 }
 
+/// The owner unfollows a friend from another app. The next sync notices it,
+/// the friend gets Offline once, and later refreshes skip them. A failing
+/// settings save plays no part: a social change saves no status choice.
+/// Following them again makes them a friend again at once.
 #[tokio::test]
-async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save_fails() {
+async fn presence_synced_unfollow_delivers_offline_once_even_when_save_fails() {
     let policy = PresencePolicy::default();
     let relay = policy_relay(policy.clone()).await;
     let url = relay.url().await.to_string();
@@ -1441,93 +1594,219 @@ async fn presence_synced_unfollow_delivers_offline_before_pruning_even_when_save
     let owner = Keys::generate();
     let bob_keys = Keys::generate();
     let bob = bob_keys.public_key();
-    let packages = Arc::new(Packages::default());
-    packages.0.store(true, Ordering::SeqCst);
-    let hub = SocialHub::from_loaded(
-        dir.config(&url),
-        LoadedIdentity::Local(owner.clone()),
-        packages.clone(),
-    );
-    let friend = SocialHub::from_loaded(
-        friend_dir.config(&url),
-        LoadedIdentity::Local(bob_keys),
-        Arc::new(Packages::default()),
-    );
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner.clone()));
+    let friend = hub_with(friend_dir.config(&url), LoadedIdentity::Local(bob_keys));
+    hub.presence_set(false).await.unwrap();
+    friend.presence_set(false).await.unwrap();
     hub.social_follow(bob.to_hex(), None).await.unwrap();
     friend
         .social_follow(owner.public_key().to_hex(), None)
         .await
         .unwrap();
-    friend.presence_set(true, vec![]).await.unwrap();
-    hub.presence_set(true, vec![bob.to_hex()]).await.unwrap();
+    hub.social_sync().await.unwrap();
+    let to_bob = || {
+        policy
+            .attempted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| **key == bob.to_hex())
+            .count()
+    };
+    assert_eq!(to_bob(), 0);
+    hub.presence_set(false).await.unwrap();
     let owner_npub = nosblox_social::npub(&owner.public_key());
-    sees(&friend, &owner_npub, ContactPresenceState::Playing).await;
-    let publisher = nostr_sdk::client::Client::default();
-    publisher.add_relay(&url).await.unwrap();
-    publisher.connect().await;
-    let remove = EventBuilder::new(Kind::ContactList, "")
-        .custom_created_at(Timestamp::from_secs(nosblox_social::util::unix_now() + 2))
-        .finalize(&owner)
-        .unwrap();
-    publisher.send_event(&remove).await.unwrap();
+    sees(&friend, &owner_npub, ContactPresenceState::Online).await;
+    assert_eq!(to_bob(), 1);
+    let remove = follow_list(&owner, &[], now() + 2);
+    publish(&url, vec![remove]).await;
     hub.presence.lock().unwrap().fail_save = true;
-    // The sync applied, so it reports success; the save error is settingsError.
     hub.social_sync().await.unwrap();
     sees(&friend, &owner_npub, ContactPresenceState::Offline).await;
-    assert_eq!(
-        policy.attempted.lock().unwrap().as_slice(),
-        &[bob.to_hex(), bob.to_hex()]
-    );
+    assert_eq!(to_bob(), 2);
     assert!(hub.presence_snapshot().await.unwrap().contacts.is_empty());
-    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
-    assert!(hub
-        .presence_get()
-        .await
-        .unwrap()
-        .settings_error
-        .unwrap()
-        .starts_with("IO:"));
-    policy.attempted.lock().unwrap().clear();
-    packages.0.store(true, Ordering::SeqCst);
+    assert!(hub.presence_get().await.unwrap().settings_error.is_none());
     let signal = hub.signal.lock().await.clone().unwrap();
-    hub.refresh_presence_with(signal).await.unwrap();
-    assert!(policy.attempted.lock().unwrap().is_empty());
+    hub.refresh_presence_with(signal.clone()).await.unwrap();
+    hub.social_sync().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(to_bob(), 2, "a lost friend got a status again");
     hub.presence.lock().unwrap().fail_save = false;
-    // Following Bob again does not restore the revoked selection, even though
-    // the on-disk file still contained it before this successful change.
+    // Bob still follows the owner: following him again makes him a friend.
     hub.social_follow(bob.to_hex(), None).await.unwrap();
-    assert!(PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
-        .unwrap()
-        .shared
-        .is_empty());
-    assert!(hub.presence_get().await.unwrap().shared.is_empty());
-    assert!(policy.attempted.lock().unwrap().is_empty());
-    // Unfollowing a picked friend also reports the unfollow, not the save error.
-    hub.presence_set(true, vec![bob.to_hex()]).await.unwrap();
+    assert_eq!(
+        friends(&hub.presence_snapshot().await.unwrap()),
+        vec![bob.to_hex()]
+    );
+    hub.refresh_presence_with(signal).await.unwrap();
+    assert_eq!(to_bob(), 3);
+    // Unfollowing him here also reports the unfollow, not a save error.
     hub.presence.lock().unwrap().fail_save = true;
-    hub.social_unfollow(bob.to_hex()).await.unwrap();
+    let result = hub.social_unfollow(bob.to_hex()).await.unwrap();
+    assert!(result.offline_undelivered.is_empty());
     assert!(hub.presence_snapshot().await.unwrap().contacts.is_empty());
-    assert!(hub
-        .presence_get()
-        .await
-        .unwrap()
-        .settings_error
-        .unwrap()
-        .starts_with("IO:"));
+    assert_eq!(to_bob(), 4);
+    assert!(hub.presence_get().await.unwrap().settings_error.is_none());
     hub.shutdown().await;
     friend.shutdown().await;
-    publisher.shutdown().await;
+    assert_eq!(to_bob(), 4);
+}
+
+/// A friend removes their follow of the owner. The sync notices it: they get
+/// Offline once, then nothing, while the other friend still gets the status.
+#[tokio::test]
+async fn presence_a_friend_lost_at_sync_gets_offline_once() {
+    let relay = relay_on_free_port(|builder| builder).await;
+    let url = relay.url().await.to_string();
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let (bob, carol) = (Keys::generate(), Keys::generate());
+    let (bob_hex, carol_hex) = (bob.public_key().to_hex(), carol.public_key().to_hex());
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner.clone()));
+    let sent = record_sends(&hub);
+    hub.presence_set(false).await.unwrap();
+    hub.social_follow(bob_hex.clone(), None).await.unwrap();
+    hub.social_follow(carol_hex.clone(), None).await.unwrap();
+    follow_back(&url, owner.public_key(), &[bob.clone(), carol.clone()]).await;
+    hub.social_sync().await.unwrap();
+    assert!(sent.lock().unwrap().is_empty());
+    hub.presence_set(false).await.unwrap();
+    let keys = hex(&[bob.clone(), carol.clone()]);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        keys.iter()
+            .map(|key| (key.clone(), PresenceState::Online))
+            .collect::<Vec<_>>()
+    );
+    sent.lock().unwrap().clear();
+    // Bob's newer follow list no longer names the owner.
+    publish(&url, vec![follow_list(&bob, &[], now() + 2)]).await;
+    hub.social_sync().await.unwrap();
+    let snapshot = hub.presence_snapshot().await.unwrap();
+    let bob_contact = snapshot
+        .contacts
+        .iter()
+        .find(|contact| contact.pubkey == bob_hex)
+        .unwrap();
+    assert!(
+        !bob_contact.follows_me,
+        "Bob is still a contact, not a friend"
+    );
+    assert_eq!(friends(&snapshot), vec![carol_hex.clone()]);
+    // The change cut the refresh; it resumes for the friend who is left.
+    until("the refresh resumed for Carol", || {
+        sent.lock()
+            .unwrap()
+            .contains(&(carol_hex.clone(), PresenceState::Online))
+    })
+    .await;
+    let to_bob = |sent: &Sent| {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| *key == bob_hex)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        to_bob(&sent),
+        vec![(bob_hex.clone(), PresenceState::Offline)]
+    );
+    // Once: another sync and a refresh send Bob nothing.
+    sent.lock().unwrap().clear();
+    hub.social_sync().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let signal = hub.signal.lock().await.clone().unwrap();
+    hub.refresh_presence_with(signal).await.unwrap();
+    assert!(to_bob(&sent).is_empty());
+    assert!(sent
+        .lock()
+        .unwrap()
+        .contains(&(carol_hex.clone(), PresenceState::Online)));
+    sent.lock().unwrap().clear();
+    hub.shutdown().await;
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![(carol_hex, PresenceState::Offline)]
+    );
+}
+
+/// Only mutual follows get the status: a contact who does not follow back,
+/// and a follower the owner does not follow, get nothing, not even at exit.
+#[tokio::test]
+async fn presence_one_way_follows_and_followers_get_no_status() {
+    let relay = relay_on_free_port(|builder| builder).await;
+    let url = relay.url().await.to_string();
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let (bob, carol, dave) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let bob_hex = bob.public_key().to_hex();
+    let hub = hub_with(dir.config(&url), LoadedIdentity::Local(owner.clone()));
+    let sent = record_sends(&hub);
+    hub.presence_set(false).await.unwrap();
+    hub.social_follow(bob_hex.clone(), None).await.unwrap();
+    hub.social_follow(carol.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    // Bob follows back; Dave follows the owner, who does not follow Dave.
+    follow_back(&url, owner.public_key(), &[bob, dave.clone()]).await;
+    hub.social_sync().await.unwrap();
+    let snapshot = hub.presence_snapshot().await.unwrap();
+    assert_eq!(snapshot.contacts.len(), 2);
+    for contact in &snapshot.contacts {
+        assert_eq!(contact.follows_me, contact.pubkey == bob_hex);
+    }
+    assert_eq!(snapshot.followers.len(), 1);
+    assert_eq!(snapshot.followers[0].pubkey, dave.public_key().to_hex());
+    assert_eq!(friends(&snapshot), vec![bob_hex.clone()]);
+    hub.presence_set(false).await.unwrap();
+    let signal = hub.signal.lock().await.clone().unwrap();
+    hub.refresh_presence_with(signal).await.unwrap();
+    hub.shutdown().await;
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec![
+            (bob_hex.clone(), PresenceState::Online),
+            (bob_hex.clone(), PresenceState::Online),
+            (bob_hex, PresenceState::Offline),
+        ]
+    );
+}
+
+/// The 64-friend cap holds for the automatic recipients: the first 64 friends
+/// in key order get the status, and the same 64 get Offline at exit.
+#[tokio::test]
+async fn presence_automatic_recipients_hold_the_64_friend_cap() {
+    let dir = TestDir::new();
+    let owner = Keys::generate();
+    let peers: Vec<Keys> = (0..65).map(|_| Keys::generate()).collect();
+    let hub = offline_hub_with(&dir, &owner, &peers, Duration::from_secs(2));
+    hub.presence.lock().unwrap().start = Some(Arc::new(|| Box::pin(async { Ok(()) })));
+    let sent = record_sends(&hub);
+    let result = hub.presence_set(false).await.unwrap();
+    assert_eq!(result.status_error, None);
+    let first = hex(&peers)[..64].to_vec();
+    let keys = |state: PresenceState| {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, sent)| *sent == state)
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(PresenceState::Online), first);
+    hub.shutdown().await;
+    assert_eq!(keys(PresenceState::Offline), first);
 }
 
 #[tokio::test]
 async fn presence_task_stops_and_resets_at_the_identity_lifecycle_boundary() {
     let dir = TestDir::new();
-    let hub = SocialHub::from_loaded(
+    let hub = hub_with(
         dir.config("ws://127.0.0.1:9"),
         LoadedIdentity::Local(Keys::generate()),
-        Arc::new(Packages::default()),
     );
-    hub.presence.lock().unwrap().settings.enabled = true;
+    hub.presence.lock().unwrap().settings.appear_offline = true;
     hub.start_presence_task();
     let abort = hub
         .presence
@@ -1543,7 +1822,8 @@ async fn presence_task_stops_and_resets_at_the_identity_lifecycle_boundary() {
     // This is the lifecycle operation used by identity change, removal and exit.
     hub.stop_service().await;
     assert!(hub.presence.lock().unwrap().task.is_none());
-    assert!(!hub.presence.lock().unwrap().settings.enabled);
+    // A different identity never inherits the previous player's choice.
+    assert!(!hub.presence.lock().unwrap().settings.appear_offline);
     assert!(hub.presence.lock().unwrap().owner.is_none());
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
     while !abort.is_finished() {
@@ -1555,16 +1835,14 @@ async fn presence_task_stops_and_resets_at_the_identity_lifecycle_boundary() {
     assert!(hub.presence.lock().unwrap().task.is_none());
 }
 
+/// A refused subscription is reported, the choice is still saved, and Appear
+/// offline keeps the task: friends' status is still asked for.
 #[tokio::test]
-async fn presence_enable_failure_keeps_saved_consent_visible_and_disable_stops_task() {
+async fn presence_subscription_failure_is_reported_and_appear_offline_keeps_the_task() {
     let dir = TestDir::new();
     let mut config = dir.config("ws://127.0.0.1:9");
     config.timeout = Duration::from_millis(100);
-    let hub = SocialHub::from_loaded(
-        config,
-        LoadedIdentity::Local(Keys::generate()),
-        Arc::new(Packages::default()),
-    );
+    let hub = hub_with(config, LoadedIdentity::Local(Keys::generate()));
     hub.presence_get().await.unwrap();
     // Force a deterministic subscription refusal, independent of whether the
     // SDK queues a subscribe request for a disconnected socket.
@@ -1576,27 +1854,21 @@ async fn presence_enable_failure_keeps_saved_consent_visible_and_disable_stops_t
         .set_relays(vec![])
         .await
         .unwrap();
-    assert!(hub
-        .presence_set(true, vec![])
-        .await
-        .unwrap()
-        .status_error
-        .is_some());
-    assert!(
-        PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
-            .unwrap()
-            .enabled
+    let online = hub.presence_set(false).await.unwrap();
+    assert!(online.status_error.is_some());
+    assert!(!online.presence.appear_offline && !online.presence.live);
+    let path = dir.0.join(SETTINGS_FILE);
+    assert_eq!(
+        PresenceSettings::load(&path).unwrap(),
+        PresenceSettings::default()
     );
-    assert!(hub.presence_get().await.unwrap().enabled);
+    assert!(path.is_file());
     assert!(hub.presence.lock().unwrap().task.is_some());
-    let disabled = hub.presence_set(false, vec![]).await.unwrap();
-    assert!(!disabled.presence.enabled && !disabled.presence.live);
-    assert!(hub.presence.lock().unwrap().task.is_none());
-    assert!(
-        !PresenceSettings::load(&dir.0.join(SETTINGS_FILE))
-            .unwrap()
-            .enabled
-    );
+    let hidden = hub.presence_set(true).await.unwrap();
+    assert!(hidden.presence.appear_offline && !hidden.presence.live);
+    assert!(hidden.status_error.is_some(), "receiving still failed");
+    assert!(hub.presence.lock().unwrap().task.is_some());
+    assert!(PresenceSettings::load(&path).unwrap().appear_offline);
     hub.shutdown().await;
 }
 
@@ -1610,13 +1882,24 @@ async fn sees_within(
     state: ContactPresenceState,
     within: Duration,
 ) {
+    sees_after(hub, npub, state, 0, within).await
+}
+
+/// Waits until `hub` shows `npub` in `state`, sent after `after` (Unix seconds).
+async fn sees_after(
+    hub: &Arc<SocialHub>,
+    npub: &str,
+    state: ContactPresenceState,
+    after: u64,
+    within: Duration,
+) {
     let deadline = std::time::Instant::now() + within;
     loop {
         let view = hub.presence_get().await.unwrap();
         if view
             .contacts
             .iter()
-            .any(|entry| entry.npub == npub && entry.state == state)
+            .any(|entry| entry.npub == npub && entry.state == state && entry.sent_at > after)
         {
             return;
         }
@@ -1628,32 +1911,125 @@ async fn sees_within(
     }
 }
 
+/// When `hub` received the status of `npub` it shows now.
+async fn sent_at(hub: &Arc<SocialHub>, npub: &str) -> u64 {
+    hub.presence_get()
+        .await
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|entry| entry.npub == npub)
+        .expect("a received status")
+        .sent_at
+}
+
+/// Two friends. Appear offline sends Offline once, then nothing, on demand or
+/// on the timer, and the player still receives the friend's status, which
+/// reads as Online even when an older app sends Playing.
 #[tokio::test]
-async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() {
-    let relay = relay_on_free_port(|builder| builder).await;
+async fn presence_appear_offline_sends_offline_once_then_nothing_and_still_receives() {
+    let policy = PresencePolicy::default();
+    let relay = policy_relay(policy.clone()).await;
     let url = relay.url().await.to_string();
-    let da = TestDir::new();
-    let db = TestDir::new();
-    let ka = Keys::generate();
-    let kb = Keys::generate();
-    let packages = Arc::new(Packages::default());
-    let a = SocialHub::from_loaded(
-        da.config(&url),
-        LoadedIdentity::Local(ka.clone()),
-        packages.clone(),
-    );
-    let b = SocialHub::from_loaded(
-        db.config(&url),
-        LoadedIdentity::Local(kb.clone()),
-        Arc::new(Packages::default()),
-    );
+    let (da, db) = (TestDir::new(), TestDir::new());
+    let (ka, kb) = (Keys::generate(), Keys::generate());
+    let a = hub_with(da.config(&url), LoadedIdentity::Local(ka.clone()));
+    let b = hub_with(db.config(&url), LoadedIdentity::Local(kb.clone()));
+    a.presence_set(false).await.unwrap();
+    b.presence_set(false).await.unwrap();
     a.social_follow(kb.public_key().to_hex(), None)
         .await
         .unwrap();
     b.social_follow(ka.public_key().to_hex(), None)
         .await
         .unwrap();
-    let shared = vec![kb.public_key().to_hex()];
+    a.social_sync().await.unwrap();
+    b.social_sync().await.unwrap();
+    let (a_npub, b_npub) = (
+        nosblox_social::npub(&ka.public_key()),
+        nosblox_social::npub(&kb.public_key()),
+    );
+    let to_b = || {
+        policy
+            .attempted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| **key == kb.public_key().to_hex())
+            .count()
+    };
+    a.presence_set(false).await.unwrap();
+    b.presence_set(false).await.unwrap();
+    sees(&b, &a_npub, ContactPresenceState::Online).await;
+    sees(&a, &b_npub, ContactPresenceState::Online).await;
+    assert_eq!(to_b(), 1);
+    let hidden = a.presence_set(true).await.unwrap();
+    assert!(hidden.presence.appear_offline);
+    assert!(hidden.offline_undelivered.is_empty());
+    assert!(hidden.status_error.is_none());
+    sees(&b, &a_npub, ContactPresenceState::Offline).await;
+    assert_eq!(to_b(), 2);
+    // Later refreshes send nothing: on demand, and on the timer.
+    a.refresh_presence_now().await.unwrap();
+    let signal = a.signal.lock().await.clone().unwrap();
+    a.refresh_presence_with(signal).await.unwrap();
+    a.stop_presence_task();
+    a.presence.lock().unwrap().refresh = Some(Duration::from_millis(100));
+    a.start_presence_task();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(to_b(), 2, "a status was sent while appearing offline");
+    a.stop_presence_task();
+    a.presence.lock().unwrap().refresh = Some(QUIET);
+    a.start_presence_task();
+    // The friend's status is still received.
+    let view = a.presence_get().await.unwrap();
+    assert!(view.appear_offline && view.live);
+    let before = sent_at(&a, &b_npub).await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let signal = b.signal.lock().await.clone().unwrap();
+    let report = signal
+        .send_presence(
+            &[ka.public_key()],
+            PresenceState::Playing,
+            Some("skycraft".into()),
+            Some("SkyCraft".into()),
+        )
+        .await
+        .unwrap();
+    presence_delivery(report).unwrap();
+    sees_after(
+        &a,
+        &b_npub,
+        ContactPresenceState::Online,
+        before,
+        Duration::from_secs(5),
+    )
+    .await;
+    let seen = a
+        .presence_get()
+        .await
+        .unwrap()
+        .contacts
+        .into_iter()
+        .find(|entry| entry.npub == b_npub)
+        .unwrap();
+    assert_eq!((seen.package_id, seen.package_title), (None, None));
+    // Exit while appearing offline sends nothing either.
+    a.shutdown().await;
+    assert_eq!(to_b(), 2);
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn presence_two_hubs_online_appear_offline_unfollow_and_restart() {
+    let relay = relay_on_free_port(|builder| builder).await;
+    let url = relay.url().await.to_string();
+    let da = TestDir::new();
+    let db = TestDir::new();
+    let ka = Keys::generate();
+    let kb = Keys::generate();
+    let a = hub_with(da.config(&url), LoadedIdentity::Local(ka.clone()));
+    let b = hub_with(db.config(&url), LoadedIdentity::Local(kb.clone()));
     let npub = nosblox_social::npub(&ka.public_key());
     let observer = nostr_sdk::client::Client::default();
     observer.add_relay(&url).await.unwrap();
@@ -1670,64 +2046,11 @@ async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() 
         ))
         .await
         .unwrap();
-    assert!(!a.presence_get().await.unwrap().enabled);
-    assert!(a.presence.lock().unwrap().task.is_none());
-    b.presence_set(true, vec![]).await.unwrap();
-    a.presence_set(true, shared.clone()).await.unwrap();
-    assert!(a.presence.lock().unwrap().task.is_some());
-    sees(&b, &npub, ContactPresenceState::Online).await;
-    // The crate's per-sender rate limit is 10 s. Expected states come from S5.
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    packages.0.store(true, Ordering::SeqCst);
-    a.refresh_presence_with(a.signal.lock().await.clone().unwrap())
-        .await
-        .unwrap();
-    sees(&b, &npub, ContactPresenceState::Playing).await;
-    let status = b
-        .presence_get()
-        .await
-        .unwrap()
-        .contacts
-        .into_iter()
-        .find(|entry| entry.npub == npub)
-        .unwrap();
-    assert_eq!(status.package_id.as_deref(), Some("skycraft"));
-    assert_eq!(status.package_title.as_deref(), Some("SkyCraft"));
-    a.presence_set(true, vec![]).await.unwrap();
-    sees(&b, &npub, ContactPresenceState::Offline).await;
-    a.presence_set(false, vec![]).await.unwrap();
-    assert!(a.presence.lock().unwrap().task.is_none());
-    assert!(!a.signal.lock().await.as_ref().unwrap().presence_live());
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    a.presence_set(true, shared.clone()).await.unwrap();
-    sees(&b, &npub, ContactPresenceState::Playing).await;
-    a.shutdown().await;
-    sees(&b, &npub, ContactPresenceState::Offline).await;
-    // A cold settings command must not first restore/announce online status.
-    let a = SocialHub::from_loaded(
-        da.config(&url),
-        LoadedIdentity::Local(ka.clone()),
-        packages.clone(),
-    );
-    a.presence_set(false, shared.clone()).await.unwrap();
-    sees(&b, &npub, ContactPresenceState::Offline).await;
-    // Repeating off must not send another offline wrap.
-    a.presence_set(false, shared.clone()).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    a.presence_set(true, shared.clone()).await.unwrap();
-    sees(&b, &npub, ContactPresenceState::Playing).await;
-    a.social_unfollow(shared[0].clone()).await.unwrap();
-    sees(&b, &npub, ContactPresenceState::Offline).await;
-    assert!(PresenceSettings::load(&da.0.join(SETTINGS_FILE))
-        .unwrap()
-        .shared
-        .is_empty());
-    a.shutdown().await;
-    assert!(a.presence.lock().unwrap().task.is_none());
-    let restarted = SocialHub::from_loaded(da.config(&url), LoadedIdentity::Local(ka), packages);
-    assert!(restarted.presence_get().await.unwrap().enabled);
-    assert!(restarted.presence.lock().unwrap().task.is_some());
-    restarted.shutdown().await;
+    // Each phase on the heap: debug builds give one async fn a stack frame for
+    // every future it creates, and the whole test overflowed a test thread.
+    Box::pin(two_hubs_befriend(&a, &b, &ka, &kb)).await;
+    Box::pin(two_hubs_first_session(&a, &b, &npub)).await;
+    Box::pin(two_hubs_second_session(&da, &url, &ka, &kb, &b, &npub)).await;
     b.shutdown().await;
     let mut wraps = BTreeSet::new();
     while let Ok(Some(notification)) = tokio::time::timeout(
@@ -1744,47 +2067,126 @@ async fn presence_two_hubs_online_playing_unpick_disable_unfollow_and_restart() 
             }
         }
     }
-    // Online, playing, unpick-offline, playing, shutdown-offline, cold-disable
-    // offline, playing, unfollow-offline. Receive-only and repeated off send none.
+    // Online, refresh, appear-offline, online, shutdown-offline, cold appear
+    // offline, online, unfollow-offline. Repeated Appear offline, the exit
+    // without friends and the restart without friends send none.
     assert_eq!(wraps.len(), 8);
     observer.shutdown().await;
 }
 
-// No relay URLs: these tests never open a socket. Only status I/O is injected.
+async fn two_hubs_befriend(a: &Arc<SocialHub>, b: &Arc<SocialHub>, ka: &Keys, kb: &Keys) {
+    // Neither has a friend yet: the first command of each sends nothing.
+    a.presence_set(false).await.unwrap();
+    b.presence_set(false).await.unwrap();
+    a.social_follow(kb.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    b.social_follow(ka.public_key().to_hex(), None)
+        .await
+        .unwrap();
+    a.social_sync().await.unwrap();
+    b.social_sync().await.unwrap();
+}
+
+/// Online, a refresh, Appear offline (twice), Online again, then exit.
+async fn two_hubs_first_session(a: &Arc<SocialHub>, b: &Arc<SocialHub>, npub: &str) {
+    assert!(!a.presence_get().await.unwrap().appear_offline);
+    assert!(a.presence.lock().unwrap().task.is_some());
+    a.presence_set(false).await.unwrap();
+    sees(b, npub, ContactPresenceState::Online).await;
+    // The crate's per-sender rate limit is 10 s. Expected states come from S5.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let first = sent_at(b, npub).await;
+    a.refresh_presence_with(a.signal.lock().await.clone().unwrap())
+        .await
+        .unwrap();
+    sees_after(
+        b,
+        npub,
+        ContactPresenceState::Online,
+        first,
+        Duration::from_secs(3),
+    )
+    .await;
+    a.presence_set(true).await.unwrap();
+    sees(b, npub, ContactPresenceState::Offline).await;
+    // Appearing offline keeps receiving.
+    assert!(a.presence.lock().unwrap().task.is_some());
+    assert!(a.signal.lock().await.as_ref().unwrap().presence_live());
+    // Repeating it sends no second Offline.
+    a.presence_set(true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let offline = sent_at(b, npub).await;
+    a.presence_set(false).await.unwrap();
+    sees_after(
+        b,
+        npub,
+        ContactPresenceState::Online,
+        offline,
+        Duration::from_secs(3),
+    )
+    .await;
+    a.shutdown().await;
+    sees(b, npub, ContactPresenceState::Offline).await;
+}
+
+/// A cold Appear offline, Online, an unfollow, exit and a restart.
+async fn two_hubs_second_session(
+    da: &TestDir,
+    url: &str,
+    ka: &Keys,
+    kb: &Keys,
+    b: &Arc<SocialHub>,
+    npub: &str,
+) {
+    // A cold Appear offline must not first restore and announce Online.
+    let a = hub_with(da.config(url), LoadedIdentity::Local(ka.clone()));
+    a.presence_set(true).await.unwrap();
+    sees(b, npub, ContactPresenceState::Offline).await;
+    // Repeating it must not send another offline wrap.
+    a.presence_set(true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    a.presence_set(false).await.unwrap();
+    sees(b, npub, ContactPresenceState::Online).await;
+    a.social_unfollow(kb.public_key().to_hex()).await.unwrap();
+    sees(b, npub, ContactPresenceState::Offline).await;
+    assert!(
+        !PresenceSettings::load(&da.0.join(SETTINGS_FILE))
+            .unwrap()
+            .appear_offline
+    );
+    // No friend is left: exit sends nothing.
+    a.shutdown().await;
+    assert!(a.presence.lock().unwrap().task.is_none());
+    let restarted = hub_with(da.config(url), LoadedIdentity::Local(ka.clone()));
+    assert!(!restarted.presence_get().await.unwrap().appear_offline);
+    assert!(restarted.presence.lock().unwrap().task.is_some());
+    restarted.shutdown().await;
+}
+
+// Without a relay URL these hubs never open a socket. Only status I/O is
+// injected. With one, social calls such as unfollow can apply.
 async fn hublock_hub(
     dir: &TestDir,
     count: usize,
     timeout: Duration,
-    packages: Arc<dyn PackageLookup>,
+    relay: Option<&str>,
 ) -> (Arc<SocialHub>, Vec<String>) {
     let owner = Keys::generate();
-    let mut keys: Vec<_> = (0..count)
-        .map(|_| Keys::generate().public_key().to_hex())
-        .collect();
-    keys.sort();
-    let mut stored = nosblox_social::snapshot::StoredSocial::empty(&owner.public_key());
-    stored.contacts_event = Some(
-        EventBuilder::new(Kind::ContactList, "")
-            .tags(
-                keys.iter()
-                    .map(|key| Tag::public_key(nosblox_social::parse_public_key(key).unwrap())),
-            )
-            .finalize(&owner)
-            .unwrap(),
-    );
-    nosblox_social::snapshot::SnapshotStore::new(&dir.0)
-        .save(&stored)
-        .unwrap();
-    let mut config = dir.config("unused");
-    config.default_relays.clear();
+    let peers: Vec<Keys> = (0..count).map(|_| Keys::generate()).collect();
+    let keys = hex(&peers);
+    let friends: Vec<PublicKey> = peers.iter().map(Keys::public_key).collect();
+    let mut config = dir.config(relay.unwrap_or("unused"));
+    if relay.is_none() {
+        config.default_relays.clear();
+    }
     config.timeout = timeout;
-    let hub = SocialHub::from_loaded(config, LoadedIdentity::Local(owner), packages);
-    hub.presence_get().await.unwrap();
+    let hub = seeded_hub(dir, config, &owner, &friends);
     hub.presence.lock().unwrap().start = Some(Arc::new(|| Box::pin(async { Ok(()) })));
     hub.presence.lock().unwrap().send = Some(Arc::new(|key, _| {
         Box::pin(async move { Ok(accepted(&key)) })
     }));
-    hub.presence_set(true, keys.clone()).await.unwrap();
+    hub.presence_set(false).await.unwrap();
     (hub, keys)
 }
 
@@ -1838,6 +2240,7 @@ fn hublock_ports(dir: &TestDir) -> crate::ports::Ports {
             catalog: dir.0.clone(),
             steam: None,
             data: Some(dir.0.join("data")),
+            op: None,
         },
         data: dir.0.join("data"),
         bounds: crate::ports::Bounds::default(),
@@ -1847,7 +2250,7 @@ fn hublock_ports(dir: &TestDir) -> crate::ports::Ports {
 async fn hublock_other_commands(hub: &Arc<SocialHub>, ports: crate::ports::Ports) {
     tokio::time::timeout(Duration::from_secs(2), async {
         hub.invites_get().await.unwrap();
-        assert_eq!(hub.sync_port_invites().await, 0);
+        assert!(hub.sync_port_invites().await.is_empty());
         crate::ports::stop(
             hub,
             &crate::ports::PortRuntime::default(),
@@ -1864,25 +2267,29 @@ async fn hublock_other_commands(hub: &Arc<SocialHub>, ports: crate::ports::Ports
 #[tokio::test]
 async fn hublock_offline_commands_keep_the_snapshot_and_leave_commands_free() {
     for action in [
-        "disable",
-        "unpick",
+        "appear-offline",
+        "appear-offline-save-failure",
         "unfollow",
         "unfollow-idle",
-        "unpick-save-failure",
     ] {
         let dir = TestDir::new();
         let ports = hublock_ports(&dir);
-        let (hub, keys) = hublock_hub(
-            &dir,
-            3,
-            Duration::from_secs(10),
-            Arc::new(Packages::default()),
-        )
-        .await;
+        // An unfollow applies only where a relay answers.
+        let unfollow = action.starts_with("unfollow");
+        let relay = if unfollow {
+            Some(relay_on_free_port(|builder| builder).await)
+        } else {
+            None
+        };
+        let url = match &relay {
+            Some(relay) => Some(relay.url().await.to_string()),
+            None => None,
+        };
+        let (hub, keys) = hublock_hub(&dir, 3, Duration::from_secs(10), url.as_deref()).await;
         if action == "unfollow-idle" {
             hub.stop_presence_task();
         }
-        if action == "unpick-save-failure" {
+        if action == "appear-offline-save-failure" {
             hub.presence.lock().unwrap().fail_save = true;
         }
         let gate = Arc::new(HublockGate::default());
@@ -1902,21 +2309,14 @@ async fn hublock_offline_commands_keep_the_snapshot_and_leave_commands_free() {
             let (hub, keys) = (hub.clone(), keys.clone());
             tokio::spawn(async move {
                 match action {
-                    "disable" => {
-                        hub.presence_set(false, keys).await.unwrap();
+                    "appear-offline" => {
+                        hub.presence_set(true).await.unwrap();
                     }
-                    "unpick" => {
-                        hub.presence_set(true, keys[1..].to_vec()).await.unwrap();
-                    }
-                    "unpick-save-failure" => {
-                        assert!(hub
-                            .presence_set(true, keys[2..].to_vec())
-                            .await
-                            .unwrap_err()
-                            .starts_with("IO:"));
+                    "appear-offline-save-failure" => {
+                        assert!(hub.presence_set(true).await.unwrap_err().starts_with("IO:"));
                     }
                     _ => {
-                        let _ = hub.social_unfollow(keys[0].clone()).await;
+                        hub.social_unfollow(keys[0].clone()).await.unwrap();
                     }
                 }
             })
@@ -1927,24 +2327,27 @@ async fn hublock_offline_commands_keep_the_snapshot_and_leave_commands_free() {
         .await;
         hublock_other_commands(&hub, ports).await;
         assert!(!gate.finished.load(Ordering::SeqCst));
-        assert!(
-            !hub.presence
-                .lock()
+        // The change already applies while its Offline is still on the way.
+        if unfollow {
+            assert!(!hub
+                .presence_snapshot()
+                .await
                 .unwrap()
-                .settings
-                .shared
-                .contains(&keys[0])
-                || action == "disable"
-        );
+                .contacts
+                .iter()
+                .any(|contact| contact.pubkey == keys[0]));
+        } else {
+            assert!(hub.presence.lock().unwrap().settings.appear_offline);
+        }
         gate.release.store(true, Ordering::SeqCst);
         task.await.unwrap();
         if action == "unfollow-idle" {
             assert!(hub.presence.lock().unwrap().task.is_some());
         }
-        let expected = match action {
-            "disable" => keys.clone(),
-            "unpick-save-failure" => keys[..2].to_vec(),
-            _ => keys[..1].to_vec(),
+        let expected = if unfollow {
+            keys[..1].to_vec()
+        } else {
+            keys.clone()
         };
         assert_eq!(*sent.lock().unwrap(), expected, "{action}");
         hub.presence.lock().unwrap().send = None;
@@ -1954,134 +2357,89 @@ async fn hublock_offline_commands_keep_the_snapshot_and_leave_commands_free() {
 
 #[tokio::test]
 async fn hublock_removed_friends_keep_old_admission_but_use_current_relays() {
-    let dir = TestDir::new();
-    let (hub, _) = hublock_hub(
-        &dir,
-        0,
-        Duration::from_millis(200),
-        Arc::new(Packages::default()),
-    )
-    .await;
-    let key = Keys::generate().public_key();
-    let service = hub.running_service().await.unwrap();
-    let mut previous = service.snapshot().await;
-    previous.contacts.push(nosblox_social::Contact {
-        pubkey: key.to_hex(),
-        npub: nosblox_social::npub(&key),
-        petname: None,
-        relay_hint: None,
-        profile: None,
-    });
-    previous.relays = vec![RelayEntry {
-        private: true,
-        plaintext_confirmed: true,
-        ..RelayEntry::public("wss://retired.invalid", true, true)
-    }];
-    hub.presence.lock().unwrap().settings.shared = vec![key.to_hex()];
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let record = sent.clone();
-    hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
-        assert_eq!(state, PresenceState::Offline);
-        record.lock().unwrap().push(key.clone());
-        Box::pin(async move { Ok(accepted(&key)) })
-    }));
-    let batch = {
-        let _lock = hub.identity_mutation.lock().await;
-        hub.supersede_presence().await;
-        hub.refresh_signal(&service, &previous, vec![])
-            .await
-            .unwrap()
-    };
-    assert!(
-        batch.snapshot.relays.is_empty(),
-        "retired private relay survived the social change"
-    );
-    assert_eq!(batch.snapshot.contacts[0].pubkey, key.to_hex());
-    assert!(hub.presence.lock().unwrap().settings.shared.is_empty());
-    assert!(hub.deliver_offline(Some(batch)).await.is_empty());
-    assert_eq!(*sent.lock().unwrap(), vec![key.to_hex()]);
-    hub.shutdown().await;
-}
-
-struct HublockPlaying(Arc<HublockGate>);
-impl PackageLookup for HublockPlaying {
-    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
-        Box::pin(async { unreachable!() })
-    }
-    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
-        Box::pin(async { unreachable!() })
-    }
-    fn playing(&self) -> Lookup<'_, Option<(String, String)>> {
-        let gate = self.0.clone();
-        Box::pin(async move {
-            gate.wait().await;
-            Ok(None)
-        })
-    }
-}
-
-#[tokio::test]
-async fn hublock_start_and_playing_lookup_leave_commands_free() {
-    for phase in ["start", "playing"] {
+    for appear_offline in [false, true] {
         let dir = TestDir::new();
-        let ports = hublock_ports(&dir);
-        let gate = Arc::new(HublockGate::default());
-        gate.release.store(true, Ordering::SeqCst);
-        let packages: Arc<dyn PackageLookup> = if phase == "playing" {
-            Arc::new(HublockPlaying(gate.clone()))
-        } else {
-            Arc::new(Packages::default())
+        let (hub, _) = hublock_hub(&dir, 0, Duration::from_millis(200), None).await;
+        let key = Keys::generate().public_key();
+        let service = hub.running_service().await.unwrap();
+        let mut previous = service.snapshot().await;
+        previous.contacts.push(contact(&key, true));
+        previous.relays = vec![RelayEntry {
+            private: true,
+            plaintext_confirmed: true,
+            ..RelayEntry::public("wss://retired.invalid", true, true)
+        }];
+        hub.presence.lock().unwrap().settings.appear_offline = appear_offline;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let record = sent.clone();
+        hub.presence.lock().unwrap().send = Some(Arc::new(move |key, state| {
+            assert_eq!(state, PresenceState::Offline);
+            record.lock().unwrap().push(key.clone());
+            Box::pin(async move { Ok(accepted(&key)) })
+        }));
+        let batch = {
+            let _lock = hub.identity_mutation.lock().await;
+            hub.supersede_presence().await;
+            hub.refresh_signal(&service, &previous).await
         };
-        let (hub, _) = hublock_hub(&dir, 1, Duration::from_secs(10), packages).await;
-        gate.entered.store(false, Ordering::SeqCst);
-        gate.finished.store(false, Ordering::SeqCst);
-        gate.release.store(false, Ordering::SeqCst);
-        if phase == "start" {
-            let hold = gate.clone();
-            hub.presence.lock().unwrap().start = Some(Arc::new(move || {
-                let hold = hold.clone();
-                Box::pin(async move {
-                    hold.wait().await;
-                    Ok(())
-                })
-            }));
+        if appear_offline {
+            // Friends already got Offline when Appear offline was chosen.
+            assert!(batch.is_none());
+            hub.shutdown().await;
+            assert!(sent.lock().unwrap().is_empty());
+            continue;
         }
-        hub.refresh_presence_now().await.unwrap();
-        until("prepare work started", || {
-            gate.entered.load(Ordering::SeqCst)
-        })
-        .await;
-        hublock_other_commands(&hub, ports).await;
+        let batch = batch.unwrap();
         assert!(
-            !gate.finished.load(Ordering::SeqCst),
-            "{phase} finished before the commands"
+            batch.snapshot.relays.is_empty(),
+            "retired private relay survived the social change"
         );
-        gate.release.store(true, Ordering::SeqCst);
-        // Drain before removing the fixture directory.
-        drop(hub.presence_send.lock().await);
+        assert_eq!(batch.snapshot.contacts[0].pubkey, key.to_hex());
+        assert!(hub.deliver_offline(Some(batch)).await.is_empty());
+        assert_eq!(*sent.lock().unwrap(), vec![key.to_hex()]);
         hub.shutdown().await;
     }
 }
 
 #[tokio::test]
+async fn hublock_subscription_start_leaves_commands_free() {
+    let dir = TestDir::new();
+    let ports = hublock_ports(&dir);
+    let gate = Arc::new(HublockGate::default());
+    let (hub, _) = hublock_hub(&dir, 1, Duration::from_secs(10), None).await;
+    let hold = gate.clone();
+    hub.presence.lock().unwrap().start = Some(Arc::new(move || {
+        let hold = hold.clone();
+        Box::pin(async move {
+            hold.wait().await;
+            Ok(())
+        })
+    }));
+    hub.refresh_presence_now().await.unwrap();
+    until("prepare work started", || {
+        gate.entered.load(Ordering::SeqCst)
+    })
+    .await;
+    hublock_other_commands(&hub, ports).await;
+    assert!(
+        !gate.finished.load(Ordering::SeqCst),
+        "start finished before the commands"
+    );
+    gate.release.store(true, Ordering::SeqCst);
+    // Drain before removing the fixture directory.
+    drop(hub.presence_send.lock().await);
+    hub.shutdown().await;
+}
+
+#[tokio::test]
 async fn hublock_social_changes_drop_inflight_work_and_reject_old_batches() {
-    for phase in ["offline", "start", "playing"] {
+    for phase in ["offline", "start"] {
         let dir = TestDir::new();
         let gate = Arc::new(HublockGate::default());
-        gate.release.store(true, Ordering::SeqCst);
-        let packages: Arc<dyn PackageLookup> = if phase == "playing" {
-            Arc::new(HublockPlaying(gate.clone()))
-        } else {
-            Arc::new(Packages::default())
-        };
-        let (hub, keys) = hublock_hub(&dir, 3, Duration::from_secs(10), packages).await;
+        let (hub, keys) = hublock_hub(&dir, 3, Duration::from_secs(10), None).await;
         let old = hub
             .prepare_offline_locked(keys.clone(), hub.presence_snapshot().await.unwrap())
             .await;
-        gate.entered.store(false, Ordering::SeqCst);
-        gate.finished.store(false, Ordering::SeqCst);
-        gate.dropped.store(false, Ordering::SeqCst);
-        gate.release.store(false, Ordering::SeqCst);
         let hold = gate.clone();
         let sends = Arc::new(Mutex::new(Vec::new()));
         let recorded = sends.clone();
@@ -2094,20 +2452,18 @@ async fn hublock_social_changes_drop_inflight_work_and_reject_old_batches() {
                     Ok(accepted(&key))
                 })
             }));
-            let (hub, keys) = (hub.clone(), keys.clone());
+            let hub = hub.clone();
             drop(tokio::spawn(async move {
-                hub.presence_set(false, keys).await.unwrap();
+                hub.presence_set(true).await.unwrap();
             }));
         } else {
-            if phase == "start" {
-                hub.presence.lock().unwrap().start = Some(Arc::new(move || {
-                    let hold = hold.clone();
-                    Box::pin(async move {
-                        hold.wait().await;
-                        Ok(())
-                    })
-                }));
-            }
+            hub.presence.lock().unwrap().start = Some(Arc::new(move || {
+                let hold = hold.clone();
+                Box::pin(async move {
+                    hold.wait().await;
+                    Ok(())
+                })
+            }));
             hub.refresh_presence_now().await.unwrap();
         }
         until("work in flight", || gate.entered.load(Ordering::SeqCst)).await;
@@ -2145,13 +2501,7 @@ async fn hublock_social_changes_drop_inflight_work_and_reject_old_batches() {
 async fn hublock_exit_waits_for_offline_but_has_one_deadline_and_frees_other_work() {
     for release in [true, false] {
         let dir = TestDir::new();
-        let (hub, keys) = hublock_hub(
-            &dir,
-            3,
-            Duration::from_millis(250),
-            Arc::new(Packages::default()),
-        )
-        .await;
+        let (hub, keys) = hublock_hub(&dir, 3, Duration::from_millis(250), None).await;
         let gate = Arc::new(HublockGate::default());
         let sent = Arc::new(Mutex::new(Vec::new()));
         let (hold, recorded) = (gate.clone(), sent.clone());
@@ -2198,13 +2548,7 @@ async fn hublock_exit_waits_for_offline_but_has_one_deadline_and_frees_other_wor
     }
     // Exit's total limit also covers a hub lock held by another command.
     let dir = TestDir::new();
-    let (hub, _) = hublock_hub(
-        &dir,
-        0,
-        Duration::from_millis(40),
-        Arc::new(Packages::default()),
-    )
-    .await;
+    let (hub, _) = hublock_hub(&dir, 0, Duration::from_millis(40), None).await;
     let lock = hub.identity_mutation.lock().await;
     let exited = Arc::new(AtomicBool::new(false));
     let done = exited.clone();

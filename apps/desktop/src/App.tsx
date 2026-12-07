@@ -6,11 +6,13 @@ import { useSocialSummary } from './components/railSocial';
 import { SignerApprovalBanner, SignerApprovalProvider } from './components/SignerApprovalBanner';
 import { LabBanner } from './components/LabBanner';
 import { RepairBanner } from './components/RepairBanner';
+import { KeepOpen } from './components/KeepOpen';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
 import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { nav as diagNav, toast as diagToast } from './diag';
 import { Create, Discover, MyGames } from './screens/CatalogScreens';
 import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
@@ -33,14 +35,37 @@ export const signalScenarioNames: Record<SignalScenario, string> = { normal: 'No
 export const portScenarioNames: Record<PortScenario, string> = { 'missing-files': 'Black Ops II files missing', 'not-built': 'Not built yet', building: 'Building', approval: 'Approval needed', 'prepared-missing': 'Prepared folder missing', ready: 'Ready to play', running: 'Running', hosting: 'Hosting for friends', joining: 'Joining a friend', 'join-failed': 'Join failed', error: 'Play fails with an error' };
 const scenarioNames: Record<Scenario, string> = { fresh: 'Fresh install', 'manual-needed': 'Manual files still needed', 'in-place': 'SKSE already in the Skyrim folder', installed: 'Installed', playing: 'Playing', drift: 'Game updated · version mismatch', 'game-missing': 'Required game missing', 'install-failed': 'Install failed · rolled back', 'game-running': 'Game running · uninstall blocked', recovered: 'Recovered after a reboot' };
 const toastIcons: Record<ToastTone, string> = { success: '✓', info: 'i', error: '!' };
-export function Toast({ message, tone, dismiss }: { message: string; tone: ToastTone; dismiss: () => void }) {
-    return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}><span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span className="toast-message">{message}</span><button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
+/** How long a toast stays: info and success 5 s, errors 8 s. Hover or focus pauses it. */
+export const TOAST_MS: Record<ToastTone, number> = { success: 5_000, info: 5_000, error: 8_000 };
+/** The most toasts shown at once; older ones drop. */
+export const MAX_TOASTS = 3;
+export function Toast({ message, tone, dismiss, count = 1, stamp = 0 }: { message: string; tone: ToastTone; dismiss: () => void; count?: number; stamp?: number }) {
+    const [paused, setPaused] = useState(false);
+    const dismissRef = useRef(dismiss); dismissRef.current = dismiss;
+    // A repeat of the same message (a new stamp) restarts the full time.
+    useEffect(() => {
+        if (paused) return;
+        const timer = setTimeout(() => dismissRef.current(), TOAST_MS[tone]);
+        return () => clearTimeout(timer);
+    }, [paused, tone, stamp]);
+    return <div className={`global-toast toast-${tone}`} role={tone === 'error' ? 'alert' : 'status'}
+        onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}
+        onFocus={() => setPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false); }}>
+        <span className="toast-icon" aria-hidden="true">{toastIcons[tone]}</span><span className="toast-message">{message}</span>
+        {count > 1 && <span className="toast-count" aria-label={`${count} times`}>×{count}</span>}
+        <button aria-label="Dismiss notification" onClick={dismiss}>×</button></div>;
 }
-export type ToastItem = { id: number; message: string; tone: ToastTone };
-/** Every error stays until dismissed; a new info/success toast replaces the previous one. */
+export type ToastItem = { id: number; message: string; tone: ToastTone; count?: number; stamp?: number };
+/**
+ * Adds a toast. The same message and tone already shown is not added again: it moves to the
+ * newest place with its count raised and its timer restarted. A new info or success toast
+ * replaces the previous one. At most MAX_TOASTS stay; the oldest drop.
+ */
 export function pushToast(list: ToastItem[], next: ToastItem): ToastItem[] {
-    const errors = list.filter(item => item.tone === 'error');
-    return next.tone === 'error' ? [...errors, next, ...list.filter(item => item.tone !== 'error')] : [...errors, next];
+    const same = list.find(item => item.tone === next.tone && item.message === next.message);
+    const rest = list.filter(item => item !== same && (next.tone === 'error' || item.tone === 'error'));
+    const item = same ? { ...same, count: (same.count ?? 1) + 1, stamp: next.stamp ?? next.id } : { ...next, count: 1, stamp: next.stamp ?? next.id };
+    return [...rest, item].slice(-MAX_TOASTS);
 }
 export function reviewShortcut(event: Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'code'>): 'dev' | 'tip' | null {
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyD' && import.meta.env.DEV && mockMode) return 'dev';
@@ -75,14 +100,14 @@ export function App({ api, scenarios, initial }: {
     const [signalScenario, setSignalScenario] = useState<SignalScenario>(initial?.signalScenario ?? 'normal');
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const stage = useRef<HTMLElement>(null);
-    const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
     const toastId = useRef(0);
     const refresh = () => setRevision(n => n + 1);
-    const dismiss = (id: number) => { clearTimeout(timers.current.get(id)); timers.current.delete(id); setToasts(list => list.filter(item => item.id !== id)); };
+    const dismiss = (id: number) => setToasts(list => list.filter(item => item.id !== id));
+    // Each Toast times itself out (TOAST_MS) and pauses while hovered or focused.
     const notify = (message: string, tone: ToastTone = 'success') => {
         const id = ++toastId.current;
+        diagToast(message, tone);
         setToasts(list => pushToast(list, { id, message, tone }));
-        if (tone !== 'error') timers.current.set(id, setTimeout(() => dismiss(id), 7000));
     };
     const move = (next: (old: Route) => Route) => { setRoute(next); stage.current?.scrollTo({ top: 0 }); };
     const navigate = (next: Page) => move(old => goTo(old, next));
@@ -91,6 +116,13 @@ export function App({ api, scenarios, initial }: {
     const open = (id: string, play = false) => move(old => openPackage(old, id, play));
     const summary = useSocialSummary(api, revision + settingsRevision + socialRevision, page === 'together');
     useEffect(() => { stage.current?.focus(); }, [page, packageId]);
+    // ui.nav: every page change, with the package for a game page.
+    const place = page === 'package' ? `package:${packageId}` : page;
+    const lastPlace = useRef<string | null>(null);
+    useEffect(() => {
+        if (lastPlace.current !== place) diagNav(lastPlace.current ?? 'start', place);
+        lastPlace.current = place;
+    }, [place]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
             const target = reviewShortcut(event);
@@ -99,8 +131,7 @@ export function App({ api, scenarios, initial }: {
             setModal(current => target === 'dev' && current ? null : target);
         };
         window.addEventListener('keydown', shortcut);
-        const pending = timers.current;
-        return () => { window.removeEventListener('keydown', shortcut); pending.forEach(clearTimeout); pending.clear(); };
+        return () => window.removeEventListener('keydown', shortcut);
     }, []);
     const setFixture = (nextScenario: Scenario, nextReview: ReviewState) => { scenarios.setScenario(nextScenario, nextReview); setScenario(nextScenario); setReview(nextReview); setPortScenario('missing-files'); setSignalScenario('normal'); setRoute(old => ({ ...old, autoPlay: false })); refresh(); };
     const setSignalFixture = (next: SignalScenario) => { scenarios.setSignalScenario?.(next); setSignalScenario(next); setSocialRevision(n => n + 1); refresh(); };
@@ -111,6 +142,7 @@ export function App({ api, scenarios, initial }: {
     <LabBanner api={api}/>
     <SignerApprovalBanner/>
     <RepairBanner api={api} revision={revision} changed={refresh} notify={notify}/>
+    <KeepOpen api={api}/>
     <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
       {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
       {page === 'games' && <MyGames api={api} revision={revision} open={open} updates={() => move(old => openPage(old, 'updates'))}/>}
@@ -122,7 +154,7 @@ export function App({ api, scenarios, initial }: {
       {page === 'how-checks' && <HowChecksScreen onBack={back}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} flow={flow} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
     </ErrorBoundary></main></div>
-    {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} dismiss={() => dismiss(item.id)}/>)}</div>}
+    {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} count={item.count} stamp={item.stamp} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
     {modal === 'zap' && zapRequest && features.zapTips && <ZapDialog api={api} request={zapRequest} onClose={() => setModal(null)}/>}

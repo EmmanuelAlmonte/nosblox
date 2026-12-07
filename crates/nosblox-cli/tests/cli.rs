@@ -32,6 +32,9 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .env("NOSBLOX_DATA_DIR", &self.data)
             .arg("--steam-root")
             .arg(self.root.join("steam"))
@@ -304,6 +307,9 @@ fn unresolved_manual_components_block_before_real_game_selection() {
     ] {
         let catalog = unpinned_catalog(&f.root, unpinned);
         let check = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .env("NOSBLOX_DATA_DIR", &f.data)
             .arg("validate")
             .arg(catalog.join("manifests/skycraft.json"))
@@ -352,6 +358,9 @@ fn port_manifest_validates_but_cannot_launch() {
     let f = Fixture::new();
     let port = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../manifests/bo2rust.json");
     let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .env("NOSBLOX_DATA_DIR", &f.data)
         .arg("validate")
         .arg(port)
@@ -399,6 +408,9 @@ fn port_without_local_dev_reports_validate_only() {
     let path = f.root.join("fixture-port.json");
     fs::write(&path, value.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .env("NOSBLOX_DATA_DIR", &f.data)
         .arg("validate")
         .arg(&path)
@@ -414,6 +426,9 @@ fn port_without_local_dev_reports_validate_only() {
     value["port"]["execution"] = "run".into();
     fs::write(&path, value.to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .env("NOSBLOX_DATA_DIR", &f.data)
         .arg("validate")
         .arg(&path)
@@ -496,6 +511,9 @@ fn revocation_during_confirmation_and_pre_resume_prevents_owned_loader_execution
         fs::write(f.data.join("blocklist.json"),serde_json::to_vec(&serde_json::json!({"schema_version":1,"revoked":[{"sha256":hash,"reason":"revoked during user confirmation"}]})).unwrap()).unwrap()
     };
     let mut cli = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--data-dir")
         .arg(&f.data)
         .arg("--steam-root")
@@ -656,6 +674,9 @@ fn main(){
         .unwrap();
     // Test-owned synthetic processes last only until these explicit release gates.
     let mut origin = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--data-dir")
         .arg(&f.data)
         .arg("--steam-root")
@@ -1101,6 +1122,9 @@ fn json_mode_never_prompts_and_keeps_stdout_clean_on_refusal() {
 #[cfg(windows)]
 fn run_with_local(f: &Fixture, local: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .env("NOSBLOX_DATA_DIR", &f.data)
         .env("LOCALAPPDATA", local)
         .arg("--steam-root")

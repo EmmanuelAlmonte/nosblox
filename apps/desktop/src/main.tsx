@@ -7,11 +7,15 @@ import { mockMode, windowTitle } from './features';
 import type { PortScenario, Scenario, ReviewState, SignalScenario } from './api/types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { applyTheme, readTheme } from './theme/theme';
+import { setDiagSink, watchErrors } from './diag';
 import './theme/tokens.css';
 import './styles.css';
 document.title = windowTitle();
 applyTheme(readTheme());
 const api = mockMode ? new MockApi() : new TauriApi();
+// Diagnostics (docs/design/diagnostics.md 4.8): the window's records go to the backend's desktop.jsonl.
+if (api instanceof TauriApi) setDiagSink(records => api.sendDiag(records));
+watchErrors(typeof window === 'undefined' ? undefined : window);
 let initial: InitialReview | undefined;
 // Local screenshot review only; production ignores all review URL parameters.
 // No URL can confirm an install, launch, invite or payment.

@@ -84,9 +84,19 @@ fn joinable() -> ReceivedInviteState {
     }
 }
 
+/// Live Joined: the session ends at NOW + 200, as `joinable()`'s does.
 fn joined() -> ReceivedInviteState {
     ReceivedInviteState::Joined {
         descriptor: descriptor(),
+        session_expires_at: NOW + 200,
+    }
+}
+
+/// Ended Joined: the session ended at NOW, the invite itself lasts until NOW + 100.
+fn ended_joined() -> ReceivedInviteState {
+    ReceivedInviteState::Joined {
+        descriptor: descriptor(),
+        session_expires_at: NOW,
     }
 }
 
@@ -232,7 +242,8 @@ fn s3_1_happy_path_exchanges_typed_messages_between_two_books() {
     assert_eq!(
         guest.mark_joined(&h.invite_id, NOW + 3).unwrap().state,
         ReceivedInviteState::Joined {
-            descriptor: sent_descriptor.clone()
+            descriptor: sent_descriptor.clone(),
+            session_expires_at: NOW + 2 + 43200,
         }
     );
     for message in [invite, accept, session] {
@@ -663,7 +674,7 @@ fn pending_revocation_deadline_overflow_is_refused_without_mutation() {
 #[test]
 fn guest_refuses_revocation_of_terminal_states() {
     for state in [
-        joined(),
+        ended_joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -700,13 +711,17 @@ fn s3_3_revocation_discards_join_details_and_prevents_joining_or_another_session
 }
 
 #[test]
-fn mark_joined_is_local_and_allowed_only_from_joinable() {
+fn mark_joined_is_local_and_allowed_only_from_joinable_or_live_joined() {
     let mut guest = guest_book(joinable());
     assert_eq!(guest.mark_joined(INVITE_ID, NOW).unwrap().state, joined());
+    let mut guest = guest_book(joined());
+    let before = guest.clone();
+    assert_eq!(guest.mark_joined(INVITE_ID, NOW).unwrap().state, joined());
+    assert_eq!(guest, before);
     for state in [
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
-        joined(),
+        ended_joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -788,7 +803,7 @@ fn expire_counts_only_nonterminal_entries_at_the_exact_deadline() {
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         joinable(),
-        joined(),
+        ended_joined(),
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
@@ -817,7 +832,7 @@ fn expire_counts_only_nonterminal_entries_at_the_exact_deadline() {
             .all(|e| e.state == ReceivedInviteState::Expired)
     );
     assert_eq!(book.received[2].state, joinable());
-    assert_eq!(book.received[3].state, joined());
+    assert_eq!(book.received[3].state, ended_joined());
     assert_eq!(book.hosted[3].state, HostedInviteState::Declined);
     assert_eq!(book.hosted[4].state, HostedInviteState::Revoked);
     assert_eq!(book.received[4].state, ReceivedInviteState::Declined);
@@ -1167,7 +1182,7 @@ fn full_received_list_reclaims_terminal_entries() {
         ReceivedInviteState::Declined,
         ReceivedInviteState::Revoked,
         ReceivedInviteState::Expired,
-        joined(),
+        ended_joined(),
     ] {
         let mut guest = full_guest_book();
         guest.received[100].state = state;
@@ -1510,6 +1525,11 @@ fn invite_book_serde_round_trip_preserves_every_state_and_camel_case_fields() {
         value["received"][2]["state"]["sessionExpiresAt"],
         json!(NOW + 200)
     );
+    assert_eq!(value["received"][3]["state"]["state"], json!("joined"));
+    assert_eq!(
+        value["received"][3]["state"]["sessionExpiresAt"],
+        json!(NOW + 200)
+    );
     for snake in [
         "invite_id",
         "package_id",
@@ -1566,4 +1586,344 @@ fn flow_errors_have_the_spec_codes_and_plain_messages_without_keys() {
             assert!(!text.contains(&key.to_hex()));
         }
     }
+}
+
+// SL2 (session-lifecycle.md section 6): a Joined invite stays usable while its
+// session lives. One test per cell of rule 1's table, then the flows.
+
+/// A Joined saved before SL2: no session end time.
+fn legacy_joined_book() -> InviteBook {
+    let mut value = serde_json::to_value(guest_book(joined())).unwrap();
+    value["received"][0]["state"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionExpiresAt");
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn sl2_final_live_joined_is_not_final_and_ended_joined_is() {
+    let live = received(joined());
+    assert!(live.joined_live(NOW + 199));
+    assert!(!live.is_final(NOW + 199));
+    for ended in [received(joined()), received(ended_joined())] {
+        let at = if ended == live { NOW + 200 } else { NOW };
+        assert!(!ended.joined_live(at));
+        assert!(ended.is_final(at));
+    }
+    // Nothing changes an ended Joined: no expiry, revoke, session or local join.
+    let mut guest = guest_book(ended_joined());
+    let before = guest.clone();
+    assert_eq!(guest.expire(NOW + 50), 0);
+    assert_eq!(guest.expire(NOW + 100), 0);
+    assert_eq!(guest, before);
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.apply_incoming(person(1), &revoke_message(INVITE_ID), NOW + 50)
+    });
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.apply_incoming(person(1), &session(INVITE_ID, descriptor()), NOW + 50)
+    });
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.mark_joined(INVITE_ID, NOW + 50)
+    });
+}
+
+#[test]
+fn sl2_slot_live_joined_is_kept_and_ended_joined_is_reused() {
+    let mut guest = full_guest_book();
+    guest.received[100].state = joined();
+    refused(&mut guest, FlowError::TooMany, |book| {
+        book.apply_incoming(person(1), &invite_message(INVITE_ID), NOW)
+    });
+    for state in [
+        ended_joined(),
+        legacy_joined_book().received[0].state.clone(),
+    ] {
+        let mut guest = full_guest_book();
+        guest.received[100].state = state;
+        guest
+            .apply_incoming(person(1), &invite_message(INVITE_ID), NOW)
+            .unwrap();
+        assert_eq!(guest.received.len(), 200);
+        assert!(
+            !guest
+                .received
+                .iter()
+                .any(|entry| entry.invite_id == format!("{:032x}", 100))
+        );
+    }
+    // The same live Joined becomes reusable once its session ended.
+    let mut guest = full_guest_book();
+    guest.received[100].state = joined();
+    guest.received[100].expires_at = NOW + 1000;
+    let mut invite = invite_message(INVITE_ID);
+    if let SignalMessage::Invite { expires_at, .. } = &mut invite {
+        *expires_at = NOW + 2000;
+    }
+    guest.apply_incoming(person(1), &invite, NOW + 200).unwrap();
+    assert_eq!(guest.received.len(), 200);
+}
+
+#[test]
+fn sl2_join_live_joined_can_be_joined_again_and_ended_joined_cannot() {
+    let live = received(joined());
+    assert_eq!(live.joinable_descriptor(NOW), Some(&descriptor()));
+    let mut guest = guest_book(joined());
+    let before = guest.clone();
+    assert_eq!(
+        guest.mark_joined(INVITE_ID, NOW).unwrap(),
+        before.received[0]
+    );
+    assert_eq!(
+        guest.mark_joined(INVITE_ID, NOW + 50).unwrap(),
+        before.received[0]
+    );
+    assert_eq!(guest, before);
+
+    let ended = received(ended_joined());
+    assert_eq!(ended.joinable_descriptor(NOW), None);
+    refused(
+        &mut guest_book(ended_joined()),
+        FlowError::NotAllowed,
+        |book| book.mark_joined(INVITE_ID, NOW),
+    );
+    // The same entry once its session ended.
+    let mut guest = guest_book(joined());
+    guest.received[0].expires_at = NOW + 1000;
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.mark_joined(INVITE_ID, NOW + 200)
+    });
+}
+
+#[test]
+fn sl2_revoke_makes_live_joined_revoked_and_is_refused_for_ended_joined() {
+    let mut guest = guest_book(joined());
+    let transition = guest
+        .apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
+        .unwrap();
+    assert!(matches!(
+        transition,
+        Transition::Received(ReceivedInvite {
+            state: ReceivedInviteState::Revoked,
+            ..
+        })
+    ));
+    assert_eq!(guest.received[0].state, ReceivedInviteState::Revoked);
+    assert!(
+        !serde_json::to_string(&guest)
+            .unwrap()
+            .contains("192.168.1.20")
+    );
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.mark_joined(INVITE_ID, NOW)
+    });
+    assert_eq!(guest.received[0].joinable_descriptor(NOW), None);
+
+    refused(
+        &mut guest_book(ended_joined()),
+        FlowError::NotAllowed,
+        |book| book.apply_incoming(person(1), &revoke_message(INVITE_ID), NOW),
+    );
+    refused(&mut legacy_joined_book(), FlowError::NotAllowed, |book| {
+        book.apply_incoming(person(1), &revoke_message(INVITE_ID), NOW)
+    });
+}
+
+/// `joined()`'s session (NOW + 200) outlives its invite (NOW + 100): the only way a
+/// live Joined meets invite expiry. `apply_incoming` never builds such an entry.
+#[test]
+fn sl2_expiry_makes_live_joined_expired_and_leaves_ended_joined_joined() {
+    let mut guest = guest_book(joined());
+    assert_eq!(guest.expire(NOW + 99), 0);
+    assert_eq!(guest.received[0].state, joined());
+    assert_eq!(guest.expire(NOW + 100), 1);
+    assert_eq!(guest.received[0].state, ReceivedInviteState::Expired);
+    assert!(
+        !serde_json::to_string(&guest)
+            .unwrap()
+            .contains("192.168.1.20")
+    );
+
+    for mut guest in [guest_book(ended_joined()), legacy_joined_book()] {
+        let before = guest.clone();
+        assert_eq!(guest.expire(NOW + 100), 0);
+        assert_eq!(guest.expire(u64::MAX), 0);
+        assert_eq!(guest, before);
+    }
+}
+
+#[test]
+fn sl2_label_data_live_and_ended_joined_both_keep_their_details() {
+    // The label ("Joined", or "Joined (history)") is the window's; the book keeps
+    // the join details and end time for both, and says which one applies.
+    for (state, live) in [(joined(), true), (ended_joined(), false)] {
+        let entry = received(state);
+        assert_eq!(entry.state.descriptor(), Some(&descriptor()));
+        assert_eq!(entry.joined_live(NOW), live);
+    }
+    assert_eq!(
+        received(joined()).state.session_expires_at(),
+        Some(NOW + 200)
+    );
+    assert_eq!(
+        received(joinable()).state.session_expires_at(),
+        Some(NOW + 200)
+    );
+    assert_eq!(
+        received(ReceivedInviteState::Accepted).state.descriptor(),
+        None
+    );
+}
+
+#[test]
+fn sl2_joined_from_an_older_build_loads_and_reads_as_ended() {
+    let book = legacy_joined_book();
+    let entry = &book.received[0];
+    assert_eq!(
+        entry.state,
+        ReceivedInviteState::Joined {
+            descriptor: descriptor(),
+            session_expires_at: 0,
+        }
+    );
+    assert!(!entry.joined_live(NOW));
+    assert!(entry.is_final(NOW));
+    assert_eq!(entry.joinable_descriptor(NOW), None);
+    refused(&mut book.clone(), FlowError::NotAllowed, |book| {
+        book.mark_joined(INVITE_ID, NOW)
+    });
+    // Saving it again writes the new form, with end time 0.
+    let value = serde_json::to_value(&book).unwrap();
+    assert_eq!(value["received"][0]["state"]["sessionExpiresAt"], json!(0));
+}
+
+#[test]
+fn sl2_new_joined_form_round_trips_and_refuses_unknown_fields() {
+    let book = guest_book(joined());
+    let encoded = serde_json::to_string(&book).unwrap();
+    assert!(encoded.contains(r#""state":"joined""#));
+    assert!(encoded.contains(&format!(r#""sessionExpiresAt":{}"#, NOW + 200)));
+    assert_eq!(serde_json::from_str::<InviteBook>(&encoded).unwrap(), book);
+    let mut value = serde_json::to_value(&book).unwrap();
+    value["received"][0]["state"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<InviteBook>(value).is_err());
+}
+
+#[test]
+fn sl2_second_session_for_live_joined_is_refused_without_change() {
+    let mut other = descriptor();
+    other.session_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee".into();
+    other.join = Join::Address {
+        host: "192.168.1.99".into(),
+        port: 25565,
+    };
+    refused(&mut guest_book(joined()), FlowError::NotAllowed, |book| {
+        book.apply_incoming(person(1), &session(INVITE_ID, other), NOW)
+    });
+}
+
+#[test]
+fn sl2_joinable_descriptor_is_some_exactly_when_mark_joined_succeeds() {
+    let mut legacy = legacy_joined_book().received[0].state.clone();
+    for state in [
+        ReceivedInviteState::Pending,
+        ReceivedInviteState::Accepted,
+        joinable(),
+        joined(),
+        ended_joined(),
+        ReceivedInviteState::Declined,
+        ReceivedInviteState::Revoked,
+        ReceivedInviteState::Expired,
+        std::mem::replace(&mut legacy, ReceivedInviteState::Pending),
+    ] {
+        for now in [
+            NOW,
+            NOW + 50,
+            NOW + 99,
+            NOW + 100,
+            NOW + 150,
+            NOW + 199,
+            NOW + 200,
+        ] {
+            let book = guest_book(state.clone());
+            let wanted = book.received[0].joinable_descriptor(now).cloned();
+            let mut mutated = book.clone();
+            let result = mutated.mark_joined(INVITE_ID, now);
+            assert_eq!(
+                result.is_ok(),
+                wanted.is_some(),
+                "state {state:?} at NOW + {}",
+                now - NOW
+            );
+            if let Ok(entry) = result {
+                assert_eq!(entry.state.descriptor().cloned(), wanted);
+            }
+        }
+    }
+}
+
+#[test]
+fn sl2_flow_join_mark_again_revoke_while_live() {
+    let mut host = InviteBook::default();
+    let mut guest = InviteBook::default();
+    let (invite, h) = create(&mut host, NOW).unwrap();
+    guest.apply_incoming(person(1), &invite, NOW).unwrap();
+    let (accept, _) = guest.accept(&h.invite_id, NOW + 1).unwrap();
+    host.apply_incoming(person(2), &accept, NOW + 1).unwrap();
+    let (session, _) = host
+        .send_session(&h.invite_id, descriptor(), NOW + 2)
+        .unwrap();
+    guest.apply_incoming(person(1), &session, NOW + 2).unwrap();
+    let end = NOW + 2 + MAX_SESSION_TTL_SECS;
+    let joined = guest.mark_joined(&h.invite_id, NOW + 3).unwrap();
+    assert!(matches!(
+        joined.state,
+        ReceivedInviteState::Joined { session_expires_at, .. } if session_expires_at == end
+    ));
+    // Left the lobby; later joins again from the same invite.
+    assert_eq!(guest.expire(NOW + 3600), 0);
+    assert!(guest.received[0].joinable_descriptor(NOW + 3600).is_some());
+    assert_eq!(guest.mark_joined(&h.invite_id, NOW + 3600).unwrap(), joined);
+    // The host's lobby ends: its revoke now reaches the Joined invite.
+    let (revoke, _) = host.revoke(&h.invite_id, None, NOW + 3700).unwrap();
+    guest
+        .apply_incoming(person(1), &revoke, NOW + 3700)
+        .unwrap();
+    assert_eq!(guest.received[0].state, ReceivedInviteState::Revoked);
+    assert_eq!(guest.received[0].joinable_descriptor(NOW + 3700), None);
+}
+
+#[test]
+fn sl2_flow_session_end_after_joined_leaves_history_and_refuses_revoke() {
+    let mut host = InviteBook::default();
+    let mut guest = InviteBook::default();
+    let (invite, h) = create(&mut host, NOW).unwrap();
+    guest.apply_incoming(person(1), &invite, NOW).unwrap();
+    let (accept, _) = guest.accept(&h.invite_id, NOW + 1).unwrap();
+    host.apply_incoming(person(2), &accept, NOW + 1).unwrap();
+    let (session, _) = host
+        .send_session(&h.invite_id, descriptor(), NOW + 2)
+        .unwrap();
+    guest.apply_incoming(person(1), &session, NOW + 2).unwrap();
+    let end = NOW + 2 + MAX_SESSION_TTL_SECS;
+    let joined = guest.mark_joined(&h.invite_id, NOW + 3).unwrap();
+    // Expiry after joined: at the session's end the entry is ended and stays Joined.
+    assert_eq!(guest.expire(end - 1), 0);
+    assert!(guest.received[0].joined_live(end - 1));
+    assert_eq!(guest.expire(end), 0);
+    assert_eq!(guest.received[0], joined);
+    assert!(!guest.received[0].joined_live(end));
+    assert!(guest.received[0].is_final(end));
+    assert_eq!(guest.received[0].joinable_descriptor(end), None);
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.mark_joined(&h.invite_id, end)
+    });
+    // The host can still revoke (its invite lives a day); the guest refuses it.
+    let (revoke, _) = host.revoke(&h.invite_id, None, end).unwrap();
+    refused(&mut guest, FlowError::NotAllowed, |book| {
+        book.apply_incoming(person(1), &revoke, end)
+    });
+    // Past the invite's own expiry it still stays Joined.
+    assert_eq!(guest.expire(NOW + 86400), 0);
+    assert_eq!(guest.received[0], joined);
 }

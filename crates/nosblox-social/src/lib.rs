@@ -5,6 +5,9 @@
 //! operations only; there is no "sign arbitrary event" entry point.
 
 pub mod auth;
+mod busy;
+/// Diagnostics records (docs/design/diagnostics.md); `with_op` tags a caller's work.
+pub mod diag;
 pub mod error;
 pub mod identity;
 pub mod relays;
@@ -32,6 +35,8 @@ pub mod zap_request;
 pub mod zap_split;
 
 pub use auth::{AuthOutcome, AuthRecord, RelayAuthReport};
+#[doc(hidden)]
+pub use busy::set_backoff_base_for_tests;
 pub use error::{ErrorCode, SocialError};
 pub use identity::{IdentityStore, SecretProtector};
 pub use service::SocialService;

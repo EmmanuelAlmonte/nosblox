@@ -80,6 +80,9 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .arg("--catalog-dir")
             .arg(&self.catalog)
             .arg("--data-dir")
@@ -237,6 +240,9 @@ fn va42_links_are_refused_on_input_and_store() {
         )
         .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .arg("--catalog-dir")
             .arg(&f.catalog)
             .arg("--data-dir")
@@ -307,6 +313,9 @@ fn va39_port_status_reports_an_unreadable_record_store_without_failing() {
     .unwrap();
     fs::write(p.data.join(curator::STORE), b"damaged").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--catalog-dir")
         .arg(&f.catalog)
         .arg("--data-dir")
@@ -414,6 +423,9 @@ fn va41_prepare_and_launch_commands_refuse_imported_output_revocation() {
     .unwrap();
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .arg("--catalog-dir")
             .arg(&f.catalog)
             .arg("--data-dir")

@@ -10,6 +10,8 @@
 !Cargo.lock
 !docs/
 !docs/*.md
+!docs/archive/
+!docs/archive/*.md
 !docs/adr/
 !docs/adr/*.md
 !docs/design/
@@ -43,6 +45,8 @@
 !crates/nosblox-core/src/*.rs
 !crates/nosblox-core/src/ports/
 !crates/nosblox-core/src/ports/*.rs
+!crates/nosblox-core/src/ports/session/
+!crates/nosblox-core/src/ports/session/*.rs
 !crates/nosblox-core/src/catalog/
 !crates/nosblox-core/src/catalog/*.rs
 !crates/nosblox-cli/src/*.rs
@@ -50,6 +54,10 @@
 !crates/nosblox-cli/tests/
 !crates/nosblox-core/tests/*.rs
 !crates/nosblox-cli/tests/*.rs
+!crates/nosblox-diag/
+!crates/nosblox-diag/Cargo.toml
+!crates/nosblox-diag/src/
+!crates/nosblox-diag/src/*.rs
 !crates/nosblox-social/
 !crates/nosblox-social/Cargo.toml
 !crates/nosblox-social/src/
@@ -108,6 +116,8 @@
 !apps/desktop/src-tauri/*.json
 !apps/desktop/src-tauri/src/
 !apps/desktop/src-tauri/src/*.rs
+!apps/desktop/src-tauri/src/ports/
+!apps/desktop/src-tauri/src/ports/*.rs
 !apps/desktop/src-tauri/capabilities/
 !apps/desktop/src-tauri/capabilities/*.json
 !apps/desktop/src-tauri/icons/
@@ -116,6 +126,10 @@
 !apps/desktop/scripts/
 !apps/desktop/scripts/*.mjs
 !apps/desktop/scripts/start-macos.sh
+!apps/desktop/scripts/sign-macos.sh
+!apps/desktop/scripts/firewall-path-check.ps1
+!apps/desktop/scripts/diag-trace.py
+!apps/desktop/scripts/test_diag_trace.py
 !apps/desktop/docs/
 !apps/desktop/docs/*.md
 !apps/desktop/docs/screenshots/
@@ -138,3 +152,8 @@ apps/desktop/**/target/
 !security/**/*.py
 !security/**/*.md
 security/**/__pycache__/
+
+# One command for every check (docs/design/session-lifecycle.md SL6).
+!scripts/
+!scripts/check.sh
+!scripts/windows-build-env.ps1

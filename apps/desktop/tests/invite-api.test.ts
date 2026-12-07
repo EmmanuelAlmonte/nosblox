@@ -27,7 +27,9 @@ describe('typed invite IPC contract', () => {
     const address: Join = { kind: 'address', host: '10.0.0.2', port: 25565 };
     const cases: [keyof InviteApi, unknown[], string, Record<string, unknown> | undefined, unknown][] = [
         ['getInvites', [], 'invites_get', undefined, book],
-        ['syncInvites', [], 'invites_sync', undefined, sync],
+        // Relay budget (2026-11-30): a poll is a background check; the Sync button asks now.
+        ['syncInvites', [], 'invites_sync', { manual: false }, sync],
+        ['syncInvites', [true], 'invites_sync', { manual: true }, sync],
         ['sendInvite', [friend, 'skycraft', 'Play?'], 'invite_send', { friend, packageId: 'skycraft', note: 'Play?' }, hosted],
         ['sendInvite', [friend, 'skycraft'], 'invite_send', { friend, packageId: 'skycraft', note: undefined }, hosted],
         ['respondInvite', [id, true], 'invite_respond', { inviteId: id, accept: true }, received],

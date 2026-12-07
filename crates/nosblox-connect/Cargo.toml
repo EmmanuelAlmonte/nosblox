@@ -7,3 +7,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# A tunnel-aware LAN address on macOS/Linux (getifaddrs). Same version the root
+# lock and the desktop lock already resolve; no new package.
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.190"

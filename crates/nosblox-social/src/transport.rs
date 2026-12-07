@@ -3,6 +3,10 @@
 // Copyright (c) 2022-2023 Yuki Kishimoto; (c) 2023-2025 Rust Nostr Developers.
 // Source provenance and the full permission notice are in ADR 0009.
 
+#[path = "diag_wire.rs"]
+pub(crate) mod diag_wire;
+#[path = "tag_order.rs"]
+mod tag_order;
 #[path = "auth_wire.rs"]
 pub(crate) mod wire;
 
@@ -211,6 +215,52 @@ struct PolicyState {
     auth: AuthBook,
     next_connection: u64,
     closed: bool,
+    /// The client this policy serves, for diagnostics (`social`, `signal`, …).
+    label: &'static str,
+    /// LX9: each relay's recent connection trouble, for the reconnect back-off.
+    reconnects: HashMap<Url, Reconnect>,
+}
+
+/// LX9 (2026-11-30): the SDK retries a dropped relay every [`RECONNECT_RETRY`]
+/// (`relay_options`, set where each client adds a relay; before, its own
+/// interval grew with every failure the relay ever had and sat at about 60 s).
+/// The transport stretches the gap while attempts keep failing or connections
+/// keep dropping soon after they open: 2, 4, 8, then [`RECONNECT_MAX`] s. A
+/// relay that flaps cannot draw a REQ burst (every reconnect re-sends the
+/// subscriptions) every 2 s. A connection that stayed up
+/// [`RECONNECT_STABLE`] clears the count.
+pub(crate) const RECONNECT_RETRY: Duration = Duration::from_secs(2);
+/// The longest gap between reconnect attempts.
+pub(crate) const RECONNECT_MAX: Duration = Duration::from_secs(16);
+/// A connection that lasted this long was not a flap.
+const RECONNECT_STABLE: Duration = Duration::from_secs(30);
+
+/// One relay's recent connection trouble.
+#[derive(Clone, Copy, Debug)]
+struct Reconnect {
+    /// Failed attempts and short-lived connections in a row.
+    strikes: u32,
+    /// The last failure, or the last successful connect.
+    last: Instant,
+    /// The last attempt connected (its connection may still be open).
+    connected: bool,
+}
+
+/// The least time from the last failure to the next attempt.
+fn reconnect_gap(strikes: u32) -> Duration {
+    if strikes <= 1 {
+        return Duration::ZERO;
+    }
+    RECONNECT_RETRY
+        .saturating_mul(1 << (strikes - 1).min(4))
+        .min(RECONNECT_MAX)
+}
+
+/// The SDK's whole connect timeout for relays on a policy transport: the
+/// policy bounds the socket itself with `timeout`; the rest is room for the
+/// back-off wait, so the wait never ends in an SDK timeout.
+pub(crate) fn connect_timeout(timeout: Duration) -> Duration {
+    timeout.saturating_add(RECONNECT_MAX)
 }
 
 /// One established connection: its NIP-42 record and both socket halves.
@@ -288,6 +338,12 @@ impl PolicyState {
     /// established socket halves here, even if their callers never poll again.
     fn replace_allowed(&mut self, allowed: HashSet<Url>) {
         self.allowed = if self.closed { HashSet::new() } else { allowed };
+        // LX9: a relay that leaves the set was closed on purpose (a send's
+        // temporary relay, a removed relay), not dropped: it forgets its
+        // reconnect strikes. Otherwise the third send within 30 s to a friend's
+        // inbox relay waited 4 s or more before connecting and lost that relay.
+        let allowed = &self.allowed;
+        self.reconnects.retain(|url, _| allowed.contains(url));
         let book = &mut self.auth;
         self.connections.retain(|url, connections| {
             if !self.allowed.contains(url) {
@@ -389,6 +445,7 @@ struct Registration {
 
 struct SocketRegistration {
     policy: ConnectionPolicy,
+    label: &'static str,
     url: Url,
     half: Arc<dyn RevocableSocket>,
     auth: Arc<Mutex<ConnectionAuth>>,
@@ -446,6 +503,14 @@ impl Sink<Message> for PolicySink {
     }
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Error> {
+        if let Message::Text(text) = &item {
+            // No lock is held here: REQ and EVENT bookkeeping for diagnostics.
+            diag_wire::outgoing(
+                self._registration.label,
+                self._registration.url.as_str(),
+                text,
+            );
+        }
         if let Message::Text(text) = &item
             && message_type(text) == Some("AUTH")
         {
@@ -516,6 +581,16 @@ impl PolicyStream {
             bucket.credit -= IncomingBucket::TOKEN;
         }
         drop(state);
+        // A relay may return an event's tags in another order, which breaks its
+        // id; restore the signed order before nostr-sdk verifies it (tag_order.rs).
+        let result = match result {
+            Poll::Ready(Some(Ok(Message::Text(text)))) if message_type(&text) == Some("EVENT") => {
+                Poll::Ready(Some(Ok(Message::Text(
+                    tag_order::restore_tag_order(&text).unwrap_or(text),
+                ))))
+            }
+            other => other,
+        };
         if let Poll::Ready(Some(Ok(Message::Text(text)))) = &result
             && matches!(message_type(text), Some("AUTH" | "OK"))
         {
@@ -633,6 +708,64 @@ impl ConnectionPolicy {
                 state: Mutex::new(PolicyState::default()),
                 timeout,
             }),
+        }
+    }
+
+    /// Names the client this policy serves in diagnostics records.
+    pub(crate) fn labelled(self, label: &'static str) -> Self {
+        {
+            let mut state = lock(&self.shared.state);
+            state.label = label;
+            state.auth.label = label;
+        }
+        self
+    }
+
+    /// LX9: how long to wait before this attempt to `url`. An attempt that
+    /// follows a connection which dropped within [`RECONNECT_STABLE`] counts as
+    /// a strike; one that follows a stable connection clears the strikes.
+    fn reconnect_wait(&self, url: &Url, now: Instant) -> Duration {
+        let mut state = lock(&self.shared.state);
+        let Some(entry) = state.reconnects.get_mut(url) else {
+            return Duration::ZERO;
+        };
+        if entry.connected {
+            entry.connected = false;
+            if now.saturating_duration_since(entry.last) < RECONNECT_STABLE {
+                entry.strikes = entry.strikes.saturating_add(1);
+            } else {
+                entry.strikes = 0;
+            }
+        }
+        let gap = reconnect_gap(entry.strikes);
+        if gap.is_zero() {
+            return Duration::ZERO;
+        }
+        (entry.last + gap).saturating_duration_since(now)
+    }
+
+    /// LX9: the outcome of an attempt the policy admitted.
+    fn note_connect(&self, url: &Url, connected: bool, now: Instant) {
+        let mut state = lock(&self.shared.state);
+        if state.closed || !state.allowed.contains(url) {
+            return;
+        }
+        let entry = state.reconnects.entry(url.clone()).or_insert(Reconnect {
+            strikes: 0,
+            last: now,
+            connected: false,
+        });
+        entry.last = now;
+        entry.connected = connected;
+        if !connected {
+            entry.strikes = entry.strikes.saturating_add(1);
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match lock(&self.shared.state).label {
+            "" => "relay",
+            label => label,
         }
     }
 
@@ -898,6 +1031,10 @@ impl ConnectionPolicy {
         // connection to this relay can be answered on it.
         // S7.2a: a connection opened while the relay is not the player's own
         // never answers, whatever the relay becomes later.
+        let label = match state.label {
+            "" => "relay",
+            label => label,
+        };
         let auth = Arc::new(Mutex::new(ConnectionAuth::new(
             state.next_connection,
             report_key(url.as_str()),
@@ -916,6 +1053,7 @@ impl ConnectionPolicy {
                 half: sink.clone(),
                 _registration: SocketRegistration {
                     policy: self.clone(),
+                    label,
                     url: url.clone(),
                     half: sink,
                     auth: auth.clone(),
@@ -926,6 +1064,7 @@ impl ConnectionPolicy {
                 incoming: incoming.map(IncomingBucket::new),
                 _registration: SocketRegistration {
                     policy: self.clone(),
+                    label,
                     url: url.clone(),
                     half: stream,
                     auth,
@@ -991,15 +1130,32 @@ impl WebSocketTransport for PolicyTransport {
         proxy: Option<SocketAddr>,
     ) -> Pin<Box<dyn Future<Output = Result<(WebSocketSink, WebSocketStream), Error>> + Send + 'a>>
     {
-        Box::pin(self.policy.connect_with(
-            url,
-            move || {
-                let url = url.clone();
-                let limits = self.limits;
-                Box::pin(async move { bounded_connect(&url, proxy, limits).await })
-            },
-            |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
-        ))
+        Box::pin(async move {
+            // LX9: the reconnect back-off. Nothing is held across the wait; the
+            // policy is checked again when the attempt starts.
+            let wait = self.policy.reconnect_wait(url, Instant::now());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+            let started = std::time::Instant::now();
+            let result = self
+                .policy
+                .connect_with(
+                    url,
+                    move || {
+                        let url = url.clone();
+                        let limits = self.limits;
+                        Box::pin(async move { bounded_connect(&url, proxy, limits).await })
+                    },
+                    |socket, state| self.policy.wrap_socket(url, state, socket, self.incoming),
+                )
+                .await;
+            self.policy
+                .note_connect(url, result.is_ok(), Instant::now());
+            let error = result.as_ref().err().map(ToString::to_string);
+            diag_wire::connected(self.policy.label(), url.as_str(), started, error.as_deref());
+            result
+        })
     }
 }
 
@@ -1297,6 +1453,7 @@ mod tests {
             half: half.clone(),
             _registration: SocketRegistration {
                 policy,
+                label: "test",
                 url: url(),
                 half,
                 auth: Arc::new(Mutex::new(ConnectionAuth::new(0, url().to_string(), false))),
@@ -1603,6 +1760,46 @@ mod tests {
         assert_dropped(&observation, 1);
         assert_eq!(wake_count.0.load(Ordering::SeqCst), 2);
         assert_revoked(&mut socket);
+    }
+
+    #[tokio::test]
+    async fn reconnects_retry_in_seconds_back_off_to_a_cap_and_reset_after_a_stable_connection() {
+        let policy = ConnectionPolicy::new(Duration::from_secs(8));
+        let url = Url::parse("wss://relay.example").unwrap();
+        policy.set_allowed([url.as_str()]).await;
+        let t0 = Instant::now();
+        // Never connected: no wait.
+        assert_eq!(policy.reconnect_wait(&url, t0), Duration::ZERO);
+        // A long-lived connection drops: the SDK's 2 s retry needs no extra wait.
+        policy.note_connect(&url, true, t0);
+        let dropped = t0 + Duration::from_secs(600);
+        assert_eq!(policy.reconnect_wait(&url, dropped), Duration::ZERO);
+        // Failures in a row: 2 s (the SDK's interval), then 4, 8, 16 and no more.
+        let mut at = dropped;
+        let mut gaps = vec![];
+        for _ in 0..7 {
+            policy.note_connect(&url, false, at);
+            let retry = at + RECONNECT_RETRY;
+            let wait = policy.reconnect_wait(&url, retry);
+            gaps.push((RECONNECT_RETRY + wait).as_secs_f64().round() as u64);
+            at = retry + wait;
+        }
+        assert_eq!(gaps, vec![2, 4, 8, 16, 16, 16, 16]);
+        // A connection that drops at once keeps the back-off.
+        policy.note_connect(&url, true, at);
+        let flap = at + Duration::from_secs(1);
+        assert!(policy.reconnect_wait(&url, flap) > Duration::from_secs(10));
+        // One that stayed up clears it.
+        policy.note_connect(&url, true, flap);
+        let later = flap + RECONNECT_STABLE + Duration::from_secs(1);
+        assert_eq!(policy.reconnect_wait(&url, later), Duration::ZERO);
+        // Refused URLs are not counted.
+        let other = Url::parse("wss://other.example").unwrap();
+        policy.note_connect(&other, false, later);
+        policy.note_connect(&other, false, later);
+        policy.note_connect(&other, false, later);
+        assert_eq!(policy.reconnect_wait(&other, later), Duration::ZERO);
+        assert!(connect_timeout(Duration::from_secs(8)) >= Duration::from_secs(8) + RECONNECT_MAX);
     }
 
     #[tokio::test]

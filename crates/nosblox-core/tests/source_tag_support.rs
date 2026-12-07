@@ -24,8 +24,10 @@ impl Default for Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
-        let root = std::env::temp_dir()
-            .canonicalize()
+        // canonicalize gives a verbatim `\\?\C:\…` path on Windows, which nosblox
+        // refuses as a Steam root (INVALID_STEAM_METADATA); the ordinary form names the
+        // same folder.
+        let root = util::ordinary_child_path(&std::env::temp_dir().canonicalize().unwrap())
             .unwrap()
             .join(format!("nosblox-source-tags-{}", util::unique_id()));
         let repo = root.join("repo");

@@ -57,14 +57,11 @@ impl Fixture {
             .canonicalize()
             .unwrap();
         let bridge = CliBridge {
-            binary: repository.join(if cfg!(windows) {
-                "target/debug/nosblox.exe"
-            } else {
-                "target/debug/nosblox"
-            }),
+            binary: crate::bridge::fixture_cli(&repository),
             catalog: repository,
             steam: Some(steam),
             data: Some(data),
+            op: None,
         };
         assert!(bridge.binary.is_file(), "Build the root CLI offline first");
         Self { root, game, bridge }
@@ -142,10 +139,9 @@ impl Fixture {
             fs::read(self.game.join("original.ini")).unwrap(),
             b"original settings"
         );
+        // Besides the CLI's own diagnostics (`diagnostics/cli.jsonl`, every run).
         assert_eq!(
-            fs::read_dir(self.bridge.data.as_ref().unwrap())
-                .unwrap()
-                .count(),
+            crate::ports::tests::written(self.bridge.data.as_ref().unwrap()),
             0
         );
     }
@@ -220,7 +216,7 @@ fn main() {
  engine.install(plan, &changes).unwrap(); engine.verify("skycraft", true).unwrap();
 }
 "#).unwrap();
-        let deps = self.bridge.catalog.join("target/debug/deps");
+        let deps = self.bridge.binary.with_file_name("deps");
         let library = fs::read_dir(&deps)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -239,8 +235,18 @@ fn main() {
             .join(if cfg!(windows) { "seed.exe" } else { "seed" });
         let mut compiler = Command::new("rustc");
         // Cargo's native link-search metadata is required for cached Windows libs.
-        for entry in fs::read_dir(self.bridge.catalog.join("target/debug/build")).unwrap() {
-            if let Ok(output) = fs::read_to_string(entry.unwrap().path().join("output")) {
+        for entry in fs::read_dir(self.bridge.binary.with_file_name("build")).unwrap() {
+            let entry = entry.unwrap();
+            // Tauri's app build provides a placeholder msvcrt.lib. The standalone
+            // core helper uses the normal MSVC runtime.
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(concat!(env!("CARGO_PKG_NAME"), "-"))
+            {
+                continue;
+            }
+            if let Ok(output) = fs::read_to_string(entry.path().join("output")) {
                 for line in output.lines() {
                     if let Some(search) = line.strip_prefix("cargo:rustc-link-search=") {
                         compiler.arg("-L").arg(search);
@@ -859,10 +865,11 @@ fn real_file_probe_through_host_arguments() {
         .canonicalize()
         .unwrap();
     let bridge = CliBridge {
-        binary: repository.join("target/debug/nosblox.exe"),
+        binary: crate::bridge::fixture_cli(&repository),
         catalog: repository,
         steam: Some(steam.clone()),
         data: Some(data),
+        op: None,
     };
     let game_listing = || {
         let mut entries: Vec<(String, u64)> = fs::read_dir(steam.join("steamapps/common"))
@@ -988,11 +995,7 @@ fn real_cli_bridge_without_a_fixture_steam_root_and_data_folder_starts_nothing()
         .join("../../..")
         .canonicalize()
         .unwrap();
-    let binary = repository.join(if cfg!(windows) {
-        "target/debug/nosblox.exe"
-    } else {
-        "target/debug/nosblox"
-    });
+    let binary = crate::bridge::fixture_cli(&repository);
     // An absolute path that is only named: the refusal comes before any use of it.
     let named = std::env::temp_dir().join("nosblox-desktop-never-created");
     for (steam, data) in [
@@ -1005,6 +1008,7 @@ fn real_cli_bridge_without_a_fixture_steam_root_and_data_folder_starts_nothing()
             catalog: repository.clone(),
             steam,
             data,
+            op: None,
         };
         let error = bridge.run(vec!["catalog".into()]).unwrap_err();
         assert!(error.starts_with("TEST_FIXTURE_REQUIRED:"), "{error}");
@@ -1124,6 +1128,7 @@ fn main() {
                 catalog: self.root.join("catalog dir Zoë 日本\\"),
                 steam: None,
                 data: None,
+                op: None,
             }
         }
         /// The shipped transport, bounded so a pipe deadlock fails instead of hanging.
@@ -1277,7 +1282,18 @@ fn main() {
         }
         std::env::set_var("NOSBLOX_BRIDGE_TEST_KEPT", "kept Zoë 日本");
         let report = probe.report(&[]);
-        let received: BTreeSet<OsString> = report["env"].iter().map(|entry| unhex(entry)).collect();
+        let mut received: BTreeSet<OsString> =
+            report["env"].iter().map(|entry| unhex(entry)).collect();
+        // Each run carries its own diagnostics op (a minted `cli-…` one here, as the
+        // bridge has no window op); nothing else is added.
+        let ops: Vec<OsString> = received
+            .iter()
+            .filter(|entry| entry.to_string_lossy().starts_with("NOSBLOX_DIAG_OP="))
+            .cloned()
+            .collect();
+        assert_eq!(ops.len(), 1, "{ops:?}");
+        assert!(ops[0].to_string_lossy().starts_with("NOSBLOX_DIAG_OP=cli-"));
+        received.remove(&ops[0]);
         let expected: BTreeSet<OsString> = spawn::child_environment(std::env::vars_os())
             .into_iter()
             .map(|(mut entry, value)| {
@@ -1294,6 +1310,16 @@ fn main() {
                 || entry.starts_with("NOSBLOX_DOWNLOADS_DIR=")
         }));
         assert_eq!(received, expected);
+        // A window action's op reaches the CLI as given.
+        let report = parse(
+            probe
+                .bridge()
+                .with_op(Some("ui-test-op-7"))
+                .run(vec![])
+                .unwrap(),
+        );
+        let env: Vec<OsString> = report["env"].iter().map(|entry| unhex(entry)).collect();
+        assert!(env.contains(&OsString::from("NOSBLOX_DIAG_OP=ui-test-op-7")));
     }
 
     /// SD9: the one stdin payload (`launch --join-stdin`) is written, then closed,
@@ -1383,6 +1409,7 @@ fn va44_catalog_show_standin_receives_exact_argv() {
         catalog: root.clone(),
         steam: None,
         data: None,
+        op: None,
     };
     assert!(
         catalog_show_response(bridge.run(catalog_show_args("fixture").unwrap()).unwrap()).is_ok()

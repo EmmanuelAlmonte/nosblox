@@ -82,8 +82,20 @@ pub enum ReceivedInviteState {
         descriptor: SessionDescriptor,
         session_expires_at: u64,
     },
+    /// The guest joined this lobby (SL2, session-lifecycle.md section 6). It keeps the
+    /// join details and the session's end time (`sessionExpiresAt`, the same field and
+    /// value as `Joinable`'s). It is **live** while that time lies ahead and **ended**
+    /// after it; see [`ReceivedInvite::joined_live`].
+    ///
+    /// Stored format: a `Joined` saved by a build before SL2 has no `sessionExpiresAt`.
+    /// It still loads, with an end time of 0, and therefore reads as ended. A file that
+    /// holds this new form is refused by such an older build (its `Joined` denies
+    /// unknown fields, so it reports `SIGNAL_STATE_CORRUPT` and leaves the bytes alone),
+    /// exactly as multiplayer-m3.md D8 describes for `port-lobby` (SL2 rule 5).
     Joined {
         descriptor: SessionDescriptor,
+        #[serde(default)]
+        session_expires_at: u64,
     },
     Declined,
     Revoked,
@@ -91,11 +103,39 @@ pub enum ReceivedInviteState {
 }
 
 impl ReceivedInviteState {
-    fn terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::Joined { .. } | Self::Declined | Self::Revoked | Self::Expired
-        )
+    /// The join details this state holds (Joinable or Joined), whether or not they
+    /// can still be used. Use [`ReceivedInvite::joinable_descriptor`] to ask that.
+    pub fn descriptor(&self) -> Option<&SessionDescriptor> {
+        match self {
+            Self::Joinable { descriptor, .. } | Self::Joined { descriptor, .. } => Some(descriptor),
+            _ => None,
+        }
+    }
+
+    /// The session's end time of a Joinable or Joined state; 0 for a Joined stored
+    /// by a build before SL2.
+    pub fn session_expires_at(&self) -> Option<u64> {
+        match self {
+            Self::Joinable {
+                session_expires_at, ..
+            }
+            | Self::Joined {
+                session_expires_at, ..
+            } => Some(*session_expires_at),
+            _ => None,
+        }
+    }
+
+    /// Final: nothing changes this state any more. A Joined is final only once its
+    /// session ended (SL2 rule 1); a live Joined still takes a revoke or expiry.
+    fn terminal(&self, now: u64) -> bool {
+        match self {
+            Self::Joined {
+                session_expires_at, ..
+            } => now >= *session_expires_at,
+            Self::Declined | Self::Revoked | Self::Expired => true,
+            Self::Pending | Self::Accepted | Self::Joinable { .. } => false,
+        }
     }
 }
 
@@ -133,6 +173,51 @@ fn received_state<'de, D: Deserializer<'de>>(d: D) -> Result<ReceivedInviteState
 }
 
 impl ReceivedInvite {
+    /// SL2 rule 1: a Joined invite whose session's end time lies ahead (`now <
+    /// sessionExpiresAt`). Live Joined is not final: its slot is kept, a host's revoke
+    /// makes it Revoked and invite expiry makes it Expired. Once the session ended the
+    /// Joined is final history: kept as Joined, slot reusable, revoke refused.
+    ///
+    /// This is history, not location: whether the game window is in that lobby is
+    /// only ever answered by `port-status` (SL2 rule 6, SL4).
+    pub fn joined_live(&self, now: u64) -> bool {
+        matches!(
+            self.state,
+            ReceivedInviteState::Joined { session_expires_at, .. } if now < session_expires_at
+        )
+    }
+
+    /// Final at `now`: no message or local action changes this entry any more, and
+    /// its slot may be reused for a new invite (also true once it is expired).
+    pub fn is_final(&self, now: u64) -> bool {
+        self.state.terminal(now)
+    }
+
+    /// The join details when this invite can be joined at `now`, under the invite
+    /// book's own checks: a Joinable invite, or a live Joined one (SL2 rule 2), that
+    /// has not expired. Exactly the cases where [`InviteBook::mark_joined`] succeeds.
+    /// Correct with or without a prior [`InviteBook::expire`]. The caller still owns
+    /// the checks the book cannot know: the package and build, and whether a newer
+    /// invite from the same host replaced this one.
+    pub fn joinable_descriptor(&self, now: u64) -> Option<&SessionDescriptor> {
+        if self.expired(now) {
+            return None;
+        }
+        match &self.state {
+            ReceivedInviteState::Joinable { descriptor, .. } => Some(descriptor),
+            ReceivedInviteState::Joined { descriptor, .. } if self.joined_live(now) => {
+                Some(descriptor)
+            }
+            _ => None,
+        }
+    }
+
+    /// Joinable uses the session's end time as its deadline (it replaces the
+    /// invitation deadline). Joined keeps the invite's own deadline, as before SL2:
+    /// `apply_incoming` caps every session at the invite's expiry, so on that path a
+    /// Joined session always ends first and the entry stays Joined (ended). Only an
+    /// entry whose session outlives its invite (not produced by this book) meets
+    /// invite expiry while live, and `expire` then makes it Expired.
     fn expired(&self, now: u64) -> bool {
         let expires_at = match &self.state {
             ReceivedInviteState::Joinable {
@@ -368,7 +453,12 @@ impl InviteBook {
                     descriptor,
                     session_expires_at,
                 } => (descriptor, *session_expires_at),
-                ReceivedInviteState::Joined { descriptor } => (descriptor, 1),
+                // A Joined from before SL2 has end time 0: validate it with the
+                // one-second lifetime used for it before.
+                ReceivedInviteState::Joined {
+                    descriptor,
+                    session_expires_at,
+                } => (descriptor, (*session_expires_at).max(1)),
                 _ => continue,
             };
             validated(SignalMessage::Session {
@@ -585,17 +675,27 @@ impl InviteBook {
     }
 
     /// Local bookkeeping only, never a launch. Explicit time refuses an expired
-    /// session even when the caller has not yet run `expire`.
+    /// session even when the caller has not yet run `expire`. Allowed from Joinable
+    /// and, unchanged and successful, from a live Joined (SL2 rule 2: joining again
+    /// from the same invite). An ended Joined and every other state are refused.
     pub fn mark_joined(&mut self, invite_id: &str, now: u64) -> Result<ReceivedInvite, FlowError> {
         let entry = self.received_mut(invite_id)?;
         if entry.expired(now) {
             return Err(FlowError::Expired);
         }
-        let ReceivedInviteState::Joinable { descriptor, .. } = &entry.state else {
+        if entry.joined_live(now) {
+            return Ok(entry.clone());
+        }
+        let ReceivedInviteState::Joinable {
+            descriptor,
+            session_expires_at,
+        } = &entry.state
+        else {
             return Err(FlowError::NotAllowed);
         };
         entry.state = ReceivedInviteState::Joined {
             descriptor: descriptor.clone(),
+            session_expires_at: *session_expires_at,
         };
         Ok(entry.clone())
     }
@@ -638,7 +738,7 @@ impl InviteBook {
                     };
                 }
                 let reclaim = slot(&self.received, |entry| {
-                    entry.state.terminal() || entry.expired(now)
+                    entry.state.terminal(now) || entry.expired(now)
                 })?;
                 let revoked = self
                     .pending_revocations
@@ -704,6 +804,11 @@ impl InviteBook {
                 if entry.expired(now) {
                     return Err(FlowError::Expired);
                 }
+                // Join details are taken once, from Accepted only. A second Session
+                // for a Joinable or a live Joined invite is refused and changes
+                // nothing (SL2): the host sends details once per invite (a new
+                // lobby comes with a new invite), and a repeat must not redirect a
+                // guest's Join to another address. The refusal is not retried.
                 if entry.state != ReceivedInviteState::Accepted {
                     return Err(FlowError::NotAllowed);
                 }
@@ -765,7 +870,8 @@ impl InviteBook {
                 if entry.expired(now) {
                     return Err(FlowError::Expired);
                 }
-                if entry.state.terminal() {
+                // A live Joined is not final: its lobby can still end (SL2 rule 1).
+                if entry.state.terminal(now) {
                     return Err(FlowError::NotAllowed);
                 }
                 entry.state = ReceivedInviteState::Revoked;
@@ -777,7 +883,8 @@ impl InviteBook {
 
     /// Expiration is inclusive (`now >= expires_at`). Once Joinable, the
     /// session's expiration, never later than the invite's, replaces the
-    /// invitation deadline. Joined is terminal.
+    /// invitation deadline. An ended Joined is final and stays Joined; a live
+    /// Joined whose invite expired becomes Expired (SL2 rule 1).
     pub fn expire(&mut self, now: u64) -> usize {
         let mut changed = 0;
         let before = self.pending_revocations.len();
@@ -791,7 +898,7 @@ impl InviteBook {
             }
         }
         for entry in &mut self.received {
-            if !entry.state.terminal() && entry.expired(now) {
+            if !entry.state.terminal(now) && entry.expired(now) {
                 entry.state = ReceivedInviteState::Expired;
                 changed += 1;
             }

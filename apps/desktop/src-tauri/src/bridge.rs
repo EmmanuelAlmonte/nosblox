@@ -14,14 +14,33 @@ pub(crate) struct CliBridge {
     pub catalog: PathBuf,
     pub steam: Option<PathBuf>,
     pub data: Option<PathBuf>,
+    /// The diagnostics operation of the window action this bridge serves (a `ui-…` op);
+    /// None mints a `cli-…` op per run. It reaches the CLI as `NOSBLOX_DIAG_OP`.
+    pub op: Option<String>,
 }
+#[cfg(test)]
+pub(crate) fn fixture_cli(repository: &Path) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+        || repository.join("target"),
+        |target| repository.join(target),
+    );
+    target.join("debug").join(if cfg!(windows) {
+        "nosblox.exe"
+    } else {
+        "nosblox"
+    })
+}
+
 fn infer_json<T>(_: T, parsed: T) -> T {
     parsed
 }
 /// `NOSBLOX_STEAM_ROOT` / `NOSBLOX_DATA_DIR` point the CLI at fixture trees. Only
 /// debug builds honour them; release builds ignore them, and the transport strips
 /// them from the CLI's environment in every build (see `spawn::STRIPPED_ENV`).
-fn fixture_override(var: &impl Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+pub(crate) fn fixture_override(
+    var: &impl Fn(&str) -> Option<OsString>,
+    name: &str,
+) -> Option<PathBuf> {
     if cfg!(debug_assertions) {
         var(name).map(PathBuf::from)
     } else {
@@ -62,7 +81,13 @@ impl CliBridge {
             catalog,
             steam: fixture_override(&var, "NOSBLOX_STEAM_ROOT"),
             data: fixture_override(&var, "NOSBLOX_DATA_DIR"),
+            op: None,
         })
+    }
+    /// This bridge with the window action's diagnostics op (ignored unless well formed).
+    pub fn with_op(mut self, op: Option<&str>) -> Self {
+        self.op = op.filter(|op| crate::diag::valid_op(op)).map(str::to_owned);
+        self
     }
     pub fn run(&self, args: Vec<OsString>) -> Result<String, String> {
         self.run_bounded(args, None)
@@ -78,11 +103,41 @@ impl CliBridge {
     /// `run_bounded` plus an optional stdin payload of at most 4 KiB, written and then
     /// closed (`launch --join-stdin`, ports-m4.md SD9). The payload never enters an
     /// argument; callers keep it out of their own errors (see `ports::scrub`).
+    ///
+    /// Every run is one `cli.call` diagnostics record: subcommand, arguments without
+    /// secret values, the stdin payload as its byte count only, exit, error code, time
+    /// and the first stderr line (only its error code for a run that carried stdin).
     pub fn run_with_input(
         &self,
         args: Vec<OsString>,
         bound: Option<spawn::Bound>,
         input: Option<&[u8]>,
+    ) -> Result<String, String> {
+        let started = std::time::Instant::now();
+        let op = self
+            .op
+            .clone()
+            .unwrap_or_else(|| nosblox_diag::new_id("cli"));
+        let logged = crate::diag::cli_args(&args);
+        let mut exit = None;
+        let result = self.execute(args, bound, input, &op, &mut exit);
+        crate::diag::cli_call(
+            &logged,
+            input.map(<[u8]>::len),
+            exit,
+            &result,
+            started.elapsed(),
+            &op,
+        );
+        result
+    }
+    fn execute(
+        &self,
+        args: Vec<OsString>,
+        bound: Option<spawn::Bound>,
+        input: Option<&[u8]>,
+        op: &str,
+        exit: &mut Option<i32>,
     ) -> Result<String, String> {
         // Tests only: the repository's own CLI build never runs with this PC's Steam
         // library or data folder as its default. A test names a fixture for both.
@@ -127,7 +182,8 @@ impl CliBridge {
         argv.extend(args);
         // Explicit argv, no shell, NUL stdin (or the one payload), no window; on
         // Windows the child inherits only its stdio handles (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
-        let output = spawn::run_with_input(&self.binary, &argv, bound, input)?;
+        let output = spawn::run_with_input(&self.binary, &argv, bound, input, Some(op))?;
+        *exit = output.code;
         if output.code != Some(0) {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(format!(

@@ -6,7 +6,7 @@ mod port_fixture;
 use nosblox_core::{
     Result,
     ports::{
-        prepared, secret,
+        active, prepared, secret,
         session::{
             self, AddressRule, LaunchReport, Phase, ReadinessExpectation, ReadyRead, SessionKind,
             SessionPlan, SessionRequest, SessionState, Timeouts,
@@ -313,10 +313,13 @@ fn plan_is_exact_redacts_the_token_and_writes_nothing() {
             .any(|arg| arg.contains('{') && arg != "{shutdown_token}")
     );
     assert!(plan.server.exe.ends_with(port_fixture::OUTPUTS[0]));
+    // The windows run the client output; on macOS its copy in the app bundle
+    // (`active::client_bundle`), elsewhere the output itself.
+    let client_exe = active::client_bundle("bo2rust", setup.package.port.as_ref().unwrap())
+        .map_or_else(|| port_fixture::OUTPUTS[1].to_owned(), |b| b.executable);
     assert!(
-        plan.clients
-            .iter()
-            .all(|c| c.exe.ends_with(port_fixture::OUTPUTS[1]))
+        plan.clients.iter().all(|c| c.exe.ends_with(&client_exe)),
+        "{client_exe}"
     );
     // Seats a and b, each with its own userinfo and connected file.
     for (client, slot) in plan.clients.iter().zip(["a", "b"]) {
@@ -370,7 +373,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
     );
     assert_eq!(
         value["session"],
-        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null})
+        serde_json::json!({"running": false, "id": null, "kind": null, "address": null, "host": null, "join": null, "codeScan": null, "connection": null, "lobby": null})
     );
     assert!(value.get("assets").is_none());
     assert!(!setup.data.join("ports").exists());
@@ -709,7 +712,7 @@ fn session_verifies_then_starts_server_then_clients_and_stops_in_order() {
     assert_eq!(status.session.id.as_deref(), Some(plan.session_id.as_str()));
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "play", "address": "127.0.0.1:47123", "host": null, "join": null, "codeScan": null, "connection": null, "lobby": null})
     );
     assert_eq!(
         code(start(&setup, &plan)),
@@ -1327,7 +1330,7 @@ fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
     let status = session::port_status(&setup.package, &setup.data, None).unwrap();
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "host", "address": report.server, "host": {"lobbyOpen": true}, "join": null, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "host", "address": report.server, "host": {"lobbyOpen": true}, "join": null, "codeScan": null, "connection": null, "lobby": null})
     );
     // The code is nowhere but the three secret files: not in the plan, state, logs,
     // launch file, describe() or the launch report.
@@ -1335,6 +1338,13 @@ fn the_lobby_host_runs_verify_tokens_probe_server_window_then_invite() {
         let name = path.file_name().unwrap().to_str().unwrap();
         if secret::SECRET_FILES.contains(&name) && path.parent() == Some(plan.session_dir.as_path())
         {
+            continue;
+        }
+        // Windows enforces the host's lifetime lock on reads, even at EOF.
+        // It can hold no code when the file itself is empty.
+        #[cfg(windows)]
+        if path == plan.session_dir.join("host.lock") {
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
             continue;
         }
         assert!(
@@ -1396,6 +1406,16 @@ fn a_host_window_that_prints_the_code_is_found_by_the_scan() {
     let setup = Setup::ready_to_launch("host-leak");
     setup.behave("client-leak-code");
     let (plan, _) = start_host(&setup);
+    // `start` returns once the window is spawned, not once it ran. The fixture prints
+    // the code before it writes its connected marker, so wait for the open lobby:
+    // stopping earlier can end the window before it printed anything (seen on macOS:
+    // empty window log, exit 143 from the stop's SIGTERM), and then there is nothing
+    // to find.
+    wait_until("lobby open", 10_000, || {
+        session::read_state(&plan.session_dir)
+            .unwrap()
+            .is_some_and(|state| state.lobby_open)
+    });
     session::stop(&setup.package, &setup.data).unwrap();
     let state = final_state(&plan);
     assert_eq!(
@@ -1677,4 +1697,130 @@ fn port_invite_refuses_an_invite_file_that_names_another_server() {
     session::stop(&setup.package, &setup.data).unwrap();
     final_state(&plan);
     no_secret_files(&plan.session_dir);
+}
+
+// --- in-game names (SD12, 2026-11-30) ----------------------------------------
+
+/// The player's nosblox name is untrusted text: printable ASCII only, no `\`, `"` or
+/// `^`, whitespace collapsed, trimmed, at most 24 characters; idempotent.
+#[test]
+fn player_names_are_cleaned_to_printable_ascii_and_bounded() {
+    for (raw, expected) in [
+        ("PC 1", Some("PC 1")),
+        ("  Mac\t\n24GB  ", Some("Mac 24GB")),
+        ("Mac   8GB", Some("Mac 8GB")),
+        (r#"a"b\c^7d"#, Some("abc7d")),
+        ("Zoë 🎮", Some("Zo")),
+        ("\u{7}\u{1b}[31mRed", Some("[31mRed")),
+        ("   ", None),
+        ("^\"\\", None),
+        ("", None),
+        (
+            "abcdefghijklmnopqrstuvwxyz",
+            Some("abcdefghijklmnopqrstuvwx"),
+        ),
+        // The cut lands on a space: no trailing space survives.
+        (
+            "abcdefghijklmnopqrstuvw xyz",
+            Some("abcdefghijklmnopqrstuvw"),
+        ),
+        ("Host", Some("Host")),
+        ("Guest", Some("Guest")),
+    ] {
+        let cleaned = session::player_name(raw);
+        assert_eq!(cleaned.as_deref(), expected, "{raw:?}");
+        if let Some(cleaned) = cleaned {
+            assert_eq!(session::player_name(&cleaned), Some(cleaned.clone()));
+            assert!(cleaned.len() <= session::MAX_PLAYER_NAME_CHARS);
+        }
+    }
+}
+
+/// Seat a takes the player's name and seat b stays Guest; an unusable name keeps
+/// the seat name. The clients read the cleaned name from their userinfo files.
+#[test]
+fn the_player_name_reaches_seat_a_and_an_unusable_one_keeps_the_seat_name() {
+    let setup = Setup::ready_to_launch("player-name");
+    let names = |plan: &SessionPlan| {
+        plan.userinfo
+            .iter()
+            .map(|file| file.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let unnamed = plan(&setup, quick()).unwrap();
+    assert_eq!(
+        names(&unnamed.clone().with_player_name(None)),
+        ["Host", "Guest"]
+    );
+    assert_eq!(
+        names(&unnamed.with_player_name(Some(r#" ^"\ "#))),
+        ["Host", "Guest"]
+    );
+    let plan = plan(&setup, quick())
+        .unwrap()
+        .with_player_name(Some(" Mac\t24GB\" "));
+    assert_eq!(names(&plan), ["Mac 24GB", "Guest"]);
+    start(&setup, &plan).unwrap();
+    wait_until("both clients read their userinfo", 10_000, || {
+        let copies = port_fixture::session_files(&plan.session_dir, ".userinfo.txt");
+        copies.len() == 2
+            && copies
+                .iter()
+                .all(|path| fs::metadata(path).is_ok_and(|m| m.len() > 0))
+    });
+    let mut seen: Vec<serde_json::Value> =
+        port_fixture::session_files(&plan.session_dir, ".userinfo.txt")
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+    seen.sort_by_key(|value| value["name"].as_str().unwrap().to_owned());
+    assert_eq!(
+        seen,
+        [
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Guest"}),
+            serde_json::json!({"schema": "t6-userinfo/v1", "name": "Mac 24GB"})
+        ]
+    );
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&plan);
+}
+
+/// `load_plan` accepts only clean names: an older plan's Host and Guest stay valid; a
+/// name the cleaner would change is refused.
+#[test]
+fn a_plan_with_an_unclean_name_is_refused_and_old_seat_names_stay_valid() {
+    let setup = Setup::ready_to_launch("player-name-plan");
+    let plan = plan(&setup, quick())
+        .unwrap()
+        .with_player_name(Some("PC 1"));
+    start(&setup, &plan).unwrap();
+    let file = plan.session_dir.join("plan.json");
+    let original = fs::read(&file).unwrap();
+    let with_name = |name: &str| {
+        let mut doc: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        doc["userinfo"][0]["name"] = name.into();
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        session::load_plan(&setup.data, &plan.session_dir)
+    };
+    for name in ["PC 1", "Host", "Guest", "Mac 24GB"] {
+        assert!(with_name(name).is_ok(), "{name:?}");
+    }
+    let long = "x".repeat(session::MAX_PLAYER_NAME_CHARS + 1);
+    for name in [
+        "",
+        " Host",
+        "Host ",
+        "a  b",
+        "say \"hi\"",
+        r"a\b",
+        "^1Red",
+        "Zoë",
+        "a\tb",
+        &long,
+    ] {
+        assert_eq!(code(with_name(name)), "SESSION_RECORD", "{name:?}");
+    }
+    fs::write(&file, &original).unwrap();
+    session::stop(&setup.package, &setup.data).unwrap();
+    final_state(&plan);
 }

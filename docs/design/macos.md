@@ -44,6 +44,28 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
   "nosblox identity key", because a rebuilt, unsigned app is a new program to the
   keychain (ADR 0011). Only a person at the Mac can answer that prompt, once per
   rebuild. Nothing in the window was tested.
+- Keychain prompts after every rebuild (fixed 2026-11-29, LX6): macOS stores
+  "Always Allow" as the app's designated requirement, and an ad-hoc (cargo default)
+  signature's requirement is its cdhash, new with every build. Emma had to enter her
+  password after each rebuild. Every Mac start path now runs
+  `apps/desktop/scripts/sign-macos.sh`, which signs the app with her Apple Development
+  identity and the fixed identifier `dev.nosblox.desktop`, so all rebuilds share one
+  requirement and one "Always Allow" covers them until that certificate is replaced.
+  codesign must run in the desktop session: over SSH the signing key is locked
+  (errSecInternalComponent). Agents: never start an unsigned Mac build; build over
+  SSH if you like, but start the app through `start-macos.sh` (or the machine's
+  start script that calls `sign-macos.sh`) from a Terminal in the desktop session.
+- Local Network permission (fixed 2026-11-30, LX10; Emma: "Yes, change it"): macOS asks
+  once per app whether it may reach devices on the local network, and blocks the
+  traffic until the answer (`No route to host (os error 65)`, at once). It charges a
+  process to the app that started it. Run by exec from Terminal, the game's join was
+  charged to Terminal. Every Mac start path now starts the signed bundle with
+  `open -n … --env …`, so nosblox is its own app; the CLI and the game it starts count
+  as nosblox (`dev.nosblox.desktop`), and Info.plist carries
+  `NSLocalNetworkUsageDescription`. A host needs no permission for incoming joins; a
+  joiner does. Agents: never start the Mac app by exec from a shell or over SSH, and
+  never change its bundle identifier: either moves the permission and macOS asks Emma
+  again. The Allow click is hers; no agent or script answers that alert.
 - MP7: Play needs the Black Ops 2 folder, which is missing on the Mac
   (`~/Games/SteamLibrary`). `port-status` still shows the 5211c776 runtime built and
   approved and the prepared folder complete. Game files are never copied between
@@ -109,7 +131,7 @@ Checked over SSH by a delegated agent; nothing in the Mac's nosblox data was cha
 | Elevation (`supervisor::is_elevated`) | Token elevation | Effective user is root |
 | Runtime build (`ports/runtime.rs` `mod platform`) | MSVC environment from `vcvars64.bat`, libclang required | `git` and `cargo` found on `PATH`; no MSVC; libclang not needed (the Mac build above ran without it); linker from Xcode through `/usr/bin` |
 | Executable names in the manifest | `release/t6-session.exe` | The manifest keeps the Windows names. When a manifest is loaded (`Package::from_value`), a trailing `.exe` on a build output or role executable becomes the platform's suffix (`std::env::consts::EXE_SUFFIX`: none on macOS). One place; a no-op on Windows, so Windows records and approvals do not change |
-| Session host start (`nosblox-cli` `spawn_host`) | `spawn_no_handles`, detached | `Command` with `process_group(0)`, null stdio, the game environment; it outlives the CLI and the desktop |
+| Session host start (`nosblox-cli` `spawn_host`) | `spawn_no_handles`, detached | `Command` with `process_group(0)`, null stdio, the game environment; it outlives the CLI and the desktop. Since 2026-11-30: on macOS a game whose app has exited keeps hosting but cannot join (Local Network; `session-lifecycle.md` section 3), so the app stays open while a game runs (SL1) |
 | Nostr secret key at rest (`nosblox-social` `identity.rs`) | DPAPI, current user | Keychain: a random 256-bit wrapping key in the login keychain (generic password, service `nosblox`, account `identity-wrap-v1`); the key file holds XChaCha20-Poly1305 output with associated data `nosblox-identity-v1`. Unsigned rebuilds may make macOS ask once to allow keychain access; Emma answers |
 | Desktop app (`apps/desktop/src-tauri`) | WebView2, `ShellExecute` for links | WKWebView; identity store with the Keychain protector; `open` with an admitted URL for links (no shell); elevation refusal for root; the CLI bridge already looks for `nosblox` without `.exe` |
 

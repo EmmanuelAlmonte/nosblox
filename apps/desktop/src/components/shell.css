@@ -162,3 +162,12 @@ main#stage {
 .tile-art-fallback { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--color-surface-2); }
 .identity-advanced > summary { min-height: var(--target-min); display: flex; align-items: center; cursor: pointer; color: var(--color-text-muted); }
 .identity-advanced > summary:focus-visible { outline: 3px solid var(--color-focus); outline-offset: 2px; }
+/* SL1: the one-time note that nosblox stays open while a game runs; calm, like the repair prompt. */
+.stays-open-note {
+  flex: none; margin: var(--space-3) var(--space-7) 0; padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md); border: 1px solid var(--color-notice-line); background: var(--color-notice-soft);
+  color: var(--color-text); font-size: 14px; display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center;
+}
+.stays-open-note p { margin: 0; flex: 1 1 280px; }
+.stays-open-note .btn { min-height: var(--target-min); }
+@media (max-width: 900px) { .stays-open-note { margin: var(--space-3) var(--space-4) 0; } }

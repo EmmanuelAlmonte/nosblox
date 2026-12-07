@@ -721,6 +721,11 @@ pub fn keep_session_alive(session_dir: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
+pub(crate) use windows_job::{
+    image as windows_process_image, process_created as windows_process_created,
+};
+
+#[cfg(windows)]
 mod windows_job {
     use super::*;
     use std::{
@@ -1108,7 +1113,7 @@ mod windows_job {
         Ok(file)
     }
 
-    fn image(handle: HANDLE) -> Option<PathBuf> {
+    pub(crate) fn image(handle: HANDLE) -> Option<PathBuf> {
         let mut buffer = vec![0_u16; 32768];
         let mut length = buffer.len() as u32;
         unsafe {
@@ -1410,7 +1415,7 @@ mod windows_job {
         Ok(true)
     }
 
-    fn process_created(handle: HANDLE) -> Result<u64> {
+    pub(crate) fn process_created(handle: HANDLE) -> Result<u64> {
         let mut created = FILETIME::default();
         let mut exited = FILETIME::default();
         let mut kernel = FILETIME::default();

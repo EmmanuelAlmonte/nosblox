@@ -469,6 +469,13 @@ code {
   color:var(--color-danger);
   font-size:13px
 }
+.relay-key-copy {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+  margin:4px 0
+}
 .catalog-note {
   margin-top:20px
 }
@@ -1133,6 +1140,12 @@ textarea {
   color:var(--color-bg);
   font-weight:700;
   font-size:12px
+}
+.toast-count {
+  flex:none;
+  color:var(--toast-fg);
+  font-weight:700;
+  font-variant-numeric:tabular-nums
 }
 .global-toast button {
   flex:none;

@@ -389,10 +389,31 @@ fn join_requests_are_strict_bounded_and_redacted() {
     );
     assert_eq!(request.invite().code(), CODE);
     assert!(!format!("{request:?}").contains(CODE));
+    // `inviteId` is the one optional key (diagnostics.md 3, 5): the invite's ID for
+    // the diagnostics trace, never part of the code check.
+    let mut traced = good.clone();
+    traced["inviteId"] = "c".repeat(32).into();
+    let with_id = JoinRequest::parse(&serde_json::to_vec(&traced).unwrap()).unwrap();
+    assert_eq!(with_id.invite_id(), Some("c".repeat(32).as_str()));
+    assert_eq!(request.invite_id(), None);
+    // Its bytes stay the four-key document unless the ID is set.
+    assert!(
+        !String::from_utf8(request.to_json().unwrap())
+            .unwrap()
+            .contains("inviteId")
+    );
     let mut cases: Vec<(&str, Vec<u8>)> = vec![];
     let mut extra = good.clone();
-    extra["inviteId"] = "c".repeat(32).into();
+    extra["note"] = "c".repeat(32).into();
     cases.push(("extra key", serde_json::to_vec(&extra).unwrap()));
+    for bad in ["", "has space", "quote\"", &"c".repeat(97)] {
+        let mut id = good.clone();
+        id["inviteId"] = bad.into();
+        cases.push(("bad inviteId", serde_json::to_vec(&id).unwrap()));
+    }
+    let mut id = good.clone();
+    id["inviteId"] = 7.into();
+    cases.push(("inviteId not a string", serde_json::to_vec(&id).unwrap()));
     let mut nested = good.clone();
     nested["invite"]["extra"] = 1.into();
     cases.push(("extra invite key", serde_json::to_vec(&nested).unwrap()));
@@ -918,7 +939,7 @@ fn a_marker_admits_and_stop_ends_the_joiner_at_once() {
     let status = session::port_status(&setup.package, &setup.data, None).unwrap();
     assert_eq!(
         serde_json::to_value(&status.session).unwrap(),
-        serde_json::json!({"running": true, "id": plan.session_id, "kind": "join", "address": "127.0.0.1:9", "host": null, "join": {"state": "admitted"}, "codeScan": null})
+        serde_json::json!({"running": true, "id": plan.session_id, "kind": "join", "address": "127.0.0.1:9", "host": null, "join": {"state": "admitted"}, "codeScan": null, "connection": null, "lobby": null})
     );
     // What the window was given: the invite address, its own baseline, Guest, and
     // the code only by file.

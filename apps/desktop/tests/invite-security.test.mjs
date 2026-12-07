@@ -13,7 +13,7 @@ describe('invite API security boundary', () => {
         const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
         for (const name of ['invites_get', 'invites_sync', 'invite_send', 'invite_respond', 'invite_send_session', 'invite_revoke', 'invite_mark_joined', 'connect_candidates', 'connect_probe']) expect(main).toContain(`signal::${name}`);
         const types = readFileSync(new URL('../src/api/types.ts', import.meta.url), 'utf8');
-        expect(types).toContain('sendInvite(friend: string, packageId: string, note?: string)');
+        expect(types).toContain('sendInvite(friend: string, packageId: string, note?: string, diagOp?: string)');
         expect(types).toContain('sendJoinDetails(id: string, join: Join)');
         expect(types).not.toMatch(/signEvent|wrapEvent|sendRawEvent/);
     });

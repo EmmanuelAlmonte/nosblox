@@ -78,9 +78,19 @@ struct BookEntry {
 pub(crate) struct AuthBook {
     relays: HashMap<String, BookEntry>,
     clock: u64,
+    /// The client this book belongs to, for diagnostics (`signal`, `social`, …).
+    pub(crate) label: &'static str,
 }
 
 impl AuthBook {
+    pub(crate) fn label(&self) -> &'static str {
+        if self.label.is_empty() {
+            "relay"
+        } else {
+            self.label
+        }
+    }
+
     fn entry(&mut self, url: &str) -> &mut BookEntry {
         self.clock += 1;
         if !self.relays.contains_key(url) && self.relays.len() >= MAX_AUTH_RELAYS {
@@ -118,11 +128,21 @@ impl AuthBook {
     }
 
     pub(crate) fn challenge(&mut self, url: &str) {
+        super::diag_wire::auth(self.label(), url, "challenge", None);
         let report = &mut self.entry(url).report;
         report.challenges = report.challenges.saturating_add(1);
     }
 
     pub(crate) fn record(&mut self, url: &str, outcome: AuthOutcome, detail: Option<&str>) {
+        let step = match outcome {
+            AuthOutcome::NotAnswered => "not-answered",
+            AuthOutcome::Withdrawn => "withdrawn",
+            AuthOutcome::Sent => "sent",
+            AuthOutcome::Accepted => "ok",
+            AuthOutcome::Refused => "failed",
+            AuthOutcome::Oversized => "oversized",
+        };
+        super::diag_wire::auth(self.label(), url, step, detail);
         let entry = self.entry(url);
         let report = &mut entry.report;
         let count = match outcome {

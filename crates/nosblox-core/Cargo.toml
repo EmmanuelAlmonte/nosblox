@@ -9,6 +9,7 @@ publish.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
+nosblox-diag = { path = "../nosblox-diag" }
 # ADR 0016: offline, public-key-only curator record checking.
 secp256k1 = { version = "=0.30.0", default-features = false, features = ["alloc"] }
 sevenz-rust2 = { version = "=0.23.0", default-features = false }

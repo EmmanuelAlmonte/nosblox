@@ -141,6 +141,42 @@ fn child_environment_strips_fixture_overrides_case_insensitively() {
     );
 }
 
+/// docs/design/diagnostics.md: the diagnostics settings reach the CLI unchanged; the
+/// operation is the bridge's per run, never one the desktop inherited.
+#[test]
+fn cli_environment_passes_diagnostics_settings_and_sets_this_runs_op() {
+    let vars = [
+        ("NOSBLOX_DIAG", "debug"),
+        ("NOSBLOX_DIAG_DIR", "C:\\diag"),
+        ("NOSBLOX_DIAG_HOST", "PC-1"),
+        ("NOSBLOX_DIAG_OP", "inherited-op"),
+        ("nosblox_diag_op", "inherited-lower"),
+        ("NOSBLOX_DATA_DIR", "C:\\fixture\\data"),
+        ("PATH", "C:\\bin"),
+    ]
+    .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+    let pairs = |op: Option<&str>| -> Vec<(String, String)> {
+        cli_environment(vars.clone(), op)
+            .into_iter()
+            .map(|(key, value)| (key.into_string().unwrap(), value.into_string().unwrap()))
+            .collect()
+    };
+    let expected_base = [
+        ("NOSBLOX_DIAG", "debug"),
+        ("NOSBLOX_DIAG_DIR", "C:\\diag"),
+        ("NOSBLOX_DIAG_HOST", "PC-1"),
+        ("PATH", "C:\\bin"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()));
+    assert_eq!(pairs(None), expected_base);
+    let mut with_op = expected_base.to_vec();
+    with_op.push(("NOSBLOX_DIAG_OP".into(), "ui-18f-2a-7".into()));
+    assert_eq!(pairs(Some("ui-18f-2a-7")), with_op);
+    // An op that is not env-safe is not passed.
+    assert_eq!(pairs(Some("bad op\n")), expected_base);
+    assert!(is_stripped(OsStr::new("Nosblox_Diag_Op")));
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;

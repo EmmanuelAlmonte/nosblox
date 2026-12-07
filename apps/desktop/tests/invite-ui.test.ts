@@ -5,14 +5,16 @@ import { DETAILS_POLL_MS, INVITE_POLL_MS, Invites, JoinDetailsDialog, PortJoinDi
 import { InviteDialog } from '../src/components/Friends';
 import { PlayTogether } from '../src/screens/PlayTogetherScreen';
 import { PackageScreen } from '../src/screens/PackageScreen';
-import { PortSection, usePortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
+import { PortPlayControls, PortSection, sessionText, usePortSetup, type PortPhase, type PortView } from '../src/components/PortSetup';
+import { LOBBY_IDLE_READ_MS, LOBBY_READ_MS, LobbyInvites, currentLobbies, lobbyInvite } from '../src/components/LobbyInvites';
 import type { LauncherApi } from '../src/api/types';
 /** BO2Rust's item-page port state with its setup section. */
 function PortSetup({ api, id, notify }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, notify, true) }); }
 import { PORT_ID } from '../src/api/ports';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
-import { clockResetTexts, socialErrorMessage } from '../src/api/socialErrors';
+import { clockResetTexts, relayRestrictedText, socialErrorMessage } from '../src/api/socialErrors';
+import { CopyMyKey } from '../src/components/CopyMyKey';
 const clockResetMessage = socialErrorMessage('SIGNAL_CLOCK_BEHIND: x');
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
 import type { Compat, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ReceivedInvite } from '../src/api/types';
@@ -113,13 +115,13 @@ async function panel(book: InviteLists, identity: Identity | null = local, priva
 }
 
 describe('received invite states', () => {
-    it('checks every 5 s while an accepted invite waits for join details, and every 90 s otherwise', async () => {
+    it('checks every 5 s while an accepted invite waits for join details, and every 15 s otherwise', async () => {
         vi.useFakeTimers();
         const { sync } = await panel(receivedBook({ state: 'accepted' }));
         const first = sync.mock.calls.length;
         expect(first).toBe(1);
-        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS * 3); await settle();
-        expect(sync.mock.calls.length).toBe(first + 3);
+        await vi.advanceTimersByTimeAsync(DETAILS_POLL_MS * 2); await settle();
+        expect(sync.mock.calls.length).toBe(first + 2);
         mounted!.unmount(); reset();
         const pending = await panel(receivedBook({ state: 'pending' }));
         await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); await settle();
@@ -132,7 +134,8 @@ describe('received invite states', () => {
         const response = vi.spyOn(api, 'respondInvite'); const launch = vi.spyOn(api, 'launch'); const install = vi.spyOn(api, 'install');
         expect(text(mounted!.tree())).toContain('Alex Display invited you to SkyCraft');
         expect(mounted!.button('Not now')).toBeDefined(); mounted!.click('Accept'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true);
+        // The third argument is the Accept's diagnostics op (src/diag.ts).
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), true, expect.stringMatching(/^ui-/));
         expect(text(mounted!.tree())).toContain('Waiting for Alex Display to send join details');
         expect(open).toHaveBeenCalledExactlyOnceWith('skycraft'); expect(launch).not.toHaveBeenCalled(); expect(install).not.toHaveBeenCalled();
         expect(notify).toHaveBeenCalledWith('Invite from Alex Display accepted.', 'success');
@@ -140,7 +143,7 @@ describe('received invite states', () => {
     it('Not now declines and leaves only a muted history line', async () => {
         const { api, notify } = await panel(receivedBook({ state: 'pending' }));
         const response = vi.spyOn(api, 'respondInvite'); mounted!.click('Not now'); await settle(); mounted!.render();
-        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false);
+        expect(response).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), false, expect.stringMatching(/^ui-/));
         expect(mounted!.html()).toContain('hint invite-ended'); expect(text(mounted!.tree())).toContain('Declined');
         expect(mounted!.button('Accept')).toBeUndefined(); expect(notify).toHaveBeenCalledWith('Invite from Alex Display declined.', 'success');
     });
@@ -152,7 +155,7 @@ describe('received invite states', () => {
     it('joinable ready shows details, opens the package and marks joined without launch', async () => {
         const book = receivedBook({ state: 'joinable', descriptor: descriptor(), sessionExpiresAt: now() + 3600 }, { status: 'ready' });
         const { api, open, notify } = await panel(book); const launch = vi.spyOn(api, 'launch'); const install = vi.spyOn(api, 'install');
-        const mark = vi.spyOn(api, 'markJoined').mockResolvedValue({ ...book.received[0]!, state: { state: 'joined', descriptor: descriptor() } });
+        const mark = vi.spyOn(api, 'markJoined').mockResolvedValue({ ...book.received[0]!, state: { state: 'joined', descriptor: descriptor(), sessionExpiresAt: now() + 3600 } });
         expect(text(mounted!.tree())).toContain('Ready to join'); expect(mounted!.html()).toContain('192.168.1.20:25565');
         mounted!.click('Open SkyCraft'); expect(open).toHaveBeenCalledExactlyOnceWith('skycraft');
         mounted!.click('Mark as joined'); await settle(); mounted!.render();
@@ -161,7 +164,7 @@ describe('received invite states', () => {
         expect(launch).not.toHaveBeenCalled(); expect(install).not.toHaveBeenCalled();
     });
     it.each(['joined', 'declined', 'revoked', 'expired'] as const)('%s has one muted line and no actions', async state => {
-        await panel(receivedBook(state === 'joined' ? { state, descriptor: descriptor() } : { state }));
+        await panel(receivedBook(state === 'joined' ? { state, descriptor: descriptor(), sessionExpiresAt: 0 } : { state }));
         expect(elements(mounted!.tree()).filter(el => el.type === 'li')).toHaveLength(1);
         expect(mounted!.html()).toContain('class="hint invite-ended"');
         expect(elements(mounted!.tree()).filter(el => el.type === 'button').map(text)).toEqual(['Sync']);
@@ -207,19 +210,22 @@ describe('hosted invite states', () => {
         const dialog = elements(mounted!.tree()).find(el => el.type === JoinDetailsDialog)!;
         expect(dialog.props).toMatchObject({ inviteId: '2'.repeat(32), name: 'Alex Display' });
         (dialog.props.onClose as () => void)(); mounted!.render(); mounted!.click('Revoke'); await settle(); mounted!.render();
-        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32)); expect(mounted!.button('Revoke')).toBeUndefined();
+        expect(revoke).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), expect.stringMatching(/^ui-/)); expect(mounted!.button('Revoke')).toBeUndefined();
         expect(notify).toHaveBeenCalledWith('Invite to Alex Display revoked.', 'success');
     });
 });
 
 describe('sync, identity and failures', () => {
-    it('loads cached data before syncing, starts the 90 s timer and clears it on unmount', async () => {
+    it('loads cached data before syncing, starts the 15 s timer and clears it on unmount', async () => {
         vi.useFakeTimers(); const { cached, sync } = await panel(receivedBook({ state: 'pending' }));
         expect(cached.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]!);
-        expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(1);
-        await vi.advanceTimersByTimeAsync(89_999); expect(sync).toHaveBeenCalledOnce();
+        // Two timers: the 15 s check and the minute clock of the shown send times.
+        expect(text(mounted!.tree())).toContain('Last checked just now'); expect(vi.getTimerCount()).toBe(2);
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS - 1); expect(sync).toHaveBeenCalledOnce();
         await vi.advanceTimersByTimeAsync(1); mounted!.render(); expect(sync).toHaveBeenCalledTimes(2);
         mounted!.click('Sync'); await settle(); mounted!.render(); expect(sync).toHaveBeenCalledTimes(3);
+        // Relay budget (2026-11-30): the opening sync and the poll are background checks; only Sync asks the relays now.
+        expect(sync.mock.calls.map(call => (call as unknown[])[0])).toEqual([false, false, true]);
         mounted!.unmount(); mounted = undefined; expect(vi.getTimerCount()).toBe(0);
         await vi.advanceTimersByTimeAsync(180_000); expect(sync).toHaveBeenCalledTimes(3);
     });
@@ -248,7 +254,7 @@ describe('sync, identity and failures', () => {
         mounted = mount(() => React.createElement(Invites, { api, revision, open, notify: vi.fn() })); await settle(); mounted.render();
         mounted.click('Accept'); revision++; mounted.render(); await settle(); mounted.render();
         resolve({ invite: { ...book.received[0]!, state: { state: 'accepted' } }, delivery: { messageId: '4'.repeat(32), recipientNpub: 'npub1examplealex', acceptedBy: ['wss://relay.test'], rejectedBy: [], inboxSource: 'fallback' } });
-        await settle(); mounted.render(); expect(open).not.toHaveBeenCalled(); expect(mounted.button('Accept')).toBeDefined(); expect(vi.getTimerCount()).toBe(1);
+        await settle(); mounted.render(); expect(open).not.toHaveBeenCalled(); expect(mounted.button('Accept')).toBeDefined(); expect(vi.getTimerCount()).toBe(2); // check + minute clock
     });
     it('polls while details are open and never overwrites a newer send result', async () => {
         vi.useFakeTimers(); const book = inviteFixtures(now()); book.received = []; book.hosted = [book.hosted[1]!];
@@ -256,7 +262,7 @@ describe('sync, identity and failures', () => {
         const dialog = elements(mounted!.tree()).find(el => el.type === JoinDetailsDialog)!;
         let resolve: (value: InviteSyncReport) => void = () => {};
         sync.mockImplementation(() => new Promise(done => { resolve = done; }));
-        await vi.advanceTimersByTimeAsync(90_000); expect(sync).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); expect(sync).toHaveBeenCalledTimes(2);
         (dialog.props.sent as (invite: InviteLists['hosted'][number]) => void)({ ...book.hosted[0]!, state: 'sessionSent' });
         (dialog.props.onClose as () => void)(); resolve(report(book)); await settle(); mounted!.render();
         expect(text(mounted!.tree())).toContain('Join details sent'); expect(mounted!.button('Send join details')).toBeUndefined();
@@ -265,7 +271,8 @@ describe('sync, identity and failures', () => {
         vi.useFakeTimers(); const { sync } = await panel(inviteFixtures(now()), { ...local, kind }, true);
         expect(text(mounted!.tree())).toContain(kind === 'remote' ? 'Invites need a key on this PC for now.' : 'Watch-only:');
         expect(text(mounted!.tree())).toContain('Friends receive invites only through a private relay you both use.');
-        expect(elements(mounted!.tree()).filter(el => el.type === 'button')).toHaveLength(0); expect(sync).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+        // No check timer: the one timer left is the minute clock of the shown send times.
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button')).toHaveLength(0); expect(sync).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(1);
     });
     it('explains missing identity without invoking invite commands', async () => {
         const { cached, sync } = await panel({ hosted: [], received: [] }, null);
@@ -279,6 +286,28 @@ describe('sync, identity and failures', () => {
         sync.mockRejectedValue('RELAY_UNREACHABLE: backend detail'); mounted!.click('Sync'); await settle(); mounted!.render();
         expect(text(mounted!.tree())).toContain("Couldn't reach any relay."); expect(mounted!.button('Accept')).toBeDefined();
         expect(notify).toHaveBeenCalledWith("Couldn't reach any relay.", 'error');
+    });
+    // Emma's Mac, 2026-11-30: every 5 s and 15 s poll added another "Couldn't reach any relay." toast.
+    it('a background poll that fails shows the error inline only; the Sync button still toasts', async () => {
+        vi.useFakeTimers(); const { sync, notify } = await panel(receivedBook({ state: 'pending' }));
+        sync.mockRejectedValue('RELAY_UNREACHABLE: backend detail');
+        for (let poll = 0; poll < 3; poll++) { await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); await settle(); }
+        mounted!.render(); expect(sync).toHaveBeenCalledTimes(4);
+        expect(text(mounted!.tree())).toContain("Couldn't reach any relay.");
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
+        mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(notify).toHaveBeenCalledTimes(1); expect(notify).toHaveBeenCalledWith("Couldn't reach any relay.", 'error');
+        sync.mockResolvedValue(report(receivedBook({ state: 'pending' })));
+        await vi.advanceTimersByTimeAsync(INVITE_POLL_MS); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toContain("Couldn't reach any relay.");
+    });
+    it('a relay that refuses this account says so and offers Copy my key', async () => {
+        const { sync } = await panel(receivedBook({ state: 'pending' }));
+        sync.mockRejectedValue('RELAY_RESTRICTED: A relay answered but does not accept this account.'); mounted!.click('Sync'); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain("Your relay doesn't accept this account yet. Ask the relay's owner to add your key.");
+        expect(text(mounted!.tree())).not.toContain("Couldn't reach any relay.");
+        const copy = elements(mounted!.tree()).find(el => el.type === CopyMyKey);
+        expect(copy?.props).toEqual({ message: relayRestrictedText, npub: local.npub });
     });
     it('does not call a partial scan complete', async () => {
         const book = receivedBook({ state: 'pending' }); const { sync } = await panel(book);
@@ -410,7 +439,9 @@ describe('package invite dialog and button', () => {
         expect(fixtures).not.toHaveBeenCalled(); expect(mounted!.html()).not.toContain('Invite link:'); expect(mounted!.html()).not.toContain('nosblox://');
         expect(mounted!.html()).toContain('social-avatar tint-'); expect(mounted!.html()).not.toContain('friend-avatar');
         mounted!.checkFriend('Alpha'); mounted!.render(); mounted!.checkFriend('Beta'); mounted!.render(); mounted!.click('Send invite'); await settle(); mounted!.render();
-        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft'], ['b'.repeat(64), 'skycraft']]);
+        // One Send invite is one op for every friend it goes to.
+        expect(send.mock.calls).toEqual([['a'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)], ['b'.repeat(64), 'skycraft', undefined, expect.stringMatching(/^ui-/)]]);
+        expect(send.mock.calls[0]![3]).toBe(send.mock.calls[1]![3]);
         expect(notify).toHaveBeenCalledWith('Alpha: Invites need a key on this PC for now. Your signer app cannot encrypt them yet.', 'error');
         expect(notify).toHaveBeenCalledWith('Invite sent to Beta.', 'success'); expect(changed).toHaveBeenCalledOnce();
         expect(mounted!.html()).toContain('Invite results'); expect(text(mounted!.tree())).toContain('Friends receive invites only through a private relay you both use.');
@@ -499,20 +530,22 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
     }
     it('a ready lobby shows only where to join, confirms, starts the join and opens the BO2Rust page', async () => {
         const { api, open } = await panel(lobbyBook({ status: 'ready' }));
-        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', inviteId: '3'.repeat(32) });
+        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', op: 'join', state: 'admitted', server: '192.168.1.20:52144', inviteId: '3'.repeat(32) });
         const markJoined = vi.spyOn(api, 'markJoined');
         expect(text(mounted!.tree())).toContain('is hosting a lobby');
         expect(text(mounted!.tree())).toContain('192.168.1.20:52144');
         // No manual address tools and no self-reported join for a lobby nosblox joins itself.
         expect(mounted!.button('Check connection')).toBeUndefined(); expect(mounted!.button('Mark as joined')).toBeUndefined();
         const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
-        mounted!.click('Join'); mounted!.render();
+        mounted!.click('Join'); await settle(); mounted!.render();
         expect(dialog()).toBeDefined(); expect(joinPort).not.toHaveBeenCalled();
+        // Nothing runs on this PC: the dialog says the game window opens first.
+        expect(dialog()!.props.running).toBe(false);
         (dialog()!.props.cancel as () => void)(); mounted!.render(); expect(dialog()).toBeUndefined(); expect(joinPort).not.toHaveBeenCalled();
-        mounted!.click('Join'); mounted!.render();
+        mounted!.click('Join'); await settle(); mounted!.render();
         (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
         expect(dialog()).toBeUndefined();
-        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true });
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
         expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust'); expect(markJoined).not.toHaveBeenCalled();
     });
     it('an open BO2Rust page follows a join started from Invites (JF7: it stayed on Play)', async () => {
@@ -528,7 +561,59 @@ describe('BO2Rust lobby invites (ports-m4.md slice 2)', () => {
         expect(page().phase).toBe('joining');
         await joined; await settle(); mounted.render(); await settle(); mounted.render();
         expect(page().phase).toBeNull();
-        expect(page().view.status.session).toMatchObject({ running: true, kind: 'join' });
+        // SD13: the join opened this PC's own lobby, then moved its window into the friend's.
+        expect(page().view.status.session).toMatchObject({ running: true, kind: 'host', connection: { state: 'remote' } });
+    });
+    it('SD13: with this PC hosting its own lobby, the dialog says the window moves and the lobby stays open', async () => {
+        const { api, open, notify } = await panel(lobbyBook({ status: 'ready' }));
+        api.setPortScenario('ready');
+        await api.hostPort(PORT_ID, { confirmed: true });
+        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', op: 'join', state: 'admitted', server: '192.168.1.20:52144', inviteId: '3'.repeat(32) });
+        const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
+        mounted!.click('Join'); await settle(); mounted!.render();
+        expect(dialog()!.props.running).toBe(true);
+        expect(renderToStaticMarkup(dialog()!)).toContain('its window moves into their lobby. Your own lobby stays open');
+        (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
+        expect(open).toHaveBeenCalledExactlyOnceWith('bo2rust');
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'error');
+    });
+    it('SD13: both pressed Play: a join moves the running window, and Back to my lobby returns it', async () => {
+        const api = new MockApi(0, { now: () => 1_000_000 });
+        api.setPortScenario('ready');
+        const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
+        await api.hostPort(PORT_ID, { confirmed: true });
+        const stop = vi.spyOn(api, 'stopPort');
+        await expect(api.joinPort(invite.inviteId, { confirmed: true })).resolves.toMatchObject({ inviteId: invite.inviteId, op: 'join', state: 'admitted' });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', id: 'example-session-2', connection: { state: 'remote' } });
+        await expect(api.switchPort(PORT_ID, 'home')).resolves.toMatchObject({ op: 'home', state: 'admitted' });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', connection: { state: 'own' } });
+        expect(stop).not.toHaveBeenCalled();
+    });
+    it('SD13: a Join while the Play of this PC is still opening waits for it, then moves its window', async () => {
+        const api = new MockApi(0, { now: () => 1_000_000 });
+        api.setPortScenario('ready');
+        const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
+        let release!: () => void;
+        const opening = new Promise<void>(resolve => { release = resolve; });
+        const wait = vi.spyOn(api as unknown as { wait: () => Promise<void> }, 'wait').mockImplementationOnce(() => opening);
+        const hosting = api.hostPort(PORT_ID, { confirmed: true }).catch((e: unknown) => e);
+        expect(api.portTask(PORT_ID)).toMatchObject({ kind: 'hosting', running: true });
+        const stop = vi.spyOn(api, 'stopPort');
+        const joined = api.joinPort(invite.inviteId, { confirmed: true });
+        await settle();
+        expect(stop).not.toHaveBeenCalled();
+        release(); await hosting;
+        await expect(joined).resolves.toMatchObject({ package: 'bo2rust', inviteId: invite.inviteId });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', connection: { state: 'remote' } });
+        wait.mockRestore();
+    });
+    it('a join refusal that never reached the BO2Rust page is shown, not dropped (PORT_BUSY)', async () => {
+        const { api, notify } = await panel(lobbyBook({ status: 'ready' }));
+        vi.spyOn(api, 'joinPort').mockRejectedValue(new Error('PORT_BUSY: BO2Rust is still busy. Wait for it to finish.'));
+        mounted!.click('Join'); await settle(); mounted!.render();
+        (elements(mounted!.tree()).find(el => el.type === PortJoinDialog)!.props.confirm as () => void)(); await settle();
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('BO2Rust is still busy'), 'error');
     });
     it('a lobby this PC cannot join yet offers setup, never Join', async () => {
         const { api, open } = await panel(lobbyBook({ status: 'installRequired' }));
@@ -550,8 +635,12 @@ describe('PortJoinDialog', () => {
     it('says what happens before any window opens', () => {
         const html = renderToStaticMarkup(React.createElement(PortJoinDialog, { name: 'Alex', confirm: () => {}, cancel: () => {} }));
         expect(html).toContain('Join Alex&#x27;s BO2Rust lobby?');
-        expect(html).toContain('builds the world on this PC (about 1–2 minutes)');
+        expect(html).toContain('opens your game window first (about 1–2 minutes)');
         expect(html).toContain('You don&#x27;t type an address or code.');
+        expect(html).not.toContain('closes');
+        const running = renderToStaticMarkup(React.createElement(PortJoinDialog, { name: 'Alex', confirm: () => {}, cancel: () => {}, running: true }));
+        expect(running).toContain('Your BO2Rust game keeps running: its window moves into their lobby. Your own lobby stays open');
+        expect(running).not.toContain('closes');
     });
 });
 // S7.2b F3: SIGNAL_CLOCK_BEHIND offers a confirmed signaling clock reset, then a fresh sync.
@@ -625,5 +714,574 @@ describe('signaling clock reset (F3)', () => {
         expect(invoke).toHaveBeenCalledExactlyOnceWith('signal_reset_clock_floor', { confirmed: true });
         invoke.mockRejectedValueOnce('SIGNAL_FLOW: Signaling is busy.');
         await expect(new TauriApi().resetSignalClockFloor(true)).rejects.toThrow('SIGNAL_FLOW: Signaling is busy.');
+    });
+});
+
+describe('LX5: join details and Join on the BO2Rust page', () => {
+    const lobbyJoin: Join = { kind: 'port-lobby', host: '192.168.1.20', port: 52144 };
+    function portBook(state: ReceivedInvite['state']): InviteLists {
+        const book = receivedBook(state, { status: 'ready' });
+        book.received[0]!.packageId = 'bo2rust'; book.received[0]!.packageVersion = '0.1.0';
+        return book;
+    }
+    const joinable = (): ReceivedInvite['state'] => ({ state: 'joinable', descriptor: { ...descriptor(lobbyJoin), packageId: 'bo2rust', packageVersion: '0.1.0' }, sessionExpiresAt: now() + 3600 });
+    async function page(book: InviteLists) {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        const getInvites = vi.spyOn(api, 'getInvites').mockResolvedValue(book);
+        const listeners: (() => void)[] = [];
+        (api as LauncherApi).onInvitesChanged = (listener: () => void) => { listeners.push(listener); return () => { listeners.splice(listeners.indexOf(listener), 1); }; };
+        const notify = vi.fn();
+        mounted = mount(() => React.createElement(LobbyInvites, { api, notify })); await settle(); mounted.render();
+        return { api, getInvites, listeners, notify };
+    }
+    it('after Accept the page says it waits, and Join appears there when the backend says the details arrived', async () => {
+        const { getInvites, listeners } = await page(portBook({ state: 'accepted' }));
+        expect(text(mounted!.tree())).toContain('lobby details…');
+        expect(mounted!.button('Join')).toBeUndefined();
+        expect(listeners).toHaveLength(1);
+        getInvites.mockResolvedValue(portBook(joinable()));
+        listeners[0]!(); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toContain('is hosting a lobby');
+        expect(mounted!.button('Join')).toBeDefined();
+        mounted!.unmount(); expect(listeners).toHaveLength(0);
+    });
+    it('lists friends\' lobbies newest first, each with its send time and a named Join', async () => {
+        const book = portBook(joinable()); const at = now();
+        // Another friend's lobby (one from the same host would be replaced: see the next test).
+        const older: ReceivedInvite = { ...book.received[0]!, inviteId: '9'.repeat(32), host: 'e'.repeat(64), hostNpub: 'npub1otherfriendexample', expiresAt: at + INVITE_TTL_SECS - 600, state: { state: 'accepted' } };
+        book.received[0]!.expiresAt = at + INVITE_TTL_SECS - 120;
+        book.received.push(older);
+        await page(book);
+        const rows = elements(mounted!.tree()).filter(el => el.type === 'li');
+        expect(rows.map(row => text(row).includes('is hosting a lobby'))).toEqual([true, false]);
+        expect(text(rows[0]!)).toContain('Invited 2 min ago'); expect(text(rows[1]!)).toContain('Invited 10 min ago');
+        expect(mounted!.html()).toContain(`title="${exactTime(at - 120)}"`);
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+    });
+    // Emma, 2026-11-30, 8 GB Mac: "Mac 24GB is hosting a lobby · invited today 04:06 AM · Update required:
+    // installed e6daf321, wanted 7cbe7024 · Finish the steps on this page to join", for a lobby that host
+    // had replaced after a restart.
+    it('drops a lobby once its host sent a newer invite, and never asks to update for it', async () => {
+        const at = now();
+        const stale: ReceivedInvite = { ...portBook(joinable()).received[0]!, inviteId: '5'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 3 * 3600,
+            packageVersion: '7cbe7024', compat: { status: 'updateRequired', installed: 'e6daf321', wanted: '7cbe7024' } };
+        const fresh = (state: ReceivedInvite['state']): ReceivedInvite => ({ ...stale, inviteId: '6'.repeat(32), expiresAt: at + INVITE_TTL_SECS - 60, packageVersion: 'e6daf321', state, compat: { status: 'ready' } });
+        // Negative control: alone, the old lobby shows with its update hint.
+        expect(currentLobbies([stale]).map(invite => invite.inviteId)).toEqual(['5'.repeat(32)]);
+        // The host's newer invite still waits for Accept (Play together): the old lobby is gone.
+        const book: InviteLists = { hosted: [], received: [stale, fresh({ state: 'pending' })] };
+        await page(book);
+        expect(mounted!.tree()).toBeNull();
+        expect(mounted!.html()).not.toContain('Update required');
+        // Once accepted and joinable, only the newer lobby is listed, with its named Join.
+        mounted!.unmount();
+        await page({ hosted: [], received: [stale, fresh(joinable())] });
+        const rows = elements(mounted!.tree()).filter(el => el.type === 'li');
+        expect(rows).toHaveLength(1);
+        expect(mounted!.html()).not.toContain('Update required');
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+        // The same rule in Play together: the replaced lobby moves to Earlier.
+        const arranged = arrangeReceived([stale, fresh(joinable())], at);
+        expect(arranged.current.map(invite => invite.inviteId)).toEqual(['6'.repeat(32)]);
+        expect(arranged.earlier.map(({ invite, label }) => [invite.inviteId, label])).toEqual([['5'.repeat(32), supersededText]]);
+        // Another friend's lobby, or another game from the same friend, replaces nothing.
+        const otherHost = { ...fresh(joinable()), host: 'e'.repeat(64) };
+        const otherGame = { ...fresh({ state: 'pending' }), packageId: 'skycraft' };
+        expect(currentLobbies([stale, otherHost, otherGame]).map(invite => invite.inviteId)).toEqual(['5'.repeat(32), '6'.repeat(32)]);
+    });
+    it('drops a lobby whose join details expired, at the next render', () => {
+        const lobby = portBook(joinable()).received[0]!;
+        const end = (lobby.state as { sessionExpiresAt: number }).sessionExpiresAt;
+        expect(currentLobbies([lobby], (end - 1) * 1000)).toHaveLength(1);
+        expect(currentLobbies([lobby], end * 1000)).toHaveLength(0);
+    });
+    it('re-reads the book every 30 s when no invite waits for details', async () => {
+        vi.useFakeTimers();
+        const { getInvites } = await page(portBook(joinable()));
+        const first = getInvites.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(LOBBY_READ_MS); await settle();
+        expect(getInvites.mock.calls.length).toBe(first);
+        await vi.advanceTimersByTimeAsync(LOBBY_IDLE_READ_MS - LOBBY_READ_MS); await settle();
+        expect(getInvites.mock.calls.length).toBe(first + 1);
+    });
+    it('without the event, the page re-reads the local book every 5 s while it waits', async () => {
+        vi.useFakeTimers();
+        const { getInvites } = await page(portBook({ state: 'accepted' }));
+        const first = getInvites.mock.calls.length;
+        getInvites.mockResolvedValue(portBook(joinable()));
+        await vi.advanceTimersByTimeAsync(LOBBY_READ_MS); await settle(); mounted!.render();
+        expect(getInvites.mock.calls.length).toBeGreaterThan(first);
+        expect(mounted!.button('Join')).toBeDefined();
+    });
+    it('Join on the page asks first, says the running game moves, and starts the join without leaving', async () => {
+        const { api } = await page(portBook(joinable()));
+        api.setPortScenario('ready');
+        await api.hostPort(PORT_ID, { confirmed: true });
+        const joinPort = vi.spyOn(api, 'joinPort').mockResolvedValue({ package: 'bo2rust', sessionId: 's-3', op: 'join', state: 'admitted', server: '192.168.1.20:52144', inviteId: '3'.repeat(32) });
+        const dialog = () => elements(mounted!.tree()).find(el => el.type === PortJoinDialog);
+        mounted!.click('Join'); await settle(); mounted!.render();
+        expect(dialog()!.props.running).toBe(true);
+        expect(joinPort).not.toHaveBeenCalled();
+        (dialog()!.props.confirm as () => void)(); await settle(); mounted!.render();
+        expect(joinPort).toHaveBeenCalledExactlyOnceWith('3'.repeat(32), { confirmed: true, diagOp: expect.stringMatching(/^ui-/) });
+        expect(dialog()).toBeUndefined();
+    });
+    it('shows nothing for other packages, ended invites or expired lobbies', async () => {
+        expect(lobbyInvite(portBook({ state: 'accepted' }).received[0]!)).toBe(true);
+        expect(lobbyInvite(portBook(joinable()).received[0]!)).toBe(true);
+        expect(lobbyInvite(receivedBook({ state: 'accepted' }).received[0]!)).toBe(false);
+        expect(lobbyInvite(portBook({ state: 'revoked' }).received[0]!)).toBe(false);
+        const late = portBook(joinable()).received[0]!;
+        expect(lobbyInvite(late, ((late.state as { sessionExpiresAt: number }).sessionExpiresAt + 1) * 1000)).toBe(false);
+        await page(portBook({ state: 'declined' }));
+        expect(mounted!.tree()).toBeNull();
+    });
+    it('the Invites list re-reads the book when the backend says it changed', async () => {
+        const book = receivedBook({ state: 'accepted' });
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        const getInvites = vi.spyOn(api, 'getInvites').mockResolvedValue(book);
+        vi.spyOn(api, 'syncInvites').mockResolvedValue(report(book));
+        const listeners: (() => void)[] = [];
+        (api as LauncherApi).onInvitesChanged = (listener: () => void) => { listeners.push(listener); return () => {}; };
+        mounted = mount(() => React.createElement(Invites, { api, revision: 0, open: vi.fn(), notify: vi.fn() })); await settle(); mounted.render();
+        const calls = getInvites.mock.calls.length;
+        getInvites.mockResolvedValue(receivedBook({ state: 'joinable', descriptor: descriptor(), sessionExpiresAt: now() + 3600 }, { status: 'ready' }));
+        listeners.forEach(listener => listener()); await settle(); mounted.render();
+        expect(getInvites.mock.calls.length).toBe(calls + 1);
+        expect(text(mounted.tree())).not.toContain('Waiting for');
+    });
+    it('while a confirmed join closes the own lobby, the controls say joining, not "In your lobby"', async () => {
+        const api = new MockApi(0); api.setPortScenario('ready');
+        await api.hostPort(PORT_ID, { confirmed: true });
+        const view: PortView = { status: await api.getPortStatus(PORT_ID), folders: await api.getPortFolders(PORT_ID) };
+        expect(view.status.session).toMatchObject({ running: true, kind: 'host' });
+        const html = renderToStaticMarkup(React.createElement(PortPlayControls, { view, phase: 'joining', devMode: false, play: vi.fn(), test: vi.fn(), stop: vi.fn() }));
+        expect(html).toContain('Joining your friend');
+        expect(html).not.toContain('In your lobby');
+        expect(sessionText({ running: true, kind: 'join', id: 's', address: null, join: { state: 'joining' } } as never)).toBe('Connecting to your friend… Building the world can take 1–2 minutes.');
+    });
+});
+
+// Emma, 2026-11-30: "There's also no way to determine like which invite came before. Like there's no timestamp."
+import { INVITE_TTL_SECS, arrangeHosted, arrangeReceived, exactTime, expiresSoon, relativeTime, supersededText } from '../src/components/inviteTimes';
+import { friendFixtures } from '../src/api/fixtures';
+import { shortNpub } from '../src/api/socialMapping';
+import type { HostedInvite } from '../src/api/types';
+describe('invite times, order and history', () => {
+    const clock = (date: Date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const stranger = { id: 'e'.repeat(64), npub: 'npub1strangerexamplekey9x2q' };
+    /** A received invite sent `ago` seconds before `at`, from a friend fixture (index) or the stranger (-1). */
+    const got = (id: string, ago: number, at: number, state: ReceivedInvite['state'] = { state: 'pending' }, host = 0, packageId = 'skycraft'): ReceivedInvite => {
+        const sender = host >= 0 ? friendFixtures[host]! : stranger;
+        return { inviteId: id.repeat(32), host: sender.id, hostNpub: sender.npub, packageId, packageVersion: '0.1.2', packageSha256: null, note: null, expiresAt: at - ago + INVITE_TTL_SECS, state, compat: null };
+    };
+    const sent = (id: string, ago: number, at: number, state: HostedInvite['state'] = 'invited'): HostedInvite => ({
+        inviteId: id.repeat(32), invitee: friendFixtures[0]!.id, inviteeNpub: friendFixtures[0]!.npub, packageId: 'skycraft', packageVersion: '0.1.2', packageSha256: null,
+        createdAt: at - ago, expiresAt: at - ago + INVITE_TTL_SECS, state });
+
+    it('says relative times, never a future one, with the exact local time for the tooltip', () => {
+        const at = Math.floor(new Date(2026, 10, 30, 12, 0, 0).getTime() / 1000);
+        expect(relativeTime(at - 10, at)).toBe('just now');
+        expect(relativeTime(at + 120, at)).toBe('just now');
+        expect(relativeTime(at - 240, at)).toBe('4 min ago');
+        const earlierToday = new Date(2026, 10, 30, 9, 5); const yesterday = new Date(2026, 10, 29, 21, 14); const lastMonth = new Date(2026, 9, 2, 8, 0);
+        expect(relativeTime(earlierToday.getTime() / 1000, at)).toBe(`today ${clock(earlierToday)}`);
+        expect(relativeTime(yesterday.getTime() / 1000, at)).toBe(`yesterday ${clock(yesterday)}`);
+        expect(relativeTime(lastMonth.getTime() / 1000, at)).toBe(`${lastMonth.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${clock(lastMonth)}`);
+        expect(exactTime(at)).toBe(new Date(at * 1000).toLocaleString());
+    });
+    it('names the expiry only when it is soon', () => {
+        expect(expiresSoon(1_000 + 180, 1_000)).toBe('expires in 3 min');
+        expect(expiresSoon(1_000 + 30, 1_000)).toBe('expires in less than a minute');
+        expect(expiresSoon(1_000 + 7_200, 1_000)).toBe('');
+        expect(expiresSoon(1_000, 1_000)).toBe('');
+    });
+    it('orders newest first and keeps only the newest pending invite per sender and game actionable', () => {
+        const at = 1_800_000_000;
+        const { current, earlier } = arrangeReceived([
+            got('1', 3_600, at), got('2', 60, at), got('3', 600, at, { state: 'revoked' }), got('4', 1_800, at),
+            got('5', 7_200, at, { state: 'accepted' }), got('6', 900, at, { state: 'pending' }, 1), got('7', 300, at, { state: 'pending' }, 0, 'bo2rust'),
+            got('8', INVITE_TTL_SECS + 5, at),
+        ], at);
+        expect(current.map(invite => invite.inviteId[0])).toEqual(['2', '7', '6', '5']);
+        expect(earlier.map(({ invite, label }) => [invite.inviteId[0], label])).toEqual([
+            ['3', 'Revoked'], ['4', supersededText], ['1', supersededText], ['8', 'Expired']]);
+        // Sent: an older unanswered invite to the same friend and game is replaced; answered ones stay.
+        const hosted = arrangeHosted([sent('a', 600, at), sent('b', 60, at), sent('c', 30, at, 'revoked'), sent('d', 120, at, 'accepted')], at);
+        expect(hosted.current.map(invite => invite.inviteId[0])).toEqual(['b', 'd']);
+        expect(hosted.earlier.map(({ invite, label }) => [invite.inviteId[0], label])).toEqual([['c', 'Revoked'], ['a', supersededText]]);
+        const other = arrangeHosted([sent('e', 600, at, 'accepted'), sent('f', 60, at)], at);
+        expect(other.current.map(invite => invite.inviteId[0])).toEqual(['f', 'e']);
+    });
+    it('shows times, one Accept per sender and game, a closed Earlier group, and names with an npub fallback', async () => {
+        const at = now();
+        const book: InviteLists = {
+            received: [got('1', 3_600, at), got('3', 120, at, { state: 'revoked' }), got('2', 240, at), got('4', 60, at, { state: 'pending' }, -1)],
+            hosted: [sent('a', 600, at), sent('b', 60, at)],
+        };
+        const { api } = await panel(book);
+        const response = vi.spyOn(api, 'respondInvite');
+        const accepts = elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Accept');
+        expect(accepts.map(el => el.props['aria-label'])).toEqual([`Accept ${shortNpub(stranger.npub)}'s invite to SkyCraft`, "Accept Alex Display's invite to SkyCraft"]);
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Not now').map(el => el.props['aria-label'])).toContain("Not now: Alex Display's invite to SkyCraft");
+        expect(text(mounted!.tree())).toContain(`${shortNpub(stranger.npub)} invited you to SkyCraft`);
+        const groups = elements(mounted!.tree()).filter(el => el.type === 'details');
+        expect(groups).toHaveLength(2); expect(groups.map(group => group.props.open)).toEqual([undefined, undefined]);
+        expect(text(groups[0]!)).toContain('Earlier (2)');
+        expect(text(groups[0]!)).toContain(`SkyCraft · Alex Display · ${supersededText}`); expect(text(groups[0]!)).toContain('SkyCraft · Alex Display · Revoked · 2 min ago');
+        const html = mounted!.html();
+        expect(html).toContain(`title="${exactTime(at - 240)}"`); expect(html).toContain('>4 min ago</time>');
+        // Sent: the newest invite to Alex keeps its time and Revoke; the older unanswered one is replaced.
+        const sentRows = elements(mounted!.tree()).filter(el => el.type === 'li' && el.props.className === 'invite-item' && text(el).includes('Waiting for'));
+        expect(sentRows.map(row => text(row).includes('1 min ago'))).toEqual([true]);
+        expect(elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Revoke').map(el => el.props['aria-label'])).toEqual(['Revoke your invite to Alex Display for SkyCraft']);
+        expect(text(groups[1]!)).toContain('Earlier (1)'); expect(text(groups[1]!)).toContain(`SkyCraft · Alex Display · ${supersededText} · 10 min ago`);
+        // The newest pending invite from Alex is the one accepted.
+        (accepts[1]!.props.onClick as () => void)(); await settle();
+        expect(response).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true, expect.stringMatching(/^ui-/));
+    });
+    it('says when a live invite expires soon', async () => {
+        await panel({ received: [got('1', INVITE_TTL_SECS - 180, now())], hosted: [] });
+        expect(text(mounted!.tree())).toContain('expires in 3 min');
+    });
+});
+
+// docs/design/diagnostics.md 3 and 4.8: each invite button is one ui.action whose op the backend logs.
+import { pendingDiag, resetDiag } from '../src/diag';
+describe('invite buttons as diagnostics records', () => {
+    it('Accept and Not now record the invite as corr and pass the same op to the backend', async () => {
+        resetDiag();
+        const book = inviteFixtures(now()); book.hosted = [];
+        const pending = book.received.find(invite => invite.state.state === 'pending')!;
+        const { api } = await panel({ received: [pending], hosted: [] });
+        const response = vi.spyOn(api, 'respondInvite');
+        mounted!.click('Accept'); await settle();
+        const accept = pendingDiag().find(record => record.ev === 'ui.action' && record.name === 'accept')!;
+        expect(accept).toMatchObject({ corr: pending.inviteId, page: 'together', package: pending.packageId });
+        expect(response).toHaveBeenCalledExactlyOnceWith(pending.inviteId, true, accept.op);
+        resetDiag();
+    });
+});
+
+// PC 1, 2026-11-30: with the BO2Rust page open, `port-status bo2rust --json` ran 2-4 times a second,
+// often two at once. The page now reads one at a time, polls on a steady clock, and re-reads only
+// after a change (an action, or the API's data generation moving on).
+import { IDLE_POLL_MS, JOINING_POLL_MS, RUNNING_FALLBACK_MS, RUNNING_POLL_MS } from '../src/components/PortSetup';
+describe('Polling: port-status on the BO2Rust page', () => {
+    type PortHook = ReturnType<typeof usePortSetup>;
+    const probe: { port: PortHook | null } = { port: null };
+    function Probe({ api }: { api: LauncherApi }) { probe.port = usePortSetup(api, PORT_ID, vi.fn(), true); return React.createElement('div'); }
+    /** A MockApi whose port-status reads the test answers by hand, with a data cache it controls. */
+    function setup() {
+        const api = new MockApi(0);
+        const answers: ((status: Awaited<ReturnType<LauncherApi['getPortStatus']>>) => void)[] = [];
+        let status: Awaited<ReturnType<LauncherApi['getPortStatus']>> | null = null;
+        const read = vi.spyOn(api, 'getPortStatus').mockImplementation(async () => new Promise(resolve => answers.push(resolve)));
+        const listeners: (() => void)[] = [];
+        let generation = 0;
+        Object.assign(api, { dataGeneration: () => generation, onDataChange: (listener: () => void) => { listeners.push(listener); return () => undefined; } });
+        const answer = async (running = false, joining = false) => {
+            status ??= await new MockApi(0).getPortStatus(PORT_ID);
+            const session = running ? { ...status.session, running: true, kind: joining ? 'join' : 'host', join: joining ? { state: 'joining' } : null } : status.session;
+            answers.shift()!({ ...status, session } as never);
+            await settle(); mounted!.render(); await settle(); mounted!.render();
+        };
+        return { api, read, answer, emit: (bump: boolean) => { if (bump) generation += 1; listeners.forEach(listener => listener()); }, pending: () => answers.length };
+    }
+    it('reads one at a time: requests while one runs make a single read after it', async () => {
+        const { api, read, answer, pending } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        // Retry, Retry, Retry while the first read runs: no second CLI read at once.
+        probe.port!.retry(); probe.port!.retry(); probe.port!.retry(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(pending()).toBe(1);
+        await answer();
+        expect(read).toHaveBeenCalledTimes(2);
+        await answer();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(probe.port!.checking).toBe(false);
+    });
+    it('polls quietly every 30 s when idle, 5 s while a session runs and 3 s while joining (a host without session events)', async () => {
+        vi.useFakeTimers();
+        const { api, read, answer } = setup();
+        // A host that sends no session-changed event keeps the page's own 5 s read while a session runs.
+        Object.assign(api, { onSessionChanged: undefined });
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        expect([IDLE_POLL_MS, RUNNING_POLL_MS, JOINING_POLL_MS]).toEqual([30_000, 5_000, 3_000]);
+        await vi.advanceTimersByTimeAsync(RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(IDLE_POLL_MS - RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+        // A poll never shows "Checking…": Play stays usable while it reads.
+        expect(probe.port!.checking).toBe(false);
+        await answer(true);
+        await vi.advanceTimersByTimeAsync(RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(3);
+        await answer(true, true);
+        await vi.advanceTimersByTimeAsync(JOINING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(4);
+    });
+    it('SL4: with session-changed events, a running session is read every 30 s only (the watcher reports changes)', async () => {
+        vi.useFakeTimers();
+        const { api, read, answer } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer(true);
+        expect(RUNNING_FALLBACK_MS).toBe(30_000);
+        await vi.advanceTimersByTimeAsync(RUNNING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        // The event reads at once, quietly.
+        (api as MockApi).emitSessionChanged(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(probe.port!.checking).toBe(false);
+        await answer(true);
+        await vi.advanceTimersByTimeAsync(RUNNING_FALLBACK_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(3);
+        // Join progress also comes from the watcher when the backend has events.
+        await answer(true, true);
+        await vi.advanceTimersByTimeAsync(JOINING_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(3);
+        (api as MockApi).emitSessionChanged(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(4);
+    });
+    it('does not poll while an action runs; its end re-reads', async () => {
+        vi.useFakeTimers();
+        const { api, read, answer } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        let built: () => void = () => undefined;
+        vi.spyOn(api, 'preparePort').mockImplementation(() => new Promise(resolve => { built = () => resolve({} as never); }));
+        probe.port!.actions.build(); mounted.render(); await settle(); mounted.render();
+        expect(probe.port!.phase).toBe('building');
+        await vi.advanceTimersByTimeAsync(2 * IDLE_POLL_MS); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        built(); await settle(); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+    });
+    it('re-reads after a change elsewhere, not after other screens\' background refreshes', async () => {
+        const { api, read, answer, emit } = setup();
+        mounted = mount(() => React.createElement(Probe, { api })); await settle();
+        await answer();
+        emit(false); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        emit(true); mounted.render(); await settle();
+        expect(read).toHaveBeenCalledTimes(2);
+        // An action's re-read shows "Checking…" until its fresh status arrives.
+        expect(probe.port!.checking).toBe(true);
+        await answer();
+        expect(probe.port!.checking).toBe(false);
+    });
+});
+
+// Three-machine test, 2026-11-30. The 24 GB Mac accepted the 8 GB Mac's older BO2Rust invite (05:07 AM),
+// joined that lobby, and the 8 GB Mac then invited again (02:42 PM) while the same lobby ran
+// (10.0.0.164:61692 in both invites' details). Play together still offered Accept for the newer one,
+// and the BO2Rust page later read "Playing in a friend's lobby" instead of the host's name.
+import { inLobbyText } from '../src/components/Invites';
+import { inThisLobby, joinedLobby, mayBeInLobby } from '../src/components/inviteTimes';
+import { keptLobbyHost, lobbyHostName, portMemo } from '../src/components/PortSetup';
+import { recall } from '../src/api/cache';
+import type { PortSession } from '../src/api/types';
+describe('Three-machine test: an invite from the host whose lobby this PC is in', () => {
+    const lobbyJoin: Join = { kind: 'port-lobby', host: '192.168.1.20', port: 52144 };
+    const server = '192.168.1.20:52144';
+    const portDescriptor = (value: Join = lobbyJoin) => ({ ...descriptor(value), packageId: 'bo2rust', packageVersion: '0.1.0' });
+    /** From friend fixture 0 (Alex Display in the panel), sent `ago` seconds before now. */
+    const lobbyInvite = (id: string, ago: number, state: ReceivedInvite['state'], host = friendFixtures[0]!): ReceivedInvite => ({
+        inviteId: id.repeat(32), host: host.id, hostNpub: host.npub, packageId: 'bo2rust', packageVersion: '0.1.0', packageSha256: null, note: null,
+        expiresAt: now() - ago + INVITE_TTL_SECS, state, compat: state.state === 'joinable' ? { status: 'ready' } : null });
+    const joined = () => lobbyInvite('a', 9 * 3600, { state: 'joined', descriptor: portDescriptor(), sessionExpiresAt: now() + 3600 });
+    const away = (at = server): PortSession => ({ running: true, id: 's-24gb', kind: 'host', address: '192.168.1.30:61000', join: null, connection: { state: 'remote', server: at, player: 1 } });
+    const home: PortSession = { ...away(), connection: { state: 'own', server: '192.168.1.30:61000', player: 0 } };
+    async function together(received: ReceivedInvite[], session: PortSession) {
+        const result = await panel({ hosted: [], received });
+        const status = vi.spyOn(result.api, 'getPortStatus').mockImplementation(async () => ({ ...(await new MockApi(0).getPortStatus(PORT_ID)), session }));
+        // The status read runs when the list changes; make one change, as a sync does.
+        result.sync.mockResolvedValue(report({ hosted: [], received: [...received] }));
+        mounted!.click('Sync'); await settle(); mounted!.render(); await settle(); mounted!.render();
+        return { ...result, status };
+    }
+    const acceptLabels = () => elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Accept').map(el => String(el.props['aria-label']));
+
+    it('finds the lobby by the window\'s server, among replaced invites too', () => {
+        const newer = lobbyInvite('b', 60, { state: 'pending' });
+        expect(joinedLobby([joined(), newer], away())?.invite.inviteId).toBe('a'.repeat(32));
+        expect(joinedLobby([joined(), newer], away('192.168.1.99:1'))).toBeNull();
+        expect(joinedLobby([joined(), newer], home)).toBeNull();
+        expect(joinedLobby([joined()], { ...away(), running: false })).toBeNull();
+        const lobby = joinedLobby([joined(), newer], away());
+        expect(inThisLobby(newer, lobby)).toBe(true);
+        expect(inThisLobby({ ...newer, state: { state: 'accepted' } }, lobby)).toBe(true);
+        expect(inThisLobby({ ...newer, state: { state: 'joinable', descriptor: portDescriptor(), sessionExpiresAt: now() + 3600 } }, lobby)).toBe(true);
+        // Join details for another lobby of that host, another host, or another game: not this lobby.
+        expect(inThisLobby({ ...newer, state: { state: 'joinable', descriptor: portDescriptor({ ...lobbyJoin, port: 1 }), sessionExpiresAt: now() + 3600 } }, lobby)).toBe(false);
+        expect(inThisLobby(lobbyInvite('c', 60, { state: 'pending' }, friendFixtures[1]!), lobby)).toBe(false);
+        expect(inThisLobby({ ...newer, packageId: 'skycraft' }, lobby)).toBe(false);
+        expect(inThisLobby(newer, null)).toBe(false);
+        expect(mayBeInLobby([joined(), newer])).toBe(true);
+        expect(mayBeInLobby([newer])).toBe(false);
+        // SL2 rule 3: any joinable or live joined lobby shows Join only while the window is elsewhere,
+        // so port-status is read for it; an ended joined one is history and needs no read.
+        expect(mayBeInLobby([joined()])).toBe(true);
+        expect(mayBeInLobby([{ ...newer, state: { state: 'joinable', descriptor: portDescriptor(), sessionExpiresAt: now() + 3600 } }])).toBe(true);
+        expect(mayBeInLobby([lobbyInvite('a', 9 * 3600, { state: 'joined', descriptor: portDescriptor(), sessionExpiresAt: now() - 1 })])).toBe(false);
+    });
+    it('Play together: the newer invite reads "You\'re in this lobby" with no Accept while the window is in that lobby', async () => {
+        const { status } = await together([joined(), lobbyInvite('b', 60, { state: 'pending' })], away());
+        expect(status).toHaveBeenCalled();
+        expect(text(mounted!.tree())).toContain(inLobbyText);
+        expect(acceptLabels()).toEqual([]);
+        expect(mounted!.button('Not now')).toBeUndefined();
+        // The joined invite is replaced by the host's newer one (SL2 rule 2, the shared table).
+        expect(text(elements(mounted!.tree()).find(el => el.type === 'details'))).toContain(supersededText);
+    });
+    it('negative control: back in its own lobby, the newer invite can be accepted again', async () => {
+        await together([joined(), lobbyInvite('b', 60, { state: 'pending' })], home);
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+        expect(acceptLabels()).toEqual([expect.stringMatching(/^Accept Alex Display's invite to /)]);
+    });
+    it('join details for the same lobby show no Join; details for a new lobby of that host keep Join', async () => {
+        const same = lobbyInvite('b', 60, { state: 'joinable', descriptor: portDescriptor(), sessionExpiresAt: now() + 3600 });
+        await together([joined(), same], away());
+        expect(text(mounted!.tree())).toContain(inLobbyText);
+        expect(mounted!.button('Join')).toBeUndefined();
+        mounted!.unmount(); reset();
+        const moved = lobbyInvite('b', 60, { state: 'joinable', descriptor: portDescriptor({ ...lobbyJoin, port: 60000 }), sessionExpiresAt: now() + 3600 });
+        await together([joined(), moved], away());
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join Alex Display's lobby in /);
+    });
+    it('reads port-status only when an invite could be for a lobby this PC joined', async () => {
+        const { status } = await together([lobbyInvite('b', 60, { state: 'pending' })], away());
+        expect(status).not.toHaveBeenCalled();
+        expect(acceptLabels()).toHaveLength(1);
+    });
+    it('an older pending invite from the same host is replaced before it can be accepted, newest first', () => {
+        const older = lobbyInvite('a', 9 * 3600, { state: 'pending' }); const newer = lobbyInvite('b', 60, { state: 'pending' });
+        const arranged = arrangeReceived([older, newer], now());
+        expect(arranged.current.map(invite => invite.inviteId[0])).toEqual(['b']);
+        expect(arranged.earlier.map(({ invite, label }) => [invite.inviteId[0], label])).toEqual([['a', supersededText]]);
+    });
+    it('the BO2Rust page\'s lobby list says "You\'re in …\'s lobby" with no Join for that lobby', async () => {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        vi.spyOn(api, 'getInvites').mockResolvedValue({ hosted: [], received: [joined(), lobbyInvite('b', 60, { state: 'accepted' })] });
+        const render = (session: PortSession | null) => { mounted = mount(() => React.createElement(LobbyInvites, { api, notify: vi.fn(), session })); };
+        render(away()); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).toMatch(/You're in .+'s lobby/);
+        expect(text(mounted!.tree())).not.toContain('lobby details…');
+        mounted!.unmount(); reset();
+        render(home); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toMatch(/You're in /);
+        expect(text(mounted!.tree())).toContain('lobby details…');
+    });
+
+    // SL2 rule 3 (A6, L5): a live joined lobby stays in Friends' lobbies; Join when the window is elsewhere.
+    const liveJoined = (): ReceivedInvite => ({ ...joined(), compat: { status: 'ready' } });
+    const endedJoined = (): ReceivedInvite => ({ ...joined(), state: { state: 'joined', descriptor: portDescriptor(), sessionExpiresAt: now() - 1 }, compat: null });
+    async function lobbies(received: ReceivedInvite[], session: PortSession | null) {
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        vi.spyOn(api, 'getInvites').mockResolvedValue({ hosted: [], received });
+        mounted = mount(() => React.createElement(LobbyInvites, { api, notify: vi.fn(), session })); await settle(); mounted.render();
+        return api;
+    }
+    it('SL2: Friends\' lobbies offers Join for a live joined lobby while the window is elsewhere', async () => {
+        await lobbies([liveJoined()], home);
+        expect(text(mounted!.tree())).toContain('is hosting a lobby');
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join .+'s lobby$/);
+        mounted!.unmount(); reset();
+        // No game running: Join too (it opens this PC's lobby first).
+        await lobbies([liveJoined()], null);
+        expect(mounted!.button('Join')).toBeDefined();
+    });
+    it('SL2: Friends\' lobbies reads "You\'re in …\'s lobby" for a live joined lobby when port-status says the window is there', async () => {
+        await lobbies([liveJoined()], away());
+        expect(text(mounted!.tree())).toMatch(/You're in .+'s lobby/);
+        expect(mounted!.button('Join')).toBeUndefined();
+    });
+    it('SL2: an ended joined lobby is not listed and offers no Join', async () => {
+        await lobbies([endedJoined()], home);
+        expect(text(mounted!.tree())).not.toContain('is hosting a lobby');
+        expect(mounted!.button('Join')).toBeUndefined();
+    });
+    it('SL2: Play together shows Join for a live joined lobby elsewhere, "You\'re in this lobby" there, and keeps an ended one as Joined', async () => {
+        const { status } = await together([liveJoined()], home);
+        expect(status).toHaveBeenCalled();
+        expect(text(mounted!.tree())).toContain('Joined');
+        expect(elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Join')!.props['aria-label']).toMatch(/^Join Alex Display's lobby in /);
+        mounted!.unmount(); reset();
+        await together([liveJoined()], away());
+        expect(text(mounted!.tree())).toContain(inLobbyText);
+        expect(mounted!.button('Join')).toBeUndefined();
+        mounted!.unmount(); reset();
+        await together([endedJoined()], home);
+        expect(mounted!.button('Join')).toBeUndefined();
+        expect(text(elements(mounted!.tree()).find(el => el.type === 'details'))).toContain('Joined');
+    });
+    it('SL4: the session-changed event re-reads where the window is (L4: the friend\'s lobby ended, the window is home)', async () => {
+        const { api, status } = await together([liveJoined()], away());
+        expect(text(mounted!.tree())).toContain(inLobbyText);
+        // The game returns the window home; the backend watcher sends one event.
+        status.mockImplementation(async () => ({ ...(await new MockApi(0).getPortStatus(PORT_ID)), session: home }));
+        const reads = status.mock.calls.length;
+        api.emitSessionChanged(); mounted!.render(); await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(status.mock.calls.length).toBeGreaterThan(reads);
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+        expect(mounted!.button('Join')).toBeDefined();
+    });
+    it('SL4: the BO2Rust page re-reads port-status on the session-changed event, quietly', async () => {
+        const api = new MockApi(0);
+        const status = vi.spyOn(api, 'getPortStatus');
+        const probe: { port: ReturnType<typeof usePortSetup> | null } = { port: null };
+        function Probe() { probe.port = usePortSetup(api, PORT_ID, vi.fn(), true); return React.createElement('div'); }
+        mounted = mount(() => React.createElement(Probe)); await settle(); mounted.render(); await settle(); mounted.render();
+        const reads = status.mock.calls.length;
+        expect(reads).toBeGreaterThan(0);
+        api.emitSessionChanged(); mounted.render();
+        expect(probe.port!.checking).toBe(false);
+        await settle(); mounted.render(); await settle(); mounted.render();
+        expect(status.mock.calls.length).toBe(reads + 1);
+        mounted.unmount();
+        // Unsubscribed with the page: a later event reads nothing.
+        api.emitSessionChanged(); await settle();
+        expect(status.mock.calls.length).toBe(reads + 1);
+    });
+
+    // Status: the 20:48:14 line without the name came from the remembered checklist, which kept no name.
+    it('the host name is remembered with the checklist and survives a lookup that finds nobody', async () => {
+        const api = new MockApi(0);
+        const social = (await api.getSocial())!; social.contacts[0]!.profile!.displayName = 'Mac 8GB';
+        vi.spyOn(api, 'getSocial').mockResolvedValue(social);
+        const invites = vi.spyOn(api, 'getInvites').mockResolvedValue({ hosted: [], received: [joined(), lobbyInvite('b', 60, { state: 'pending' })] });
+        vi.spyOn(api, 'getPortStatus').mockImplementation(async () => ({ ...(await new MockApi(0).getPortStatus(PORT_ID)), session: away() }));
+        expect(await lobbyHostName(api, away())).toBe('Mac 8GB');
+        const probe: { port: ReturnType<typeof usePortSetup> | null } = { port: null };
+        function Probe() { probe.port = usePortSetup(api, PORT_ID, vi.fn(), true); return React.createElement('div'); }
+        mounted = mount(() => React.createElement(Probe)); await settle(); mounted.render(); await settle(); mounted.render();
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+        expect(recall<PortView>(api, portMemo(PORT_ID))?.lobbyHost).toBe('Mac 8GB');
+        // A revisit shows the name from its first render, before port-status answers.
+        mounted.unmount(); reset();
+        mounted = mount(() => React.createElement(Probe));
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+        await settle(); mounted.render();
+        // The invite list cannot be read on the next look: the name stays for the same session and server.
+        invites.mockRejectedValue(new Error('SIGNAL_FLOW: busy'));
+        probe.port!.retry(); mounted.render(); await settle(); mounted.render(); await settle(); mounted.render();
+        expect(invites.mock.calls.length).toBeGreaterThanOrEqual(3);
+        expect(probe.port!.view?.lobbyHost).toBe('Mac 8GB');
+    });
+    it('keeps a name only for the same session and server', () => {
+        const view = (session: PortSession): PortView => ({ status: { session } as PortView['status'], folders: {} as PortView['folders'], lobbyHost: 'Mac 8GB' });
+        expect(keptLobbyHost('PC 1', away(), view(away()))).toBe('PC 1');
+        expect(keptLobbyHost(null, away(), view(away()))).toBe('Mac 8GB');
+        expect(keptLobbyHost(null, away('192.168.1.99:1'), view(away()))).toBeNull();
+        expect(keptLobbyHost(null, { ...away(), id: 's-other' }, view(away()))).toBeNull();
+        expect(keptLobbyHost(null, home, view(away()))).toBeNull();
+        expect(keptLobbyHost(null, away(), null)).toBeNull();
     });
 });

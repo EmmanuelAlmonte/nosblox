@@ -2,11 +2,15 @@
 
 mod admit;
 mod bridge;
+mod diag;
+mod ingame;
+mod lifecycle;
 mod ports;
 mod presence;
 mod signal;
 mod social;
 mod spawn;
+mod terminate;
 mod zap;
 use tauri::Manager;
 
@@ -16,19 +20,53 @@ use tauri::Manager;
 compile_error!("The regtest lab build (feature zap-lab) is a debug build only: it must never be built for release.");
 
 fn main() {
+    // The panic hook before anything else: a panic then writes one `app.panic` record
+    // into desktop.jsonl once diagnostics started (nosblox-diag `install_panic_hook`).
+    nosblox_diag::install_panic_hook();
+    // Diagnostics first: records written before the sink starts are dropped.
+    diag::start();
     let exiting = std::sync::atomic::AtomicBool::new(false);
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let builder = tauri::Builder::default();
     // The Windows folder picker (ports.rs `pick_folder_windows`); no page permission.
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_dialog::init());
+    // SL1 rule 3: the default macOS menu with the app's own Quit item (Cmd+Q). Other
+    // platforms keep no menu bar; their close button is the only way to end the app.
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(lifecycle::menu).on_menu_event(|app, event| {
+        if event.id() == lifecycle::QUIT_ITEM {
+            lifecycle::decide(app, lifecycle::Trigger::Quit);
+        }
+    });
     builder
         .manage(social::SocialHub::from_env())
         .manage(ports::PortRuntime::default())
         .setup(|app| {
             app.state::<std::sync::Arc<social::SocialHub>>()
                 .set_app(app.handle().clone());
+            // SL4 rule 2: a look whose session facts changed tells every page at once.
+            let handle = app.handle().clone();
+            app.state::<ports::PortRuntime>().set_on_change(move || {
+                use tauri::Emitter;
+                let _ = handle.emit(ports::SESSION_CHANGED, ());
+            });
+            // SL1 rule 5: look for a running session now, before any page asks.
+            lifecycle::start(app.handle());
+            // SL1: the Dock's own Quit (any `terminate:`) asks like Cmd+Q (terminate.rs).
+            #[cfg(target_os = "macos")]
+            terminate::install(app.handle());
             Ok(())
+        })
+        // SL1 rule 2: the close button never closes the window at once; the decision
+        // (hide, minimize or exit) is taken off the UI thread.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == lifecycle::MAIN_WINDOW {
+                    api.prevent_close();
+                    lifecycle::decide(window.app_handle(), lifecycle::Trigger::Close);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             bridge::games_detect,
@@ -58,6 +96,7 @@ fn main() {
             ports::port_assets_import,
             ports::port_host,
             ports::port_join,
+            ports::port_switch,
             ports::port_remove,
             ports::release_plan,
             ports::release_setup,
@@ -98,11 +137,18 @@ fn main() {
             zap::zap_status,
             zap::zap_close,
             zap::zap_history,
-            zap::zap_network
+            zap::zap_network,
+            lifecycle::app_stop_and_quit,
+            diag::diag_ui
         ])
         .build(tauri::generate_context!())
         .expect("nosblox could not open its window")
         .run(move |app, event| {
+            // SL1: a click on the Dock icon shows the hidden window again.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                lifecycle::show_main(app);
+            }
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if !finished.load(std::sync::atomic::Ordering::SeqCst) {
                     api.prevent_exit();
@@ -117,6 +163,8 @@ fn main() {
                     let finished = finished.clone();
                     hub.shutdown_for_exit(move || {
                         finished.store(true, std::sync::atomic::Ordering::SeqCst);
+                        diag::exit(0);
+                        terminate::allow_exit();
                         app.exit(0);
                     });
                 }

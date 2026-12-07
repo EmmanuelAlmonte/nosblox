@@ -7,6 +7,8 @@
 //! treated as missing. `plan`, `status` and `port-status` only read; `inspect`,
 //! `install` and `prepare` are the writers of `<data>/reports/`.
 use super::*;
+pub(crate) use nosblox_core::ports::queries::Mode;
+use nosblox_core::ports::queries::{finish_reports, read_lineage, read_source_signature, warn};
 use nosblox_core::{
     inspect::{Analysis, Reason, Report},
     ports::{runtime::RuntimeRecord, session},
@@ -15,7 +17,7 @@ use nosblox_core::{
         HashPin, Lineage, LocalApproval, Options, PinnedSource, ReportStore, Slot,
         UnavailableReason,
     },
-    signature::{self, SourceSignatureFact},
+    signature,
     trust::TrustStore,
 };
 
@@ -151,23 +153,6 @@ pub(crate) fn diff_lines(diff: &Diff) -> Vec<String> {
     lines
 }
 
-fn warn(lines: &[String], err: &mut dyn Write) {
-    for line in lines {
-        let _ = writeln!(err, "warning: {line}");
-    }
-}
-
-/// What a command may do with the report store.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mode {
-    /// `plan`, `port-status`: write nothing. A stored report may stand in for
-    /// an approved hash whose bytes are no longer on this PC.
-    Read,
-    /// `inspect`, `install`, `prepare`: every report computed from the bytes is
-    /// written over whatever is stored.
-    Write,
-}
-
 /// The reports and diffs of one package in one command run.
 pub(crate) struct View {
     record_outcomes: (bool, bool),
@@ -177,53 +162,20 @@ pub(crate) struct View {
     pub runtime_downloads: bool,
 }
 
-fn read_lineage(data: &Path, err: &mut dyn Write) -> Option<Lineage> {
-    match core::read_lineage(data) {
-        Ok(lineage) => Some(lineage),
-        Err(error) => {
-            warn(
-                &[format!(
-                    "the lineage record could not be read and is treated as missing: {error}"
-                )],
-                err,
-            );
-            None
-        }
-    }
-}
-
 fn finish(
     data: &Path,
     package: &str,
-    mut collected: Collected,
+    collected: Collected,
     runtime_downloads: bool,
     mode: Mode,
     err: &mut dyn Write,
 ) -> View {
-    warn(&collected.warnings, err);
-    let lineage = read_lineage(data, err);
-    let diffs = match ReportStore::new(data) {
-        Ok(store) => {
-            match mode {
-                Mode::Write => warn(&collected.store(&store), err),
-                Mode::Read => {
-                    if let Some(lineage) = &lineage {
-                        collected.fill_from_store(package, lineage, &store);
-                    }
-                }
-            }
-            core::diffs(package, &collected, lineage.as_ref(), &store)
-        }
-        Err(error) => {
-            warn(&[format!("the report store is not usable: {error}")], err);
-            BTreeMap::new()
-        }
-    };
+    let core = finish_reports(data, package, collected, mode, err);
     View {
-        record_outcomes: nosblox_core::hub::bound_record_outcomes(data, package),
+        record_outcomes: core.record_outcomes,
         package: package.to_owned(),
-        collected,
-        diffs,
+        collected: core.collected,
+        diffs: core.diffs,
         runtime_downloads,
     }
 }
@@ -515,111 +467,17 @@ pub(crate) fn status_lineage(data: &Path) -> Option<Lineage> {
     read_lineage(data, &mut io::stderr())
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PortStatusOut<'a> {
-    package: &'a str,
-    content: &'a session::ContentStatus,
-    runtime: PortRuntimeOut<'a>,
-    prepared: &'a nosblox_core::ports::prepared::PreparedStatus,
-    session: &'a session::SessionPresence,
-    evidence: Value,
-    /// HX16 in the desktop: the stored fact about the pinned commit (or null), and
-    /// the same plain sentences `inspect` prints. Facts only: nothing is checked.
-    source_signature: Option<SourceSignatureFact>,
-    source_signature_lines: Vec<String>,
-}
-
-#[derive(serde::Serialize)]
-struct PortRuntimeOut<'a> {
-    #[serde(flatten)]
-    base: &'a session::RuntimeStatus,
-    reports: Value,
-    diffs: Value,
-    unavailable: Value,
-}
-
-/// The runtime record `port-status` already read, in the shape the collectors
-/// take. No outputs means no record.
-fn status_record(status: &session::PortStatus) -> Option<RuntimeRecord> {
-    (!status.runtime.outputs.is_empty()).then(|| RuntimeRecord {
-        schema: runtime::SCHEMA.to_owned(),
-        package: status.package.clone(),
-        rev: status.runtime.rev.clone(),
-        outputs: status
-            .runtime
-            .outputs
-            .iter()
-            .map(|output| runtime::RuntimeOutput {
-                path: output.path.clone(),
-                size: output.size,
-                sha256: output.sha256.clone(),
-            })
-            .collect(),
-    })
-}
-
-/// `port-status <port> --json`: the existing members in their existing order,
-/// plus `runtime.reports`, `runtime.diffs`, `runtime.unavailable`, `evidence`,
-/// and HX16's `sourceSignature` (the stored fact or null) and
-/// `sourceSignatureLines` (the sentences `inspect` prints). Reads only.
 pub(crate) fn print_port_status(
     data: &Path,
     package: &Package,
     status: &session::PortStatus,
     err: &mut dyn Write,
 ) -> Result<()> {
-    let record = status_record(status);
-    let view = port_view(data, package, record.as_ref(), Mode::Read, err);
-    let hashes: Vec<String> = status
-        .runtime
-        .outputs
-        .iter()
-        .map(|output| output.sha256.clone())
-        .collect();
-    let blocklist =
-        BlocklistCheck::of(&TrustStore::new(data).and_then(|store| store.check_hashes(&hashes)));
-    let evidence = evidence_json(&EvidenceInput {
-        hash_pin: match &record {
-            None => HashPin::NotChecked,
-            Some(_) if !status.runtime.built => HashPin::Mismatch,
-            Some(_) => HashPin::Matches,
-        },
-        local_approval: if status.runtime.approved {
-            LocalApproval::Present
-        } else {
-            LocalApproval::Missing
-        },
-        blocklist,
-        capability_report: CapabilityCheck::of(&view.collected),
-        curator_recorded: view.record_outcomes.0,
-        rebuild_recorded: view.record_outcomes.1,
-        built_from_pinned_source: if record.is_some() {
-            PinnedSource::Recorded
-        } else {
-            PinnedSource::NotApplicable
-        },
-    });
-    let (_, source) = read_source_signature(data, package, err);
-    let source_signature_lines = match &source {
-        Some(fact) => fact.lines().to_vec(),
-        None => vec![signature::SOURCE_NOT_RECORDED.to_owned()],
-    };
-    print_json(PortStatusOut {
-        package: &status.package,
-        content: &status.content,
-        runtime: PortRuntimeOut {
-            base: &status.runtime,
-            reports: view.reports_json(),
-            diffs: view.diffs_json(),
-            unavailable: view.unavailable_json(),
-        },
-        prepared: &status.prepared,
-        session: &status.session,
-        evidence,
-        source_signature: source,
-        source_signature_lines,
-    })
+    println!(
+        "{}",
+        nosblox_core::ports::queries::status_json(data, package, status, err)?
+    );
+    Ok(())
 }
 
 /// The evidence of a `prepare` that just passed its launch gate: the outputs
@@ -715,48 +573,6 @@ pub(crate) fn inspect(
         }
     }
     Ok(())
-}
-
-/// The recorded source fact of a port's pinned commit, read only. An unusable
-/// file is one warning and shows as not recorded.
-fn read_source_signature(
-    data: &Path,
-    package: &Package,
-    err: &mut dyn Write,
-) -> (String, Option<SourceSignatureFact>) {
-    let rev = package
-        .port
-        .as_ref()
-        .map(|port| port.runtime.rev.clone())
-        .unwrap_or_default();
-    let tag = package
-        .port
-        .as_ref()
-        .and_then(|port| port.runtime.tag.as_deref());
-    let fact = runtime::runtime_dir(data, package)
-        .and_then(|dir| core::read_source_signature(&dir, &rev))
-        .and_then(|fact| {
-            if fact
-                .as_ref()
-                .is_some_and(|fact| fact.tag_name.as_deref() != tag)
-            {
-                return Err(nosblox_core::Error::new(
-                    "REPORT_UNREADABLE",
-                    "The source fact names another tag",
-                ));
-            }
-            Ok(fact)
-        })
-        .unwrap_or_else(|error| {
-            warn(
-                &[format!(
-                    "the source signature fact could not be read and is treated as missing: {error}"
-                )],
-                err,
-            );
-            None
-        });
-    (rev, fact)
 }
 
 /// `prepare`: records whether the pinned commit carries a signature, from the

@@ -59,6 +59,20 @@ export class PortTasks {
     }
 }
 
+/** Actions a join waits for instead of refusing: a Play still opening, or a window already moving (ports-m4.md SD13). */
+const opening: ReadonlySet<PortTaskKind> = new Set<PortTaskKind>(['hosting', 'switching']);
+
+/**
+ * SD13 (2026-11-30): a join never closes this PC's game; its window moves into the friend's
+ * lobby. A Play whose lobby is still opening is waited for, then the join moves its window. A
+ * build, import, removal or Stop is never waited for: the join then reports PORT_BUSY as before.
+ */
+export function afterOpening(tasks: PortTasks): Promise<void> | null {
+    const current = tasks.current(PORT_ID);
+    // Null when nothing opens: the join then starts at once (the page sees it at once).
+    return current?.running && opening.has(current.kind) ? current.done : null;
+}
+
 // EXAMPLE DATA for mock mode only: the pinned rev is real (manifests/bo2rust.json), the
 // sizes, hashes, folders and session ids are made up.
 export const exampleRev = '5211c776e89616b8694ce2e3301f390d29bb899d';
@@ -101,7 +115,7 @@ export const examplePortEvidence = (approved: boolean): Record<string, unknown> 
 /** EXAMPLE DATA: a seeded prepared folder's receipt summary; the digest is made up. */
 export const examplePrepared = (): PortPrepared => ({ imported: true, complete: true, seeded: true, digest: 'c'.repeat(64), dropped: ['client.skate_board'] });
 export const noPrepared = (): PortPrepared => ({ imported: false, complete: false, seeded: false, digest: null, dropped: [] });
-export const idleSession = (): PortSession => ({ running: false, id: null, kind: null, address: null, join: null });
+export const idleSession = (): PortSession => ({ running: false, id: null, kind: null, address: null, join: null, connection: null });
 
 /** Plain text for each join failure ID (JF3) and each check before a join or a host (SD7). */
 const joinFailures: Record<string, string> = {
@@ -110,10 +124,25 @@ const joinFailures: Record<string, string> = {
     PREPARED_VERIFY_FAILED: "Your prepared folder doesn't match your Black Ops 2 files. Import it again or check the Black Ops 2 folder.",
     PREPARED_INCOMPLETE: 'Your prepared folder is incomplete. Import a complete one.',
     HOST_NOT_RUNNING: "Your friend's game isn't running any more.",
-    HOST_UNREACHABLE: "Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall.",
+    HOST_UNREACHABLE: "Can't reach your friend's lobby. It may have closed: ask your friend for a new invite. Otherwise, use the same network; the host may need to allow BO2Rust in Windows Firewall.",
     BAD_CODE: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
     LOCKED_OUT: 'Too many failed joins from this PC. Your friend must host again.',
     FULL: 'The lobby is full (2 players).',
+    // The game window's own codes when it moves between lobbies (bo2rust-client-control/v1).
+    JOIN_CODE_REJECTED: "Your friend's game refused this invite. It may be out of date; ask for a new one.",
+    LOBBY_FULL: "Your friend's lobby is full.",
+    BASELINE_MISMATCH: "Your friend's lobby runs another map, mode or game setup than yours. Use the same BO2Rust and prepared folder.",
+    GAME_ENDED: 'The game ended before your window could move.',
+    CODE_FILE_UNREADABLE: 'Your game window could not read the join details. Try Join again.',
+    BAD_COMMAND: 'Your BO2Rust game window cannot change lobbies. Use the same BO2Rust version as your friend.',
+    // nosblox's own code, macOS only: the window logged "No route to host" at once (control.rs).
+    LOCAL_NETWORK_BLOCKED: "macOS blocked your game from reaching your friend's lobby. If you reopened nosblox while the game was running, press Stop, then Play, and join again. Otherwise open System Settings > Privacy & Security > Local Network and turn on nosblox.",
+    SWITCH_TIMEOUT: "Your game window didn't move in time. Check that it's still open, then try again.",
+    SWITCH_SUPERSEDED: 'A newer Join or Back to my lobby replaced this one.',
+    SWITCH_UNSUPPORTED: 'The test windows on this PC cannot change lobbies. Stop the test, then Join again.',
+    SESSION_ENDED: 'Your game window closed before it could move.',
+    OWN_LOBBY: 'This invite is for your own lobby.',
+    INTERNAL: 'Your game window could not change lobbies. The session log has the details.',
     HOST_LEFT: 'Your friend closed the game while you were joining.',
     CANCELLED: 'The game window closed before joining.',
     OTHER: 'Joining failed. The session log has the details.',

@@ -375,6 +375,44 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
+    /// SL2 rule 5: a `Joined` saved before SL2 has no `sessionExpiresAt`. It loads,
+    /// unchanged on disk, reads as ended (end time 0), and the new form is saved with
+    /// the field in `Joinable`'s naming.
+    #[test]
+    fn joined_from_an_older_build_loads_and_reads_as_ended() {
+        let dir = TempState::new();
+        let store = SignalStore::new(&dir.0);
+        let owner = Keys::generate().public_key();
+        let now = 200_000;
+        let mut state = StoredSignal::empty(&owner, now);
+        state.invites = valid_book(Keys::generate().public_key(), now);
+        state
+            .invites
+            .mark_joined("22222222222222222222222222222222", now)
+            .unwrap();
+        let mut value = serde_json::to_value(&state).unwrap();
+        let saved = &mut value["invites"]["received"][0]["state"];
+        assert_eq!(saved["state"], "joined");
+        assert_eq!(saved["sessionExpiresAt"], now + 43200);
+        saved.as_object_mut().unwrap().remove("sessionExpiresAt");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&store.path, &bytes).unwrap();
+        let (loaded, changed) = store.load(&owner, now).unwrap();
+        assert!(!changed);
+        assert_eq!(fs::read(&store.path).unwrap(), bytes);
+        let entry = &loaded.invites.received[0];
+        assert!(matches!(
+            entry.state,
+            ReceivedInviteState::Joined {
+                session_expires_at: 0,
+                ..
+            }
+        ));
+        assert!(!entry.joined_live(now));
+        assert!(entry.is_final(now));
+        assert_eq!(entry.joinable_descriptor(now), None);
+    }
+
     #[test]
     fn load_refuses_zero_port_without_changing_bytes() {
         assert_corrupt_book(|book| {

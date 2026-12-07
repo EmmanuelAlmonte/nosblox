@@ -182,7 +182,10 @@ export interface DownloadConfirmation { confirmed: boolean; expectPlan: string; 
 export interface DownloadResult { package: string; state: string; cached: { filename: string; size: number; sha256: string }[]; }
 /** Explicit user consent for one reviewed plan. The real API refuses to install without it. */
 export interface InstallConfirmation { confirmed: boolean; expectPlan: string; expectApprovals?: string; approveDownload: boolean; approveNative: boolean; }
-export interface ActionConfirmation { confirmed: boolean; }
+/** `diagOp`: the diagnostics op of the player action (src/diag.ts); the backend logs with it. */
+export interface ActionConfirmation { confirmed: boolean; diagOp?: string; }
+/** A join's confirmation. A running game is never closed by a join: its window moves (ports-m4.md SD13). */
+export type PortJoinConfirmation = ActionConfirmation;
 export interface ProgressStep {
     state: DeploymentState;
     message: string;
@@ -254,7 +257,23 @@ export type PaymentResult = {
     message: string;
     exampleCode: string;
 };
-export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi, ReleaseApi {
+/** SL1 (docs/design/session-lifecycle.md section 5): what the backend tells the window about closing. */
+export interface AppLifecycleHandlers {
+    /** The close button kept nosblox open while a game runs (the window hid or minimized). */
+    staysOpen(): void;
+    /** Quit was chosen while a game runs: ask before quitting. */
+    quitAsked(): void;
+}
+export interface AppLifecycleApi {
+    /** The backend's `lifecycle://stays-open` and `lifecycle://quit-asked` events; returns the unsubscribe function. */
+    onAppLifecycle?(handlers: AppLifecycleHandlers): () => void;
+    /**
+     * "Stop the game and quit": Stop for every running game, then nosblox exits the usual way.
+     * Rejects with the error when Stop fails or a Play or Join is still starting; nosblox then stays open.
+     */
+    stopGameAndQuit?(diagOp?: string): Promise<void>;
+}
+export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi, ReleaseApi, AppLifecycleApi {
     /** Tips paid from the player's own wallet (verification-and-tips.md 3.9, 3.10). */
     zap: TipApi;
     getProfile(): Promise<Profile>;
@@ -359,10 +378,23 @@ export interface PortStatus {
 export interface PortPrepared { imported: boolean; complete: boolean; seeded: boolean; digest: string | null; dropped: string[]; }
 /** The joiner's outcome so far (JF3). `failure` is `<ID>[:<arg>]`, for example `BAD_CODE:19`. */
 export type PortJoinState = { state: 'joining' } | { state: 'admitted' } | { state: 'failed'; failure: string };
+/**
+ * Where a running lobby host's game window is (`bo2rust-client-control/v1`): its own lobby, a
+ * friend's lobby at `server`, or the game's menu. Null until the window first reports it.
+ */
+export interface PortConnection { state: 'own' | 'remote' | 'menu'; server: string | null; player: number | null; }
+/** The local lobby server's roster, published by the session host. */
+export interface PortLobby {
+    phase: 'lobby' | 'match'; max: number; host: number | null;
+    players: { seat: number; name: string }[];
+}
 /** `kind`: Play (one PC, two windows), hosting for friends, or joining a friend. `address`: the hosted lobby or the joined host. */
 export interface PortSession {
     running: boolean; id: string | null;
+    hostLost?: boolean;
     kind: 'play' | 'host' | 'join' | null; address: string | null; join: PortJoinState | null;
+    connection?: PortConnection | null;
+    lobby?: PortLobby | null;
 }
 /** Folders saved in the desktop's own settings (never in a repository), and where nosblox keeps the imported prepared folder. */
 export interface PortFolders { source: string | null; gameDir: string | null; assetsDir: string; }
@@ -375,12 +407,14 @@ export interface PortLaunchResult { package: string; sessionId: string; server: 
 export interface PortImportResult { package: string; prepared: PortPrepared; }
 /** `nosblox launch <id> --host --lan-address <ip> --yes --json`: the lobby is open at `address`. */
 export interface PortHostResult { package: string; sessionId: string; address: string; }
-/** `nosblox launch <id> --join-stdin --yes --json`: the joiner started; its outcome follows in port-status. */
-export interface PortJoinResult { package: string; sessionId: string; inviteId: string; }
+/** `nosblox port-switch <id> --join|--home|--leave --json`: the running window moved (SD13). */
+export interface PortSwitchResult { package: string; sessionId: string; op: 'join' | 'home' | 'leave'; state: 'admitted' | 'left'; server: string | null; }
+/** A join: the window is in the friend's lobby at `server` (it opened this PC's own lobby first when no game ran). */
+export interface PortJoinResult extends PortSwitchResult { inviteId: string; }
 /** `nosblox stop <id> --json`. */
 export interface PortStopResult { package: string; stopped: boolean; exits: { role: string; code: number | null }[]; }
 /** A long port action still running, or the last one's failure, kept while the page is closed. */
-export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'stopping' | 'removing';
+export type PortTaskKind = 'building' | 'approving' | 'importing' | 'starting' | 'hosting' | 'joining' | 'switching' | 'stopping' | 'removing';
 /** One folder `remove` deleted: `runtime`, `assets`, `saves`, or an earlier leftover. */
 export interface PortRemovedFolder { name: string; path: string; files: number; bytes: number; }
 /** `nosblox remove <id> --yes [--remove-saves] --json`. */
@@ -442,28 +476,34 @@ export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
     getPortFolders(id: string): Promise<PortFolders>;
     /** Saves an absolute, existing local folder; the host refuses anything else. */
-    setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders>;
+    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string): Promise<PortFolders>;
     /** Opens the system folder picker (macOS and Windows); null when the player cancels. Saves nothing. */
     pickPortFolder?(id: string, kind: PortFolderKind): Promise<string | null>;
     /**
      * Builds the runtime from the saved BO2Rust folder. New files fail with NATIVE_APPROVAL_REQUIRED
      * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).
      */
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult>;
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult>;
     /** Copies a prepared folder (made by BO2Rust's t6-prepare) into nosblox's data folder and verifies it. */
     importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult>;
     /** Starts 1 server and 2 game windows; resolves once they are up. */
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult>;
     /** Hosts a lobby on this PC's home-network address; accepted invites get join details automatically. */
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult>;
-    /** Joins the host of a joinable BO2Rust invite. The join code never reaches this window. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult>;
-    stopPort(id: string): Promise<PortStopResult>;
+    /**
+     * Joins the host of a joinable BO2Rust invite. The join code never reaches this window. A
+     * running game is not closed: its window moves into the friend's lobby and this PC's own
+     * lobby stays open; with no game running, this PC's lobby opens first (SD13).
+     */
+    joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult>;
+    /** The running game window back to this PC's own lobby (`home`) or to the game's menu (`leave`). */
+    switchPort(id: string, op: 'home' | 'leave', diagOp?: string): Promise<PortSwitchResult>;
+    stopPort(id: string, diagOp?: string): Promise<PortStopResult>;
     /**
      * Deletes the built runtime and the prepared folder (ports-m4.md P4.4). Saves stay unless
      * `removeSaves`; session logs and native approvals always stay. Refused while a session runs.
      */
-    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult>;
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean; diagOp?: string }): Promise<PortRemoveResult>;
     /** The running or last finished long action for this port, if any. */
     portTask(id: string): PortTask | null;
     /** Calls `listener` whenever a port action starts; returns the unsubscribe function. */
@@ -508,7 +548,7 @@ export type SocialErrorCode =
     | 'INVALID_KEY' | 'INVALID_PASSWORD' | 'PROTECT_FAILED' | 'KEYCHAIN_UNAVAILABLE' | 'INVALID_RELAY_URL'
     | 'INVALID_RELAY_LIST' | 'RELAY_UNREACHABLE' | 'FOLLOWS_UNKNOWN' | 'PUBLISH_FAILED'
     | 'SELF_FOLLOW' | 'TOO_MANY_FOLLOWS' | 'PROFILE_INVALID' | 'IO' | 'INTERNAL'
-    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_CLOCK_BEHIND' | 'RELAY_AUTH_REQUIRED' | 'RELAY_AUTH_REFUSED' | 'INSTALL_REQUIRED' | 'SIGNAL_NOT_CONTACT'
+    | 'PRIVATE_RELAY_MENTIONED' | 'SIGNAL_FLOW' | 'SIGNAL_CLOCK_BEHIND' | 'RELAY_AUTH_REQUIRED' | 'RELAY_AUTH_REFUSED' | 'RELAY_RESTRICTED' | 'RELAY_RATE_LIMITED' | 'INSTALL_REQUIRED' | 'SIGNAL_NOT_CONTACT'
     | 'SIGNAL_INVALID' | 'SIGNAL_STATE_CORRUPT' | 'INVALID_ADDRESS' | 'UNUSABLE_ADDRESS'
     | 'PRESENCE_SETTINGS' | 'PRESENCE_DELIVERY'
     | 'INVALID_SIGNER_URI' | 'REMOTE_SIGNER_UNREACHABLE' | 'REMOTE_SIGNER_REJECTED'
@@ -586,7 +626,11 @@ export interface HostedInvite {
 }
 export type ReceivedInviteState = { state: 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired' }
     | { state: 'joinable'; descriptor: SessionDescriptor; sessionExpiresAt: number }
-    | { state: 'joined'; descriptor: SessionDescriptor };
+    /**
+     * SL2: `sessionExpiresAt` is the session's end, as for joinable. Live (joinable again) before it,
+     * history after. A joined invite stored by a build before SL2 arrives with 0 (ended).
+     */
+    | { state: 'joined'; descriptor: SessionDescriptor; sessionExpiresAt: number };
 export interface ReceivedInvite {
     inviteId: string; host: string; hostNpub: string; packageId: string; packageVersion: string;
     packageSha256: string | null; note: string | null; expiresAt: number;
@@ -612,12 +656,17 @@ export type JoinAddressCheck = { status: 'reachable'; elapsedMs: number } | { st
     | { status: 'failed'; error: string };
 export interface InviteApi {
     getInvites(): Promise<InviteLists>;
-    syncInvites(): Promise<InviteSyncReport>;
+    /**
+     * `manual` (the Sync button) asks the relays now and retries a busy relay for about 10 s.
+     * A background poll (the default) asks them only when the live subscription saw a new message,
+     * when it is not live, or every 5 minutes (relay budget, 2026-11-30).
+     */
+    syncInvites(manual?: boolean, diagOp?: string): Promise<InviteSyncReport>;
     /** Only a contact's hex public key and package id are supplied. Rust owns package facts. */
-    sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>>;
-    respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>>;
+    sendInvite(friend: string, packageId: string, note?: string, diagOp?: string): Promise<SentInvite<HostedInvite>>;
+    respondInvite(id: string, accept: boolean, diagOp?: string): Promise<SentInvite<ReceivedInvite>>;
     sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>>;
-    revokeInvite(id: string): Promise<SentInvite<HostedInvite>>;
+    revokeInvite(id: string, diagOp?: string): Promise<SentInvite<HostedInvite>>;
     /** Local bookkeeping only. Never launches a game. */
     markJoined(id: string): Promise<ReceivedInvite>;
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]>;
@@ -627,6 +676,18 @@ export interface InviteApi {
      * ahead of the clock. Call only after the player confirmed. Received messages stay received.
      */
     resetSignalClockFloor(confirmed: true): Promise<void>;
+    /**
+     * LX5: calls `listener` when the invite book changed without a window request (join details
+     * arrived, or this host sent them); returns the unsubscribe function. Absent in the mock.
+     */
+    onInvitesChanged?(listener: () => void): () => void;
+    /**
+     * SL4 rule 2: calls `listener` when the backend's session watcher saw the BO2Rust session start
+     * or end, its window move (own lobby, a friend's lobby, the menu) or its lobby open or close
+     * (`ports://session-changed`). Port-status reads after it are fresh. Returns the unsubscribe
+     * function. Absent where the host sends no events; pages then keep their own timers.
+     */
+    onSessionChanged?(listener: () => void): () => void;
 }
 /** NIP-46 remote signer (docs/design/social-m2-signer.md). */
 export interface SignerApi {

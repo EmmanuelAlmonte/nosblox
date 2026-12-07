@@ -1,4 +1,5 @@
 use super::*;
+use crate::diag::discrepancies::DiscrepancyGuard;
 use nosblox_social::signal::{HostedInviteState, ReceivedInviteState};
 use nosblox_social::{LoadedIdentity, RelayEntry, SocialConfig};
 use nostr_sdk::prelude::FinalizeEvent;
@@ -193,6 +194,8 @@ fn signal_probe_requires_current_received_joinable_address() {
                 },
             )
             .unwrap(),
+            // Ended (as stored by a build before SL2): never probed.
+            session_expires_at: 0,
         },
     ] {
         book.received[0].state = state;
@@ -308,6 +311,7 @@ fn signal_probe_parses_equivalent_ipv6_without_widening_admission() {
 
 #[tokio::test]
 async fn signal_watch_lists_and_syncs_but_refuses_every_mutation() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = SocialHub::from_loaded(
         dir.config("ws://127.0.0.1:9"),
@@ -368,6 +372,7 @@ async fn signal_watch_lists_and_syncs_but_refuses_every_mutation() {
 
 #[tokio::test]
 async fn signal_two_hubs_consent_join_compat_and_unfollow() {
+    let _guard = DiscrepancyGuard::new();
     let relay = local_relay();
     relay.run().await.unwrap();
     let url = relay
@@ -474,6 +479,7 @@ async fn signal_two_hubs_consent_join_compat_and_unfollow() {
 
 #[tokio::test]
 async fn signal_private_only_settings_propagate_before_return() {
+    let _guard = DiscrepancyGuard::new();
     let public = local_relay();
     public.run().await.unwrap();
     let private = local_relay();
@@ -519,6 +525,7 @@ async fn signal_private_only_settings_propagate_before_return() {
 
 #[tokio::test]
 async fn signal_compat_reports_missing_old_and_mismatched_packages() {
+    let _guard = DiscrepancyGuard::new();
     let entry = received(
         Join::GameLink {
             value: "game.example/join".into(),
@@ -562,8 +569,27 @@ async fn signal_compat_reports_missing_old_and_mismatched_packages() {
             Some(expected)
         );
     }
-    #[cfg(not(windows))]
-    assert!(CliPackages.installed("skycraft").await.unwrap().is_none());
+    // Without the CLI transport nothing reads as installed, and that is no error. The
+    // CLI here is a path in this test's own folder, never whatever happens to be built
+    // in the repository's `target` (the transport runs on Windows and macOS when the
+    // CLI exists, b0b32f5).
+    let dir = TestDir::new();
+    let cli = dir.0.join(if cfg!(windows) {
+        "nosblox.exe"
+    } else {
+        "nosblox"
+    });
+    assert!(!cli_transport(&cli), "no CLI file, no transport");
+    for id in ["skycraft", PORT_PACKAGE] {
+        assert!(CliPackages
+            .installed_if(cli_transport(&cli), id)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert!(!cli_transport(&dir.0), "a folder is not the CLI");
+    fs::write(&cli, b"").unwrap();
+    assert_eq!(cli_transport(&cli), cfg!(any(windows, target_os = "macos")));
 }
 
 #[test]
@@ -636,6 +662,7 @@ fn joinable_package() -> ReceivedInvite {
 
 #[tokio::test]
 async fn signal_compat_catalog_upgrade_preserves_installed_ledger_facts() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = compatibility_hub(
         &dir,
@@ -666,6 +693,7 @@ async fn signal_compat_catalog_upgrade_preserves_installed_ledger_facts() {
 
 #[tokio::test]
 async fn signal_compat_same_version_catalog_hash_change_preserves_ledger_hash() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = compatibility_hub(
         &dir,
@@ -691,6 +719,7 @@ async fn signal_compat_same_version_catalog_hash_change_preserves_ledger_hash() 
 
 #[tokio::test]
 async fn signal_compat_unknown_ledger_hash_is_unproven() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = compatibility_hub(
         &dir,
@@ -716,6 +745,7 @@ async fn signal_compat_unknown_ledger_hash_is_unproven() {
 
 #[tokio::test]
 async fn signal_compat_matching_ledger_hash_is_ready() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = compatibility_hub(&dir, Packages::default());
     assert_eq!(
@@ -820,35 +850,43 @@ async fn remote_invite_refused(command: &str) {
 
 #[tokio::test]
 async fn signal_remote_send_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("send").await;
 }
 #[tokio::test]
 async fn signal_remote_accept_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("accept").await;
 }
 #[tokio::test]
 async fn signal_remote_decline_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("decline").await;
 }
 #[tokio::test]
 async fn signal_remote_session_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("session").await;
 }
 #[tokio::test]
 async fn signal_remote_revoke_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("revoke").await;
 }
 #[tokio::test]
 async fn signal_remote_joined_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("joined").await;
 }
 #[tokio::test]
 async fn signal_remote_sync_refuses_before_lookup_without_file_changes() {
+    let _guard = DiscrepancyGuard::new();
     remote_invite_refused("sync").await;
 }
 
 #[tokio::test]
 async fn signal_remote_cached_listing_still_works() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let (hub, owner) = remote_hub(&dir);
     let now = nosblox_social::util::unix_now();
@@ -911,6 +949,7 @@ fn signal_relays_keep_every_private_relay_then_public_in_order() {
 
 #[tokio::test]
 async fn signal_survives_a_seventeen_relay_snapshot_through_sync_and_restart() {
+    let _guard = DiscrepancyGuard::new();
     let public = local_relay();
     public.run().await.unwrap();
     let private = local_relay();
@@ -1060,6 +1099,7 @@ fn game_link() -> Join {
 
 #[tokio::test]
 async fn signal_host_invite_and_session_carry_the_host_ledger_not_the_catalog() {
+    let _guard = DiscrepancyGuard::new();
     let relay = local_relay();
     relay.run().await.unwrap();
     let url = relay_url(&relay).await;
@@ -1137,6 +1177,7 @@ async fn signal_host_invite_and_session_carry_the_host_ledger_not_the_catalog() 
 
 #[tokio::test]
 async fn signal_ledger_lookup_once_per_call_and_failure_never_hides_or_fails_invites() {
+    let _guard = DiscrepancyGuard::new();
     use std::sync::atomic::Ordering::SeqCst;
     let relay = local_relay();
     relay.run().await.unwrap();
@@ -1334,6 +1375,7 @@ fn port_lobby_views_show_only_where_to_join() {
             ReceivedView {
                 invite: received_port(ReceivedInviteState::Joined {
                     descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+                    session_expires_at: u64::MAX,
                 }),
                 compat: None,
             },
@@ -1476,8 +1518,10 @@ fn port_join_takes_only_a_current_joinable_bo2rust_lobby() {
         ReceivedInviteState::Pending,
         ReceivedInviteState::Accepted,
         ReceivedInviteState::Declined,
+        // An ended Joined (here as stored before SL2) is history: no Join.
         ReceivedInviteState::Joined {
             descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+            session_expires_at: 0,
         },
     ] {
         assert!(refused(vec![received_port(state)], 1).starts_with("SIGNAL_FLOW:"));
@@ -1515,6 +1559,7 @@ fn catalog_package_reads_the_pinned_version() {
 
 #[tokio::test]
 async fn signal_clock_reset_requires_explicit_confirmation_and_refuses_a_busy_hub() {
+    let _guard = DiscrepancyGuard::new();
     let dir = TestDir::new();
     let hub = SocialHub::from_loaded(
         dir.config("ws://127.0.0.1:9"),
@@ -1540,4 +1585,389 @@ async fn signal_clock_reset_requires_explicit_confirmation_and_refuses_a_busy_hu
     // No relays are contacted for the local reset.
     hub.signal_reset_clock_floor(Some(true)).await.unwrap();
     hub.signal_locked().await.unwrap().shutdown().await;
+}
+
+/// Port lookups counted: each `port_install` is a `port-status` CLI read in the app.
+#[derive(Default)]
+struct CountedPort(std::sync::atomic::AtomicUsize);
+impl PackageLookup for CountedPort {
+    fn package<'a>(&'a self, _: &'a str) -> Lookup<'a, InstalledPackage> {
+        Box::pin(async { Err("UNSUPPORTED_PACKAGE: fixture only".into()) })
+    }
+    fn installed<'a>(&'a self, _: &'a str) -> Lookup<'a, Option<InstalledPackage>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn port_install(&self) -> Lookup<'_, Option<PortInstall>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        // Another build than the lobbies': every current one reads "Update required".
+        Box::pin(async { Ok(Some(port_install(&"9".repeat(40), &"8".repeat(64)))) })
+    }
+}
+
+/// A BO2Rust invite from `host`, sent `ago` seconds before the newest (expiry order).
+fn port_from(
+    host: nostr_sdk::prelude::PublicKey,
+    id: char,
+    expires_at: u64,
+    state: ReceivedInviteState,
+) -> ReceivedInvite {
+    ReceivedInvite {
+        invite_id: id.to_string().repeat(32),
+        host,
+        expires_at,
+        ..received_port(state)
+    }
+}
+
+// Emma, 2026-11-30: the 8 GB Mac listed "Mac 24GB is hosting a lobby … Update required:
+// installed e6daf321, wanted 7cbe7024" for a lobby that host had replaced after a restart.
+#[test]
+fn a_newer_bo2rust_invite_from_the_same_host_supersedes_its_older_lobbies() {
+    let (mac24, other) = (Keys::generate().public_key(), Keys::generate().public_key());
+    let joinable = || ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    let mut skycraft = port_from(mac24, '7', 900, ReceivedInviteState::Pending);
+    skycraft.package_id = "skycraft".into();
+    let received = vec![
+        port_from(mac24, '1', 100, joinable()),
+        port_from(mac24, '2', 200, ReceivedInviteState::Accepted),
+        port_from(mac24, '3', 300, ReceivedInviteState::Pending),
+        // Another friend's lobby, and the same expiry from two hosts, supersede nothing.
+        port_from(other, '4', 100, joinable()),
+        port_from(other, '5', 100, ReceivedInviteState::Accepted),
+        // Another game from the same host does not replace a BO2Rust lobby.
+        skycraft,
+    ];
+    let superseded = superseded_port_invites(&received);
+    assert_eq!(
+        superseded.into_iter().collect::<Vec<_>>(),
+        vec!["1".repeat(32), "2".repeat(32)]
+    );
+    // Join refuses the replaced lobby before any CLI call; the friend's newer one is the way in.
+    let book = InviteBook {
+        received: received.clone(),
+        ..InviteBook::default()
+    };
+    assert_eq!(
+        port_join_target(book.clone(), &"1".repeat(32), 1).unwrap_err(),
+        "SIGNAL_FLOW: This lobby has ended: your friend sent you a newer invite. Use that one."
+    );
+    assert_eq!(
+        port_join_target(book, &"4".repeat(32), 1).unwrap().join,
+        lobby()
+    );
+}
+
+#[tokio::test]
+async fn a_superseded_lobby_gets_no_port_check_and_no_update_required() {
+    let _guard = DiscrepancyGuard::new();
+    let dir = TestDir::new();
+    let packages = Arc::new(CountedPort::default());
+    let hub = SocialHub::from_loaded(
+        dir.config("ws://127.0.0.1:9"),
+        LoadedIdentity::Local(Keys::generate()),
+        packages.clone(),
+    );
+    let host = Keys::generate().public_key();
+    let joinable = ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    // The host restarted and invited again: its old lobby is gone, its new invite waits.
+    let book = InviteBook {
+        received: vec![
+            port_from(host, '1', u64::MAX - 10, joinable.clone()),
+            port_from(host, '2', u64::MAX, ReceivedInviteState::Pending),
+        ],
+        ..InviteBook::default()
+    };
+    let lists = hub.invite_lists(book).await;
+    assert_eq!(lists.received[0].compat, None);
+    assert_eq!(packages.0.load(Ordering::SeqCst), 0, "no port-status read");
+    // Negative control: the same lobby alone is checked (and here needs the update).
+    let book = InviteBook {
+        received: vec![port_from(host, '1', u64::MAX - 10, joinable)],
+        ..InviteBook::default()
+    };
+    let lists = hub.invite_lists(book).await;
+    assert!(matches!(
+        lists.received[0].compat,
+        Some(Compat::UpdateRequired { .. })
+    ));
+    assert_eq!(packages.0.load(Ordering::SeqCst), 1);
+}
+
+/// SL4 rule 4: the one table of "replaced by a newer invite" and "Join allowed" cases
+/// (`apps/desktop/tests/replaced-invites.cases.mjs`), shared with the window's test
+/// (`tests/replaced-invites.test.ts`). Its JSON array is read as text.
+#[test]
+fn the_shared_replaced_invite_table_holds_for_the_backend() {
+    let source = include_str!("../../tests/replaced-invites.cases.mjs");
+    let json = &source[source.find('[').unwrap()..=source.rfind(']').unwrap()];
+    let Ok(tauri::ipc::InvokeBody::Json(cases)) = crate::ports::parse(json.to_owned()) else {
+        panic!("the table is plain JSON");
+    };
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 10, "the table lost its cases");
+    let hosts: BTreeMap<&str, nostr_sdk::prelude::PublicKey> = ["a", "b"]
+        .into_iter()
+        .map(|name| (name, Keys::generate().public_key()))
+        .collect();
+    let id = |short: &str| short.repeat(32);
+    macro_rules! ids {
+        ($list:expr) => {
+            $list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|short| id(short.as_str().unwrap()))
+                .collect::<Vec<String>>()
+        };
+    }
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let now = case["now"].as_u64().unwrap();
+        let received: Vec<ReceivedInvite> = case["invites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let session_expires_at = entry["sessionExpiresAt"].as_u64().unwrap_or(0);
+                let descriptor = || port_descriptor(&hosted_port(), lobby()).unwrap();
+                let state = match entry["state"].as_str().unwrap() {
+                    "pending" => ReceivedInviteState::Pending,
+                    "accepted" => ReceivedInviteState::Accepted,
+                    "declined" => ReceivedInviteState::Declined,
+                    "revoked" => ReceivedInviteState::Revoked,
+                    "expired" => ReceivedInviteState::Expired,
+                    "joinable" => ReceivedInviteState::Joinable {
+                        descriptor: descriptor(),
+                        session_expires_at,
+                    },
+                    "joined" => ReceivedInviteState::Joined {
+                        descriptor: descriptor(),
+                        session_expires_at,
+                    },
+                    other => panic!("{name}: unknown state {other}"),
+                };
+                ReceivedInvite {
+                    invite_id: id(entry["id"].as_str().unwrap()),
+                    host: hosts[entry["host"].as_str().unwrap()],
+                    package_id: entry["package"].as_str().unwrap().into(),
+                    expires_at: entry["expiresAt"].as_u64().unwrap(),
+                    ..received_port(state)
+                }
+            })
+            .collect();
+        let replaced: Vec<String> = superseded_port_invites(&received).into_iter().collect();
+        assert_eq!(replaced, ids!(case["replaced"]), "{name}: replaced");
+        let book = InviteBook {
+            received: received.clone(),
+            ..InviteBook::default()
+        };
+        let joinable: Vec<String> = received
+            .iter()
+            .map(|entry| entry.invite_id.clone())
+            .filter(|invite| port_join_target(book.clone(), invite, now).is_ok())
+            .collect();
+        assert_eq!(joinable, ids!(case["joinable"]), "{name}: joinable");
+    }
+}
+
+/// SL2 rule 2: a live Joined lobby is joined again under the same checks as a
+/// Joinable one; an ended one, an expired one and a replaced one are refused.
+#[test]
+fn a_live_joined_lobby_can_be_joined_again_and_an_ended_one_cannot() {
+    let id = "2".repeat(32);
+    let joined = |session_expires_at: u64| {
+        received_port(ReceivedInviteState::Joined {
+            descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+            session_expires_at,
+        })
+    };
+    let book = |entries: Vec<ReceivedInvite>| InviteBook {
+        received: entries,
+        ..InviteBook::default()
+    };
+    assert_eq!(
+        port_join_target(book(vec![joined(100)]), &id, 99)
+            .unwrap()
+            .join,
+        lobby()
+    );
+    assert_eq!(
+        port_join_target(book(vec![joined(100)]), &id, 100).unwrap_err(),
+        "SIGNAL_FLOW: This lobby has ended. Ask your friend for a new invite."
+    );
+    // A host's newer invite replaces the live Joined one.
+    let mut newer = received_port(ReceivedInviteState::Pending);
+    newer.invite_id = "3".repeat(32);
+    newer.expires_at = u64::MAX;
+    let mut older = joined(100);
+    older.expires_at = 1_000;
+    newer.host = older.host;
+    assert_eq!(
+        port_join_target(book(vec![older, newer]), &id, 1).unwrap_err(),
+        "SIGNAL_FLOW: This lobby has ended: your friend sent you a newer invite. Use that one."
+    );
+}
+
+// ---- SD15: in-game invites ---------------------------------------------------------
+
+#[test]
+fn sd15_ingame_candidates_are_current_bo2rust_invites_newest_first() {
+    let (host, other) = (Keys::generate().public_key(), Keys::generate().public_key());
+    let joinable = || ReceivedInviteState::Joinable {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    let joined = ReceivedInviteState::Joined {
+        descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+        session_expires_at: u64::MAX,
+    };
+    let mut skycraft = port_from(other, '9', 950, ReceivedInviteState::Pending);
+    skycraft.package_id = "skycraft".into();
+    let book = InviteBook {
+        received: vec![
+            // Superseded by the same host's newer invite '3'.
+            port_from(host, '1', 100, joinable()),
+            port_from(other, '2', 500, ReceivedInviteState::Accepted),
+            port_from(host, '3', 600, ReceivedInviteState::Pending),
+            port_from(Keys::generate().public_key(), '4', 400, joinable()),
+            // Not offered: joined (even live), revoked, declined, expired, another game.
+            port_from(Keys::generate().public_key(), '5', 900, joined),
+            port_from(
+                Keys::generate().public_key(),
+                '6',
+                900,
+                ReceivedInviteState::Revoked,
+            ),
+            port_from(
+                Keys::generate().public_key(),
+                '7',
+                900,
+                ReceivedInviteState::Declined,
+            ),
+            port_from(
+                Keys::generate().public_key(),
+                '8',
+                5,
+                ReceivedInviteState::Pending,
+            ),
+            skycraft,
+        ],
+        ..InviteBook::default()
+    };
+    let found = ingame_candidates(book.clone(), 10);
+    let ids: Vec<(String, IngameStage, Option<String>)> = found
+        .iter()
+        .map(|c| (c.invite_id.clone(), c.stage, c.server.clone()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            ("3".repeat(32), IngameStage::Pending, None),
+            ("2".repeat(32), IngameStage::Accepted, None),
+            (
+                "4".repeat(32),
+                IngameStage::Joinable,
+                Some("10.0.0.197:4567".into())
+            ),
+        ]
+    );
+    assert_eq!(found[0].host, host.to_hex());
+    assert!(found[0].host_npub.starts_with("npub1"));
+    // The stage of each, or the closed code for why it cannot be joined any more.
+    let now = |id: char| ingame_now(book.clone(), &id.to_string().repeat(32), 10);
+    assert_eq!(now('3'), IngameNow::Stage(IngameStage::Pending));
+    assert_eq!(now('2'), IngameNow::Stage(IngameStage::Accepted));
+    assert_eq!(now('4'), IngameNow::Stage(IngameStage::Joinable));
+    assert_eq!(now('1'), IngameNow::Gone("ENDED"));
+    assert_eq!(now('5'), IngameNow::Stage(IngameStage::Joined));
+    assert_eq!(now('6'), IngameNow::Gone("REVOKED"));
+    assert_eq!(now('7'), IngameNow::Gone("FAILED"));
+    assert_eq!(now('8'), IngameNow::Gone("EXPIRED"));
+    assert_eq!(now('9'), IngameNow::Gone("FAILED"));
+    assert_eq!(now('0'), IngameNow::Gone("FAILED"));
+    // The stored join codes, which no offer may carry.
+    assert_eq!(port_codes(&book), vec![CODE.to_string(); 3]);
+}
+
+/// SL4 rule 4's spirit for SD15: every refusal `port_join_target` can give maps to the
+/// contract's closed code, so a wording change breaks this test, not the game's panel.
+#[test]
+fn sd15_every_join_refusal_maps_to_a_closed_ingame_code() {
+    use crate::ingame::failure_code;
+    let id = "2".repeat(32);
+    let book = |entries: Vec<ReceivedInvite>| InviteBook {
+        received: entries,
+        ..InviteBook::default()
+    };
+    let refused = |entries: Vec<ReceivedInvite>, now: u64| {
+        failure_code(&port_join_target(book(entries), &id, now).unwrap_err())
+    };
+    assert_eq!(refused(vec![joinable_port(100)], 100), "EXPIRED");
+    assert_eq!(
+        refused(vec![received_port(ReceivedInviteState::Revoked)], 1),
+        "REVOKED"
+    );
+    let joined = |session_expires_at| {
+        received_port(ReceivedInviteState::Joined {
+            descriptor: port_descriptor(&hosted_port(), lobby()).unwrap(),
+            session_expires_at,
+        })
+    };
+    assert_eq!(refused(vec![joined(100)], 100), "ENDED");
+    let mut newer = received_port(ReceivedInviteState::Pending);
+    newer.invite_id = "3".repeat(32);
+    newer.expires_at = u64::MAX;
+    let mut older = joinable_port(u64::MAX);
+    older.expires_at = 1_000;
+    newer.host = older.host;
+    assert_eq!(refused(vec![older, newer], 1), "ENDED");
+    assert_eq!(refused(vec![], 1), "FAILED");
+    assert_eq!(
+        refused(vec![received_port(ReceivedInviteState::Accepted)], 1),
+        "FAILED"
+    );
+    // The port check before the CLI.
+    for check in [
+        PortCheck::Install(Compat::InstallRequired),
+        PortCheck::Rev {
+            local: "1".repeat(40),
+            host: "3".repeat(40),
+        },
+        PortCheck::Prepared,
+    ] {
+        assert_eq!(failure_code(&check.ready().unwrap_err()), "UPDATE_REQUIRED");
+    }
+    assert_eq!(failure_code(&install_required()), "UPDATE_REQUIRED");
+    // The CLI's own codes (SD7 and the window's closed set).
+    for (error, code) in [
+        (
+            "DIFFERENT_BUILD: protocol host=8 local=7 (CLI exit 1)",
+            "UPDATE_REQUIRED",
+        ),
+        ("PREPARED_CHANGED: x", "UPDATE_REQUIRED"),
+        (
+            "HOST_UNREACHABLE: The friend's lobby could not be reached (CLI exit 1)",
+            "HOST_UNREACHABLE",
+        ),
+        ("LOBBY_FULL: x", "LOBBY_FULL"),
+        ("JOIN_CODE_REJECTED: x", "JOIN_CODE_REJECTED"),
+        ("BASELINE_MISMATCH: x", "BASELINE_MISMATCH"),
+        ("LOCAL_NETWORK_BLOCKED: x", "LOCAL_NETWORK_BLOCKED"),
+        (
+            "PORT_BUSY: BO2Rust is still building or starting. Wait for it to finish",
+            "BUSY",
+        ),
+        ("GAME_ENDED: The game ended", "ENDED"),
+        ("SWITCH_TIMEOUT: x", "FAILED"),
+        ("INTERNAL: x", "FAILED"),
+        ("not a code", "FAILED"),
+    ] {
+        assert_eq!(failure_code(error), code, "{error}");
+    }
 }

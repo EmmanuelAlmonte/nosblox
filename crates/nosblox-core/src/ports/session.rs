@@ -34,10 +34,22 @@
 //! processes and reads or writes the declared files. The Job has no
 //! kill-on-close limit, so neither CLI exit nor host exit kills the session.
 
+mod ownership;
+mod status;
+mod view;
+pub use status::{
+    ContentStatus, HostStatus, PortStatus, RuntimeStatus, SessionPresence, port_readiness,
+    port_status, session_presence,
+};
+pub use view::{Lobby, LobbyPhase, LobbyPlayer};
+pub(crate) use view::{observed_connection, wait_for_observation};
+
 use crate::{
     Error, Result,
     catalog::{self, GeneratedFile, Package, Port, Role},
     ports::{
+        active,
+        control::{self, Connection},
         join::{self, JoinInvite, JoinOutcome, JoinRequest},
         prepared, secret,
     },
@@ -67,8 +79,34 @@ pub const OWNED_FASTFILE_WORLD: &str = "owned_fastfile_clipmap";
 pub const MAX_READY_BYTES: u64 = 64 * 1024;
 /// `t6-client` reads at most 1 KiB of a userinfo file.
 pub const MAX_USERINFO_BYTES: usize = 1024;
-/// In-game names (ports-m4.md SD12): seat `a` and `b` of Play.
+/// Fallback in-game names (ports-m4.md SD12): seat `a` and `b` of Play, used when the
+/// player has no usable nosblox name.
 pub const SEAT_NAMES: [&str; 2] = ["Host", "Guest"];
+/// The longest in-game name nosblox writes (SD12, 2026-11-30). BO2Rust's
+/// `t6_types::clean_name` keeps up to 31 bytes; 24 ASCII characters fit inside it.
+pub const MAX_PLAYER_NAME_CHARS: usize = 24;
+
+/// The player's nosblox name as a `t6-userinfo/v1` name (SD12, 2026-11-30). The text is
+/// untrusted: only printable ASCII is kept, without `\`, `"` and `^` (BO2Rust colour
+/// escapes); any whitespace becomes one space; the result is trimmed and cut to
+/// [`MAX_PLAYER_NAME_CHARS`]. A subset of BO2Rust's own `clean_name`, so the game shows
+/// it unchanged. None when nothing is left. Idempotent: a clean name maps to itself.
+pub fn player_name(raw: &str) -> Option<String> {
+    let mut name = String::new();
+    for c in raw.chars() {
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if !(' '..='~').contains(&c) || matches!(c, '\\' | '"' | '^') {
+            continue;
+        }
+        if c == ' ' && (name.is_empty() || name.ends_with(' ')) {
+            continue;
+        }
+        name.push(c);
+    }
+    let name: String = name.chars().take(MAX_PLAYER_NAME_CHARS).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
 pub const MIN_TICK_DURATION_US: u32 = 1_000;
 pub const MAX_TICK_DURATION_US: u32 = 1_000_000;
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(180);
@@ -414,145 +452,6 @@ fn child_path(path: &Path) -> Result<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// port-status
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContentStatus {
-    pub game_dir: Option<PathBuf>,
-    pub missing: Vec<String>,
-}
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeStatus {
-    pub rev: String,
-    pub built: bool,
-    pub approved: bool,
-    pub outputs: Vec<RuntimeOutput>,
-}
-/// A lobby host's state (JF2 step 6): the host window's connected marker appeared.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HostStatus {
-    pub lobby_open: bool,
-}
-
-/// The latest session (`apps/desktop/src/api/types.ts` `PortSession`): the running
-/// one, or the last one that ended (`running: false`), so a joiner's final outcome
-/// and a session's code scan stay visible. All null before any session.
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionPresence {
-    pub running: bool,
-    pub id: Option<String>,
-    pub kind: Option<SessionKind>,
-    /// Play and lobby host: the server's address once it is ready; joiner: the
-    /// invite's address once the window started.
-    pub address: Option<String>,
-    /// Lobby host only.
-    pub host: Option<HostStatus>,
-    /// Joiner only, once its window started (JF3).
-    pub join: Option<JoinOutcome>,
-    /// Lobby host and joiner, once the session ended: `clean` or `found: <files>`.
-    pub code_scan: Option<String>,
-}
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PortStatus {
-    pub package: String,
-    pub content: ContentStatus,
-    pub runtime: RuntimeStatus,
-    /// From the imported folder's receipt only (JF1).
-    pub prepared: prepared::PreparedStatus,
-    pub session: SessionPresence,
-}
-
-/// Read-only. Never creates the data folder or any session file.
-pub fn port_status(
-    package: &Package,
-    data_dir: &Path,
-    game_dir: Option<&Path>,
-) -> Result<PortStatus> {
-    let port = package
-        .port
-        .as_ref()
-        .ok_or_else(|| Error::new("PORT_NOT_EXECUTABLE", "Not a port"))?;
-    let layout = Layout::new(data_dir, &package.id)?;
-    let verify = port
-        .content_modes
-        .iter()
-        .find(|mode| mode.id == CONTENT_MODE)
-        .map(|mode| mode.verify_files.clone())
-        .unwrap_or_default();
-    let content = match game_dir {
-        None => ContentStatus {
-            game_dir: None,
-            missing: verify,
-        },
-        Some(dir) => {
-            let missing = checked_game_dir(Some(dir))
-                .and_then(|root| content_missing(&root, &verify))
-                .unwrap_or(verify);
-            ContentStatus {
-                game_dir: Some(dir.to_owned()),
-                missing,
-            }
-        }
-    };
-    let record = read_runtime(&layout, port).ok();
-    let built = record
-        .as_ref()
-        .is_some_and(|record| verify_outputs(&layout, record).is_ok());
-    let approved = built
-        && record.as_ref().is_some_and(|record| {
-            let artifacts: Vec<_> = record
-                .outputs
-                .iter()
-                .map(|output| output_artifact(port, output))
-                .collect();
-            check_approved(data_dir, &artifacts).is_ok()
-        });
-    let session = presence(&layout)?;
-    Ok(PortStatus {
-        package: package.id.clone(),
-        content,
-        runtime: RuntimeStatus {
-            rev: port.runtime.rev.clone(),
-            built,
-            approved,
-            outputs: record.map(|record| record.outputs).unwrap_or_default(),
-        },
-        prepared: prepared::status(&layout),
-        session,
-    })
-}
-
-/// The latest session as `port-status` shows it; read-only.
-fn presence(layout: &Layout) -> Result<SessionPresence> {
-    let Some((id, dir)) = latest_session(layout)? else {
-        return Ok(SessionPresence::default());
-    };
-    let Ok(plan) = load_plan(&layout.data_dir, &dir) else {
-        return Ok(SessionPresence::default());
-    };
-    let state = read_state(&dir).ok().flatten();
-    let running = !state.as_ref().is_some_and(SessionState::terminal)
-        && active_processes(&plan, &dir)?.unwrap_or(0) > 0;
-    let state = state.unwrap_or_else(|| SessionState::starting(&plan));
-    Ok(SessionPresence {
-        running,
-        id: Some(id),
-        kind: Some(plan.kind),
-        address: state.server,
-        host: (plan.kind == SessionKind::LobbyHost).then_some(HostStatus {
-            lobby_open: state.lobby_open,
-        }),
-        join: state.join,
-        code_scan: state.code_scan,
-    })
-}
-
-// ---------------------------------------------------------------------------
 // Session plan
 
 /// What a session runs (ports-m4.md SD5, JF2 and JF3). Serialized as the desktop's
@@ -608,6 +507,10 @@ pub struct JoinPlan {
     /// Written new and user-only by `start_joiner` before the session host starts.
     pub join_code_file: PathBuf,
     pub connected_file: PathBuf,
+    /// The Nostr invite the request named (`inviteId`): the diagnostics `corr` of
+    /// this session, never a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -702,11 +605,21 @@ pub struct SessionPlan {
 }
 
 impl SessionPlan {
+    /// This PC's player is seat `a` (Play), the lobby host's or the joiner's one window:
+    /// its in-game name becomes the cleaned `raw` (SD12, 2026-11-30). With no usable
+    /// name the seat name stays. Play's seat `b` stays `Guest`.
+    pub fn with_player_name(mut self, raw: Option<&str>) -> Self {
+        if let (Some(name), Some(file)) = (raw.and_then(player_name), self.userinfo.first_mut()) {
+            file.name = name;
+        }
+        self
+    }
+
     /// Exactly what `start` runs, with the token redacted.
     pub fn describe(&self) -> Vec<String> {
         let what = match (&self.kind, &self.lobby, &self.join) {
             (SessionKind::LobbyHost, Some(lobby), _) => format!(
-                "host for friends from the {} folder on {}, one window, two seats; Windows may ask to allow t6-session",
+                "host for friends from the {} folder on {}, one window, two seats; Windows may ask once to allow t6-session (it runs from one fixed path, so updates do not ask again)",
                 self.content_mode, lobby.bind
             ),
             (SessionKind::Joiner, _, Some(join)) => format!(
@@ -1095,6 +1008,50 @@ pub fn plan_session(
     request: &SessionRequest,
     timeouts: Timeouts,
 ) -> Result<SessionPlan> {
+    let started = Instant::now();
+    let result = plan_checked(package, data_dir, game_dir, request, timeouts);
+    let (kind, corr, address) = match request {
+        SessionRequest::Play => ("play", None, None),
+        SessionRequest::LobbyHost { lan } => ("host", None, Some(lan.to_string())),
+        SessionRequest::Joiner { request } => (
+            "join",
+            request.invite_id(),
+            Some(request.invite().address().to_string()),
+        ),
+    };
+    match &result {
+        Ok(plan) => super::diag::session(
+            nosblox_diag::Level::Info,
+            "session.plan",
+            plan,
+            serde_json::json!({
+                "package": package.id, "rev": super::diag::short(&plan.rev),
+                "prepared": super::diag::short(&plan.prepared_digest),
+                "address": address, "clients": plan.clients.len(),
+                "protocol": plan.join.as_ref().map(|join| join.protocol),
+                "ok": true, "ms": super::diag::ms(started),
+            }),
+        ),
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["package"] = package.id.clone().into();
+            fields["kind"] = kind.into();
+            fields["address"] = address.into();
+            fields["ok"] = false.into();
+            fields["ms"] = super::diag::ms(started).into();
+            nosblox_diag::warn("session.plan", corr, fields);
+        }
+    }
+    result
+}
+
+fn plan_checked(
+    package: &Package,
+    data_dir: &Path,
+    game_dir: Option<&Path>,
+    request: &SessionRequest,
+    timeouts: Timeouts,
+) -> Result<SessionPlan> {
     let kind = match request {
         SessionRequest::Play => SessionKind::Play,
         SessionRequest::LobbyHost { lan } => {
@@ -1368,7 +1325,18 @@ pub fn plan_session(
         &roots.tokens(),
         &prepared::reserved_session_names(port),
     )?;
-    let exe = |role: &Role| roots.path(&roots.runtime, &format!("/{}", role.exe.path));
+    // Every role runs from the rev-independent launch folder (`active/`), which
+    // `start` fills with this rev's approved outputs; one firewall rule fits all revs.
+    let launch_root = active::root_of(&roots.runtime)?;
+    let exe = |role: &Role| roots.path(&launch_root, &format!("/{}", role.exe.path));
+    // macOS: the windows run from the client's app bundle in the same folder, so the
+    // system (and computer-use agents) sees them as an app (ports-m4.md P4.3).
+    let client_exe = match active::client_bundle(&package.id, port)
+        .filter(|bundle| bundle.output == client.exe.path)
+    {
+        Some(bundle) => roots.path(&launch_root, &format!("/{}", bundle.executable))?,
+        None => exe(client)?,
+    };
     let verify_spec = ProcessSpec {
         role: verify.id.clone(),
         instance: 1,
@@ -1418,7 +1386,7 @@ pub fn plan_session(
         let spec = ProcessSpec {
             role: client.id.clone(),
             instance: index as u32 + 1,
-            exe: exe(client)?,
+            exe: client_exe.clone(),
             args: roots.args(client_args, slot)?,
         };
         prepared::check_drift(receipt, client, &spec.args, &values(slot))?;
@@ -1458,6 +1426,7 @@ pub fn plan_session(
             protocol: request.invite().protocol(),
             join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
             connected_file: connected.clone(),
+            invite_id: request.invite_id().map(str::to_owned),
         }),
         _ => None,
     };
@@ -1920,6 +1889,9 @@ pub struct ProcessRecord {
     pub role: String,
     pub instance: u32,
     pub pid: u32,
+    /// Windows FILETIME from the supervisor's own handle before the process starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
     pub exit_code: Option<u32>,
     /// Still running when nosblox ended the Job.
     pub terminated: bool,
@@ -2152,8 +2124,9 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
                 plan.probe.is_none() || plan.join.is_none() || plan.lobby.is_some()
             }
         }
+        // SD12 (2026-11-30): a clean player name; older plans' Host and Guest are clean.
         || plan.userinfo.iter().any(|file| {
-            !SEAT_NAMES.contains(&file.name.as_str())
+            player_name(&file.name).as_deref() != Some(file.name.as_str())
         })
         || !util::valid_hash(&plan.prepared_digest)
         || !util::valid_hash(&plan.receipt_sha256)
@@ -2162,13 +2135,9 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
                 .existing(&format!("runtime/{}", plan.rev))?
                 .canonicalize()?
         || plan.assets_dir.canonicalize()? != layout.existing("assets")?.canonicalize()?
-        // Every executable is a recorded output; approvals cover exactly the outputs.
-        || [&plan.verify, &plan.server].into_iter().chain(&plan.probe).chain(&plan.clients).any(|spec| {
-            !plan.outputs.iter().any(|output| {
-                Some(spec.exe.clone())
-                    == Roots::join(&plan.runtime_dir, &output.path).ok()
-            })
-        })
+        // Every executable is a recorded output below one launch root; approvals
+        // cover exactly the outputs.
+        || launch_root(&plan).is_none()
         || plan.artifacts.len() != plan.outputs.len()
         || plan
             .artifacts
@@ -2188,11 +2157,58 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
     Ok(plan)
 }
 
+/// The folder every executable of `plan` runs from, each one a recorded output
+/// below it: the launch folder (`active/`), or the rev's build folder for plans
+/// written before it existed.
+pub(crate) fn launch_root(plan: &SessionPlan) -> Option<PathBuf> {
+    let at_output = |root: &Path, spec: &ProcessSpec| {
+        plan.outputs
+            .iter()
+            .any(|output| Some(spec.exe.clone()) == Roots::join(root, &output.path).ok())
+    };
+    // The windows run from the app bundle (macOS) or, like every other role, from
+    // their output's path.
+    let runs_from = |root: &Path, bundle: Option<&active::AppBundle>| {
+        [&plan.verify, &plan.server]
+            .into_iter()
+            .chain(&plan.probe)
+            .all(|spec| at_output(root, spec))
+            && plan.clients.iter().all(|spec| match bundle {
+                Some(bundle) => {
+                    Roots::join(root, &bundle.executable).ok().as_ref() == Some(&spec.exe)
+                }
+                None => at_output(root, spec),
+            })
+    };
+    let active = active::root_of(&plan.runtime_dir).ok()?;
+    if runs_from(&active, plan_bundle(plan).as_ref()) {
+        Some(active)
+    } else if runs_from(&plan.runtime_dir, None) {
+        Some(plan.runtime_dir.clone())
+    } else {
+        None
+    }
+}
+
+/// macOS: the app bundle in the launch folder that `plan`'s windows run from, if
+/// they do. Always `None` where nosblox builds no bundles.
+pub(crate) fn plan_bundle(plan: &SessionPlan) -> Option<active::AppBundle> {
+    if !active::APP_BUNDLES {
+        return None;
+    }
+    let root = active::root_of(&plan.runtime_dir).ok()?;
+    let first = plan.clients.first()?;
+    plan.outputs
+        .iter()
+        .filter_map(|output| active::AppBundle::new(&plan.package, &output.path).ok())
+        .find(|bundle| Roots::join(&root, &bundle.executable).ok().as_ref() == Some(&first.exe))
+}
+
 /// A session whose Job still has running processes.
-struct Running {
-    id: String,
-    plan: SessionPlan,
-    state: Option<SessionState>,
+pub(crate) struct Running {
+    pub(crate) id: String,
+    pub(crate) plan: SessionPlan,
+    pub(crate) state: Option<SessionState>,
 }
 
 fn running(layout: &Layout) -> Result<Option<Running>> {
@@ -2210,6 +2226,17 @@ fn running(layout: &Layout) -> Result<Option<Running>> {
         return Ok(None);
     }
     Ok(Some(Running { id, plan, state }))
+}
+
+/// The latest session while its Job still has running processes (`control`).
+pub(crate) fn running_now(layout: &Layout) -> Result<Option<Running>> {
+    let found = running(layout)?;
+    if let Some(session) = &found
+        && ownership::host_lost(&session.plan.session_dir)?
+    {
+        return Err(ownership::lost_error());
+    }
+    Ok(found)
 }
 
 /// The id of a session whose Job still has running processes.
@@ -2240,11 +2267,7 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
         let Ok(dir) = layout.existing(&format!("sessions/{id}")) else {
             continue;
         };
-        if !dir.is_dir()
-            || !secret::SECRET_FILES
-                .iter()
-                .any(|file| fs::symlink_metadata(dir.join(file)).is_ok())
-        {
+        if !dir.is_dir() || !secret::has_secrets(&dir) {
             continue;
         }
         let Ok(Some(state)) = read_state(&dir) else {
@@ -2258,8 +2281,17 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
                 // A folder whose plan no longer loads has no session host.
                 Err(_) => true,
             };
-        if ended && secret::remove_secrets(&dir).is_err() {
-            left.push(dir);
+        if ended {
+            let removed = secret::remove_secrets(&dir);
+            nosblox_diag::info(
+                "session.recover",
+                Some(id),
+                serde_json::json!({"session": id, "reason": "ended session kept secret files",
+                    "terminal": state.terminal(), "secrets_removed": removed.is_ok()}),
+            );
+            if removed.is_err() {
+                left.push(dir);
+            }
         }
     }
     left
@@ -2271,10 +2303,13 @@ pub fn remove_ended_secrets(layout: &Layout) -> Vec<PathBuf> {
 fn active_processes(plan: &SessionPlan, dir: &Path) -> Result<Option<u32>> {
     #[cfg(windows)]
     {
-        let _ = dir;
-        sys::Job::open(&plan.job_name)?
-            .map(|job| job.active())
-            .transpose()
+        if let Some(job) = sys::Job::open(&plan.job_name)? {
+            return job.active().map(Some);
+        }
+        if ownership::host_lost(dir)? {
+            return Ok(Some(sys::recorded_orphans(plan, false)?.len() as u32));
+        }
+        Ok(None)
     }
     #[cfg(unix)]
     {
@@ -2359,6 +2394,40 @@ fn start_session(
     code: Option<(&Path, &str)>,
     spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
 ) -> Result<LaunchReport> {
+    let started = Instant::now();
+    super::diag::session(
+        nosblox_diag::Level::Info,
+        "session.start",
+        plan,
+        serde_json::json!({"step": "begin", "package": plan.package,
+            "rev": super::diag::short(&plan.rev)}),
+    );
+    let result = start_checked(plan, data_dir, code, spawn_host);
+    match &result {
+        Ok(report) => super::diag::session(
+            nosblox_diag::Level::Info,
+            "session.start",
+            plan,
+            serde_json::json!({"step": "up", "ok": true, "server": report.server,
+                "clients": report.clients, "ms": super::diag::ms(started)}),
+        ),
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["step"] = "failed".into();
+            fields["ok"] = false.into();
+            fields["ms"] = super::diag::ms(started).into();
+            super::diag::session(nosblox_diag::Level::Error, "session.start", plan, fields);
+        }
+    }
+    result
+}
+
+fn start_checked(
+    plan: &SessionPlan,
+    data_dir: &Path,
+    code: Option<(&Path, &str)>,
+    spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
+) -> Result<LaunchReport> {
     let layout = Layout::new(data_dir, &plan.package)?;
     if let Some(id) = running_session(&layout)? {
         return Err(Error::new(
@@ -2403,6 +2472,25 @@ fn start_session(
         }
     }
     let prepared = (|| -> Result<()> {
+        // Every new session runs from the launch folder (P4.3), which gets this rev's
+        // approved bytes before the plan exists. A plan rooted in `runtime/<rev>`
+        // (written before the folder existed) is never started again.
+        if planned_root(plan)? != active::root_of(&plan.runtime_dir)? {
+            return Err(Error::new(
+                "SESSION_RECORD",
+                "This session plan runs from a build folder; plan the session again",
+            ));
+        }
+        active::sync(
+            &layout,
+            &plan.rev,
+            &plan.runtime_dir,
+            &plan.outputs,
+            &plan.artifacts,
+            plan_bundle(plan).as_ref(),
+        )?;
+        // A lobby other PCs reach starts only from the path the firewall knows.
+        crate::ports::firewall::check_here(plan)?;
         fs::create_dir_all(layout.saves_dir())?;
         layout.existing("saves")?;
         util::atomic_write(
@@ -2417,16 +2505,27 @@ fn start_session(
             })?,
         )
     })();
-    let spawned = prepared.and_then(|()| spawn_host(&session_dir));
+    let spawned = match prepared {
+        Ok(()) => spawn_host(&session_dir).map_err(|error| ("SESSION_HOST", error)),
+        Err(error) => Err((error.code, error)),
+    };
+    if spawned.is_ok() {
+        super::diag::session(
+            nosblox_diag::Level::Info,
+            "session.process",
+            plan,
+            serde_json::json!({"role": "session-host", "step": "spawned"}),
+        );
+    }
     let mut probe = match spawned {
         Ok(probe) => probe,
-        Err(error) => {
+        Err((code, error)) => {
             // No session host owns the secret file; nothing will use it.
             let _ = secret::remove_secrets(&session_dir);
             let mut state = SessionState::starting(plan);
             state.phase = Phase::Failed;
             state.error = Some(StateError {
-                code: "SESSION_HOST".into(),
+                code: code.into(),
                 message: error.to_string(),
             });
             let _ = write_state(plan, &state);
@@ -2465,7 +2564,15 @@ fn start_session(
                 }
             }
             // The host died without finishing; its secret files have no owner now.
-            let _ = secret::remove_secrets(&session_dir);
+            let removed = secret::remove_secrets(&session_dir);
+            super::diag::session(
+                nosblox_diag::Level::Error,
+                "session.recover",
+                plan,
+                serde_json::json!({"reason": "host exited before the session was up",
+                    "host_exit": nosblox_diag::text(&exit),
+                    "secrets_removed": removed.is_ok()}),
+            );
             return Err(Error::new(
                 "SESSION_HOST",
                 format!("The session host exited before the session was up: {exit}"),
@@ -2507,6 +2614,36 @@ fn write_shutdown(plan: &SessionPlan) -> Result<()> {
 /// `stop_grace`, the Job Object is ended. A joiner has no stop file (`t6-client`):
 /// with no window to close, its Job is ended at once and its window exits with code 1.
 pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
+    let started = Instant::now();
+    let result = stop_checked(package, data_dir);
+    match &result {
+        Ok((report, id)) => {
+            let exits: Vec<serde_json::Value> = report
+                .exits
+                .iter()
+                .map(|exit| serde_json::json!({"role": exit.role, "exit": exit.code}))
+                .collect();
+            nosblox_diag::info(
+                "session.stop",
+                Some(id),
+                serde_json::json!({"step": "done", "package": package.id, "ok": true,
+                    "session": id, "exits": exits, "ms": super::diag::ms(started)}),
+            );
+        }
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["step"] = "done".into();
+            fields["package"] = package.id.clone().into();
+            fields["ok"] = false.into();
+            fields["ms"] = super::diag::ms(started).into();
+            nosblox_diag::warn("session.stop", None, fields);
+        }
+    }
+    result.map(|(report, _)| report)
+}
+
+/// [`stop`] and the ID of the session it stopped.
+fn stop_checked(package: &Package, data_dir: &Path) -> Result<(StopReport, String)> {
     let layout = Layout::new(data_dir, &package.id)?;
     remove_ended_secrets(&layout);
     let not_running = || {
@@ -2519,6 +2656,12 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
         return Err(not_running());
     };
     let plan = load_plan(data_dir, &dir)?;
+    super::diag::session(
+        nosblox_diag::Level::Info,
+        "session.stop",
+        &plan,
+        serde_json::json!({"step": "requested", "grace_ms": plan.stop_grace_ms}),
+    );
     let terminal = || {
         read_state(&dir)
             .ok()
@@ -2531,6 +2674,9 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
     let state = loop {
         match read_state(&dir) {
             Ok(Some(state)) if state.terminal() => break Some(state),
+            Ok(Some(state)) if ownership::host_lost(&dir)? => {
+                break Some(ownership::finish_orphan(&plan, state)?);
+            }
             _ if Instant::now() >= deadline => break read_state(&dir).ok().flatten(),
             _ => std::thread::sleep(POLL),
         }
@@ -2547,11 +2693,14 @@ pub fn stop(package: &Package, data_dir: &Path) -> Result<StopReport> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(StopReport {
-        package: package.id.clone(),
-        stopped: true,
-        exits,
-    })
+    Ok((
+        StopReport {
+            package: package.id.clone(),
+            stopped: true,
+            exits,
+        },
+        plan.session_id,
+    ))
 }
 
 /// Tells the host that exits from here on were caused by nosblox.
@@ -2579,7 +2728,17 @@ fn end_session(
         if terminal() {
             return Err(not_running());
         }
+        if ownership::host_lost(dir)? {
+            return ownership::stop_windows_orphan(plan, dir);
+        }
         write_shutdown(plan)?;
+        super::diag::session(
+            nosblox_diag::Level::Error,
+            "session.recover",
+            plan,
+            serde_json::json!({"reason": "session host gone; shutdown request written",
+                "code": "SESSION_HOST"}),
+        );
         return Err(Error::new(
             "SESSION_HOST",
             "The session host is gone, so its Job cannot be ended or checked. The shutdown request was written; close any remaining BO2Rust windows yourself.",
@@ -2615,6 +2774,13 @@ fn end_session(
         std::thread::sleep(POLL);
     }
     if job.active()? > 0 {
+        super::diag::session(
+            nosblox_diag::Level::Warn,
+            "session.stop",
+            plan,
+            serde_json::json!({"step": "terminate-job", "windows_asked": asked,
+                "active": job.active().unwrap_or(0)}),
+        );
         write_job_ended(plan, dir)?;
         job.terminate()?;
         let deadline = Instant::now() + TERMINATE_WAIT;
@@ -2660,6 +2826,13 @@ fn end_session(
     }
     let left = alive()?;
     if !left.is_empty() {
+        super::diag::session(
+            nosblox_diag::Level::Warn,
+            "session.stop",
+            plan,
+            serde_json::json!({"step": "terminate-job", "windows_asked": windows.len(),
+                "active": left.len()}),
+        );
         write_job_ended(plan, dir)?;
         for (pid, _) in left {
             sys::signal_recorded(pid, libc::SIGKILL);
@@ -2700,6 +2873,29 @@ pub struct PortInvite {
 
 /// The running lobby host's invite, only while its server runs.
 pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
+    let result = port_invite_checked(package, data_dir);
+    match &result {
+        // Never the code: address, protocol, rev, prepared prefix and session only.
+        Ok(invite) => nosblox_diag::info(
+            "session.invite",
+            Some(&invite.session_id),
+            serde_json::json!({"session": invite.session_id, "ok": true,
+                "address": invite.invite.address().to_string(),
+                "protocol": invite.invite.protocol(),
+                "rev": super::diag::short(&invite.rev),
+                "prepared": super::diag::short(&invite.prepared)}),
+        ),
+        Err(error) => {
+            let mut fields = super::diag::error(error);
+            fields["package"] = package.id.clone().into();
+            fields["ok"] = false.into();
+            nosblox_diag::info("session.invite", None, fields);
+        }
+    }
+    result
+}
+
+fn port_invite_checked(package: &Package, data_dir: &Path) -> Result<PortInvite> {
     let layout = Layout::new(data_dir, &package.id)?;
     let refuse = || {
         Error::new(
@@ -2710,7 +2906,7 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
             ),
         )
     };
-    let Some(running) = running(&layout)? else {
+    let Some(running) = running_now(&layout)? else {
         return Err(refuse());
     };
     let (Some(lobby), Some(state)) = (&running.plan.lobby, &running.state) else {
@@ -2723,20 +2919,25 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
     if running.plan.kind != SessionKind::LobbyHost || state.phase != Phase::Ready || !server_runs {
         return Err(refuse());
     }
-    let invite = read_bounded(
-        &lobby.invite_file,
-        join::MAX_INVITE_BYTES as u64,
-        "SESSION_RECORD",
-    )
-    .ok()
-    .and_then(|bytes| JoinInvite::parse(&bytes).ok())
-    .filter(|invite| state.server.as_deref() == Some(invite.address().to_string().as_str()))
-    .ok_or_else(|| {
-        Error::new(
-            "SESSION_RECORD",
-            "The lobby host's invite file is missing or does not match its server",
-        )
-    })?;
+    let invite = read_own_invite(lobby)
+        .ok()
+        .filter(|invite| state.server.as_deref() == Some(invite.address().to_string().as_str()))
+        .ok_or_else(|| {
+            Error::new(
+                "SESSION_RECORD",
+                "The lobby host's invite file is missing or does not match its server",
+            )
+        })?;
+    // The window plays in a friend's lobby: no one is sent into this empty one until
+    // it is back (`bo2rust-client-control/v1`). Sent invites stay valid.
+    if observed_connection(&running.plan.session_dir, &running.id, state.host_pid)
+        .is_some_and(|current| current.state == control::ConnectionState::Remote)
+    {
+        return Err(Error::new(
+            "LOBBY_AWAY",
+            "This PC's game window is in a friend's lobby; its own lobby's join details wait until it is back",
+        ));
+    }
     Ok(PortInvite {
         schema: join::PORT_INVITE_SCHEMA.into(),
         session_id: running.id,
@@ -2744,6 +2945,17 @@ pub fn port_invite(package: &Package, data_dir: &Path) -> Result<PortInvite> {
         prepared: running.plan.prepared_digest.clone(),
         invite,
     })
+}
+
+/// The lobby host's own `join-invite.json` (its address, code and probed protocol).
+pub(crate) fn read_own_invite(lobby: &LobbyPlan) -> Result<JoinInvite> {
+    let bytes = read_bounded(
+        &lobby.invite_file,
+        join::MAX_INVITE_BYTES as u64,
+        "SESSION_RECORD",
+    )?;
+    JoinInvite::parse(&bytes)
+        .map_err(|_| Error::new("SESSION_RECORD", "The lobby host's invite file is invalid"))
 }
 
 /// Session host entry point: owns the Job until it is empty.
@@ -2760,6 +2972,12 @@ pub fn host_session(data_dir: &Path, session_dir: &Path) -> Result<()> {
             "Port sessions require Windows or Unix",
         ))
     }
+}
+
+/// The launch root of a loaded plan (checked by `load_plan`).
+fn planned_root(plan: &SessionPlan) -> Result<PathBuf> {
+    launch_root(plan)
+        .ok_or_else(|| Error::new("SESSION_RECORD", "Session plan does not match its folder"))
 }
 
 /// Exact bytes of one runtime output, read through `file` (both platforms' locks).
@@ -2803,8 +3021,8 @@ pub(in crate::ports) mod sys {
         Win32::{
             Foundation::{
                 BOOL, CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ALREADY_EXISTS,
-                ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND, LPARAM, TRUE, WAIT_OBJECT_0,
-                WAIT_TIMEOUT, WPARAM,
+                ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER, GetLastError, HANDLE, HWND, LPARAM,
+                TRUE, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
             },
             System::{
                 JobObjects::{
@@ -2818,9 +3036,9 @@ pub(in crate::ports) mod sys {
                     EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess,
                     InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-                    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-                    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-                    WaitForSingleObject,
+                    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+                    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+                    UpdateProcThreadAttribute, WaitForSingleObject,
                 },
             },
             UI::WindowsAndMessaging::{
@@ -2985,10 +3203,20 @@ pub(in crate::ports) mod sys {
                 }
                 return Err(abandoned("Job assignment failed", api(error)));
             }
+            let created = match crate::supervisor::windows_process_created(process.0) {
+                Ok(created) => created,
+                Err(error) => {
+                    unsafe {
+                        let _ = TerminateProcess(process.0, TERMINATED_EXIT_CODE);
+                    }
+                    return Err(error);
+                }
+            };
             Ok(Started {
                 process,
                 thread,
                 pid,
+                created,
             })
         }
     }
@@ -2997,6 +3225,7 @@ pub(in crate::ports) mod sys {
         process: Handle,
         thread: Handle,
         pub(in crate::ports) pid: u32,
+        pub(super) created: u64,
     }
 
     impl Started {
@@ -3033,6 +3262,72 @@ pub(in crate::ports) mod sys {
                 let _ = TerminateProcess(self.0.0, TERMINATED_EXIT_CODE);
             }
         }
+    }
+
+    /// The Job's name can vanish when its last handle closes while members are
+    /// still alive. Match the recorded creation time and planned image before
+    /// handing Stop a process handle. PID reuse never gives it a kill target.
+    pub(super) fn recorded_orphans(plan: &SessionPlan, terminate: bool) -> Result<Vec<Proc>> {
+        let Some(state) = read_state(&plan.session_dir)? else {
+            return Ok(vec![]);
+        };
+        let specs = [Some(&plan.verify), plan.probe.as_ref(), Some(&plan.server)]
+            .into_iter()
+            .flatten()
+            .chain(&plan.clients);
+        let mut found = Vec::new();
+        for record in state
+            .processes
+            .iter()
+            .filter(|record| record.exit_code.is_none())
+        {
+            let Some(created) = record.created else {
+                continue;
+            };
+            let mut rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            if terminate {
+                rights |= PROCESS_TERMINATE;
+            }
+            let handle = match unsafe { OpenProcess(rights, false, record.pid) } {
+                Ok(handle) => Handle(handle),
+                Err(error)
+                    if error.code()
+                        == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(api(error)),
+            };
+            let mut process = Proc(handle);
+            if process.exit_code()?.is_some()
+                || crate::supervisor::windows_process_created(process.0.0)? != created
+            {
+                continue;
+            }
+            let Some(spec) = specs
+                .clone()
+                .find(|spec| spec.role == record.role && spec.instance == record.instance)
+            else {
+                return Err(Error::new(
+                    "SESSION_RECORD",
+                    "A remaining process has no matching role in the session plan",
+                ));
+            };
+            let expected = spec.exe.canonicalize()?;
+            let image = crate::supervisor::windows_process_image(process.0.0)
+                .and_then(|image| image.canonicalize().ok());
+            if image.as_ref() != Some(&expected) {
+                if process.exit_code()?.is_some() {
+                    continue;
+                }
+                return Err(Error::new(
+                    "SESSION_HOST",
+                    "Could not verify the image of a remaining session process",
+                ));
+            }
+            found.push(process);
+        }
+        Ok(found)
     }
 
     pub(in crate::ports) type Environment = Vec<u16>;
@@ -3197,9 +3492,10 @@ pub(in crate::ports) mod sys {
     }
 
     pub(in crate::ports) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+        let root = planned_root(plan)?;
         let mut locks = vec![];
         for output in &plan.outputs {
-            let path = util::safe_join(&plan.runtime_dir, &output.path)?;
+            let path = util::safe_join(&root, &output.path)?;
             let mut file = OpenOptions::new()
                 .read(true)
                 .share_mode(0x1)
@@ -3437,9 +3733,13 @@ mod sys {
     }
 
     pub(super) fn lock_outputs(plan: &SessionPlan) -> Result<OutputLocks> {
+        let root = planned_root(plan)?;
         let mut locks = vec![];
-        for output in &plan.outputs {
-            let path = util::safe_join(&plan.runtime_dir, &output.path)?;
+        let lock = |locks: &mut Vec<(PathBuf, FileStamp)>,
+                    rel: &str,
+                    output: &RuntimeOutput|
+         -> Result<()> {
+            let path = util::safe_join(&root, rel)?;
             let mut file = File::open(&path)?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || fs::symlink_metadata(&path)?.file_type().is_symlink() {
@@ -3451,6 +3751,25 @@ mod sys {
             check_output_bytes(&mut file, output)?;
             let recorded = stamp(&metadata);
             locks.push((path, recorded));
+            Ok(())
+        };
+        for output in &plan.outputs {
+            lock(&mut locks, &output.path, output)?;
+        }
+        // macOS: the windows run the bundle's copy, so it is hashed too, and its
+        // Info.plist must be exactly the generated one.
+        let bundle = plan_bundle(plan);
+        if let Some(bundle) = &bundle {
+            let output = plan
+                .outputs
+                .iter()
+                .find(|output| output.path == bundle.output)
+                .ok_or_else(|| Error::new("SESSION_RECORD", "The app bundle is not an output"))?;
+            lock(&mut locks, &bundle.executable, output)?;
+            let plist = util::safe_join(&root, &bundle.info_plist)?;
+            active::check_plist(&plist, bundle)?;
+            let recorded = stamp(&fs::symlink_metadata(&plist)?);
+            locks.push((plist, recorded));
         }
         let locks = OutputLocks(locks);
         // The bytes just hashed are the ones on disk now.
@@ -3562,21 +3881,207 @@ mod host {
         skipping_line: bool,
         tracker: join::JoinTracker,
         join_final: bool,
+        /// What the diagnostics records last reported (docs/design/diagnostics.md 4.7).
+        logged: Logged,
+        view: view::Publisher,
+    }
+
+    /// The state last written to the diagnostics, so each change is one record.
+    #[derive(Default)]
+    struct Logged {
+        phase: Option<Phase>,
+        lobby_open: bool,
+        stop_requested: bool,
+        join: Option<JoinOutcome>,
+        error: Option<String>,
+        current: Option<control::Connection>,
+        current_checked: Option<Instant>,
     }
 
     impl Host<'_> {
-        fn save(&self) {
+        fn save(&mut self) {
+            self.report();
             // Readers may hold the file briefly; a failed write is retried on the next change.
             for _ in 0..5 {
                 if write_state(self.plan, &self.state).is_ok() {
+                    self.publish_view();
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
 
+        /// One diagnostics record per change of phase, lobby, stop request, join
+        /// outcome or error. Built field by field: the plan and state are never
+        /// serialized into a record (the plan holds the shutdown token).
+        fn report(&mut self) {
+            use nosblox_diag::Level;
+            let plan = self.plan;
+            if self.state.error.as_ref().map(|error| &error.code) != self.logged.error.as_ref() {
+                self.logged.error = self.state.error.as_ref().map(|error| error.code.clone());
+                if let Some(error) = &self.state.error {
+                    super::super::diag::session(
+                        if error.code == "STOPPED" {
+                            Level::Info
+                        } else {
+                            Level::Error
+                        },
+                        "session.error",
+                        plan,
+                        serde_json::json!({"code": error.code,
+                            "error": nosblox_diag::text(&error.message)}),
+                    );
+                }
+            }
+            if self.state.stop_requested && !self.logged.stop_requested {
+                self.logged.stop_requested = true;
+                super::super::diag::session(
+                    Level::Info,
+                    "session.stop",
+                    plan,
+                    serde_json::json!({"step": "seen-by-host"}),
+                );
+            }
+            if self.state.lobby_open && !self.logged.lobby_open {
+                self.logged.lobby_open = true;
+                super::super::diag::session(
+                    Level::Info,
+                    "session.lobby",
+                    plan,
+                    serde_json::json!({"open": true, "server": self.state.server}),
+                );
+            }
+            if self.state.join.is_some() && self.state.join != self.logged.join {
+                self.logged.join = self.state.join.clone();
+                // The outcome holds only the closed failure ID and an argument the
+                // host already checked for the code (`client_line`).
+                let (state, failure) = match &self.state.join {
+                    Some(JoinOutcome::Joining) => ("joining", None),
+                    Some(JoinOutcome::Admitted) => ("admitted", None),
+                    Some(JoinOutcome::Failed { failure }) => ("failed", Some(failure.clone())),
+                    None => ("none", None),
+                };
+                super::super::diag::session(
+                    if failure.is_some() {
+                        Level::Warn
+                    } else {
+                        Level::Info
+                    },
+                    "session.join",
+                    plan,
+                    serde_json::json!({"state": state, "failure": failure,
+                        "server": self.state.server, "final": self.join_final}),
+                );
+            }
+            if self.logged.phase.as_ref() != Some(&self.state.phase) {
+                self.logged.phase = Some(self.state.phase.clone());
+                let phase = match self.state.phase {
+                    Phase::Starting => "starting",
+                    Phase::Ready => "ready",
+                    Phase::Finished => "finished",
+                    Phase::Failed => "failed",
+                };
+                let mut fields = serde_json::json!({"phase": phase, "server": self.state.server,
+                    "host_pid": self.state.host_pid});
+                if self.state.terminal() {
+                    fields["code"] = self.state.error.as_ref().map(|e| e.code.clone()).into();
+                    fields["code_scan"] = self.state.code_scan.clone().into();
+                    fields["exits"] = self
+                        .state
+                        .processes
+                        .iter()
+                        .map(|process| {
+                            serde_json::json!({"role": process.role, "instance": process.instance,
+                                "pid": process.pid, "exit": process.exit_code,
+                                "terminated": process.terminated})
+                        })
+                        .collect::<Vec<_>>()
+                        .into();
+                    fields["notes"] = self.state.notes.len().into();
+                }
+                super::super::diag::session(
+                    if self.state.phase == Phase::Failed {
+                        Level::Error
+                    } else {
+                        Level::Info
+                    },
+                    "session.phase",
+                    plan,
+                    fields,
+                );
+            }
+        }
+
+        /// `session.step`: one record per host step with its outcome and duration.
+        fn step<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+            let started = Instant::now();
+            super::super::diag::session(
+                nosblox_diag::Level::Debug,
+                "session.step",
+                self.plan,
+                serde_json::json!({"step": name, "state": "begin"}),
+            );
+            let result = run(self);
+            let mut fields = match &result {
+                Ok(_) => serde_json::json!({"ok": true}),
+                Err(error) => {
+                    let mut fields = super::super::diag::error(error);
+                    fields["ok"] = false.into();
+                    fields
+                }
+            };
+            fields["step"] = name.into();
+            fields["state"] = "end".into();
+            fields["ms"] = super::super::diag::ms(started).into();
+            super::super::diag::session(
+                if result.is_ok() {
+                    nosblox_diag::Level::Info
+                } else {
+                    nosblox_diag::Level::Error
+                },
+                "session.step",
+                self.plan,
+                fields,
+            );
+            result
+        }
+
+        /// Refresh the window connection and server roster about every 250 ms.
+        fn watch_view(&mut self) {
+            if self
+                .logged
+                .current_checked
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(250))
+            {
+                return;
+            }
+            self.logged.current_checked = Some(Instant::now());
+            self.publish_view();
+        }
+
+        fn publish_view(&mut self) {
+            let Ok(current) = self
+                .view
+                .refresh(self.plan, &self.state, self.code.as_deref())
+            else {
+                return;
+            };
+            if current != self.logged.current {
+                if let Some(now) = &current {
+                    control::log_current(&self.plan.session_id, now, "session-host");
+                }
+                self.logged.current = current;
+            }
+        }
+
         fn note(&mut self, note: String) {
             if !self.state.notes.contains(&note) {
+                super::super::diag::session(
+                    nosblox_diag::Level::Warn,
+                    "session.note",
+                    self.plan,
+                    serde_json::json!({"note": nosblox_diag::text(&note)}),
+                );
                 self.state.notes.push(note);
             }
         }
@@ -3615,10 +4120,23 @@ mod host {
                 [&stdin, &stdout, &stderr],
                 window,
             )?;
+            // No arguments: the host put the shutdown token into them.
+            super::super::diag::session(
+                nosblox_diag::Level::Info,
+                "session.process",
+                self.plan,
+                serde_json::json!({"role": spec.role, "instance": spec.instance,
+                    "proc_pid": started.pid, "exe": spec.exe.display().to_string(),
+                    "step": "spawned", "window": window}),
+            );
             self.state.processes.push(ProcessRecord {
                 role: spec.role.clone(),
                 instance: spec.instance,
                 pid: started.pid,
+                #[cfg(windows)]
+                created: Some(started.created),
+                #[cfg(not(windows))]
+                created: None,
                 exit_code: None,
                 terminated: false,
                 stdout: stdout_path,
@@ -3828,6 +4346,18 @@ mod host {
                     record.exit_code = Some(code);
                     record.terminated |= ended_by_stop && code == TERMINATED_EXIT_CODE;
                     changed = true;
+                    super::super::diag::session(
+                        if code == 0 {
+                            nosblox_diag::Level::Info
+                        } else {
+                            nosblox_diag::Level::Warn
+                        },
+                        "session.process",
+                        self.plan,
+                        serde_json::json!({"role": record.role, "instance": record.instance,
+                            "proc_pid": record.pid, "step": "exited", "exit": code,
+                            "terminated": record.terminated}),
+                    );
                 }
             }
             if changed {
@@ -3847,6 +4377,13 @@ mod host {
                 self.poll()?;
                 if let ReadyRead::Ready(ready) = read_readiness(&self.plan.ready_file)? {
                     check_readiness(&ready, &expect)?;
+                    super::super::diag::session(
+                        nosblox_diag::Level::Info,
+                        "session.process",
+                        self.plan,
+                        serde_json::json!({"role": self.plan.server.role, "step": "ready",
+                            "address": ready.address.to_string()}),
+                    );
                     return Ok(ready);
                 }
                 if let (Some(code), Some(index)) = (self.server_exit(), self.server) {
@@ -3890,6 +4427,12 @@ mod host {
                 }
             }
             self.note(format!("Ended the Job Object: {reason}"));
+            super::super::diag::session(
+                nosblox_diag::Level::Warn,
+                "session.stop",
+                self.plan,
+                serde_json::json!({"step": "terminate-job", "reason": reason}),
+            );
             self.job.terminate()?;
             self.save();
             Ok(())
@@ -3938,15 +4481,28 @@ mod host {
                 ));
             }
             self.locks = Some(sys::lock_outputs(self.plan)?);
-            check_approved(data_dir, &self.plan.artifacts)?;
-            check_prepared_unchanged(self.plan)?;
+            // Only plans rooted in the launch folder start (P4.3), and a reachable
+            // lobby only from the path the firewall knows.
+            if planned_root(self.plan)? != active::root_of(&self.plan.runtime_dir)? {
+                return Err(Error::new(
+                    "SESSION_RECORD",
+                    "This session plan runs from a build folder; plan the session again",
+                ));
+            }
+            let layout = Layout::new(data_dir, &self.plan.package)?;
+            self.step("checks", |host| {
+                active::check_manifest(&layout, &host.plan.rev, &host.plan.outputs)?;
+                crate::ports::firewall::check_here(host.plan)?;
+                check_approved(data_dir, &host.plan.artifacts)?;
+                check_prepared_unchanged(host.plan)
+            })?;
             self.environment = sys::environment()?;
             fs::create_dir_all(&self.plan.save_dir)?;
             if let Some(join) = &self.plan.join {
                 // Written by `start_joiner`; kept in memory for the code scan.
                 self.code = Some(secret::read_join_code(&join.join_code_file)?);
             }
-            self.verify_prepared()?;
+            self.step("verify", Self::verify_prepared)?;
             // Verify read the folder; it must still be the planned one.
             check_prepared_unchanged(self.plan)?;
             match self.plan.kind {
@@ -3968,10 +4524,10 @@ mod host {
             self.write_userinfo()?;
             let server = self.plan.server.clone();
             self.server = Some(self.spawn(&server, false)?);
-            let ready = self.await_ready()?;
+            let ready = self.step("ready", Self::await_ready)?;
             self.state.server = Some(ready.address.to_string());
             self.write_launch(ready.address, &ready.baseline)?;
-            self.start_clients()?;
+            self.step("clients", Self::start_clients)?;
             self.state.phase = Phase::Ready;
             self.save();
             self.supervise()
@@ -3988,11 +4544,15 @@ mod host {
             self.code = Some(code.clone());
             secret::create_user_only(&lobby.host_token_file, random_token()?.as_bytes())?;
             secret::create_user_only(&lobby.join_code_file, code.as_bytes())?;
+            // SD15 (2026-12-01): the window's control folder exists from the start, so
+            // in-game invites reach a window that never switched. User-only, deleted
+            // with the secrets at the end; a later switch finds it and keeps it.
+            secret::ensure_user_only_dir(&self.plan.session_dir.join(secret::CONTROL_DIR))?;
             self.write_userinfo()?;
-            let protocol = self.probe()?;
+            let protocol = self.step("probe", Self::probe)?;
             let server = self.plan.server.clone();
             self.server = Some(self.spawn(&server, false)?);
-            let ready = self.await_ready()?;
+            let ready = self.step("ready", Self::await_ready)?;
             let SocketAddr::V4(address) = ready.address else {
                 return Err(Error::new(
                     "READINESS_ADDRESS",
@@ -4001,9 +4561,18 @@ mod host {
             };
             self.state.server = Some(ready.address.to_string());
             self.write_launch(ready.address, &ready.baseline)?;
-            self.start_clients()?;
+            self.step("clients", Self::start_clients)?;
             let invite = JoinInvite::new(address, &code, protocol)?;
             secret::create_user_only(&lobby.invite_file, &invite.to_json()?)?;
+            // The lobby's join details, without the code (diagnostics.md 4.6).
+            super::super::diag::session(
+                nosblox_diag::Level::Info,
+                "details.generate",
+                self.plan,
+                serde_json::json!({"address": address.to_string(), "protocol": protocol,
+                    "rev": super::super::diag::short(&self.plan.rev),
+                    "prepared": super::super::diag::short(&self.plan.prepared_digest)}),
+            );
             self.state.phase = Phase::Ready;
             self.save();
             self.supervise()
@@ -4017,18 +4586,18 @@ mod host {
                 .join
                 .clone()
                 .ok_or_else(|| Error::new("SESSION_RECORD", "The joiner plan is incomplete"))?;
-            let local = self.probe()?;
+            let local = self.step("probe", Self::probe)?;
             if local != join.protocol {
                 return Err(Error::new(
                     "DIFFERENT_BUILD",
                     format!("protocol host={} local={local}", join.protocol),
                 ));
             }
-            let identity = self.build_identity()?;
+            let identity = self.step("identity", Self::build_identity)?;
             self.write_userinfo()?;
             self.write_launch(SocketAddr::V4(join.address), &identity.baseline)?;
             self.state.server = Some(join.address.to_string());
-            self.start_clients()?;
+            self.step("clients", Self::start_clients)?;
             self.state.join = Some(JoinOutcome::Joining);
             self.state.phase = Phase::Ready;
             self.save();
@@ -4055,6 +4624,7 @@ mod host {
                 self.poll()?;
                 if lobby {
                     self.watch_lobby();
+                    self.watch_view();
                 }
                 if server_gone.is_none()
                     && let Some(code) = self.server_exit()
@@ -4124,6 +4694,15 @@ mod host {
                 return;
             };
             let server = server.parse::<SocketAddr>().ok();
+            // The window reported its own lobby through the control folder.
+            if control::read_current(&self.plan.session_dir).is_some_and(|current| {
+                current.state == control::ConnectionState::Own
+                    && current.server.and_then(|text| text.parse().ok()) == server
+            }) {
+                self.state.lobby_open = true;
+                self.save();
+                return;
+            }
             match read_connected(&lobby.connected_file) {
                 Ok(Some(marker)) if Some(marker.server) == server => {
                     self.state.lobby_open = true;
@@ -4270,12 +4849,18 @@ mod host {
                 .code
                 .clone()
                 .or_else(|| file.and_then(|file| secret::read_join_code(&file).ok()));
-            if let Some(code) = code {
-                self.state.code_scan =
-                    Some(match secret::scan_for_code(&self.plan.session_dir, &code) {
+            // A friend's code still in the control folder (a switch that never
+            // finished) is looked for too.
+            let mut codes: Vec<String> = code.into_iter().collect();
+            codes.extend(secret::control_codes(&self.plan.session_dir));
+            if !codes.is_empty() {
+                let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+                self.state.code_scan = Some(
+                    match secret::scan_for_codes(&self.plan.session_dir, &codes) {
                         Ok(scan) => scan.to_string(),
                         Err(error) => format!("not scanned: {}", error.message),
-                    });
+                    },
+                );
             }
             if let Err(error) = secret::remove_secrets(&self.plan.session_dir) {
                 self.note(error.message);
@@ -4364,17 +4949,34 @@ mod host {
 
     pub(super) fn host(data_dir: &Path, session_dir: &Path) -> Result<()> {
         let plan = load_plan(data_dir, session_dir)?;
+        let _lease = ownership::start(session_dir)?;
         let mut state = SessionState::starting(&plan);
         write_state(&plan, &state)?;
+        let mut view = view::Publisher::default();
+        view.refresh(&plan, &state, None)?;
+        super::super::diag::session(
+            nosblox_diag::Level::Info,
+            "session.phase",
+            &plan,
+            serde_json::json!({"phase": "starting", "host_pid": state.host_pid,
+                "package": plan.package, "rev": super::super::diag::short(&plan.rev)}),
+        );
         let job = match Job::create(&plan.job_name) {
             Ok(job) => job,
             Err(error) => {
+                super::super::diag::session(nosblox_diag::Level::Error, "session.phase", &plan, {
+                    let mut fields = super::super::diag::error(&error);
+                    fields["phase"] = "failed".into();
+                    fields["step"] = "job".into();
+                    fields
+                });
                 state.phase = Phase::Failed;
                 state.error = Some(StateError {
                     code: error.code.into(),
                     message: error.message.clone(),
                 });
                 let _ = write_state(&plan, &state);
+                let _ = view.refresh(&plan, &state, None);
                 return Err(error);
             }
         };
@@ -4394,6 +4996,11 @@ mod host {
             skipping_line: false,
             tracker: join::JoinTracker::default(),
             join_final: false,
+            view,
+            logged: Logged {
+                phase: Some(Phase::Starting),
+                ..Logged::default()
+            },
         };
         let result = host.run(data_dir);
         if let Err(error) = &result {

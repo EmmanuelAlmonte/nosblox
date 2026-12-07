@@ -3,8 +3,8 @@
 use crate::social::SocialHub;
 use nosblox_social::{
     signal::{new_id, PresenceState, MAX_PRESENCE_RECIPIENTS},
-    ContactPresence, ContactPresenceState, IdentityKind, IdentitySummary, LoadedIdentity, PresenceRelay,
-    SignalService, SocialSnapshot,
+    ContactPresence, ContactPresenceState, IdentityKind, IdentitySummary, LoadedIdentity,
+    PresenceRelay, SignalService, SocialSnapshot,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -144,10 +144,7 @@ impl PresenceSettings {
             .filter(|parent| parent.is_absolute())
             .ok_or_else(io_error)?;
         fs::create_dir_all(parent).map_err(|_| io_error())?;
-        let text = format!(
-            r#"{{"version":2,"appearOffline":{}}}"#,
-            self.appear_offline
-        );
+        let text = format!(r#"{{"version":2,"appearOffline":{}}}"#, self.appear_offline);
         let temp = parent.join(format!(".presence-{}.tmp", new_id()));
         let result = (|| {
             let mut file = OpenOptions::new()
@@ -532,7 +529,7 @@ impl SocialHub {
                 // After the status: a new mutual follow, or a friend who
                 // unfollowed, is noticed without opening the friends list. The
                 // sync sends Offline to anyone who stopped being a friend.
-                if sync && ticks % SYNC_EVERY == 0 {
+                if sync && ticks.is_multiple_of(SYNC_EVERY) {
                     let _ = Box::pin(hub.social_sync()).await;
                 }
                 ticks += 1;
@@ -676,10 +673,7 @@ impl SocialHub {
             if failed.is_empty() {
                 Ok(())
             } else {
-                Err(
-                    "PRESENCE_DELIVERY: Your online status could not reach every friend."
-                        .into(),
-                )
+                Err("PRESENCE_DELIVERY: Your online status could not reach every friend.".into())
             }
         })
         .await

@@ -87,6 +87,8 @@ describe('player-facing errors', () => {
         ['PUBLISH_FAILED', 'No relay accepted the change, so nothing was changed.'],
         ['PRIVATE_RELAY_MENTIONED', 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.'],
         ['RELAY_UNREACHABLE', "Couldn't reach any relay."], ['INVALID_KEY', "That key isn't valid."],
+        ['RELAY_RATE_LIMITED', 'Your relay is busy right now; nosblox will retry.'],
+        ['RELAY_RESTRICTED', "Your relay doesn't accept this account yet. Ask the relay's owner to add your key."],
         ['INVALID_PASSWORD', 'Wrong password, or the password is too short (8 characters minimum).'],
         ['IDENTITY_READ_ONLY', "This identity is watch-only, so it can't make changes."],
         ['IDENTITY_CORRUPT', "Your saved identity can't be read. Remove it and import your backup."],

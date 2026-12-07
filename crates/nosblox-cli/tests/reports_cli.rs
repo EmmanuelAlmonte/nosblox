@@ -52,6 +52,9 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .env("NOSBLOX_DATA_DIR", &self.data)
             .arg("--steam-root")
             .arg(self.root.join("steam"))
@@ -1139,6 +1142,9 @@ fn run_port(setup: &Setup, args: &[&str]) -> Output {
     let steam = setup.root.join("empty-steam");
     fs::create_dir_all(&steam).unwrap();
     Command::new(env!("CARGO_BIN_EXE_nosblox"))
+        // These tests check that a command writes nothing in the data folder;
+        // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+        .env("NOSBLOX_DIAG", "off")
         .arg("--data-dir")
         .arg(&setup.data)
         .arg("--steam-root")
@@ -1189,11 +1195,11 @@ fn va7_plan_for_the_port_is_byte_identical_to_before() {
             {"command": "nosblox plan bo2rust --game-dir <Black Ops 2 folder>",
              "done": false, "step": "game", "writes": []},
             {"command": "nosblox prepare bo2rust --source <BO2Rust checkout> --yes --approve-native",
-             "done": false, "step": "prepare", "writes": [port.join("runtime").join(setup.rev())]},
+             "done": false, "step": "prepare", "writes": [port.join("runtime").join(setup.rev()), port.join("active")]},
             {"command": "nosblox port-assets bo2rust --import <prepared folder> --yes",
              "done": false, "step": "import", "writes": [port.join("assets")]},
             {"command": "nosblox launch bo2rust --yes",
-             "done": false, "step": "launch", "writes": [port.join("sessions"), port.join("saves")]},
+             "done": false, "step": "launch", "writes": [port.join("active"), port.join("sessions"), port.join("saves")]},
         ],
     });
     assert_eq!(
@@ -1210,6 +1216,7 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
     assert_eq!(
         keys(&status),
         [
+            "active",
             "content",
             "evidence",
             "package",

@@ -13,8 +13,10 @@ use nostr_sdk::local_relay::{
 };
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::error::Error as _;
 use std::fs;
 use std::future::Future;
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -58,6 +60,8 @@ struct Traffic {
     client_bytes: Arc<AtomicUsize>,
     queries: Arc<Mutex<Vec<Filter>>>,
     events: Arc<Mutex<Vec<Event>>>,
+    /// Milliseconds this relay waits before it answers an EVENT (a slow relay).
+    write_delay_ms: Arc<AtomicUsize>,
 }
 
 impl Traffic {
@@ -127,6 +131,10 @@ impl WritePolicy for Traffic {
     ) -> Pin<Box<dyn Future<Output = WritePolicyResult> + Send + 'a>> {
         Box::pin(async move {
             self.events.lock().unwrap().push(event.clone());
+            let delay = self.write_delay_ms.load(Ordering::SeqCst) as u64;
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             WritePolicyResult::Accept
         })
     }
@@ -191,20 +199,37 @@ impl ObservedRelay {
     }
 
     async fn at(address: Option<SocketAddr>) -> Self {
+        let listener = TcpListener::bind(address.unwrap_or_else(|| ([127, 0, 0, 1], 0).into()))
+            .await
+            .unwrap();
         let traffic = Traffic::default();
-        let relay = LocalRelay::builder()
-            .query_policy(traffic.clone())
-            .write_policy(traffic.clone())
-            .build();
-        relay.run().await.unwrap();
+        // The SDK probes and releases a port before binding. Rebuild the relay
+        // on a collision because it caches the failed address.
+        let mut retries = 0;
+        let relay = loop {
+            let relay = LocalRelay::builder()
+                .query_policy(traffic.clone())
+                .write_policy(traffic.clone())
+                .build();
+            match relay.run().await {
+                Ok(()) => break relay,
+                Err(error)
+                    if retries < 15
+                        && error
+                            .source()
+                            .and_then(|source| source.downcast_ref::<io::Error>())
+                            .is_some_and(|source| source.kind() == io::ErrorKind::AddrInUse) =>
+                {
+                    retries += 1;
+                }
+                Err(error) => panic!("LocalRelay did not start: {error}"),
+            }
+        };
         let target = relay.url().await.to_string();
         let target = target
             .trim_start_matches("ws://")
             .trim_end_matches('/')
             .to_owned();
-        let listener = TcpListener::bind(address.unwrap_or_else(|| ([127, 0, 0, 1], 0).into()))
-            .await
-            .unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let observed = traffic.clone();
         let task = tokio::spawn(async move {
@@ -713,6 +738,13 @@ struct RelayCase {
     accepted: bool,
 }
 
+/// Relay selection for both inbox sources: every private write relay rides along.
+/// Invites, not presence: a presence send stops waiting a quarter of the timeout
+/// (here 500 ms) after the friend's relay accepts and reports slower relays as not
+/// answered, by design (`signal_presence_delivery.rs`). With presence this test
+/// once missed a relay under a full parallel `cargo test` (Mac, 2026-11-30), most
+/// likely one that was merely slow. One private relay here answers after 800 ms,
+/// so a send that cut slow relays short would fail every run, not once in a while.
 #[tokio::test]
 async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
     let public = ObservedRelay::new().await;
@@ -721,6 +753,10 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
     for _ in 0..9 {
         private.push(ObservedRelay::new().await);
     }
+    private[4]
+        .traffic
+        .write_delay_ms
+        .store(800, Ordering::SeqCst);
     let owner = Keys::generate();
     let nip65_peer = Keys::generate();
     let fallback_peer = Keys::generate();
@@ -741,15 +777,25 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
         .await;
     let private_urls: Vec<_> = private.iter().map(|relay| relay.url.clone()).collect();
     for (peer, source) in [(&nip65_peer, "nip65"), (&fallback_peer, "fallback")] {
-        let report = service.send(&peer.public_key(), presence()).await.unwrap();
+        let (_, report) = service
+            .invite(
+                &peer.public_key(),
+                "skycraft".into(),
+                "0.1.2".into(),
+                None,
+                None,
+                86400,
+            )
+            .await
+            .unwrap();
         let mut expected = private_urls.clone();
         if source == "nip65" {
             expected.push(recipient.url.clone());
         }
         expected.sort();
-        assert_eq!(report.inbox_source, source);
-        assert_eq!(report.accepted_by, expected);
-        assert!(report.rejected_by.is_empty());
+        assert_eq!(report.inbox_source, source, "{report:?}");
+        assert_eq!(report.accepted_by, expected, "{source}: {report:?}");
+        assert!(report.rejected_by.is_empty(), "{source}: {report:?}");
     }
     for relay in &private {
         assert_eq!(relay.traffic.events.lock().unwrap().len(), 2);
@@ -759,6 +805,41 @@ async fn mixed_nip65_and_fallback_keep_all_nine_private_write_relays() {
         .traffic
         .assert_deliveries(nip65_peer.public_key(), 1);
     assert!(public.traffic.events.lock().unwrap().is_empty());
+    service.shutdown().await;
+}
+
+/// LX9 regression (2026-11-30): a send's temporary relay is closed at the end of
+/// the send. That close is not a dropped connection, so it must not count toward
+/// the reconnect back-off: before the fix the third send within 30 s waited 4 s
+/// in the transport, its 2 s connect timed out and the friend's own inbox relay
+/// was reported as not accepting.
+#[tokio::test]
+async fn repeated_sends_keep_the_friends_temporary_inbox_relay() {
+    let public = ObservedRelay::new().await;
+    let recipient = ObservedRelay::new().await;
+    let owner = Keys::generate();
+    let peer = Keys::generate();
+    public
+        .seed(inbox_event(&peer, Kind::RelayList, &[&recipient.url]))
+        .await;
+    let dir = TempDir::new();
+    let relays = vec![entry(&public, false, true, false)];
+    let service = start(&dir, &owner, &peer, relays, &[&public]).await;
+    for send in 1..=4 {
+        let started = Instant::now();
+        let report = service.send(&peer.public_key(), presence()).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(report.inbox_source, "nip65", "send {send}: {report:?}");
+        assert_eq!(
+            report.accepted_by,
+            vec![recipient.url.clone()],
+            "send {send}: {report:?}"
+        );
+        assert!(elapsed < TIMEOUT, "send {send} took {elapsed:?}");
+        // One new connection per send: the relay is temporary.
+        assert_eq!(recipient.traffic.counts().0, send);
+    }
+    recipient.traffic.assert_deliveries(peer.public_key(), 4);
     service.shutdown().await;
 }
 

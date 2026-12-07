@@ -1,14 +1,15 @@
 import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SignerAuthRequest, SocialSnapshot, SyncReport } from './types';
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
-import type { ActionConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
+import type { ActionConfirmation, PortJoinConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
 import { evidenceTrust, unavailableFiles } from './reports';
 import { readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
-import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks } from './ports';
+import type { PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortStatus, PortStopResult, PortSwitchResult, PortTask } from './types';
+import { PORT_ID, PortTasks, afterOpening } from './ports';
 import { ReadCache, type DataCache } from './cache';
 import { readUpdates } from './updates';
 import { readPortRemove, readReleaseApprove, readReleasePlan, readReleaseRemove, readReleaseSetup, releasePackage } from './release';
+import type { AppLifecycleHandlers } from './types';
 import type { PortRemoveResult, ReleaseApproveConfirmation, ReleaseApproveResult, ReleasePlan, ReleaseRemoveResult, ReleaseSetupConfirmation, ReleaseSetupResult } from './types';
 import { resetSignalClockFloor } from './signal';
 // Real API for the Tauri window only. It talks to the Rust host through the global
@@ -115,6 +116,8 @@ interface CliVerification { state: string; baseline_files: number; touched_paths
 /** Final JSON of install/uninstall/repair; launch returns a session report without a state. */
 interface CliResult { state?: string }
 const unsupported = (): never => { throw new Error('This feature has no real backend in Milestone 1.'); };
+/** Adds the player action's diagnostics op (src/diag.ts) to a command's arguments; calls without one keep their exact arguments. */
+const withOp = <T extends Record<string, unknown>>(args: T, diagOp: string | undefined): T | (T & { diagOp: string }) => typeof diagOp === 'string' && diagOp ? { ...args, diagOp } : args;
 const names: Record<string, string> = { 'skyrim-se': 'Skyrim Special Edition', 'rainbow-six-siege': 'Rainbow Six Siege', deadlock: 'Deadlock', 'helldivers-2': 'HELLDIVERS 2' };
 const componentNames: Record<string, string> = { skse64: 'SKSE', 'address-library': 'Address Library' };
 const component = (c: CliComponents['components'][number]): Component => {
@@ -423,20 +426,27 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     // ---- BO2Rust (ports-m4.md slices 1 and 2). The host runs the CLI with the folders saved in its own settings. ----
     private portTasks = new PortTasks();
-    getPortStatus(id: string): Promise<PortStatus> { return this.read('port_status', { package: id }, `port_status:${id}`); }
-    getPortFolders(id: string): Promise<PortFolders> { return this.read('port_folders_get', { package: id }, `port_folders:${id}`); }
-    setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
-        return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', { package: id, kind, path: typeof path === 'string' ? path.trim() : '' }))();
+    private readPort<T>(command: string, id: string, key: string): Promise<T> {
+        // Bound the shared read so Retry can start a new request even if IPC never replies.
+        return this.cache.read(key, () => new Promise<T>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('Checking BO2Rust took too long.')), 30_000);
+            void this.invoke<T>(command, { package: id }).then(resolve, reject).finally(() => clearTimeout(timer));
+        }), true);
+    }
+    getPortStatus(id: string): Promise<PortStatus> { return this.readPort('port_status', id, `port_status:${id}`); }
+    getPortFolders(id: string): Promise<PortFolders> { return this.readPort('port_folders_get', id, `port_folders:${id}`); }
+    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string): Promise<PortFolders> {
+        return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', withOp({ package: id, kind, path: typeof path === 'string' ? path.trim() : '' }, diagOp)))();
     }
     pickPortFolder(id: string, kind: PortFolderKind): Promise<string | null> {
         return this.invoke<{ path: string | null }>('port_folder_pick', { package: id, kind }).then(picked => picked.path);
     }
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the build first.'));
         const approve = options.approve;
         // Only the checked files' path, size and hash leave the window; the host compares them with the CLI's.
-        const args = approve ? { package: id, confirmed: true, approveNative: true, approved: approve.map(o => [o.path, o.size, o.sha256]) }
-            : { package: id, confirmed: true, approveNative: false };
+        const args = withOp(approve ? { package: id, confirmed: true, approveNative: true, approved: approve.map(o => [o.path, o.size, o.sha256]) }
+            : { package: id, confirmed: true, approveNative: false }, options.diagOp);
         // Reports, diffs and evidence are read from port_status only (verification-and-tips.md 2.7):
         // whatever else a prepare result carries stops here.
         const result = async (): Promise<PortPrepareResult> => {
@@ -447,27 +457,34 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm Play first.'));
-        return this.portTasks.run(id, 'starting', this.afterPort(id, () => this.invoke<PortLaunchResult>('port_launch', { package: id, confirmed: true })));
+        return this.portTasks.run(id, 'starting', this.afterPort(id, () => this.invoke<PortLaunchResult>('port_launch', withOp({ package: id, confirmed: true }, confirmation.diagOp))));
     }
     importPrepared(id: string, path: string, confirmation: ActionConfirmation): Promise<PortImportResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the import first.'));
-        return this.portTasks.run(id, 'importing', this.afterPort(id, () => this.invoke<PortImportResult>('port_assets_import', { package: id, path: typeof path === 'string' ? path.trim() : '', confirmed: true })));
+        return this.portTasks.run(id, 'importing', this.afterPort(id, () => this.invoke<PortImportResult>('port_assets_import', withOp({ package: id, path: typeof path === 'string' ? path.trim() : '', confirmed: true }, confirmation.diagOp))));
     }
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult> {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm hosting first.'));
-        return this.portTasks.run(id, 'hosting', this.afterPort(id, () => this.invoke<PortHostResult>('port_host', { package: id, confirmed: true })));
+        return this.portTasks.run(id, 'hosting', this.afterPort(id, () => this.invoke<PortHostResult>('port_host', withOp({ package: id, confirmed: true }, confirmation.diagOp))));
     }
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
-        if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the join first.'));
-        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', { inviteId, confirmed: true })));
+    async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
+        if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');
+        // SD13: a Play still opening is waited for; then its window moves into the friend's lobby.
+        const opening = afterOpening(this.portTasks);
+        if (opening) await opening;
+        return this.portTasks.run(PORT_ID, 'joining', this.afterPort(PORT_ID, () => this.invoke<PortJoinResult>('port_join', withOp({ inviteId, confirmed: true }, confirmation.diagOp))));
     }
-    stopPort(id: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', { package: id }))); }
+    switchPort(id: string, op: 'home' | 'leave', diagOp?: string): Promise<PortSwitchResult> {
+        if (op !== 'home' && op !== 'leave') return Promise.reject(new Error('UNKNOWN_SWITCH: choose home or leave.'));
+        return this.portTasks.run(id, 'switching', this.afterPort(id, () => this.invoke<PortSwitchResult>('port_switch', withOp({ package: id, op }, diagOp))));
+    }
+    stopPort(id: string, diagOp?: string): Promise<PortStopResult> { return this.portTasks.run(id, 'stopping', this.afterPort(id, () => this.invoke<PortStopResult>('port_stop', withOp({ package: id }, diagOp)))); }
     /** P4.4: the host runs exactly `remove <id> --yes [--remove-saves] --json`. */
-    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult> {
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean; diagOp?: string }): Promise<PortRemoveResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the removal first.'));
         const removeSaves = options.removeSaves === true;
-        return this.portTasks.run(id, 'removing', this.afterPort(id, async () => readPortRemove(await this.invoke<unknown>('port_remove', { package: id, confirmed: true, removeSaves }))));
+        return this.portTasks.run(id, 'removing', this.afterPort(id, async () => readPortRemove(await this.invoke<unknown>('port_remove', withOp({ package: id, confirmed: true, removeSaves }, options.diagOp)))));
     }
     /** Read-only, never cached: each consent screen shows the plan as it is now. */
     async getReleasePlan(id: string): Promise<ReleasePlan> { return readReleasePlan(await this.invoke<unknown>('release_plan', { package: id })); }
@@ -495,9 +512,9 @@ export class TauriApi implements LauncherApi, DataCache {
     clearPortTask(id: string): void { this.portTasks.clear(id); }
     async listFriends(): Promise<Friend[]> { return (await this.getSocial())?.contacts.map(contactFriend) ?? []; }
     getInvites(): Promise<InviteLists> { return this.invoke('invites_get'); }
-    syncInvites(): Promise<InviteSyncReport> { return this.invoke('invites_sync'); }
-    sendInvite(friend: string, packageId: string, note?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_send', { friend, packageId, note }); }
-    respondInvite(id: string, accept: boolean): Promise<SentInvite<ReceivedInvite>> { return this.invoke('invite_respond', { inviteId: id, accept }); }
+    syncInvites(manual = false, diagOp?: string): Promise<InviteSyncReport> { return this.invoke('invites_sync', withOp({ manual }, diagOp)); }
+    sendInvite(friend: string, packageId: string, note?: string, diagOp?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_send', withOp({ friend, packageId, note }, diagOp)); }
+    respondInvite(id: string, accept: boolean, diagOp?: string): Promise<SentInvite<ReceivedInvite>> { return this.invoke('invite_respond', withOp({ inviteId: id, accept }, diagOp)); }
     sendJoinDetails(id: string, join: Join): Promise<SentInvite<HostedInvite>> {
         // The host builds BO2Rust's port-lobby details itself and refuses them from this window.
         if (join.kind === 'port-lobby') return Promise.reject(new Error('SIGNAL_INVALID: BO2Rust join details are sent automatically while you host.'));
@@ -506,8 +523,60 @@ export class TauriApi implements LauncherApi, DataCache {
             : { kind: 'game-link', value: join.value };
         return this.invoke('invite_send_session', { inviteId: id, join: details });
     }
-    revokeInvite(id: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_revoke', { inviteId: id }); }
+    revokeInvite(id: string, diagOp?: string): Promise<SentInvite<HostedInvite>> { return this.invoke('invite_revoke', withOp({ inviteId: id }, diagOp)); }
+    /** The window's diagnostics batches (src/diag.ts) to `diag_ui`; a failure is dropped, never shown. */
+    sendDiag(records: Record<string, string>[]): Promise<unknown> { return this.invoke('diag_ui', { records }).catch(() => undefined); }
     markJoined(id: string): Promise<ReceivedInvite> { return this.invoke('invite_mark_joined', { inviteId: id }); }
+    /** The backend's `invites://changed` event (social.rs `invites_changed`); it carries nothing. */
+    onInvitesChanged(listener: () => void): () => void {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        let live = true;
+        let stop: (() => void | Promise<void>) | null = null;
+        void events.listen('invites://changed', () => { if (live) listener(); })
+            .then(unlisten => { if (live) stop = unlisten; else void unlisten(); }, () => { /* No event: pages still re-read on their own timers. */ });
+        return () => { live = false; if (stop) void stop(); };
+    }
+    /**
+     * SL4 rule 2: the backend watcher's `ports://session-changed` (ports.rs `SESSION_CHANGED`); it
+     * carries nothing. One listener serves every page: it drops the cached port-status first (quietly,
+     * without a data-generation change), so the reads the event starts wait for the CLI, then tells
+     * each page.
+     */
+    private sessionListeners = new Set<() => void>();
+    private sessionStop: Promise<(() => void | Promise<void>) | null> | null = null;
+    onSessionChanged(listener: () => void): () => void {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        this.sessionListeners.add(listener);
+        this.sessionStop ??= events.listen('ports://session-changed', () => {
+            this.cache.forget(key => key === `port_status:${PORT_ID}`);
+            for (const each of [...this.sessionListeners]) each();
+        }).catch(() => null); // No event: pages keep their own timers.
+        return () => {
+            this.sessionListeners.delete(listener);
+            if (this.sessionListeners.size || !this.sessionStop) return;
+            const stopping = this.sessionStop; this.sessionStop = null;
+            void stopping.then(stop => { if (stop) void stop(); });
+        };
+    }
+    /** SL1: the backend's `lifecycle://stays-open` and `lifecycle://quit-asked` events (lifecycle.rs); they carry nothing. */
+    onAppLifecycle(handlers: AppLifecycleHandlers): () => void {
+        const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;
+        if (!events) return () => {};
+        let live = true;
+        const stops: (() => void | Promise<void>)[] = [];
+        const listen = (name: string, handler: () => void) => void events.listen(name, () => { if (live) handler(); })
+            .then(unlisten => { if (live) stops.push(unlisten); else void unlisten(); }, () => { /* No event: the window closes as before SL1. */ });
+        listen('lifecycle://stays-open', () => handlers.staysOpen());
+        listen('lifecycle://quit-asked', () => handlers.quitAsked());
+        return () => { live = false; for (const stop of stops.splice(0)) void stop(); };
+    }
+    /** SL1 rule 3: `app_stop_and_quit`. On success nosblox exits and this may never resolve. */
+    async stopGameAndQuit(diagOp?: string): Promise<void> {
+        try { await this.invoke<null>('app_stop_and_quit', withOp({}, diagOp)); }
+        finally { this.changedPort(PORT_ID); }
+    }
     joinCandidates(port: number): Promise<Extract<Join, { kind: 'address' }>[]> { return this.invoke('connect_candidates', { port }); }
     checkJoinAddress(host: string, port: number): Promise<JoinAddressCheck> { return this.invoke('connect_probe', { host, port }); }
     /** S7.2b F3: host errors arrive as strings; keep them verbatim as Error messages, as `invoke` does. */

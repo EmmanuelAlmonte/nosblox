@@ -488,7 +488,8 @@ async fn two_identity_flow_and_joined_books_survive_restart() {
     assert_eq!(
         guest.mark_joined(&id).await.unwrap().state,
         ReceivedInviteState::Joined {
-            descriptor: descriptor.clone()
+            descriptor: descriptor.clone(),
+            session_expires_at,
         }
     );
     let a_book = serde_json::to_vec(&host.invites()).unwrap();

@@ -91,6 +91,9 @@ Each decision has a recommended default. **Emma accepted every recommended defau
 - Acceptance: a fixture "port" crate builds and is approved in tests; build failure and
   hash drift are reported plainly; the first real build is Emma's call (E3, gate 1 if
   crates must be fetched).
+- **Stable launch path** (amended 2026-11-30, Emma: "I should not have to approve firewall access every time you rebuild the game"). Windows Firewall app rules match the executable path only, and every rev used to run from its own `runtime/<rev>` folder, so each repin asked again. Sessions now run each approved output from `ports/<package>/active/<output path>` (Windows: `%LOCALAPPDATA%\nosblox\ports\bo2rust\active\release\t6-session.exe`), never from `runtime/<rev>`. Before a launch nosblox copies each output there through a temp file, checks its size and SHA-256 against the approved hash and renames it into place; it refuses while a session runs. The session host locks and re-hashes these files before anything starts. `remove` deletes the folder; `port-status` shows it. One Allow for that path covers every later rev; nothing about the rule is widened.
+- **One firewall path per port** (amended 2026-11-30, Emma: "Fix this at the application, installation, and deployment level"). The firewall log of 2026-11-28 to 2026-11-30 showed six prompts for `t6-session.exe`, each for a different path: three rev folders (`runtime/<rev>`), the launch folder itself once, a test data folder under `%TEMP%` and a dev data folder that Windows had redirected into another app's sandbox (`%LOCALAPPDATA%\Packages\<app>\LocalCache\Local\…`: a new top-level `%LOCALAPPDATA%` folder created from inside a packaged app's process tree lands there, and the firewall sees the real path). So a lobby other PCs can reach (a non-loopback bind) starts only when its server resolves, through the file system's final path, to `%LOCALAPPDATA%\nosblox\ports\<package>\active\<output>`; anything else is refused with `FIREWALL_PATH` before a process starts (`ports::firewall`, checked by `start` and again by the session host). A plan rooted in `runtime/<rev>` is never started again (`SESSION_RECORD`). Loopback lobbies and solo play bind nothing reachable and run from any data folder, so tests and one-PC profiles host on 127.0.0.1. `t6-prepare` still runs from `runtime/<rev>` and opens no socket. `apps/desktop/scripts/firewall-path-check.ps1` (read-only, unelevated) shows the rules for the launch path and fails if any other nosblox or BO2Rust path got a rule since a given time; agents run it before and after every Windows build, repin, deploy and live test. nosblox never creates, widens or removes a firewall rule; the player's one Allow stays the only decision.
+- **macOS app bundle for the game window** (2026-11-30). macOS treats a process as an app only when its executable sits in an app bundle, and computer-use agents list apps only, so a bare `active/release/t6-client` window could not be seen or clicked. On macOS the launch folder therefore also holds `active/BO2Rust.app/Contents/MacOS/t6-client` (one more verified copy of the same approved output, written like the others) and its `Contents/Info.plist` (`CFBundleIdentifier` `dev.nosblox.port.<package>`, here `dev.nosblox.port.bo2rust`; name `BO2Rust`; package type `APPL`; no `LSUIElement`/`LSBackgroundOnly`). Only the windows (the `client`, `client-lobby-host` and `client-joiner` roles) start from it; `t6-session`, `t6-prepare` and the protocol probe keep their output paths. The path is fixed per package, a sync writes nothing when the bundle already matches, and the session host hashes the bundle's executable and checks its `Info.plist` with the other launch files. Nothing is code-signed; the copy keeps the build's embedded signature. Windows and Linux are unchanged (`ports::active::AppBundle`).
 
 ### P4.4 Assets and saves
 - `profile.json` and `transform.json` are written per run by
@@ -243,7 +246,77 @@ what a player needs:
 | SD9 | The friend's invite reaches the CLI on stdin (`launch --join-stdin`, ≤ 4 KiB). The desktop never writes a secret file. ADR 0008 gains a paragraph for this bounded stdin payload. | No secret at rest outside the session folder; nosblox-core is the only writer of secret files. |
 | SD10 | The host's nosblox sends the `session` message by itself when an accepted BO2Rust invite meets a running lobby-host session, and revokes its sent BO2Rust invites when hosting stops. | Journey step 2 without typing. Consent is unchanged: details go only after accept (M3 D3). |
 | SD11 | The one-PC proof uses two real debug desktop processes with separate `NOSBLOX_DATA_DIR` folders and identities, one real relay on the PC's RFC1918 address, and two real BO2Rust sessions. Nothing is scripted or mocked. | A scripted identity would need a new social CLI, which is new surface built only for a proof. |
-| SD12 | In-game names are `Host` and `Guest` (`t6-userinfo/v1`). The nosblox profile name in game is backlog V2 (question Q1). | V2 needs Emma's go-ahead. |
+| SD12 | **Each player's in-game name is their nosblox name** (amended 2026-11-30, coordinator, on Emma's request for "a proper game"): the desktop passes the profile's display name (else its name) as `launch --player-name=<name>`; the CLI keeps printable ASCII without `\`, `"` and `^`, collapses whitespace, trims and cuts to 24 characters (`session::player_name`, a subset of BO2Rust `clean_name`), and writes it to this PC's window (Play: seat `a`). With no usable name the seat name stays (`Host`, `Guest`); a plan's names must be clean, so older plans stay valid. Superseded rule: every window was `Host` or `Guest`. | A three-player lobby showed Host, Host, Host (LX7, 2026-11-30). A player with no profile name still shows as `Host`. |
+| SD13 | **Join moves the running game; nobody restarts** (amended 2026-11-30, Emma: "players are being required to close and relaunch their game to join another player's lobby. That should not be necessary … Accepting an invitation and joining another player's lobby should transition the existing game instance into that multiplayer session"). Every desktop game is a lobby host whose own lobby server runs all session. Join runs `port-switch --join` (request on stdin, SD9): the running window moves through `<session>/control/` (`bo2rust-client-control/v1`, BO2Rust 7cbe7024; the client derives the folder from its `--connected` path, so no launch argument or receipt changes); nothing stops and sent invites stay valid. With no game running, Join opens the player's own lobby first, then switches. While the window is in a friend's lobby, `port-invite` refuses `LOBBY_AWAY` and join details wait; Back to my lobby (`--home`) resumes them; a friend's lobby that ends sends the window back to its own lobby. Join runs SD7 against the running session. The friend's code lives only in a create-new user-only `control/join-<seq>.token`, scanned for and deleted once its status is final or the wait expires; `control/` is deleted with the secrets and covered by the code scan. Test sessions refuse with `SWITCH_UNSUPPORTED`. `port-actions.log` adds `join-opens-lobby`, `switch-join|home|leave` and `switch-code-scan`. Superseded rule (2026-11-29): a Join first stopped this PC's own session and started a joiner window. | The 2026-11-29 rule made every join close and relaunch the game. The BO2Rust follow-up it named (client-first launch, in-game hosting) is this amendment's client side. |
+| SD14 | **Join details and Join reach the player where they are** (LX5, Emma, 2026-11-29: "clicked Join … nothing happened"). After Accept the backend looks for the invite's join details every 5 s (every 30 s after 2 minutes) until they arrive, the invite ends or it expires, on any page, and tells the window (`invites://changed`); the host's sends tell it too. The BO2Rust page, which Accept opens, lists the friends' lobbies: waiting, then Join with the SD13 dialog. While a confirmed join runs the page reads "Joining your friend…", never the closing lobby's "In your lobby". New invites are checked every 15 s. `port-actions.log` adds `details-sent`, `details-received` and `details-check` (first failure of a run). | The one-PC run of 2026-11-29: details reached the friend 93 s after Accept (the window's 90 s check), Join existed only in Play together, the page kept reading "In your lobby" for 15 s after Join, and a fresh invite waited for the 90 s check. |
+| SD15 | **Invites show in the game, and Join works there** (Emma, 2026-12-01: "Implement in-game multiplayer invitations directly in BO2Rust. When a player receives an invite, it must appear within the actual game screen with a Join option. Players must be able to accept invitations and join another lobby while the game is already running, without closing or restarting BO2Rust."). The contract is in BO2Rust `docs/designs/ingame-invites.md` (branch `nosblox/invites`). There are two new files in `<session>/control/`. `invites.json` (`bo2rust-client-invites/v1`) is written by nosblox: up to 8 offers, each with an invite ID, a display name (printable ASCII, 32 characters at most, otherwise "A friend"), a state of offered, joining or failed, and a closed error code. `answer-<seq>.json` (`bo2rust-client-invite-answer/v1`) is written by the window: join or dismiss, by invite ID. While a session whose window can switch is running, nosblox's own backend does two things. It checks the inbox at least every 5 s, and at once when the live inbox wakes; it does not rely on the page being open. It mirrors the current BO2Rust invites into `invites.json` within 1 s of a change: pending, accepted-and-waiting and joinable ones, not expired, revoked or superseded, and not the lobby the window is in. It reads answers within 1 s. A join runs Accept (if still pending), waits up to 60 s for the join details, and then runs SD13's Join with `confirmed = true`: the press in the game is the player's confirmation. A dismiss only hides that invite in the game for this session; the invite stays in Play together. No join code, key or relay data is written to these files. Both files are covered by the code scan and deleted with `control/`. `port-actions.log` adds `ingame-answer`, and diagnostics add `invite.offer` and `invite.answer`. | Until 2026-12-01 a player saw invites and pressed Join only in the nosblox app. The move itself needed no restart (SD13). |
+
+**SD15 implementation notes (2026-12-01, implementation agent; for the coordinator's
+review).** Where the contract left a choice, or the code needed one:
+
+1. Transport: the desktop never links nosblox-core (ADR 0008). Its backend runs the new
+   CLI command `nosblox port-ingame bo2rust --json`, with `nosblox-port-ingame/v1` on
+   stdin: the offers, or `null` to read answers only. The CLI writes `invites.json`,
+   takes and deletes the answer files, and returns the answers by invite ID only.
+2. `control/` is created, user-only and empty, when a lobby host starts, not first by a
+   switch, so offers can be written before any switch. Cleanup, the secret deletion and
+   the code scan cover it either way (coordinator approved, 2026-12-01; core test
+   `port_ingame`, never-switched case).
+3. `revision` is the larger of the previous one plus 1 and the Unix time in ms, so it
+   keeps rising after an app restart. An unchanged list is not written again.
+4. Names follow the Invites page (display name, name, petname). With none of these, or
+   when the name looks like a key (`npub1`, `nsec1`, a long hex run, also shortened),
+   holds a stored join code, or looks like one (20 or more Crockford characters once `-`
+   is removed), it is "A friend": no npub reaches the window (contract section 2;
+   review 2026-12-01). The backend checks and the CLI checks again. An offer whose ID
+   holds a code is dropped.
+5. After `failed` (the contract leaves it open): the code shows for 12 s. Then
+   `UPDATE_REQUIRED`, `BASELINE_MISMATCH`, `JOIN_CODE_REJECTED`, `EXPIRED`, `REVOKED` and
+   `ENDED` hide the invite in the game for the session; any other code offers it again.
+   An answer for an invite that is not offered (or not `offered`) does nothing and is
+   logged as `NOT_OFFERED`; that code never goes into `invites.json`.
+6. A joined invite is not offered again, even while its lobby still runs. The Invites
+   page still offers it.
+7. The lobby the window is in is left out by the CLI, from the window's own
+   `current.json` (same server), because the backend cannot see that file. When the
+   report's `connection` changes (the window moved, or went back home), the backend
+   writes the offers again, so the one left out comes back.
+8. The backend runs `port-ingame` only while something is offered, a Join runs, or the
+   list changed. With nothing offered, no CLI runs and answers are not read; a late
+   answer is read at the next offer and logged as `NOT_OFFERED`. The bridge ends with
+   the session (the watcher's look), on `SESSION_NOT_RUNNING` (also while a lobby is
+   still starting) or `SWITCH_UNSUPPORTED`, when the session has no `control/` (a game
+   started before SD15), or after 60 failed calls in a row; in that last case it first
+   replaces the offers with an empty list (best effort). Every look that sees a running
+   lobby host (a page's, the app's at start, the watcher's every 5 s) and the app's own
+   Play and Join start a bridge if none runs (`claim_ingame`), so an early end is
+   followed by a new bridge at the next look (review 2026-12-01, must-fix 1).
+   Answer files older than this app run's first bridge (`answersSince`) are deleted
+   unread: a press from before an app restart is never acted on.
+9. The 1 Hz `port-ingame` runs log `app.start` and a successful `app.exit` at debug
+   level, and the desktop counts it as a polled command, so diagnostics are not flooded;
+   `invite.offer` is written only when the file is written.
+10. `Busy` is held only around the Join step, not during the wait for join details; a
+    busy app fails the Join with `BUSY`, except while the app's own Join of the same
+    invite runs: the in-game Join waits for it, and a joined invite is its success. An
+    in-game Join carries the ID of the session it was pressed in; `join` refuses with
+    `GAME_ENDED` (`ENDED` in the game) when that session no longer runs or another one
+    does, instead of opening a lobby as the app's button does (review 2026-12-01,
+    must-fix 2). A bridge that outlives its session (Stop, then Play within a tick) sees
+    the new session ID, writes the offers again into the new `control/`, and drops the
+    old window's marks; a Join task of the old session changes nothing in the new one.
+11. Window-side facts (BO2Rust agent, 2026-12-01): the window forgets its revision when
+    `invites.json` is missing. During a session `invites.json` is therefore only ever
+    replaced by rename, never deleted; no offers is written as `"invites": []` (the
+    first pass writes it). Only the session-end cleanup deletes it. The window shows its
+    own `joining` for up to 120 s after a press, so the backend writes `joining` on the
+    pass right after it reads the answer.
+12. Not changed (review 2026-12-01, item 7): the code scan still reports "not scanned"
+    for a file that vanishes while it scans (for example `invites.json.tmp` renamed by
+    the bridge, or an answer deleted). A vanished file cannot be proven not to have held
+    a code, so the scan keeps failing closed; the cost is an occasional false
+    `switch-code-scan` line, and a `control/` left by a late write is removed by
+    `session.recover`.
 
 **Why the join code may travel in a descriptor** (M3 forbids "tokens for other services"):
 the code is the hosted game session's own admission secret. nosblox makes it per session;
@@ -256,6 +329,12 @@ between the two BO2Rust processes (ADR 0002 planes unchanged).
 (output hashes and `mp_raid.ff` hash) and its guest steps (replaced by SD7 and JF3); slice
 1's finding that `t6-client` refuses a non-loopback server (fixed by launcher-join); slice
 1's `profile.json`/`transform.json` asset step and `check_assets`.
+
+Lifecycle beyond these decisions (2026-11-30): what must hold when the app closes, a
+lobby ends, a guest rejoins or a host needs to see who is inside is specified in
+`session-lifecycle.md`. Its SL1 (the app stays open while a game runs), SL2 (an accepted
+invite stays usable while its lobby lives) and SL4 (one owner for each fact) are approved
+and amend SD13 and SD14 here. SL3 (lobby state file, typed join failure) is a proposal.
 
 ### JF0 Repin and manifest
 
@@ -328,8 +407,8 @@ between the two BO2Rust processes (ADR 0002 planes unchanged).
   folder, `{session}` → session folder; any other `{…}` is refused. Each path value stays
   under its root (existing `Roots::join` rules); no other absolute path; at most 256
   elements of at most 4 KiB; flags match `--[a-z0-9-]{1,64}`. Flags that a manifest role
-  sets itself (`--bind`, `--ready`, `--shutdown`, `--shutdown-token`, `--lobby`,
-  `--lobby-host-token-file`, `--join-token-file`, `--identity-only`, `--wait-clients`)
+  sets itself (`--bind`, `--max-players`, `--ready`, `--shutdown`, `--shutdown-token`, `--lobby`,
+  `--lobby-host-token-file`, `--join-token-file`, `--identity-only`, `--wait-clients`; `--max-players` since LX7, 2026-11-30)
   are refused (`PORT_CONTRACT`).
 - **Play** (slice 1's one-PC barrier) moves to `prepared-root` with the same shape: one
   server, two clients, loopback.
@@ -525,6 +604,7 @@ UI (a Claude session, `apps/desktop/src`):
 | `DIFFERENT_BUILD` | Your game files differ from the host's (<field>). |
 | `HOST_NOT_RUNNING` | Your friend's game isn't running any more. |
 | `HOST_UNREACHABLE` | Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall. |
+| `LOCAL_NETWORK_BLOCKED` | macOS blocked your game from reaching your friend's lobby. If you reopened nosblox while the game was running, press Stop, then Play, and join again. Otherwise open System Settings > Privacy & Security > Local Network and turn on nosblox. (nosblox's own ID, macOS only, 2026-11-30: a moving window (SD13) reports this error as `INTERNAL`; nosblox reads the window's log for `CLIENT_JOIN detail: … (os error 65)` written during that join, with no connect attempt of a second or more. Nothing else from the log is used.) |
 | `BAD_CODE` | Your friend's game refused this invite. It may be out of date; ask for a new one. |
 | `LOCKED_OUT` | Too many failed joins from this PC. Your friend must host again. |
 | `FULL` | The lobby is full (2 players). |
@@ -688,8 +768,8 @@ lobby, everything that failed.
 
 ### Open questions for Emma (each changes what is built)
 
-- **Q1 In-game names.** Default: `Host` and `Guest`. Alternative: your nosblox profile
-  names, which starts backlog V2.
+- **Q1 In-game names.** Answered 2026-11-30 (SD12 amendment): your nosblox profile name
+  for BO2Rust; `Host` and `Guest` only as the fallback.
 - **Q2 Lock on output hashes.** Default: no; shown only (SD7). Yes would refuse every
   join between separately built runtimes unless their builds are byte-identical.
 

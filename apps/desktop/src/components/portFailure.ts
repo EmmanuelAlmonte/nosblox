@@ -57,6 +57,7 @@ const entries: Record<string, Entry> = {
     INVITE_INVALID: { check: 'network', fix: null },
     HOST_NOT_RUNNING: { check: 'network', fix: null },
     HOST_UNREACHABLE: { check: 'network', fix: null },
+    LOCAL_NETWORK_BLOCKED: { check: 'network', fix: null },
     BAD_CODE: { check: 'network', fix: null },
     LOCKED_OUT: { check: 'network', fix: null },
     FULL: { check: 'network', fix: null },

@@ -24,7 +24,7 @@ const status = (over: Partial<{ built: boolean; approved: boolean; complete: boo
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 const view = (over: Parameters<typeof status>[0] = {}): PortView => ({ status: status(over), folders });
 const noop = () => {};
-const actions: PortActions = { saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, remove: noop };
+const actions: PortActions = { saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, home: noop, remove: noop };
 /** The page after `kind` ended with `failure`, as usePortSetup holds it. */
 function page(kind: 'hosting' | 'joining' | 'starting' | 'building', failure: string, options: { selected?: PortStepKey; open?: boolean; v?: PortView } = {}): string {
     const outcome = portOutcome(kind, failure);
@@ -47,7 +47,7 @@ describe('code → check → action', () => {
         ['PREPARED_MISSING', 'prepared', 'prepared'], ['PREPARED_INCOMPLETE', 'prepared', 'prepared'], ['PREPARED_INVALID', 'prepared', 'prepared'],
         ['PREPARED_CHANGED', 'prepared', 'prepared'], ['PREPARED_VERIFY_FAILED', 'prepared', 'prepared'], ['PREPARED_MISMATCH', 'prepared', 'prepared'],
         ['PORT_CONTRACT_DRIFT', 'prepared', 'prepared'], ['DIFFERENT_BUILD:mp_raid.ff', 'prepared', null],
-        ['NO_LAN_ADDRESS', 'network', null], ['INVITE_INVALID', 'network', null], ['HOST_NOT_RUNNING', 'network', null], ['HOST_UNREACHABLE', 'network', null],
+        ['NO_LAN_ADDRESS', 'network', null], ['INVITE_INVALID', 'network', null], ['HOST_NOT_RUNNING', 'network', null], ['HOST_UNREACHABLE', 'network', null], ['LOCAL_NETWORK_BLOCKED', 'network', null],
         ['BAD_CODE', 'network', null], ['LOCKED_OUT', 'network', null], ['FULL', 'network', null], ['HOST_LEFT', 'network', null],
         ['ELEVATED_LAUNCH', 'start', null], ['SESSION_RUNNING', 'start', null], ['SERVER_EXITED', 'start', null], ['PROCESS_START', 'start', null],
         ['SESSION_FAILED', 'start', null], ['READINESS_TIMEOUT', 'start', null], ['READINESS_WORLD', 'start', null], ['IDENTITY_TIMEOUT', 'start', null], ['CANCELLED', 'start', null],

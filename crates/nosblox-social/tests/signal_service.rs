@@ -1654,14 +1654,26 @@ async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
             ))
             .await;
     }
-    let service = relay.service(&dir, &owner, contacts(&sender)).await;
+    // This fixture measures the event cap. Leave time for all five loopback
+    // pages to be verified in a debug build under load.
+    let service = SignalService::start(
+        SignalConfig {
+            timeout: Duration::from_secs(8),
+            ..config(&dir)
+        },
+        LoadedIdentity::Local(owner.clone()),
+        vec![entry(&relay.url, true, true)],
+        contacts(&sender),
+    )
+    .await
+    .unwrap();
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 0);
+    assert_eq!(report.relays[0].events, 2000, "{:?}", report.relays[0]);
     // Pages of 127, 500, 500, 500 and 373 deliveries include four
     // inclusive-boundary repeats.
     assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1996));
     assert!(report.truncated);
-    assert_eq!(report.relays[0].events, 2000);
     assert!(report.relays[0].answered);
     assert!(report.relays[0].eose);
     assert_eq!(report.relays[0].pages, 5);
@@ -1682,9 +1694,9 @@ async fn default_relay_cap_stops_at_2000_deliveries_and_rescans_new_arrivals() {
         .await;
     let report = service.sync_inbox_at(now).await.unwrap();
     assert_eq!(report.accepted, 1);
+    assert_eq!(report.relays[0].events, 2000, "{:?}", report.relays[0]);
     assert_eq!(report.rejected.get("SIGNAL_TAMPERED_WRAP"), Some(&1995));
     assert!(report.truncated);
-    assert_eq!(report.relays[0].events, 2000);
     assert_eq!(service.messages().len(), 1);
     assert_eq!(service.messages()[0].message, invite(now, 2));
     assert_eq!(dir.read()["replay"].as_array().unwrap().len(), 1);

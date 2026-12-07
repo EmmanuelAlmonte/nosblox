@@ -461,6 +461,34 @@ impl IdentityStore {
 
     /// `Ok(None)` when no identity.json exists.
     pub fn load(&self) -> Result<Option<LoadedIdentity>> {
+        let result = self.load_inner();
+        let fields = match &result {
+            Ok(Some(identity)) => serde_json::json!({
+                "key": nosblox_diag::key(&identity.public_key().to_hex()),
+                "kind": match identity {
+                    LoadedIdentity::Local(_) => "local",
+                    LoadedIdentity::ReadOnly(_) => "read-only",
+                    LoadedIdentity::Remote(_) => "remote-signer",
+                },
+                "ok": true,
+            }),
+            Ok(None) => serde_json::json!({"ok": false, "code": "NO_IDENTITY"}),
+            Err(error) => serde_json::json!({"ok": false, "code": error.code}),
+        };
+        crate::diag::rec(
+            if result.is_err() {
+                nosblox_diag::Level::Warn
+            } else {
+                nosblox_diag::Level::Info
+            },
+            "identity.loaded",
+            None,
+            fields,
+        );
+        result
+    }
+
+    fn load_inner(&self) -> Result<Option<LoadedIdentity>> {
         let path = self.identity_path()?;
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,

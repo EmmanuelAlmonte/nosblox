@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Compat, HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
+import type { PortSession, Compat, HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, LauncherApi, ReceivedInvite, SocialSnapshot } from '../api/types';
 import { MAX_PACKAGE_TEXT, boundedText, contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { clockBehindTimes, clockResetTexts, inviteErrorMessage, socialErrorCode } from '../api/socialErrors';
 import { PORT_ID } from '../api/ports';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
+import { CopyMyKey } from './CopyMyKey';
+import { portRunningHere, startLobbyJoin } from './LobbyInvites';
+import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, inThisLobby, isoTime, joinedLobby, mayBeInLobby, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
+import { action as diagAction, inlineError } from '../diag';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -43,7 +47,6 @@ export function connectionText(check: JoinAddressCheck): string {
         case 'failed': return `Connection failed: ${inviteErrorMessage(check.error)}`;
     }
 }
-const terminalText = (state: string) => state[0]!.toUpperCase() + state.slice(1);
 const controls = (value: string) => [...value].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) >= 127 && char.charCodeAt(0) <= 159);
 /** Match IP literal syntax without DNS, sockets or a browser navigation. The API also checks usability. */
 const isIpLiteral = (host: string): boolean => {
@@ -117,21 +120,34 @@ export function JoinDetailsDialog({ api, inviteId, name, onClose, sent, notify }
     </Dialog>;
 }
 
-/** Joining a friend's BO2Rust lobby: what happens before any window opens (P4.6). */
-export function PortJoinDialog({ name, confirm, cancel }: { name: string; confirm: () => void; cancel: () => void }) {
+/** SD13 (2026-11-30): a join moves the game window; it never closes this PC's own lobby. */
+export const portJoinTexts = {
+    moves: 'Your BO2Rust game keeps running: its window moves into their lobby. Your own lobby stays open, and Back to my lobby on the BO2Rust page returns you to it.',
+    opens: 'BO2Rust opens your game window first (about 1–2 minutes), then moves it into their lobby. You don\'t type an address or code.',
+} as const;
+
+/** Joining a friend's BO2Rust lobby: what happens before the window moves (P4.6, SD13). */
+export function PortJoinDialog({ name, confirm, cancel, running = false }: { name: string; confirm: () => void; cancel: () => void; running?: boolean }) {
     return <Dialog title={`Join ${name}'s BO2Rust lobby?`} onClose={cancel}>
         <ul className="list">
-            <li>nosblox checks your prepared folder against your Black Ops 2 files and your BO2Rust version against your friend's.</li>
-            <li>It builds the world on this PC (about 1–2 minutes), then opens 1 game window that joins the lobby. You don't type an address or code.</li>
+            <li>nosblox checks your prepared folder and your BO2Rust version against your friend's.</li>
+            <li>{running ? portJoinTexts.moves : portJoinTexts.opens}</li>
         </ul>
         <div className="actions"><button className="btn btn-play" onClick={confirm}>Join</button><button className="btn" onClick={cancel}>Cancel</button></div>
     </Dialog>;
 }
 
-/** How often an open Invites panel checks the relays. */
-export const INVITE_POLL_MS = 90_000;
+/**
+ * How often the app checks the relays for new invites (the Invites panel while open, the rail
+ * otherwise). LX5: at 90 s a fresh invite took up to 90 s to show on the one-PC run of 2026-11-29.
+ */
+export const INVITE_POLL_MS = 15_000;
 /** Faster while an accepted invite waits for its join details (JF7: they took 90 s to show). */
 export const DETAILS_POLL_MS = 5_000;
+/** A live invite from the host whose BO2Rust lobby this PC's window is already in (inThisLobby). */
+export const inLobbyText = "You're in this lobby";
+/** SL2 rule 3: a live joined lobby the window is not in; Join takes it back there. */
+export const joinedText = 'Joined';
 
 export function Invites({ api, revision, open, notify }: { api: LauncherApi; revision: number; open: (id: string) => void; notify: Notify }) {
     const [lists, setLists] = useState<InviteLists>({ hosted: [], received: [] });
@@ -145,15 +161,19 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [partial, setPartial] = useState(false);
     const [checks, setChecks] = useState<Record<string, string>>({});
     const [details, setDetails] = useState<HostedInvite | null>(null);
-    const [joining, setJoining] = useState<ReceivedInvite | null>(null);
+    /** The lobby invite whose join dialog is open, and whether BO2Rust was running here when it opened (SD13). */
+    const [joining, setJoining] = useState<{ invite: ReceivedInvite; running: boolean } | null>(null);
     /** The last SIGNAL_CLOCK_BEHIND refusal; it offers the confirmed clock reset (S7.2b F3). */
     const [clockError, setClockError] = useState<string | null>(null);
     const [confirmReset, setConfirmReset] = useState(false);
     const [resetError, setResetError] = useState('');
+    /** The friend's lobby this PC's BO2Rust window is in, when an invite needs to know (bug 1, 2026-11-30). */
+    const [portSession, setPortSession] = useState<PortSession | null>(null);
     const session = useRef(0);
     const bookRevision = useRef(0);
     const working = useRef(false);
-    const syncRef = useRef<() => Promise<void>>(async () => {});
+    /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
+    const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
     useEffect(() => {
         const request = ++session.current;
@@ -163,13 +183,15 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
         setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
         setClockError(null); setConfirmReset(false); setResetError('');
-        const fail = (e: unknown) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); notifyRef.current(message, 'error'); } };
-        const sync = async () => {
+        // A background poll's error is shown inline only: it repeats every few seconds.
+        const fail = (e: unknown, manual: boolean) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
+        const sync = async (manual = false, diagOp?: string) => {
             if (!current() || working.current) return;
-            working.current = true; setBusy(true); setError('');
+            // A poll keeps the shown error until it succeeds, so the alert does not flicker.
+            working.current = true; setBusy(true); if (manual) setError('');
             const version = bookRevision.current;
             try {
-                const report = await api.syncInvites();
+                const report = await (diagOp ? api.syncInvites(manual, diagOp) : api.syncInvites(manual));
                 const social = await api.getSocial();
                 if (current()) {
                     // A dialog can send while a poll is in flight. Its newer state wins.
@@ -177,11 +199,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
-                    setSnapshot(social); setClockError(null);
+                    setSnapshot(social); setClockError(null); setError('');
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
                     setPartial(syncIncomplete(report.summary));
                 }
-            } catch (e) { fail(e); }
+            } catch (e) { fail(e, manual); }
             finally { if (current()) { working.current = false; setBusy(false); } }
         };
         syncRef.current = sync;
@@ -197,12 +219,33 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 if (!current()) return;
                 setLists(cached); setSnapshot(social); setIdentity(owner);
                 setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
-            } catch (e) { fail(e); }
+            } catch (e) { fail(e, true); } // Once per opening, about the saved invites on this PC.
             finally { if (current()) { setLoading(false); working.current = false; setBusy(false); } }
             if (current() && localIdentity) await sync();
         })();
         return () => { session.current++; clearInterval(timer); };
     }, [api, revision]);
+    // LX5: join details the backend fetched by itself, or sent as host, show at once.
+    useEffect(() => api.onInvitesChanged?.(() => {
+        const request = session.current; const version = bookRevision.current;
+        void api.getInvites().then(next => {
+            if (request === session.current && version === bookRevision.current && !working.current) setLists(next);
+        }, () => undefined);
+    }), [api]);
+    // SL4: match the current session view against the current invite book at render time.
+    const lobbyCheck = mayBeInLobby(lists.received);
+    const [sessionChanges, setSessionChanges] = useState(0);
+    useEffect(() => api.onSessionChanged?.(() => setSessionChanges(n => n + 1)), [api]);
+    useEffect(() => {
+        if (!lobbyCheck) { setPortSession(null); return; }
+        let live = true;
+        void api.getPortStatus(PORT_ID).then(status => { if (live) setPortSession(status.session); }, () => undefined);
+        return () => { live = false; };
+    }, [api, lists.received, lobbyCheck, sessionChanges]);
+    const lobby = lobbyCheck ? joinedLobby(lists.received, portSession) : null;
+    const clock = useMinuteClock();
+    // Every error this panel shows inline (background checks never toast) is a diagnostics record.
+    useEffect(() => { inlineError('invites', error); }, [error]);
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
     useEffect(() => {
         if (!awaitingDetails) return;
@@ -235,33 +278,49 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         finally { if (request === session.current) { working.current = false; setBusy(false); } }
         if (!reset || request !== session.current) return;
         setClockError(null); setError(''); notifyRef.current(clockResetTexts.done, 'success');
-        await syncRef.current();
+        await syncRef.current(true);
+    };
+    /** SD13: the join dialog says whether BO2Rust already runs here (its window then moves). */
+    const askJoin = async (invite: ReceivedInvite) => {
+        const request = session.current;
+        const running = await portRunningHere(api);
+        if (request === session.current) setJoining({ invite, running });
     };
     const clockTimes = clockError === null ? null : clockBehindTimes(clockError);
     const canAct = identity?.kind === 'local';
     const note = inviteIdentityNote(identity);
+    // The minute tick re-renders relative times; the render itself reads the current time.
+    const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
+    const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
+    const stamp = (sentAt: number) => <time className="invite-time" dateTime={isoTime(sentAt)} title={exactTime(sentAt)}>{relativeTime(sentAt, nowSec)}</time>;
+    const meta = (sentAt: number, deadline: number) => { const soon = expiresSoon(deadline, nowSec); return <p className="hint invite-meta">{stamp(sentAt)}{soon && ` · ${soon}`}</p>; };
+    /** History (ended, expired, replaced) sits below the live invites, closed by default. */
+    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string) => entries.length > 0
+        && <details className="invite-earlier"><summary>Earlier ({entries.length})</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
+            <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
     return <section className="panel invites-panel" aria-label="Invites">
-        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => void syncRef.current()}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { const op = diagAction('invites-sync', { page: 'together' }); void syncRef.current(true, op); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
             <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}
             {partial && <p className="hint">Some relays could not be fully checked. Sync again.</p>}
             {!lists.received.length && !lists.hosted.length && <p className="hint">No invites yet.</p>}
-            {lists.received.length > 0 && <><h3>Received</h3><ul className="invite-list">{lists.received.map(invite => {
+            {lists.received.length > 0 && <><h3>Received</h3>{incoming.current.length > 0 && <ul className="invite-list">{incoming.current.map(invite => {
                 const name = person(invite.host, invite.hostNpub); const pkg = title(invite.packageId);
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
-                const ended = ['joined', 'declined', 'revoked', 'expired'].includes(state.state);
-                const expired = !ended && Date.now() / 1000 >= (state.state === 'joinable' ? state.sessionExpiresAt : invite.expiresAt);
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : state.state)}</li>;
+                const when = meta(receivedSentAt(invite), receivedDeadline(invite));
+                if (inThisLobby(invite, lobby)) return <li className="invite-item" key={invite.inviteId}>
+                    <p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}<p className="invite-ready" role="status">{inLobbyText}</p>
+                </li>;
                 return <li className="invite-item" key={invite.inviteId}>
-                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{canAct && <div className="actions"><button className="small-btn" disabled={busy} onClick={() => void act(async () => { const result = await api.respondInvite(invite.inviteId, true); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`)}>Accept</button><button className="small-btn" disabled={busy} onClick={() => void act(async () => received((await api.respondInvite(invite.inviteId, false)).invite), `Invite from ${name} declined.`)}>Not now</button></div>}</>}
-                    {state.state === 'accepted' && <p>Waiting for <bdi>{name}</bdi> to send join details</p>}
-                    {state.state === 'joinable' && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'pending' && <><p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}{canAct && <div className="actions"><button className="small-btn" disabled={busy} aria-label={`Accept ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('accept', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => { const result = await api.respondInvite(invite.inviteId, true, op); received(result.invite); if (view === session.current) open(result.invite.packageId); }, `Invite from ${name} accepted.`); }}>Accept</button><button className="small-btn" disabled={busy} aria-label={`Not now: ${name}'s invite to ${pkg}`} onClick={() => { const op = diagAction('not-now', { page: 'together', corr: invite.inviteId, package: invite.packageId }); void act(async () => received((await api.respondInvite(invite.inviteId, false, op)).invite), `Invite from ${name} declined.`); }}>Not now</button></div>}</>}
+                    {state.state === 'accepted' && <><p>Waiting for <bdi>{name}</bdi> to send join details</p>{when}</>}
+                    {(state.state === 'joinable' || state.state === 'joined') && state.descriptor.join.kind === 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi> is hosting a lobby</p>{when}{state.state === 'joined' && <p className="hint">{joinedText}</p>}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Lobby address">{joinText(state.descriptor.join)}</code>
-                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} onClick={() => setJoining(invite)}>Join</button>
+                        {canAct && <div className="actions">{ready ? <button className="small-btn" disabled={busy} aria-label={`Join ${name}'s lobby in ${pkg}`} onClick={() => { diagAction('join', { page: 'together', corr: invite.inviteId }); void askJoin(invite); }}>Join</button>
                             : <button className="small-btn" disabled={busy} onClick={() => open(invite.packageId)}>Set up {pkg}</button>}</div>}
                     </>}
-                    {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
+                    {state.state === 'joinable' && state.descriptor.join.kind !== 'port-lobby' && <><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{when}<p className={ready ? 'invite-ready' : 'warn-text'}>{compatLabel(invite.compat)}</p>
                         <code className="invite-join" tabIndex={0} aria-label="Join details">{joinText(state.descriptor.join)}</code>
                         {canAct && <div className="actions">{state.descriptor.join.kind === 'address' && <button className="small-btn" disabled={busy} onClick={() => void act(async () => {
                             const join = state.descriptor.join;
@@ -272,17 +331,15 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         {Object.hasOwn(checks, invite.inviteId) && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
                     </>}
                 </li>;
-            })}</ul></>}
-            {lists.hosted.length > 0 && <><h3>Sent</h3><ul className="invite-list">{lists.hosted.map(invite => {
+            })}</ul>}{earlier(incoming.earlier, invite => person(invite.host, invite.hostNpub), invite => title(invite.packageId))}</>}
+            {lists.hosted.length > 0 && <><h3>Sent</h3>{outgoing.current.length > 0 && <ul className="invite-list">{outgoing.current.map(invite => {
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
-                const ended = ['declined', 'revoked', 'expired'].includes(invite.state); const expired = !ended && Date.now() / 1000 >= invite.expiresAt;
-                if (ended || expired) return <li className="hint invite-ended" key={invite.inviteId}><bdi>{pkg}</bdi> · <bdi>{name}</bdi> · {terminalText(expired ? 'expired' : invite.state)}</li>;
                 const automatic = invite.packageId === PORT_ID;
-                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p><p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} onClick={() => setDetails(invite)}>Send join details</button>}<button className="small-btn" disabled={busy} onClick={() => void act(async () => hosted((await api.revokeInvite(invite.inviteId)).invite), `Invite to ${name} revoked.`)}>Revoke</button></div>}
+                return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
+                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
                 </li>;
-            })}</ul></>}
-        </>}{error && <p className="error-text" role="alert">{error}</p>}
+            })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
+        </>}{error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {clockError !== null && canAct && <div className="clock-reset">
             {clockTimes && <p className="hint">{clockResetTexts.times(localTime(clockTimes.wall), localTime(clockTimes.floor))}</p>}
             <button className="small-btn" disabled={busy} onClick={() => { setResetError(''); setConfirmReset(true); }}>{clockResetTexts.action}</button>
@@ -293,10 +350,11 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             <p className="hint">{clockResetTexts.kept}</p>
             <div className="actions"><button className="btn btn-play" onClick={() => void resetClock()}>{clockResetTexts.confirm}</button><button className="btn" onClick={() => setConfirmReset(false)}>{clockResetTexts.cancel}</button></div>
         </Dialog>}
-        {joining && canAct && <PortJoinDialog name={person(joining.host, joining.hostNpub)} cancel={() => setJoining(null)} confirm={() => {
-            const invite = joining; setJoining(null);
-            // The join runs on; the BO2Rust page shows its progress and outcome.
-            void api.joinPort(invite.inviteId, { confirmed: true }).catch(() => undefined);
+        {joining && canAct && <PortJoinDialog name={person(joining.invite.host, joining.invite.hostNpub)} running={joining.running} cancel={() => { diagAction('join-cancel', { page: 'together', corr: joining.invite.inviteId }); setJoining(null); }} confirm={() => {
+            const { invite } = joining; setJoining(null);
+            const op = diagAction('join-confirm', { page: 'together', corr: invite.inviteId, running: joining.running });
+            // The join runs on; the BO2Rust page shows its progress and outcome (Emma, 2026-11-29).
+            startLobbyJoin(api, invite, notifyRef.current, op);
             open(invite.packageId);
         }}/>}
         {details && canAct && <JoinDetailsDialog api={api} inviteId={details.inviteId} name={person(details.invitee, details.inviteeNpub)} onClose={() => setDetails(null)} sent={hosted} notify={notify}/>}

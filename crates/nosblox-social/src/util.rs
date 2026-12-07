@@ -6,6 +6,12 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// `value` plus or minus up to `percent` per cent, at random, so apps behind
+/// one router do not retry a busy relay in step.
+pub fn jitter(value: Duration, percent: u32) -> Duration {
+    crate::busy::jitter(value, percent)
+}
+
 /// Writes `bytes` to `path` via a sibling temp file, fsync, then rename.
 /// Retries the rename briefly on Windows sharing violations (another process,
 /// such as an indexer or antivirus, holding the target open).

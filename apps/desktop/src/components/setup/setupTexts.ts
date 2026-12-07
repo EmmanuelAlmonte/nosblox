@@ -8,6 +8,8 @@ export const itemTexts = {
     kindFor: (games: string) => `for ${games}`,
     gamesJoin: ' + ',
     primary: {
+        checking: 'Checking…',
+        retry: 'Retry',
         setUp: 'Set up',
         play: 'Play',
         fix: 'Fix',
@@ -19,8 +21,6 @@ export const itemTexts = {
         stopping: 'Stopping…',
         opening: 'Opening lobby…',
         ready: 'Ready',
-        /** BO2Rust: until the first port-status arrives. */
-        checking: 'Checking…',
     },
     secondary: { invite: 'Invite', remove: 'Remove' },
     status: {
@@ -335,10 +335,18 @@ export const portTexts = {
         'Play opens your lobby and your game window. Open CUSTOM GAMES in it to start the match. Invite friends on the same network to join.',
     ],
     /** Shown everywhere but on a Mac. */
-    firewallLine: 'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join.',
+    firewallLine: 'Windows may ask to allow t6-session through the firewall. Allow it on private networks so friends can join. Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.',
     testLine: 'The test starts 1 server and 2 game windows on this PC that join each other. Stop ends all three.',
     test: 'Test on this PC (2 windows)',
     starting: 'Starting…',
+    /** From the confirmed Join until the window is in the friend's lobby (SD13: it moves; nothing closes). */
+    joining: "Joining your friend… Your game window moves into their lobby. If BO2Rust wasn't running, it opens first (about 1–2 minutes).",
+    /** SD13: the running window is in a friend's lobby (named when the invite says who). */
+    inLobbyOf: (name: string | null) => name ? `Playing in ${name}'s lobby` : "Playing in a friend's lobby",
+    onMenu: 'On the game menu',
+    ownStaysOpen: 'your own lobby stays open.',
+    home: 'Back to my lobby',
+    goingHome: 'Going back…',
 } as const;
 
 /**
@@ -385,7 +393,7 @@ export const failureTexts = {
         preparedChanged: 'The imported game data changed after it was checked.',
         contractDrift: 'The imported game data was made by another BO2Rust version.',
         elevated: 'nosblox runs as administrator. Start it normally, then try again.',
-        sessionRunning: 'BO2Rust is already running. Stop it first.',
+        sessionRunning: 'BO2Rust is already running on this PC. Stop it first, then try again.',
         serverExited: 'The BO2Rust server closed while it was starting.',
         processStart: 'This PC could not start a BO2Rust program.',
         started: 'The game did not finish starting. The session log has the details.',

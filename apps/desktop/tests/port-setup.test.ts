@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { PORT_ID, PortTasks, idleSession, joinFailureText, plainPath, portError } from '../src/api/ports';
-import { PortChecklist, PortConsent, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
+import { LocalLobbyRoster, PortChecklist, PortConsent, PortPlayControls, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionLabel, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
 import { isValidElement, type ReactElement } from 'react';
 import type { PortScenario, PortStatus } from '../src/api/types';
 import { DEV_MODE_KEY, readDevMode, writeDevMode } from '../src/devMode';
@@ -30,7 +30,7 @@ const cliStop = { package: 'bo2rust', stopped: true, exits: [{ role: 'server', c
 const folders = { source: 'C:\\Users\\you\\Documents\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II', assetsDir: 'C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\assets' };
 
 const noop = () => {};
-const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, remove: noop, ...over });
+const actions = (over: Partial<PortActions> = {}): PortActions => ({ saveFolder: async () => {}, build: noop, approve: noop, importFolder: noop, play: noop, test: noop, stop: noop, home: noop, remove: noop, ...over });
 function render(view: PortView, options: { phase?: PortPhase; problem?: PortProblem | null; notice?: string; devMode?: boolean; selected?: PortStepKey } = {}): string {
     return renderToStaticMarkup(React.createElement(PortChecklist, {
         view, phase: options.phase ?? null, problem: options.problem ?? null, notice: options.notice ?? '', devMode: options.devMode ?? false,
@@ -168,6 +168,14 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         expect(button(page, 'Play')).toBeNull();
         expect(page).not.toContain('Join code');
     });
+    it('keeps Stop available when the session host is gone', async () => {
+        const view = await mockView('hosting');
+        view.status.session.hostLost = true;
+        const page = render(view);
+        expect(page).toContain('The session host ended. Stop the remaining game before playing again.');
+        expect(button(page, 'Stop')).toEqual({ disabled: false });
+        expect(page).not.toContain('friends can join with an invite');
+    });
     it('joining, joined and a failed join', async () => {
         const joining = render(await mockView('joining'));
         expect(joining).toContain('<b>Joining:</b> Connecting to your friend at 192.168.1.20:52144… Building the world can take 1–2 minutes.');
@@ -176,7 +184,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         view.status.session.join = { state: 'admitted' };
         expect(render(view)).toContain(html("<b>Joined:</b> Joined your friend's lobby at 192.168.1.20:52144."));
         const failed = render(await mockView('join-failed'));
-        expect(failed).toContain(html("Can't reach your friend's PC. Use the same network; the host may need to allow BO2Rust in Windows Firewall."));
+        expect(failed).toContain(html("Can't reach your friend's lobby. It may have closed: ask your friend for a new invite. Otherwise, use the same network; the host may need to allow BO2Rust in Windows Firewall."));
         expect(failed).toContain('role="alert"');
         expect(button(failed, 'Play')).toEqual({ disabled: false });
     });
@@ -192,6 +200,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         const page = render(await mockView('ready'));
         expect(page).toContain('Play opens your lobby and your game window.');
         expect(page).toContain('Windows may ask to allow <code>t6-session</code> through the firewall.');
+        expect(page).toContain('Windows asks once: nosblox runs its BO2Rust server from one fixed path, so updates do not ask again.');
         expect(page).not.toContain('2 game windows');
         expect(page).not.toContain('<dialog');
         expect(render(await mockView('ready'), { devMode: true })).toContain('The test starts 1 server and 2 game windows on this PC');
@@ -319,6 +328,32 @@ describe('BO2Rust page rules', () => {
         expect(droppedName('new.thing')).toBe('new.thing');
         expect(sessionText({ ...idleSession(), running: true, kind: 'play' })).toBe('1 server and 2 game windows on this PC (Developer mode).');
         expect(sessionText({ ...idleSession(), running: true, kind: 'host', address: '192.168.1.20:52144' })).toBe('friends can join with an invite.');
+        // SD13: the window moved; this PC's own lobby still runs.
+        const away = { ...idleSession(), running: true, kind: 'host' as const, address: '192.168.1.20:52144', connection: { state: 'remote' as const, server: '192.168.1.30:4567', player: 2 } };
+        expect(sessionLabel(away, 'Alex')).toBe("Playing in Alex's lobby ·");
+        expect(sessionLabel(away)).toBe("Playing in a friend's lobby ·");
+        expect(sessionText(away)).toBe('your own lobby stays open.');
+        expect(sessionLabel({ ...away, connection: { state: 'menu', server: null, player: null } })).toBe('On the game menu ·');
+        expect(sessionLabel({ ...away, connection: { state: 'own', server: away.address, player: 0 } })).toBe('In your lobby ·');
+        // macOS blocked the join (control.rs): the text names the setting, not the session log.
+        expect(joinFailureText('LOCAL_NETWORK_BLOCKED')).toContain('press Stop, then Play');
+        expect(joinFailureText('LOCAL_NETWORK_BLOCKED')).toContain('Privacy & Security > Local Network and turn on nosblox');
+        for (const id of ['JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'LOCAL_NETWORK_BLOCKED', 'SWITCH_TIMEOUT', 'SWITCH_UNSUPPORTED'])
+            expect(joinFailureText(id)).not.toBe(joinFailureText('OTHER'));
+    });
+    it('SD13: Back to my lobby shows only while the running window is away', () => {
+        const view = (connection: PortStatus['session']['connection']): PortView => ({
+            status: { ...cliStatus(), session: { ...idleSession(), running: true, id: 's-2', kind: 'host', address: '192.168.1.20:52144', connection } },
+            folders, lobbyHost: 'Alex',
+        });
+        const html = (connection: PortStatus['session']['connection'], home?: () => void) =>
+            renderToStaticMarkup(React.createElement(PortPlayControls, { view: view(connection), phase: null, devMode: false, play: noop, test: noop, stop: noop, home }));
+        const away = html({ state: 'remote', server: '192.168.1.30:4567', player: 2 }, noop);
+        expect(away).toContain('Playing in Alex&#x27;s lobby');
+        expect(away).toContain('Back to my lobby');
+        expect(html({ state: 'menu', server: null, player: null }, noop)).toContain('Back to my lobby');
+        expect(html({ state: 'own', server: '192.168.1.20:52144', player: 0 }, noop)).not.toContain('Back to my lobby');
+        expect(html(null, noop)).not.toContain('Back to my lobby');
     });
     it('tells listeners about every action that starts, until they unsubscribe', async () => {
         const tasks = new PortTasks();
@@ -391,7 +426,7 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', address: '192.168.1.20:52144' });
         await api.stopPort(PORT_ID);
     });
-    it("joins a friend's BO2Rust lobby from a joinable invite and marks it joined once admitted", async () => {
+    it("joins a friend's BO2Rust lobby from a joinable invite: opens the own lobby, moves its window and marks it joined", async () => {
         const api = new MockApi(0, { now: () => 1_000_000 });
         api.setPortScenario('ready');
         const invite = (await api.getInvites()).received.find(entry => entry.packageId === PORT_ID)!;
@@ -401,10 +436,9 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect(JSON.stringify(invite)).not.toMatch(/code|protocol|prepared/);
         await expect(api.joinPort(invite.inviteId, { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         await expect(api.joinPort('f'.repeat(32), { confirmed: true })).rejects.toThrow('SIGNAL_FLOW');
-        expect(await api.joinPort(invite.inviteId, { confirmed: true })).toEqual({ package: 'bo2rust', sessionId: 'example-session-3', inviteId: invite.inviteId });
-        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'join', join: { state: 'joining' } });
-        await new Promise(resolve => setTimeout(resolve, 5));
-        expect((await api.getPortStatus(PORT_ID)).session.join).toEqual({ state: 'admitted' });
+        const joined = await api.joinPort(invite.inviteId, { confirmed: true });
+        expect(joined).toMatchObject({ package: 'bo2rust', sessionId: 'example-session-2', op: 'join', state: 'admitted', inviteId: invite.inviteId });
+        expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', connection: { state: 'remote', server: joined.server } });
         expect((await api.getInvites()).received.find(entry => entry.inviteId === invite.inviteId)!.state.state).toBe('joined');
         // A BO2Rust invite you sent never takes typed join details.
         const sent = (await api.getInvites()).hosted.find(entry => entry.packageId === PORT_ID)!;
@@ -449,6 +483,58 @@ describe('TauriApi: BO2Rust commands', () => {
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel: class {} } } });
         return { api: new TauriApi(), invoke };
     }
+    it('SD13: a join waits for a Play still opening, then moves its window; nothing is stopped', async () => {
+        const cliJoin = { package: 'bo2rust', sessionId: 's-2', op: 'join', state: 'admitted', server: '192.168.1.30:4567', inviteId: '4'.repeat(32) };
+        const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };
+        const { api, invoke } = host({ port_stop: cliStop, port_join: cliJoin });
+        let finishHost!: () => void;
+        invoke.mockImplementationOnce(() => new Promise(resolve => { finishHost = () => resolve(cliHost); }));
+        const hosting = api.hostPort(PORT_ID, { confirmed: true });
+        const joined = api.joinPort('4'.repeat(32), { confirmed: true });
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        const names = () => invoke.mock.calls.map(call => call[0]);
+        // The lobby is still opening: the join waits; nothing is stopped.
+        expect(names()).toEqual(['port_host']);
+        finishHost();
+        expect(await hosting).toEqual(cliHost);
+        expect(await joined).toEqual(cliJoin);
+        expect(names()).toEqual(['port_host', 'port_join']);
+        expect(invoke.mock.calls[1]).toEqual(['port_join', { inviteId: '4'.repeat(32), confirmed: true }]);
+        // A build is never waited for: the join reports PORT_BUSY.
+        const { api: other, invoke: otherInvoke } = host({ port_join: cliJoin });
+        otherInvoke.mockImplementationOnce(() => new Promise<never>(() => {}));
+        void other.preparePort(PORT_ID, { confirmed: true });
+        await expect(other.joinPort('4'.repeat(32), { confirmed: true })).rejects.toThrow(/^PORT_BUSY/);
+        expect(otherInvoke.mock.calls.map(call => call[0])).toEqual(['port_prepare']);
+    });
+    it('SD13: Back to my lobby and Leave send only the package and the op', async () => {
+        const cliHome = { package: 'bo2rust', sessionId: 's-2', op: 'home', state: 'admitted', server: '192.168.1.20:52144' };
+        const { api, invoke } = host({ port_switch: cliHome });
+        expect(await api.switchPort(PORT_ID, 'home')).toEqual(cliHome);
+        await expect(api.switchPort(PORT_ID, 'stop' as 'home')).rejects.toThrow(/^UNKNOWN_SWITCH/);
+        expect(invoke.mock.calls).toEqual([['port_switch', { package: 'bo2rust', op: 'home' }]]);
+    });
+    it.each(['getPortStatus', 'getPortFolders'] as const)('%s can retry an IPC call that never returned', async method => {
+        vi.useFakeTimers();
+        try {
+            const { api, invoke } = host({});
+            let resolveLate!: (value: unknown) => void;
+            invoke.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
+            const first = api[method](PORT_ID);
+            const expired = expect(first).rejects.toThrow('Checking BO2Rust took too long.');
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expired;
+
+            const result = method === 'getPortStatus' ? cliStatus() : folders;
+            invoke.mockResolvedValueOnce(result);
+            await expect(api[method](PORT_ID)).resolves.toEqual(result);
+            resolveLate({});
+            await expect(api[method](PORT_ID)).resolves.toEqual(result);
+            expect(invoke).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it('sends only the package id, the folder kind and path, and explicit consent', async () => {
         const cliImport = { package: 'bo2rust', prepared: cliStatus().prepared };
         const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };
@@ -503,4 +589,18 @@ describe('TauriApi: BO2Rust commands', () => {
         const catalog = await api.listCatalog();
         expect(catalog.map(p => p.id)).toEqual(['bo2rust']);
     });
+});
+
+it('marks only the local window seat as you in an owned lobby', () => {
+    const session: PortStatus['session'] = {
+        ...idleSession(), running: true, kind: 'host',
+        lobby: { phase: 'lobby', max: 8, host: 1, players: [{ seat: 1, name: 'Alex' }, { seat: 9, name: 'Alex' }] },
+        connection: { state: 'own', server: '127.0.0.1:28960', player: 1 },
+    };
+    const home = renderToStaticMarkup(React.createElement(LocalLobbyRoster, { session }));
+    expect(home).toContain('<bdi>Alex</bdi> (you)');
+    expect(home.match(/\(you\)/g)).toHaveLength(1);
+    expect(home).toContain('2 of 8');
+    const away = { ...session, connection: { ...session.connection!, state: 'remote' as const } };
+    expect(renderToStaticMarkup(React.createElement(LocalLobbyRoster, { session: away }))).not.toContain('(you)');
 });

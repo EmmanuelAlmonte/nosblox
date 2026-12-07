@@ -36,7 +36,7 @@ const builtPort = (approved: boolean): PortStatus => ({
 describe('fact derivation: SkyCraft-like package', () => {
     it('lists the checks in 4.4 order from the package and its plan', () => {
         const facts = deriveCheckFacts({ pkg: skycraft, plan: plan() });
-        expect(facts.map(f => f.kind)).toEqual(['hash', 'licence', 'capabilities', 'approval', 'blocklist', 'review']);
+        expect(facts.map(f => f.kind)).toEqual(['hash', 'capabilities', 'approval', 'blocklist', 'review']);
         const hash = one(facts, 'hash');
         expect(hash).toMatchObject({ label: 'Hash pinned', tone: 'recorded', blocks: false });
         expect(hash.details).toContainEqual({ label: 'SHA-256', value: skycraft.sha256, code: true });
@@ -44,8 +44,8 @@ describe('fact derivation: SkyCraft-like package', () => {
         // The pin date does not reach the window: it says so instead of borrowing another date.
         expect(hash.details).toContainEqual({ label: 'Recorded on', value: 'Not recorded', code: false });
         expect(hash.details.map(d => d.value)).toEqual(expect.arrayContaining(['SKSE: no file matching its pin on this PC yet', 'Address Library: no file matching its pin on this PC yet']));
-        expect(one(facts, 'licence')).toMatchObject({ label: 'Licence: MIT', tone: 'recorded' });
-        expect(one(facts, 'licence').details).toContainEqual({ label: 'Notices', value: 'Not recorded', code: false });
+        // No licence badge or row: Emma asked for no licence text in the app (2026-12-01).
+        expect(byKind(facts, 'licence')).toEqual([]);
         // The example reports list network, process-start, dynamic-code and native-library; one archive was read only in part.
         const caps = one(facts, 'capabilities');
         expect(caps.label).toBe('Capabilities: network · runs programs · loads code while running · loads native libraries · downloads at run time');
@@ -78,7 +78,7 @@ describe('fact derivation: SkyCraft-like package', () => {
 describe('fact derivation: BO2Rust-like port', () => {
     it('takes approval and reports from port-status, and the build fact from evidence', () => {
         const facts = deriveCheckFacts({ pkg: bo2, port: builtPort(false) });
-        expect(facts.map(f => f.kind)).toEqual(['hash', 'licence', 'build', 'capabilities', 'approval', 'blocklist', 'review']);
+        expect(facts.map(f => f.kind)).toEqual(['hash', 'build', 'capabilities', 'approval', 'blocklist', 'review']);
         expect(one(facts, 'build').details).toEqual([{ label: 'Commit', value: '5211c776e89616b8694ce2e3301f390d29bb899d', code: true }]);
         // Built from the pinned commit is not "Rebuilt and matched" and is never labelled as such.
         expect(facts.some(f => /rebuilt|matched/i.test(f.label))).toBe(false);
@@ -105,7 +105,7 @@ describe('missing data produces no invented badge', () => {
     const facts = deriveCheckFacts({ pkg: bare() });
     it('shows "not recorded" states and omits badges that need data', () => {
         expect(facts.map(f => [f.kind, f.label])).toEqual([
-            ['hash', 'Hash pin not recorded'], ['licence', 'Licence not recorded'], ['capabilities', 'Capabilities: not read yet'],
+            ['hash', 'Hash pin not recorded'], ['capabilities', 'Capabilities: not read yet'],
             ['approval', 'Needs your approval'], ['blocklist', 'Blocklist not checked yet'], ['review', 'Not reviewed'],
         ]);
         expect(byKind(facts, 'source')).toEqual([]);
@@ -156,7 +156,7 @@ describe('blocklisted and revoked', () => {
     });
     it('escapes and bounds remote text', () => {
         const facts = deriveCheckFacts({ pkg: bare({ licence: 'MIT‮', sha256: sha('ab') }), records: [{ kind: 'revocation', sha256: sha('ab'), reason: 'x'.repeat(500), date: 'd' }] });
-        expect(one(facts, 'licence').label).toBe('Licence: MIT\\u{202E}');
+        expect(byKind(facts, 'licence')).toEqual([]);
         expect(one(facts, 'revoked').label.length).toBeLessThan(100);
     });
 });

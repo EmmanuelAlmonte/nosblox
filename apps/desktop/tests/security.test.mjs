@@ -7,7 +7,7 @@ describe('mock runtime boundary', () => {
   const config = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
   const manifest = readFileSync(new URL('../src-tauri/Cargo.toml', import.meta.url), 'utf8');
   // The one plugin is the Windows folder picker (ADR 0017): Windows-only and pinned.
-  it('uses an independent workspace with no core dependency and only the Windows folder-picker plugin', () => { expect(manifest).toContain('[workspace]'); expect(manifest).not.toMatch(/nosblox-core/); const plugins = manifest.split('\n').filter(line => line.includes('tauri-plugin') && !line.trimStart().startsWith('#')); expect(plugins).toEqual(["[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]"]); expect(manifest).toContain("[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]\nversion = \"=2.8.4\"\ndefault-features = false\n"); });
+  it('uses the local core and keeps the only Tauri plugin Windows-only', () => { expect(manifest).toContain('[workspace]'); expect(manifest).toContain('nosblox-core = { path = "../../../crates/nosblox-core" }'); const plugins = manifest.split('\n').filter(line => line.includes('tauri-plugin') && !line.trimStart().startsWith('#')); expect(plugins).toEqual(["[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]"]); expect(manifest).toContain("[target.'cfg(windows)'.dependencies.tauri-plugin-dialog]\nversion = \"=2.8.4\"\ndefault-features = false\n"); });
   it('has minimum window size and bundles no installer', () => { expect(config.app.windows[0]).toMatchObject({ minWidth: 1024, minHeight: 640, width: 1280, height: 800 }); expect(config.bundle.active).toBe(false); });
   it('grants only local core IPC with no plugins or remote capabilities', () => { const capability = JSON.parse(readFileSync(new URL('../src-tauri/capabilities/mock-window.json', import.meta.url), 'utf8')); expect(capability.permissions).toEqual(['core:default']); expect(config.app.withGlobalTauri).toBe(true); expect(capability.remote).toBeUndefined(); const rust = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8'); expect(rust).toContain("invoke_handler"); expect(rust).not.toMatch(/reqwest/); expect(rust.match(/\.plugin\(/g) ?? []).toHaveLength(1); expect(rust).toContain("#[cfg(windows)]\n    let builder = builder.plugin(tauri_plugin_dialog::init());"); });
   // Tauri's IPC origins (ipc:, and http://ipc.localhost on Windows) are its only connections; without them macOS WebKit never delivers command replies.
@@ -22,8 +22,9 @@ describe('mock runtime boundary', () => {
       const inspected = file.endsWith('mockSocial.ts')
         ? text.replace("const exampleSignerAuthUrl = 'https://signer.example.test/approve';", '') : text;
       expect(inspected, file).not.toMatch(/\bfetch\s*\(|new (WebSocket|XMLHttpRequest)|https:\/\/|window\.open\(|navigator\.credentials|type="file"|from ['"]@tauri/);
-      // Copy lives in the identity settings and in the tip dialog (Copy invoice) only.
-      if (!/(SocialSettings|ZapDialog)\.tsx$/.test(file)) expect(text, file).not.toMatch(/navigator\.clipboard/);
+      // Copy lives in the identity settings, the tip dialog (Copy invoice) and Copy my key (the
+      // public npub only, under a RELAY_RESTRICTED error).
+      if (!/(SocialSettings|ZapDialog|CopyMyKey)\.tsx$/.test(file)) expect(text, file).not.toMatch(/navigator\.clipboard/);
     }
   });
   it('keeps social secrets out of logs, URLs and browser storage', () => {

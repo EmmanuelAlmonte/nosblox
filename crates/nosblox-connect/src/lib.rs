@@ -129,6 +129,15 @@ fn routing_candidate(bind: SocketAddr, destination: SocketAddr, port: u16) -> Op
     let socket = UdpSocket::bind(bind).ok()?;
     socket.connect(destination).ok()?;
     let mut addr = socket.local_addr().ok()?;
+    // A full-tunnel VPN owns the default route: its point-to-point address is
+    // private too, but no other PC on the LAN can reach it (LX9, 2026-11-30: a Mac
+    // with an IPsec VPN hosted at 10.99.0.147 instead of its Wi-Fi 10.0.0.118).
+    // Use the broadcast LAN interface's private IPv4 instead.
+    if let IpAddr::V4(ip) = addr.ip()
+        && let Some(lan) = interfaces::lan_instead_of_tunnel(ip)
+    {
+        addr.set_ip(IpAddr::V4(lan));
+    }
     let scope = classify(addr.ip());
     if !matches!(
         scope,
@@ -142,6 +151,123 @@ fn routing_candidate(bind: SocketAddr, destination: SocketAddr, port: u16) -> Op
         scope,
         source: CandidateSource::RoutingLookup,
     })
+}
+
+mod interfaces {
+    use super::{AddressScope, classify};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    /// When `routed` sits on a point-to-point (tunnel) interface, the private IPv4
+    /// of the first up, running, broadcast, non-loopback interface (by name), if
+    /// any. `None` keeps the routed address.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    pub(super) fn lan_instead_of_tunnel(routed: Ipv4Addr) -> Option<Ipv4Addr> {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: getifaddrs fills `list` with a linked list we free below; every
+        // pointer is read only while the list is alive.
+        if unsafe { libc::getifaddrs(&mut list) } != 0 {
+            return None;
+        }
+        let mut entries = vec![];
+        let mut cursor = list;
+        while !cursor.is_null() {
+            // SAFETY: `cursor` is a node of the list returned above.
+            let entry = unsafe { &*cursor };
+            cursor = entry.ifa_next;
+            if entry.ifa_addr.is_null() {
+                continue;
+            }
+            // SAFETY: ifa_addr is non-null and points at a sockaddr.
+            let family = unsafe { (*entry.ifa_addr).sa_family } as i32;
+            if family != libc::AF_INET {
+                continue;
+            }
+            // SAFETY: AF_INET means the sockaddr is a sockaddr_in.
+            let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
+            let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+            // SAFETY: ifa_name is a NUL-terminated C string owned by the list.
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
+                .to_string_lossy()
+                .into_owned();
+            entries.push((name, entry.ifa_flags, ip));
+        }
+        // SAFETY: frees the list getifaddrs allocated; no pointer outlives it.
+        unsafe { libc::freeifaddrs(list) };
+        choose(routed, &entries)
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn lan_instead_of_tunnel(_routed: Ipv4Addr) -> Option<Ipv4Addr> {
+        None
+    }
+
+    /// The pure rule behind [`lan_instead_of_tunnel`] (`flags` are `IFF_*` bits).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn choose(
+        routed: Ipv4Addr,
+        entries: &[(String, u32, Ipv4Addr)],
+    ) -> Option<Ipv4Addr> {
+        const UP: u32 = 0x1;
+        const BROADCAST: u32 = 0x2;
+        const LOOPBACK: u32 = 0x8;
+        const POINTOPOINT: u32 = 0x10;
+        const RUNNING: u32 = 0x40;
+        let tunnel = entries
+            .iter()
+            .any(|(_, flags, ip)| *ip == routed && flags & POINTOPOINT != 0);
+        if !tunnel {
+            return None;
+        }
+        let mut lan: Vec<_> = entries
+            .iter()
+            .filter(|(_, flags, ip)| {
+                flags & (UP | RUNNING | BROADCAST) == UP | RUNNING | BROADCAST
+                    && flags & (LOOPBACK | POINTOPOINT) == 0
+                    && classify(IpAddr::V4(*ip)) == AddressScope::Private
+            })
+            .collect();
+        lan.sort_by(|a, b| a.0.cmp(&b.0));
+        lan.first().map(|(_, _, ip)| *ip)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn e(name: &str, flags: u32, ip: [u8; 4]) -> (String, u32, Ipv4Addr) {
+            (name.into(), flags, Ipv4Addr::from(ip))
+        }
+
+        #[test]
+        fn a_tunnel_route_uses_the_lan_interface() {
+            let entries = [
+                e("lo0", 0x1 | 0x8 | 0x40, [127, 0, 0, 1]),
+                e("en0", 0x1 | 0x2 | 0x40, [10, 0, 0, 118]),
+                e("ipsec0", 0x1 | 0x10 | 0x40, [10, 99, 0, 147]),
+            ];
+            assert_eq!(
+                choose(Ipv4Addr::new(10, 99, 0, 147), &entries),
+                Some(Ipv4Addr::new(10, 0, 0, 118))
+            );
+        }
+
+        #[test]
+        fn a_lan_route_is_kept_and_no_lan_means_no_change() {
+            let entries = [
+                e("en0", 0x1 | 0x2 | 0x40, [192, 168, 1, 5]),
+                e("utun3", 0x1 | 0x10 | 0x40, [100, 64, 0, 2]),
+            ];
+            assert_eq!(choose(Ipv4Addr::new(192, 168, 1, 5), &entries), None);
+            let only_tunnel = [e("ipsec0", 0x1 | 0x10 | 0x40, [10, 99, 0, 147])];
+            assert_eq!(choose(Ipv4Addr::new(10, 99, 0, 147), &only_tunnel), None);
+            let down_lan = [
+                e("en0", 0x2, [10, 0, 0, 118]),
+                e("ipsec0", 0x1 | 0x10 | 0x40, [10, 99, 0, 147]),
+            ];
+            assert_eq!(choose(Ipv4Addr::new(10, 99, 0, 147), &down_lan), None);
+        }
+    }
 }
 
 /// Stable parsing error codes.

@@ -12,6 +12,7 @@ use nosblox_core::{
 use serde_json::{Value, json};
 mod blocklist;
 mod bridge;
+mod diag;
 mod fetch;
 mod hub;
 mod ports;
@@ -115,6 +116,11 @@ enum Action {
         /// request on stdin, at most 4 KiB (ports-m4.md JF3, SD9).
         #[arg(long)]
         join_stdin: bool,
+        /// `launch bo2rust --player-name=<name>`: this PC's in-game name (the
+        /// player's nosblox name); cleaned to printable ASCII, at most 24 characters
+        /// (ports-m4.md SD12). Without it the seat name stays.
+        #[arg(long)]
+        player_name: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -122,6 +128,30 @@ enum Action {
     /// join code; only the desktop backend reads it (ports-m4.md JF2, SD8).
     PortInvite {
         package: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// In-game invites of the running lobby host's window (ports-m4.md SD15): mirrors
+    /// the `nosblox-port-ingame/v1` offers on stdin (at most 4 KiB; empty stdin reads
+    /// answers only) into `control/invites.json` and takes the window's answers.
+    /// Prints only JSON, for the desktop backend.
+    PortIngame {
+        package: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Moves the running lobby host's game window to a friend's lobby (`--join`, the
+    /// `nosblox-port-join/v1` request on stdin, at most 4 KiB), back to its own lobby
+    /// (`--home`) or to the menu (`--leave`), without restarting anything
+    /// (`bo2rust-client-control/v1`, ports-m4.md SD13).
+    PortSwitch {
+        package: String,
+        #[arg(long)]
+        join: bool,
+        #[arg(long)]
+        home: bool,
+        #[arg(long)]
+        leave: bool,
         #[arg(long)]
         json: bool,
     },
@@ -255,6 +285,11 @@ enum Action {
         #[command(subcommand)]
         command: release::ReleaseAction,
     },
+    /// This machine's diagnostics (docs/design/diagnostics.md): `diag export`.
+    Diag {
+        #[command(subcommand)]
+        command: diag::DiagAction,
+    },
     #[command(name = "__session-keeper", hide = true)]
     SessionKeeper {
         #[arg(long)]
@@ -318,9 +353,34 @@ enum ComponentAction {
     },
 }
 fn main() {
-    if let Err(error) = run(Cli::parse()) {
+    // First: a panic anywhere below (also in the session host) leaves an `app.panic`
+    // record once `diag::start` has set up the sink (docs/design/diagnostics.md 4.1).
+    nosblox_diag::install_panic_hook();
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.format(&mut Cli::command()).exit());
+    let diagnostics = diag::start(&matches, diag_data_dir(&cli).as_deref());
+    let result = run(cli);
+    diag::exit(&diagnostics, &result);
+    if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+/// The data folder this run's diagnostics go to: the one `run` uses. Commands that
+/// use no data folder (and `diag export`, which only reads) write no records.
+fn diag_data_dir(cli: &Cli) -> Option<PathBuf> {
+    match &cli.command {
+        Action::Games
+        | Action::Validate { .. }
+        | Action::Diag { .. }
+        | Action::Catalog { view: None, .. }
+        | Action::Components {
+            command: ComponentAction::List { json: false },
+        } => None,
+        _ => cli.data_dir.clone().or_else(|| util::data_dir().ok()),
     }
 }
 fn print_json(value: impl serde::Serialize) -> Result<()> {
@@ -402,6 +462,17 @@ fn print_kept_game_additions(ledger: &deploy::Ledger) {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // Reads files only; needs no catalog, so it runs from any build on any machine.
+    if let Action::Diag {
+        command: diag::DiagAction::Export { since, corr, grep },
+    } = &cli.command
+    {
+        let data = match &cli.data_dir {
+            Some(path) => path.clone(),
+            None => util::data_dir()?,
+        };
+        return diag::export(&data, since.as_deref(), corr.as_deref(), grep.as_deref());
+    }
     let catalog = cli
         .catalog_dir
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
@@ -682,6 +753,7 @@ fn run(cli: Cli) -> Result<()> {
             host,
             lan_address,
             join_stdin,
+            player_name,
             json,
         } => {
             if package == ports::PORT_PACKAGE {
@@ -693,14 +765,15 @@ fn run(cli: Cli) -> Result<()> {
                     &engine.data_dir,
                     game_dir.as_deref(),
                     mode,
+                    player_name.as_deref(),
                     yes,
                     json,
                 );
             }
-            if host || lan_address.is_some() || join_stdin {
+            if host || lan_address.is_some() || join_stdin || player_name.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED_OPTION",
-                    "--host, --lan-address and --join-stdin apply only to launch bo2rust",
+                    "--host, --lan-address, --join-stdin and --player-name apply only to launch bo2rust",
                 ));
             }
             require_skycraft(&package)?;
@@ -1133,8 +1206,22 @@ fn run(cli: Cli) -> Result<()> {
         },
         Action::Updates { json } => hub::updates(&catalog, &engine, json),
         Action::Stop { package, json } => ports::stop(&catalog, &engine.data_dir, &package, json),
+        Action::PortSwitch {
+            package,
+            join,
+            home,
+            leave,
+            json,
+        } => {
+            // The friend's request is read and checked before anything else.
+            let request = ports::switch_mode(join, home, leave)?;
+            ports::switch(&catalog, &engine.data_dir, &package, request, json)
+        }
         Action::PortInvite { package, json } => {
             ports::invite(&catalog, &engine.data_dir, &package, json)
+        }
+        Action::PortIngame { package, json } => {
+            ports::ingame(&catalog, &engine.data_dir, &package, json)
         }
         Action::PortStatus {
             package,
@@ -1191,6 +1278,7 @@ fn run(cli: Cli) -> Result<()> {
         Action::Games
         | Action::Catalog { .. }
         | Action::Validate { .. }
+        | Action::Diag { .. }
         | Action::Prepare { .. }
         | Action::UserFile { .. }
         | Action::Release { .. }
@@ -1550,8 +1638,23 @@ fn prepare_port(
     let record = runtime::check_launch(data, &package)?;
     // The native approval gate returned success.
     reports::append_lineage(data, &package.id, &view.collected.slots, &mut io::stderr());
+    // The rev-independent launch folder gets the approved outputs now; while a
+    // session runs it keeps the old ones and the next launch updates it. The
+    // output is the same on every run (no list of copied files).
+    let active = match nosblox_core::ports::active::activate(&package, data) {
+        Ok(report) => {
+            json!({"updated":true,"dir":report.dir,"rev":report.rev})
+        }
+        Err(error) => {
+            eprintln!(
+                "Launch folder not updated ({}: {}); the next launch updates it.",
+                error.code, error.message
+            );
+            json!({"updated":false,"code":error.code})
+        }
+    };
     print_json(
-        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
+        json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"active":active,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
     )
 }
 fn require_skycraft(id: &str) -> Result<()> {

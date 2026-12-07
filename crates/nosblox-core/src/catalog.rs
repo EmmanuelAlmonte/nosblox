@@ -1460,11 +1460,11 @@ mod tests {
             "e2761bd9edd7ed4c399d6176106b977803686e89"
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
-        // macos.md MP6: BO2Rust main with mac-native and mac-audio (after JF0's launcher-join and P1/P2).
-        assert_eq!(runtime.rev, "5211c776e89616b8694ce2e3301f390d29bb899d");
+        // Session lifecycle §7, approved in the 2026-12-04 consolidation.
+        assert_eq!(runtime.rev, "b135b2fab0322575ee4f1292534410cbe1982e72");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
-            && p.checked_on == "2026-10-26"));
+            && p.checked_on == "2026-12-04"));
         // Earlier observations, including Emma's slice 1 pin (E2) and the JF0 pin, stay on record.
         for commit in [
             "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",

@@ -9,10 +9,11 @@ import { MockZap } from './mockZap';
 import { MockInvites } from './mockInvites';
 import type { Compat, InviteLists, Join } from './types';
 import type { SignalScenario } from './types';
-import type { ActionConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortTask } from './types';
-import { PORT_ID, PortTasks, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
+import type { ActionConfirmation, PortJoinConfirmation, PortFolderKind, PortFolders, PortHostResult, PortImportResult, PortJoinResult, PortLaunchResult, PortOutput, PortPrepareResult, PortScenario, PortStatus, PortStopResult, PortSwitchResult, PortTask } from './types';
+import { PORT_ID, PortTasks, afterOpening, emptyPortStatus, examplePortDiffs, examplePortEvidence, examplePortFolders, examplePortReports, exampleGameDir, exampleOutputs, examplePrepared, exampleSource, idleSession } from './ports';
 import { joinability, missingGameMessage, primaryAction, routePayment, splitTip, validateSettings, visibilityText } from './policy';
 import { ComponentFileError, fileName, plainMessages } from './components';
+import type { AppLifecycleHandlers } from './types';
 import type { Component, ComponentScan, DeploymentState, FileDropHandlers, FoundComponentFile, InstallPlan, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, ReviewState, ScanOptions, Scenario, ScenarioControl, Settings, TipInput, TipRecipient } from './types';
 const copy = <T,>(value: T): T => structuredClone(value);
 const terminalInstall: DeploymentState[] = ['fresh', 'restored', 'rolled-back'];
@@ -149,7 +150,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     }
     async getPortFolders(id: string): Promise<PortFolders> { await this.read(); this.checkPort(id); return copy(this.portFolders); }
     /** Mock mode reads no folder; it only requires an absolute drive path without "..", like the host's first check. */
-    async setPortFolder(id: string, kind: PortFolderKind, path: string): Promise<PortFolders> {
+    async setPortFolder(id: string, kind: PortFolderKind, path: string, _diagOp?: string): Promise<PortFolders> {
         await this.read();
         this.checkPort(id);
         const folder = typeof path === 'string' ? path.trim() : '';
@@ -162,7 +163,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         else this.portFolders.source = folder;
         return copy(this.portFolders);
     }
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[] }): Promise<PortPrepareResult> {
+    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult> {
         const approve = options?.approve;
         return this.portTasks.run(id, approve ? 'approving' : 'building', async () => {
             this.checkPort(id);
@@ -237,24 +238,57 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, sessionId: 'example-session-2', address: exampleLobby };
         });
     }
-    /** Joins a joinable BO2Rust invite from the preview book. The example join is admitted shortly after. */
-    joinPort(inviteId: string, confirmation: ActionConfirmation): Promise<PortJoinResult> {
+    /**
+     * Joins a joinable BO2Rust invite from the preview book, as the backend does (SD13): the
+     * running lobby's window moves into the friend's lobby; with no game running, the lobby
+     * opens first. A Test session cannot move. The invite reads joined at once.
+     */
+    async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
+        const opening = afterOpening(this.portTasks);
+        if (opening) await opening;
         return this.portTasks.run(PORT_ID, 'joining', async () => {
             if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first');
             await this.read();
             const invite = (await this.inviteApi.getInvites()).received.find(entry => entry.inviteId === inviteId);
-            if (!invite || invite.state.state !== 'joinable' || invite.state.descriptor.join.kind !== 'port-lobby')
+            // SL2 rule 2: joinable, or a live joined invite (joining again from it).
+            const now = Math.floor(Date.now() / 1000);
+            const usable = invite && (invite.state.state === 'joinable' || (invite.state.state === 'joined' && now < invite.state.sessionExpiresAt && now < invite.expiresAt));
+            if (!invite || !usable || (invite.state.state !== 'joinable' && invite.state.state !== 'joined') || invite.state.descriptor.join.kind !== 'port-lobby')
                 throw new Error('SIGNAL_FLOW: this invite cannot be joined');
             if (invite.compat?.status !== 'ready') throw new Error('PREPARED_MISMATCH: this invite needs a matching BO2Rust (CLI exit 1)');
-            this.checkPrepared();
+            if (this.port.session.running && this.port.session.kind !== 'host')
+                throw new Error('SWITCH_UNSUPPORTED: Session example-session-1 is not a lobby host (CLI exit 1)');
+            // Only a new lobby needs the setup checks (they refuse a running session, as Play does).
+            if (!this.port.session.running) {
+                this.checkPrepared();
+                await this.wait();
+                this.port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
+            }
             const join = invite.state.descriptor.join;
-            const session = { ...idleSession(), running: true, id: 'example-session-3', kind: 'join' as const, address: `${join.host}:${join.port}`, join: { state: 'joining' } as PortStatus['session']['join'] };
-            this.port.session = session;
-            setTimeout(() => { if (this.port.session === session) { session.join = { state: 'admitted' }; void this.inviteApi.markJoined(inviteId).catch(() => undefined); } }, this.latency);
-            return { package: PORT_ID, sessionId: 'example-session-3', inviteId };
+            const server = `${join.host}:${join.port}`;
+            this.port.session = { ...this.port.session, connection: { state: 'remote', server, player: 2 } };
+            await this.inviteApi.markJoined(inviteId).catch(() => undefined);
+            this.emitSessionChanged();
+            return { package: PORT_ID, sessionId: this.port.session.id ?? 'example-session-2', op: 'join', state: 'admitted', server, inviteId };
         });
     }
-    stopPort(id: string): Promise<PortStopResult> {
+    /** The running lobby's window back home or to the menu; its lobby keeps running. */
+    switchPort(id: string, op: 'home' | 'leave', _diagOp?: string): Promise<PortSwitchResult> {
+        return this.portTasks.run(id, 'switching', async () => {
+            this.checkPort(id);
+            if (op !== 'home' && op !== 'leave') throw new Error('UNKNOWN_SWITCH: choose home or leave');
+            await this.wait();
+            const session = this.port.session;
+            if (!session.running || session.kind !== 'host') throw new Error('SESSION_NOT_RUNNING: No bo2rust game is running (CLI exit 1)');
+            const connection = op === 'home'
+                ? { state: 'own' as const, server: session.address, player: 0 }
+                : { state: 'menu' as const, server: null, player: null };
+            this.port.session = { ...session, connection };
+            this.emitSessionChanged();
+            return { package: PORT_ID, sessionId: session.id ?? 'example-session-2', op, state: op === 'home' ? 'admitted' : 'left', server: connection.server };
+        });
+    }
+    stopPort(id: string, _diagOp?: string): Promise<PortStopResult> {
         return this.portTasks.run(id, 'stopping', async () => {
             this.checkPort(id);
             await this.wait();
@@ -262,8 +296,33 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, stopped: true, exits: [{ role: 'server', code: 0 }, { role: 'client', code: 0 }, { role: 'client', code: 0 }] };
         });
     }
+    /** SL4 rule 2 listeners: `emitSessionChanged` plays the backend watcher's `ports://session-changed`. */
+    private sessionListeners = new Set<() => void>();
+    onSessionChanged(listener: () => void): () => void {
+        this.sessionListeners.add(listener);
+        return () => { this.sessionListeners.delete(listener); };
+    }
+    /** EXAMPLE DATA: the backend's `ports://session-changed` (the mock's own moves send it too). */
+    emitSessionChanged(): void { for (const listener of [...this.sessionListeners]) listener(); }
+    /** SL1 listeners. Mock mode has no window to close: `emitAppLifecycle` plays the backend's events. */
+    private lifecycle = new Set<AppLifecycleHandlers>();
+    onAppLifecycle(handlers: AppLifecycleHandlers): () => void {
+        this.lifecycle.add(handlers);
+        return () => { this.lifecycle.delete(handlers); };
+    }
+    /** EXAMPLE DATA: the backend's `lifecycle://stays-open` or `lifecycle://quit-asked`. */
+    emitAppLifecycle(event: 'stays-open' | 'quit-asked'): void {
+        for (const handlers of [...this.lifecycle]) {
+            if (event === 'stays-open') handlers.staysOpen();
+            else handlers.quitAsked();
+        }
+    }
+    /** SL1 rule 3: stops a running example session; mock mode never exits. */
+    async stopGameAndQuit(diagOp?: string): Promise<void> {
+        if (this.port.session.running) await this.stopPort(PORT_ID, diagOp);
+    }
     /** Mock mode deletes nothing: the runtime and the prepared folder read as gone; saves are named kept unless chosen. */
-    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean }): Promise<PortRemoveResult> {
+    removePort(id: string, options: { confirmed: boolean; removeSaves: boolean; diagOp?: string }): Promise<PortRemoveResult> {
         if (!options?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm the removal first.'));
         return this.portTasks.run(id, 'removing', async () => {
             this.checkPort(id);
@@ -479,10 +538,11 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     async listFriends() { await this.read(); return this.review === 'empty' ? [] : copy(friendFixtures.map(friend => ({ ...friend, ...(friend.packageId ? { joinability: this.packageJoinability(friend.packageId) } : {}) }))); }
     async getInvites() { await this.read(); const book = await this.inviteApi.getInvites(); return this.review === 'empty' ? { hosted: [], received: [] } : book; }
     async syncInvites() { await this.read(); return this.inviteApi.syncInvites(); }
-    async sendInvite(friend: string, packageId: string, note?: string) { await this.read(); return this.inviteApi.sendInvite(friend, packageId, note); }
-    async respondInvite(id: string, accept: boolean) { await this.read(); return this.inviteApi.respondInvite(id, accept); }
+    // `diagOp` is accepted like the desktop's; mock mode writes no diagnostics.
+    async sendInvite(friend: string, packageId: string, note?: string, _diagOp?: string) { await this.read(); return this.inviteApi.sendInvite(friend, packageId, note); }
+    async respondInvite(id: string, accept: boolean, _diagOp?: string) { await this.read(); return this.inviteApi.respondInvite(id, accept); }
     async sendJoinDetails(id: string, join: Join) { await this.read(); return this.inviteApi.sendJoinDetails(id, join); }
-    async revokeInvite(id: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
+    async revokeInvite(id: string, _diagOp?: string) { await this.read(); return this.inviteApi.revokeInvite(id); }
     async markJoined(id: string) { await this.read(); return this.inviteApi.markJoined(id); }
     async resetSignalClockFloor(confirmed: true) { await this.wait(); return this.inviteApi.resetSignalClockFloor(confirmed); }
     async joinCandidates(port: number) { await this.read(); return this.inviteApi.joinCandidates(port); }

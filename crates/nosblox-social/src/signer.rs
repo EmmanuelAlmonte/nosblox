@@ -44,13 +44,17 @@ impl EventSigner {
             Self::Local(keys) => unsigned.clone().finalize(keys).map_err(|_| {
                 SocialError::new(ErrorCode::Internal, "The update could not be signed.")
             })?,
-            Self::Remote { session, .. } => session
-                .lock()
-                .await
-                .0
-                .sign_event_async(unsigned.clone())
-                .await
-                .map_err(crate::remote::map_error)?,
+            Self::Remote { session, .. } => {
+                let session = session.lock().await;
+                let started = std::time::Instant::now();
+                let signed = session
+                    .0
+                    .sign_event_async(unsigned.clone())
+                    .await
+                    .map_err(crate::remote::map_error);
+                remote::log_signer(&session.0, "sign_event", started, signed.as_ref().err()).await;
+                signed?
+            }
         };
         check_signed(owner, &unsigned, &event)?;
         Ok(event)
@@ -96,10 +100,13 @@ impl EventSigner {
 }
 
 async fn confirm(client: &NostrConnect, config: &SocialConfig) -> Result<PublicKey> {
-    tokio::time::timeout(config.signer_timeout, client.get_public_key_async())
+    let started = std::time::Instant::now();
+    let user = tokio::time::timeout(config.signer_timeout, client.get_public_key_async())
         .await
-        .map_err(|_| remote::unreachable())?
-        .map_err(remote::map_error)
+        .map_err(|_| remote::unreachable())
+        .and_then(|result| result.map_err(remote::map_error));
+    remote::log_signer(client, "get_public_key", started, user.as_ref().err()).await;
+    user
 }
 
 fn mismatch() -> SocialError {

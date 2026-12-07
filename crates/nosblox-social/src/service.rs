@@ -1,8 +1,9 @@
 //! Relay I/O for identity and friends. The social relay client never holds a signer.
 
 use crate::auth::{
-    RelayAuth, SIGN_IN_REFUSED, every_relay_needs_sign_in, needs_sign_in, send_with_sign_in,
+    RelayAuth, SIGN_IN_REFUSED, every_relay_refused, needs_sign_in, send_with_sign_in,
 };
+use crate::diag::{self, rec};
 use crate::relays::{
     mentions_private_relay_beside, validate_relay_entry, validate_relay_list, validate_relay_url,
 };
@@ -24,6 +25,7 @@ use crate::{
     RelayAuthReport, RelayEntry, RelayFailure, Result, SocialConfig, SocialError, SocialSnapshot,
     SyncReport, parse_public_key,
 };
+use nosblox_diag::{Level, enabled, key, text};
 use nostr::event::{Event, EventBuilder, FinalizeUnsignedEvent, Kind, Tag, UnsignedEvent};
 use nostr::filter::Filter;
 use nostr::key::PublicKey;
@@ -31,9 +33,11 @@ use nostr::message::{RelayMessage, SubscriptionId};
 use nostr::types::Timestamp;
 use nostr_sdk::client::Client;
 use nostr_sdk::relay::{Relay, RelayNotification, RelayStatus};
+use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::future::poll_fn;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
@@ -54,6 +58,8 @@ pub struct SocialService {
     /// `zap-lab` build) unless a test passed another to
     /// `start_with_zap_client`.
     pub(crate) zap: ZapFlow,
+    /// The client's relay logger (docs/design/diagnostics.md 4.2).
+    logger: crate::diag::Logger,
 }
 
 struct SigningState {
@@ -115,13 +121,15 @@ impl SocialService {
             social: store.load(&identity.public_key())?,
             privacy,
         };
-        let policy = ConnectionPolicy::new(config.timeout);
+        let policy = ConnectionPolicy::new(config.timeout).labelled("social");
         let client = Client::builder()
             .websocket_transport(PolicyTransport::new(
                 policy.clone(),
                 TransportLimits::Social,
             ))
+            .monitor(crate::diag::monitor())
             .build();
+        let logger = crate::diag::Logger::start(&client, "social");
         let signer = match &identity {
             LoadedIdentity::Local(keys) => Some(EventSigner::Local(keys.clone())),
             LoadedIdentity::Remote(remote) => Some(EventSigner::remote(remote, &config, auth)?),
@@ -142,6 +150,7 @@ impl SocialService {
                 signer,
                 confirmed: false,
             }),
+            logger,
         };
         let startup = service.policy.scope();
         {
@@ -149,6 +158,7 @@ impl SocialService {
             if let Err(error) = service.reconcile(&state).await {
                 service.policy.shutdown().await;
                 service.client.shutdown().await;
+                service.logger.finish().await;
                 return Err(error);
             }
         }
@@ -180,6 +190,127 @@ impl SocialService {
 
     /// Fetches the owner's kinds 0, 3, 10002, then kind 0 for every contact.
     pub async fn sync(&self) -> Result<SyncReport> {
+        let started = Instant::now();
+        let result = self.sync_inner().await;
+        match &result {
+            Ok(report) => self.log_friends_sync(report, started).await,
+            Err(error) => rec(
+                Level::Warn,
+                "friends.sync",
+                None,
+                json!({"code": error.code, "error": text(&error.to_string()), "ms": diag::ms(started)}),
+            ),
+        }
+        result
+    }
+
+    /// `friends.sync`: contacts and resolved profiles; at debug also which
+    /// contacts follow back (one extra relay read per sync, made only while
+    /// diagnostics record debug, as on the development machines).
+    async fn log_friends_sync(&self, report: &SyncReport, started: Instant) {
+        if !enabled(Level::Info) {
+            return;
+        }
+        let state = self.state.lock().await;
+        let contacts: Vec<PublicKey> = state
+            .social
+            .contacts_event
+            .as_ref()
+            .map(contacts_from_event)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(pk, _, _)| pk)
+            .collect();
+        let resolved = contacts
+            .iter()
+            .filter(|pk| state.social.profiles.contains_key(&pk.to_hex()))
+            .count();
+        let read = self.urls(&state, true, false);
+        drop(state);
+        let owner = self.identity.public_key();
+        let checked = enabled(Level::Debug);
+        let mut follows_back = BTreeSet::new();
+        let mut back_failed = 0;
+        let chunks = if checked {
+            contacts.chunks(PROFILE_FETCH_CHUNK).collect()
+        } else {
+            vec![]
+        };
+        for chunk in chunks {
+            let (events, answered, _) = self
+                .fetch(
+                    read.clone(),
+                    Filter::new()
+                        .authors(chunk.iter().copied())
+                        .kind(Kind::ContactList)
+                        .pubkey(owner),
+                )
+                .await;
+            if answered.is_empty() {
+                back_failed += 1;
+            }
+            for event in events {
+                if chunk.contains(&event.pubkey)
+                    && event.kind == Kind::ContactList
+                    && event.verify().is_ok()
+                    && contacts_from_event(&event)
+                        .iter()
+                        .any(|(pk, _, _)| *pk == owner)
+                {
+                    follows_back.insert(event.pubkey);
+                }
+            }
+        }
+        let short = |keys: Vec<&PublicKey>| -> Vec<String> {
+            let mut keys: Vec<String> = keys.into_iter().map(|k| key(&k.to_hex())).collect();
+            keys.sort();
+            keys
+        };
+        let mutual = short(
+            contacts
+                .iter()
+                .filter(|pk| follows_back.contains(pk))
+                .collect(),
+        );
+        let one_way = short(
+            contacts
+                .iter()
+                .filter(|pk| !follows_back.contains(pk))
+                .collect(),
+        );
+        let (followers, mutual, one_way) = if checked {
+            (json!(follows_back.len()), json!(mutual), json!(one_way))
+        } else {
+            (Value::Null, Value::Null, Value::Null)
+        };
+        rec(
+            Level::Info,
+            "friends.sync",
+            None,
+            json!({
+                "key": key(&owner.to_hex()),
+                "contacts": contacts.len(), "followers": followers,
+                "mutual": mutual, "one_way": one_way,
+                "follow_back_checked": checked && back_failed == 0,
+                "profiles_resolved": resolved,
+                "relays": {
+                    "answered": report.answered.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                    "failed": report.failed.iter().map(|f| json!({
+                        "url": diag::url(&f.url), "error": text(&f.error),
+                    })).collect::<Vec<_>>(),
+                },
+                "ms": diag::ms(started),
+            }),
+        );
+        rec(
+            Level::Debug,
+            "friends.sync",
+            None,
+            json!({"contact_keys": short(contacts.iter().collect())}),
+        );
+    }
+
+    async fn sync_inner(&self) -> Result<SyncReport> {
         let mut state = self.state.lock().await;
         // A cancelled earlier sync can leave uncommitted entries in the SDK
         // pool even though its scope restored admission. Repair before reads.
@@ -196,10 +327,8 @@ impl SocialService {
             )
             .await;
         if answered.is_empty() {
-            return Err(
-                every_relay_needs_sign_in(failed.iter().map(|f| f.error.as_str()))
-                    .unwrap_or_else(|| unreachable(ErrorCode::RelayUnreachable)),
-            );
+            return Err(every_relay_refused(failed.iter().map(|f| f.error.as_str()))
+                .unwrap_or_else(|| unreachable(ErrorCode::RelayUnreachable)));
         }
         let mut next = state.clone();
         // Contacts must be offered before their profiles.
@@ -233,11 +362,15 @@ impl SocialService {
     }
 
     pub async fn follow(&self, target: &str, petname: Option<String>) -> Result<PublishReport> {
-        self.edit_follows(target, petname, true).await
+        let result = self.edit_follows(target, petname, true).await;
+        log_follow("friends.follow", target, &result);
+        result
     }
 
     pub async fn unfollow(&self, target: &str) -> Result<PublishReport> {
-        self.edit_follows(target, None, false).await
+        let result = self.edit_follows(target, None, false).await;
+        log_follow("friends.unfollow", target, &result);
+        result
     }
 
     pub async fn update_profile(&self, edit: ProfileEdit) -> Result<PublishReport> {
@@ -441,6 +574,7 @@ impl SocialService {
         if let Some(signer) = self.signer.lock().await.signer.take() {
             signer.shutdown().await;
         }
+        self.logger.finish().await;
     }
 
     fn require_signer(&self) -> Result<()> {
@@ -595,11 +729,22 @@ impl SocialService {
         // the validated effective/discovery entries checked by reconcile.
         self.policy.extend_allowed(urls);
         for url in urls {
-            self.client
+            if self
+                .client
                 .add_relay(url.as_str())
-                .connect_timeout(self.config.timeout)
+                .connect_timeout(crate::transport::connect_timeout(self.config.timeout))
+                .retry_interval(crate::transport::RECONNECT_RETRY)
+                .adjust_retry_interval(false)
                 .await
-                .map_err(|_| internal())?;
+                .map_err(|_| internal())?
+            {
+                rec(
+                    Level::Debug,
+                    "relay.add",
+                    None,
+                    json!({"url": diag::url(url), "client": "social"}),
+                );
+            }
         }
         self.client.connect().await;
         Ok(())
@@ -673,6 +818,12 @@ impl SocialService {
                     .remove_relay(url)
                     .await
                     .map_err(|_| internal())?;
+                rec(
+                    Level::Debug,
+                    "relay.remove",
+                    None,
+                    json!({"url": diag::url(url.as_str()), "client": "social"}),
+                );
             }
         }
         Ok(())
@@ -683,6 +834,9 @@ impl SocialService {
         urls: BTreeSet<String>,
         filter: Filter,
     ) -> (Vec<Event>, Vec<String>, Vec<RelayFailure>) {
+        let fetch_started = Instant::now();
+        let purpose = self.fetch_purpose(&filter);
+        let mut timings = HashMap::new();
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
         for url in urls {
@@ -692,6 +846,7 @@ impl SocialService {
             let reported_url = url.clone();
             let auth = self.auth.clone();
             let handle = tasks.spawn(async move {
+                let relay_started = Instant::now();
                 // Client::fetch_events hides stream errors; use each explicit relay instead.
                 let result = tokio::time::timeout(timeout, async {
                     let relay = client
@@ -720,7 +875,11 @@ impl SocialService {
                     }
                 })
                 .await;
-                (url, result)
+                let events = match &result {
+                    Ok(Ok(events)) => Some(events.len()),
+                    _ => None,
+                };
+                (url, result, (diag::ms(relay_started), events))
             });
             pending.insert(handle.id(), reported_url);
         }
@@ -728,12 +887,21 @@ impl SocialService {
         let mut answered = Vec::new();
         let mut failed = Vec::new();
         while let Some(result) = tasks.join_next_with_id().await {
-            if let Ok((id, (url, result))) = result {
+            if let Ok((id, (url, result, timing))) = result {
                 pending.remove(&id);
+                timings.insert(url.clone(), timing);
                 match result {
                     Ok(Ok(got)) => {
+                        crate::busy::note_answered(&url);
                         events.extend(got);
                         answered.push(url);
+                    }
+                    Ok(Err(error)) if crate::busy::is_rate_limited(&error) => {
+                        crate::busy::note_rate_limited(&url);
+                        failed.push(RelayFailure {
+                            url,
+                            error: crate::busy::RATE_LIMITED.into(),
+                        });
                     }
                     Ok(Err(error)) => failed.push(RelayFailure { url, error }),
                     Err(_) => failed.push(RelayFailure {
@@ -752,7 +920,49 @@ impl SocialService {
         }
         answered.sort();
         failed.sort_by(|a, b| a.url.cmp(&b.url));
+        let relays: Vec<_> = answered
+            .iter()
+            .map(|url| (url, None))
+            .chain(failed.iter().map(|f| (&f.url, Some(text(&f.error)))))
+            .map(|(url, error)| {
+                let (ms, events) = timings.get(url).copied().unwrap_or((0, None));
+                json!({
+                    "url": diag::url(url), "answered": error.is_none(), "events": events,
+                    "error": error, "ms": ms,
+                })
+            })
+            .collect();
+        rec(
+            if answered.is_empty() {
+                Level::Warn
+            } else {
+                Level::Info
+            },
+            "relay.fetch",
+            None,
+            json!({
+                "purpose": purpose, "client": "social", "relays": relays,
+                "events": events.len(), "truncated": false, "ms": diag::ms(fetch_started),
+            }),
+        );
         (events, answered, failed)
+    }
+
+    /// What a social read asks for: `own:<kinds>` for the owner's events,
+    /// else `others:<kinds>` (contacts' profiles, a follow target, …).
+    fn fetch_purpose(&self, filter: &Filter) -> String {
+        let owner = self.identity.public_key();
+        let own = filter
+            .authors
+            .as_ref()
+            .is_some_and(|authors| authors.len() == 1 && authors.contains(&owner));
+        let kinds: Vec<&str> = filter
+            .kinds
+            .iter()
+            .flatten()
+            .map(|kind| diag::kind_name(*kind))
+            .collect();
+        format!("{}:{}", if own { "own" } else { "others" }, kinds.join("+"))
     }
 
     async fn base(&self, state: &ServiceState, kind: Kind, follows: bool) -> Result<ServiceState> {
@@ -763,11 +973,20 @@ impl SocialService {
             )
             .await;
         if answered.is_empty() {
-            return Err(unreachable(if follows {
-                ErrorCode::FollowsUnknown
-            } else {
-                ErrorCode::RelayUnreachable
-            }));
+            // A relay that refuses this account is said as such; otherwise the
+            // follow-list or unreachable error stays as it was.
+            return Err(every_relay_refused(failed.iter().map(|f| f.error.as_str()))
+                .filter(|error| {
+                    error.code == ErrorCode::RelayRestricted
+                        || (error.code == ErrorCode::RelayRateLimited && !follows)
+                })
+                .unwrap_or_else(|| {
+                    unreachable(if follows {
+                        ErrorCode::FollowsUnknown
+                    } else {
+                        ErrorCode::RelayUnreachable
+                    })
+                }));
         }
         let mut next = state.clone();
         let mut rejected = Vec::new();
@@ -810,6 +1029,7 @@ impl SocialService {
     ) -> Result<(Vec<String>, Vec<RelayFailure>)> {
         // One gate for every owner publication, before any task can send EVENT.
         validate_owner_publication(event, &urls, private)?;
+        let publish_started = Instant::now();
         let mut tasks = JoinSet::new();
         let mut pending = HashMap::new();
         for url in urls {
@@ -871,15 +1091,34 @@ impl SocialService {
                 });
             }
         }
+        rec(
+            if accepted.is_empty() {
+                Level::Warn
+            } else {
+                Level::Info
+            },
+            "relay.publish",
+            None,
+            json!({
+                "purpose": diag::kind_name(event.kind), "client": "social",
+                "event": diag::short(&event.id.to_hex()), "kind": event.kind.as_u16(),
+                "accepted_by": accepted.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                "rejected_by": rejected.iter().map(|f| json!({
+                    "url": diag::url(&f.url), "error": text(&f.error),
+                })).collect::<Vec<_>>(),
+                "ms": diag::ms(publish_started),
+            }),
+        );
         if accepted.is_empty() {
             return Err(
-                every_relay_needs_sign_in(rejected.iter().map(|f| f.error.as_str()))
-                    .unwrap_or_else(|| {
+                every_relay_refused(rejected.iter().map(|f| f.error.as_str())).unwrap_or_else(
+                    || {
                         SocialError::new(
                             ErrorCode::PublishFailed,
                             "No relay accepted the update. Your saved information has not changed.",
                         )
-                    }),
+                    },
+                ),
             );
         }
         accepted.sort();
@@ -930,10 +1169,10 @@ impl SocialService {
             .unwrap_or_default();
         let mut authors: Vec<_> = contacts.into_iter().map(|(pk, _, _)| pk).collect();
         for follower in state.social.followers.keys() {
-            if let Ok(pk) = PublicKey::from_hex(follower) {
-                if !authors.contains(&pk) {
-                    authors.push(pk);
-                }
+            if let Ok(pk) = PublicKey::from_hex(follower)
+                && !authors.contains(&pk)
+            {
+                authors.push(pk);
             }
         }
         for chunk in authors.chunks(PROFILE_FETCH_CHUNK) {
@@ -1103,6 +1342,34 @@ async fn fetch_once(
     Err(Some("The relay disconnected before answering.".to_string()))
 }
 
+/// `friends.follow` / `friends.unfollow`.
+fn log_follow(event: &str, target: &str, result: &Result<PublishReport>) {
+    let target = parse_public_key(target)
+        .map(|pk| key(&pk.to_hex()))
+        .unwrap_or_else(|_| "invalid".into());
+    match result {
+        Ok(report) => rec(
+            Level::Info,
+            event,
+            None,
+            json!({
+                "key": target,
+                "changed": !report.accepted_by.is_empty(),
+                "published": report.accepted_by.iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
+                "rejected": report.rejected_by.iter().map(|f| json!({
+                    "url": diag::url(&f.url), "error": text(&f.error),
+                })).collect::<Vec<_>>(),
+            }),
+        ),
+        Err(error) => rec(
+            Level::Warn,
+            event,
+            None,
+            json!({"key": target, "code": error.code, "error": text(&error.to_string())}),
+        ),
+    }
+}
+
 fn validate_owner_publication(
     event: &Event,
     urls: &BTreeSet<String>,
@@ -1241,6 +1508,7 @@ mod tests {
                 signer: Some(EventSigner::Local(keys.clone())),
                 confirmed: false,
             }),
+            logger: crate::diag::Logger::default(),
         };
         for kind in [Kind::Metadata, Kind::ContactList, Kind::RelayList] {
             for position in 0..4 {
@@ -1375,6 +1643,7 @@ mod tests {
                 signer: Some(EventSigner::Local(keys.clone())),
                 confirmed: false,
             }),
+            logger: crate::diag::Logger::default(),
         };
         assert_eq!(
             service.urls(&state, true, false),

@@ -110,6 +110,9 @@ impl Fixture {
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_nosblox"))
+            // These tests check that a command writes nothing in the data folder;
+            // its diagnostics (docs/design/diagnostics.md) are tested in diag_cli.rs.
+            .env("NOSBLOX_DIAG", "off")
             .arg("--data-dir")
             .arg(self.data())
             .arg("--catalog-dir")
@@ -249,7 +252,30 @@ fn prepare_builds_requires_approval_then_only_approves() {
         serde_json::from_slice(&fs::read(fixture.runtime().join("runtime.json")).unwrap()).unwrap();
     assert_eq!(record["outputs"], value["outputs"]);
 
-    // Already approved: no flag needed any more.
+    // Approval fills the rev-independent launch folder (`active/`), and each of
+    // its files holds the approved bytes.
+    assert_eq!(value["active"]["updated"], true);
+    assert_eq!(value["active"]["rev"], fixture.rev.as_str());
+    let active = fixture
+        .runtime()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("active");
+    assert_eq!(
+        PathBuf::from(value["active"]["dir"].as_str().unwrap()),
+        active
+    );
+    for output in outputs {
+        let path = active.join(output["path"].as_str().unwrap());
+        assert_eq!(
+            nosblox_core::util::sha256_file(&path).unwrap(),
+            output["sha256"].as_str().unwrap()
+        );
+    }
+
+    // Already approved: no flag needed any more; the same output.
     let output = fixture.prepare(&repo, &["--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let again: Value = serde_json::from_slice(&output.stdout).unwrap();

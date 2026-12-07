@@ -145,9 +145,12 @@ export class MockInvites implements InviteApi {
     async markJoined(id: string): Promise<ReceivedInvite> {
         return this.serial(async guard => {
             await this.identity('mutate'); const invite = this.received(id);
+            const now = this.now();
+            // SL2 rule 2: marking a live joined invite again changes nothing.
+            if (invite.state.state === 'joined' && now < invite.state.sessionExpiresAt && now < invite.expiresAt) return copy(invite);
             if (invite.state.state !== 'joinable') return fail('SIGNAL_FLOW', 'This invite is not joinable.');
             guard();
-            invite.state = { state: 'joined', descriptor: invite.state.descriptor };
+            invite.state = { state: 'joined', descriptor: invite.state.descriptor, sessionExpiresAt: invite.state.sessionExpiresAt };
             invite.compat = this.compatibility(invite.state.descriptor); return copy(invite);
         });
     }

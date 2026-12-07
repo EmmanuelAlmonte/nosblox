@@ -54,6 +54,69 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/5211c776e89616b8694ce2e3301f390d29bb899d",
       "checked_on": "2026-10-26",
       "note": "docs/design/macos.md MP6: the BO2Rust main merge of mac-audio (gate mac-audio-4) on top of mac-native (gate mac-native-1): Metal backend, portable recorded paths, the Mac user data folder and Core Audio sound on macOS. Since d60deaa7 the launch contract files (crates/t6-prepare/src/recipe.rs, t6-client launch.rs, t6-session main.rs) are unchanged (git diff empty) and T6_PROTOCOL is 43; t6-prepare changed only seed import refusals. Pushed to origin main. NOTICE exists and assigns no project code licence; README has no licence grant."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "a0388aaef2ec248a70c299d6d21432eb5b9a9f61",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/a0388aaef2ec248a70c299d6d21432eb5b9a9f61",
+      "checked_on": "2026-11-30",
+      "note": "5211c776 plus one commit (branch nosblox/max-players, local only, not on origin): a t6-session --lobby server seats up to 8 players (the authority limit) instead of the prepared Raid profile's 2, and --max-players N (1..=8) overrides, so three players can join one lobby (Emma, 2026-11-30: PC 1 and both Macs in one session). Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/7cbe70247ccdbf25e4fae5d34cbfb21aef7fb7df",
+      "checked_on": "2026-11-30",
+      "note": "a0388aae plus two commits (branch nosblox/runtime-switch, local only, not on origin): a running t6-client --frontend obeys <session>/control/ (bo2rust-client-control/v1, derived from its --connected path) to join a friend's lobby, return to its own lobby or leave, without restarting; each target gets its own join code, the lobby-host token goes only to its own server, and a remote lobby that ends sends the player back to their own lobby instead of exiting (Emma, 2026-11-30: no game restart to join). Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "a99fe320a51676b4a553f67fa3f274c73ef93c6d",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/a99fe320a51676b4a553f67fa3f274c73ef93c6d",
+      "checked_on": "2026-11-30",
+      "note": "7cbe7024 plus two commits (branch nosblox/runtime-switch, local only, not on origin): a --lobby t6-session tolerates isolated overrun batches (resync and log; still fails on one lag over 3 s, over 5 s in total or more than 4 overruns per minute) instead of ending the match after one slow batch; peer-drop warnings print before a failure exit (LX7 live run 2026-11-30: PC 1's lobby server exited after a guest left mid-match). Launch arguments and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "e6daf32152360e2feb27ee3892ba83f32e80a15a",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/e6daf32152360e2feb27ee3892ba83f32e80a15a",
+      "checked_on": "2026-11-30",
+      "note": "a99fe320 plus three commits (branch nosblox/runtime-switch, local only, not on origin): a reachable t6-session bind logs its exe path (aa954d3c); client and lobby server print DIAG JSON lines (docs/design/diagnostics.md section 5: connections, admissions, rejections, lobby and match state, control commands, stalls, exits); control commands accept an optional trace field. Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 43."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "ae427ba1c9252aac1788fea8e073265363e1ccf1",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/ae427ba1c9252aac1788fea8e073265363e1ccf1",
+      "checked_on": "2026-12-01",
+      "note": "e6daf321 plus Free-for-All (branch nosblox/ffa, local only, not on origin; Emma 2026-12-01): game mode dm playable in the lobby (design docs/designs/gamemode-ffa.md, 8 implementation commits, 2 review-fix commits), DIAG server.kill and match end lines. Launch arguments and prepared bytes unchanged (dm uses the TDM entity mask; prepared folder 1167dc4b stays valid); T6_PROTOCOL 44."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "20a2a0fc00ba08c364e0c1f538245bc09e658a11",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/20a2a0fc00ba08c364e0c1f538245bc09e658a11",
+      "checked_on": "2026-12-01",
+      "note": "ae427ba1 plus in-game invites (branch nosblox/invites, local only, not on origin; Emma 2026-12-01): the window reads control/invites.json, draws the invite panel on every screen with JOIN (F7) and DISMISS (F6), and writes control/answer-<seq>.json (design docs/designs/ingame-invites.md, independent review ingame-invites.review.md). Launch arguments, receipt roles and prepared bytes unchanged (prepared folder 1167dc4b stays valid); T6_PROTOCOL 44."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "b135b2fab0322575ee4f1292534410cbe1982e72",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/b135b2fab0322575ee4f1292534410cbe1982e72",
+      "checked_on": "2026-12-04",
+      "note": "20a2a0fc plus SL3 on local nosblox/invites. The lobby server writes t6-lobby-state/v1 and failed window admissions report errno and monotonic milliseconds. Launch arguments, prepared input and T6_PROTOCOL 44 are unchanged. Independent review and offline fixture evidence are recorded in docs/designs/nosblox-sl3.review.md in BO2Rust. Live acceptance and native-hash approval are pending."
     }
   ],
   "status": {
@@ -102,7 +165,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "5211c776e89616b8694ce2e3301f390d29bb899d",
+      "rev": "b135b2fab0322575ee4f1292534410cbe1982e72",
       "build": {
         "tool": "cargo",
         "args": [

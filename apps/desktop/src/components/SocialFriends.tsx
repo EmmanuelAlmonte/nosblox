@@ -3,12 +3,14 @@ import type { Contact, Identity, PublishReport, SocialApi, SocialSnapshot, SyncR
 import { contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { socialErrorMessage } from '../api/socialErrors';
 import { Dialog } from './shared';
+import { CopyMyKey } from './CopyMyKey';
 import './social.css';
 import './social-friends.css';
 import './zap.css';
 import { PresenceStatus } from './PresenceStatus';
 import { presenceErrorMessage } from '../api/socialErrors';
 import type { ContactPresence } from '../api/types';
+import { action as diagAction, inlineError } from '../diag';
 import { appearOfflineSwitch, presenceTexts, useAppearOffline } from './PresenceSettings';
 
 /** Friends are mutual follows. A one-way follow stays a follow (multiplayer-m3.md D6). */
@@ -51,6 +53,8 @@ export function avatarTint(pubkey: string): number {
 }
 export const avatarInitial = (contact: Contact): string => named(contact) ? (Array.from(contactName(contact))[0] ?? '?').toUpperCase() : '?';
 const SEARCH_THRESHOLD = 8;
+/** The profile's display-name limit (nosblox-social MAX_NAME_CHARS). Games show at most 24 plain characters of it (ports-m4.md SD12). */
+const MAX_OWN_NAME = 64;
 
 export function SocialFriends({ api, revision, settings, changed, tip }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
@@ -71,6 +75,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
     const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
+    const [ownName, setOwnName] = useState('');
     const status = useAppearOffline(api, identity, revision);
     const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
@@ -111,11 +116,16 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     }, [api, revision]);
     // The test harness renders without a DOM, so the ref can stay empty.
     useEffect(() => { if (adding) targetInput.current?.focus?.(); }, [adding]);
-    const act = async (action: 'sync' | 'follow' | 'unfollow', addBack?: Contact) => {
+    useEffect(() => { inlineError('friends', error); }, [error]);
+    const act = async (action: 'sync' | 'follow' | 'unfollow' | 'name', addBack?: Contact) => {
+        diagAction(action === 'follow' ? 'add-friend' : action === 'sync' ? 'friends-sync' : action === 'name' ? 'set-name' : 'unfollow', { page: 'together' });
         setBusy(true); setSigning(action !== 'sync'); setError('');
         try {
             let report: PublishReport | SyncReport;
-            if (action === 'unfollow') {
+            if (action === 'name') {
+                report = await api.updateProfile({ displayName: ownName.trim() });
+                setOwnName('');
+            } else if (action === 'unfollow') {
                 const result = await api.unfollow(removing!.pubkey);
                 setOfflineWarnings(result.offlineUndelivered.map(friend => {
                     const contact = snapshot?.contacts.find(contact => contact.pubkey === friend.pubkey);
@@ -164,6 +174,10 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                 <label className="field">Nickname (optional)<input value={petname} onChange={e => setPetname(e.target.value)}/></label>
                 <div className="actions"><button className="btn" type="submit" disabled={!target.trim()}>{busy && signing && !removing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Add'}</button>
                     <button className="btn" type="button" onClick={cancelAdd}>Cancel</button></div></fieldset></form>}
+            {canSign && !snapshot.ownProfile?.displayName && !snapshot.ownProfile?.name && <form className="social-add social-your-name" onSubmit={e => { e.preventDefault(); if (!busy && ownName.trim()) void act('name'); }}><fieldset disabled={busy}>
+                <p className="hint">You have no name yet, so each friend sees the nickname they gave you, or your key. Set one so every friend and the game show the same name.</p>
+                <label className="field">Your name<input autoComplete="off" maxLength={MAX_OWN_NAME} value={ownName} onChange={e => setOwnName(e.target.value)}/></label>
+                <div className="actions"><button className="btn" type="submit" disabled={!ownName.trim()}>{busy && signing && identity?.kind === 'remote' ? 'Approve in your signer app...' : 'Save name'}</button></div></fieldset></form>}
             {identity?.kind === 'local' && <div className="social-self-status">
                 <span className="hint">{status.presence.appearOffline ? friendTexts.youOffline : friendTexts.youOnline}</span>
                 {appearOfflineSwitch({ checked: status.presence.appearOffline, disabled: status.loading || status.busy, save: appearOffline => void status.save(appearOffline) })}
@@ -203,7 +217,7 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
                     </li>;
                 })}</ul></>}
         </> : !error && <><p>Add a Nostr identity to see your friends.</p><button className="btn" onClick={settings}>Open Settings</button></>}
-        {error && !removing && <p className="error-text" role="alert">{error}</p>}
+        {error && !removing && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {presenceError && <p className="error-text" role="alert">{presenceError}</p>}
         {offlineWarnings.map(friend => <p className="error-text" role="alert" key={friend.pubkey}>{presenceTexts.offlineNotSent(friend.name)}</p>)}
         {removing && <Dialog title="Unfollow friend" onClose={() => { setRemoving(null); setError(''); }}><p>Unfollow {contactName(removing)}?</p>
