@@ -16,6 +16,7 @@ mod diag;
 pub mod firewall;
 pub mod ingame;
 pub mod join;
+pub mod playtest;
 pub mod prepared;
 pub mod queries;
 pub mod release;

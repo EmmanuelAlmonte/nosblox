@@ -582,6 +582,8 @@ pub struct SessionPlan {
     /// Play: `server`; lobby host: `server-lobby-host`; joiner: `server-identity-only`.
     pub server: ProcessSpec,
     pub clients: Vec<ProcessSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playtest: Option<super::playtest::Role>,
     #[serde(default)]
     pub lobby: Option<LobbyPlan>,
     #[serde(default)]
@@ -1447,6 +1449,7 @@ fn plan_checked(
         probe: probe_spec,
         server: server_spec,
         clients: client_specs,
+        playtest: None,
         lobby,
         join,
         userinfo: userinfo_files,
@@ -2154,6 +2157,9 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
             "Session plan does not match its folder",
         ));
     }
+    if let Some(role) = plan.playtest {
+        role.check(&plan)?;
+    }
     Ok(plan)
 }
 
@@ -2428,6 +2434,9 @@ fn start_checked(
     code: Option<(&Path, &str)>,
     spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
 ) -> Result<LaunchReport> {
+    if let Some(role) = plan.playtest {
+        role.check(plan)?;
+    }
     let layout = Layout::new(data_dir, &plan.package)?;
     if let Some(id) = running_session(&layout)? {
         return Err(Error::new(
@@ -2491,6 +2500,9 @@ fn start_checked(
         )?;
         // A lobby other PCs reach starts only from the path the firewall knows.
         crate::ports::firewall::check_here(plan)?;
+        if let Some(role) = plan.playtest {
+            role.write_script(&session_dir)?;
+        }
         fs::create_dir_all(layout.saves_dir())?;
         layout.existing("saves")?;
         util::atomic_write(
@@ -4101,7 +4113,7 @@ mod host {
             let stdout = create(&stdout_path)?;
             let stderr = create(&stderr_path)?;
             let stdin = sys::null_input()?;
-            let args: Vec<OsString> = spec
+            let mut args: Vec<OsString> = spec
                 .args
                 .iter()
                 .map(|arg| {
@@ -4112,6 +4124,9 @@ mod host {
                     }
                 })
                 .collect();
+            if window && let Some(role) = self.plan.playtest {
+                args.extend(role.args(&self.plan.session_dir));
+            }
             let started = self.job.start(
                 &spec.exe,
                 &args,

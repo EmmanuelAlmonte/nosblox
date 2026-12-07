@@ -2363,6 +2363,7 @@ dependencies = [
  "nosblox-social",
  "nostr-connect",
  "nostr-sdk",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",

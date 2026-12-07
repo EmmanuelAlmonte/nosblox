@@ -121,6 +121,9 @@ enum Action {
         /// (ports-m4.md SD12). Without it the seat name stays.
         #[arg(long)]
         player_name: Option<String>,
+        /// Drives the approved native BO2Rust frontend until the player spawns.
+        #[arg(long, hide = true, requires_all = ["host", "yes"])]
+        playtest: Option<nosblox_core::ports::playtest::Role>,
         #[arg(long)]
         json: bool,
     },
@@ -754,11 +757,19 @@ fn run(cli: Cli) -> Result<()> {
             lan_address,
             join_stdin,
             player_name,
+            playtest,
             json,
         } => {
             if package == ports::PORT_PACKAGE {
                 // The joiner's request is read and checked before anything else.
                 let mode = ports::launch_mode(host, lan_address.as_deref(), join_stdin)?;
+                let mode = match (mode, playtest) {
+                    (ports::LaunchMode::Host(lan), Some(role)) => {
+                        ports::LaunchMode::Playtest { lan, role }
+                    }
+                    (mode, None) => mode,
+                    _ => return Err(Error::new("PLAYTEST_ROLE", "A playtest needs --host")),
+                };
                 let game_dir = port_game_dir(game_dir, engine.steam_roots())?;
                 return ports::launch(
                     &catalog,
@@ -770,7 +781,12 @@ fn run(cli: Cli) -> Result<()> {
                     json,
                 );
             }
-            if host || lan_address.is_some() || join_stdin || player_name.is_some() {
+            if host
+                || lan_address.is_some()
+                || join_stdin
+                || player_name.is_some()
+                || playtest.is_some()
+            {
                 return Err(Error::new(
                     "UNSUPPORTED_OPTION",
                     "--host, --lan-address, --join-stdin and --player-name apply only to launch bo2rust",

@@ -45,6 +45,10 @@
 !crates/nosblox-core/src/*.rs
 !crates/nosblox-core/src/ports/
 !crates/nosblox-core/src/ports/*.rs
+!crates/nosblox-core/src/ports/playtest/
+!crates/nosblox-core/src/ports/playtest/host.json
+!crates/nosblox-core/src/ports/playtest/guest.json
+!scripts/playtest-bo2rust.py
 !crates/nosblox-core/src/ports/session/
 !crates/nosblox-core/src/ports/session/*.rs
 !crates/nosblox-core/src/catalog/

@@ -1013,6 +1013,7 @@ fn za10a_only_test_code_can_give_a_hub_another_lnurl_client() {
             "ingame.rs",
             "lifecycle.rs",
             "main.rs",
+            "playtest.rs",
             "ports.rs",
             "ports_share.rs",
             "presence.rs",

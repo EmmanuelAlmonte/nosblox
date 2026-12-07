@@ -640,3 +640,40 @@ lobby (A10). Windows firewall scans again found zero rule changes.
 No source or runtime changed. Mac-to-Mac joining and active gameplay on all
 three machines still require a player on the Pro. PC 1 remained host with
 the Pro connected. The Air stopped as part of the refusal test.
+
+### Automated three-machine handoff
+
+Emma requested one command that hosts, invites, joins, starts and spawns
+three interactive clients before leaving the controls to the players.
+The feature uses the existing approved `b135b2fa` BO2Rust binaries and
+private relay. The launchers use their normal identities and the Windows
+server uses its approved active path. The [runbook](docs/playtest-bo2rust.md)
+records the command and setup.
+
+| Check | Result |
+| --- | --- |
+| Windows host and two private invites | Passed. The host sent separate invites for the existing Pro and Air identities. |
+| Invitation acceptance and shared roster | Passed on retry. Each Mac accepted its exact PC 1 invite and joined with the existing switch path. PC 1 saw seats 1, 2 and 3. |
+| Start, authoritative spawn and playable windows | Passed. All three selected Custom 1, had a live actor, and presented at least 30 gameplay frames in the same Raid Domination match. The Windows roster stayed at three through the handoff. |
+| Pro participation | Passed for spawn and handoff. The native frontend driver selected the class without macOS remote input or capture access. |
+| Windows firewall | Passed before and after both attempts. Zero rule changes. |
+
+The first automated attempt stopped after the invite step because the
+desktop rejected the Macs' loopback-only lobbies. The fix allows exactly
+`127.0.0.1` for the playtest guest and keeps ordinary desktop hosting private
+LAN only. The next run started the common match and spawned all three.
+The verifier had expected Free-for-All even though the pinned script
+selected Domination. The corrected verifier passed against the same open
+match and refused both missing spawn evidence and a missing client.
+
+The windows were handed back without restarting or stopping the match.
+This verifies automated setup through the spawn handoff. A complete run
+of human gameplay, Mac-to-Mac testing and the consolidation Free-for-All
+criterion remain separate open checks.
+
+The Windows desktop suite passed with 250 tests and one existing manual
+probe ignored. Its first run exposed two stale source allowlists and a
+fixture that counted actual game processes. The rerun checked the new
+module and opt-in flag and isolated fake sessions from that process scan.
+The root workspace check passed formatting and Clippy, then Windows
+refused to replace the CLI executable held open by the live match.

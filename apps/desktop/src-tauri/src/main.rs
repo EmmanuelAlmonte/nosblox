@@ -5,6 +5,8 @@ mod bridge;
 mod diag;
 mod ingame;
 mod lifecycle;
+#[cfg(all(debug_assertions, feature = "live-playtest"))]
+mod playtest;
 mod ports;
 mod presence;
 mod signal;
@@ -53,6 +55,8 @@ fn main() {
             });
             // SL1 rule 5: look for a running session now, before any page asks.
             lifecycle::start(app.handle());
+            #[cfg(all(debug_assertions, feature = "live-playtest"))]
+            playtest::start(app.handle().clone());
             // SL1: the Dock's own Quit (any `terminate:`) asks like Cmd+Q (terminate.rs).
             #[cfg(target_os = "macos")]
             terminate::install(app.handle());

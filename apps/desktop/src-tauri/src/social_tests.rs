@@ -554,7 +554,7 @@ fn manifest_lines() -> Vec<String> {
 fn the_manifest_keeps_the_lab_feature_off_and_forwarding_only() {
     const FEATURE: &str = r#"zap-lab = ["nosblox-social/zap-lab"]"#;
     let lines = manifest_lines();
-    // `[features]` holds exactly an empty default and the one forwarding feature.
+    // Audit all features. The playtest flag only enables its JSON decoder.
     let start = lines.iter().position(|line| line == "[features]").unwrap();
     let features: Vec<&str> = lines[start + 1..]
         .iter()
@@ -562,7 +562,10 @@ fn the_manifest_keeps_the_lab_feature_off_and_forwarding_only() {
         .take_while(|line| !line.starts_with('['))
         .filter(|line| !line.is_empty())
         .collect();
-    assert_eq!(features, ["default = []", FEATURE]);
+    assert_eq!(
+        features,
+        ["default = []", FEATURE, r#"live-playtest = ["dep:serde"]"#]
+    );
     assert_eq!(lines.iter().filter(|line| *line == "[features]").count(), 1);
     // Outside that one line nothing names the feature: no dependency turns it on.
     let named: Vec<&String> = lines

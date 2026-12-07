@@ -316,6 +316,10 @@ pub fn import(
 pub enum LaunchMode {
     Play,
     Host(Ipv4Addr),
+    Playtest {
+        lan: Ipv4Addr,
+        role: nosblox_core::ports::playtest::Role,
+    },
     /// The friend's request from stdin; its code stays in memory.
     Join(Box<JoinRequest>),
 }
@@ -432,11 +436,16 @@ pub fn launch(
     let package = load(catalog, PORT_PACKAGE)?;
     let request = match &mode {
         LaunchMode::Play => SessionRequest::Play,
-        LaunchMode::Host(lan) => SessionRequest::LobbyHost { lan: *lan },
+        LaunchMode::Host(lan) | LaunchMode::Playtest { lan, .. } => {
+            SessionRequest::LobbyHost { lan: *lan }
+        }
         LaunchMode::Join(request) => SessionRequest::Joiner { request },
     };
-    let plan = session::plan_session(&package, data, game_dir, &request, Timeouts::default())?
+    let mut plan = session::plan_session(&package, data, game_dir, &request, Timeouts::default())?
         .with_player_name(player_name);
+    if let LaunchMode::Playtest { role, .. } = mode {
+        plan.playtest = Some(role);
+    }
     if !json {
         for line in plan.describe() {
             println!("{line}");

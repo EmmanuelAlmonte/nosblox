@@ -1,0 +1,31 @@
+{
+  "schema": "t6-client/frontend-script-v2",
+  "steps": [
+    {"op":"expect_screen","screen":"Title"},
+    {"op":"activate"},
+    {"op":"expect_screen","screen":"Multiplayer"},
+    {"op":"expect_focus","index":2},
+    {"op":"activate"},
+    {"op":"expect_screen","screen":"Lobby","timeout_ms":60000},
+    {"op":"step","down":true},
+    {"op":"activate"},
+    {"op":"expect_screen","screen":"SetupGame"},
+    {"op":"step","down":true},
+    {"op":"activate"},
+    {"op":"expect_screen","screen":"ChangeMode"},
+    {"op":"activate"},
+    {"op":"step","down":true,"count":2},
+    {"op":"expect_focus","index":2},
+    {"op":"activate"},
+    {"op":"escape"},
+    {"op":"expect_screen","screen":"Lobby"},
+    {"op":"expect_players","count":3,"timeout_ms":180000},
+    {"op":"wait_gate","timeout_ms":60000},
+    {"op":"step","down":false},
+    {"op":"expect_focus","index":0},
+    {"op":"activate"},
+    {"op":"expect_screen","screen":"ChooseClass","timeout_ms":60000},
+    {"op":"choose_class","index":0},
+    {"op":"expect_spawned","timeout_ms":30000}
+  ]
+}

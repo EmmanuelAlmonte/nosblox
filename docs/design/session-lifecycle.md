@@ -76,7 +76,7 @@ A8 are open. See the [live startup evidence](../../MODLOG.md#three-machine-scope
 
 On 2026-12-07 both Macs joined PC 1 through invites and received the result
 of its ten-minute Raid Free-for-All. PC 1 and the Air fired and reloaded.
-The Pro's spawn and gameplay remain unverified, so A13 stays open. This
+The Pro did not spawn during that run, so A13 stays open. This
 run verified A3 and A6 on the Air, PC 1's join and leave roster (A7), both
 Macs' return after PC 1 stopped (A4), and the Air's in-game Join (SD15).
 Both Macs' running game windows received the rerun invite in under one
@@ -86,6 +86,11 @@ Air stopped hosting before Join confirmation (A10). The rematch reached its
 time limit with all three connected. The Air's aimed weapon state reached
 PC 1 during play. Mac-to-Mac joining and the Pro's active gameplay are open.
 See the [live results](../../MODLOG.md#2026-12-07---windows-hosted-three-machine-bo2rust-live-test).
+
+The [automated handoff](../../MODLOG.md#automated-three-machine-handoff)
+later verified both Mac invitations, the shared PC 1 roster, and all three
+authoritative spawns in Raid Domination. The native driver left the game
+windows open for the players. A13's three-player Free-for-All remains open.
 
 ## 3. Platform identity table
 
@@ -381,7 +386,9 @@ Rules:
 4. **The app's half is covered by backend tests** with the stand-in CLI and the in-process
    relay: the invite book in L5, the watcher in L4 and L6, L8, L9, the revoke in L12, and the
    `state.discrepancy` rule. No automated test spans the app, the real CLI and a game in one
-   run; the live run covers that.
+   run in the fixture suite. The [three-machine playtest](../playtest-bo2rust.md)
+   drives the actual launchers, private-relay invitations, game clients, and
+   authoritative spawns up to the handoff for a human to play.
 5. **A crash hook.** The app, the CLI and the session host record a panic in diagnostics
    before they die. This is product code, but changes nothing a player sees.
 6. **Contract samples**, with each BO2Rust repin (first in step 4): small sample files written

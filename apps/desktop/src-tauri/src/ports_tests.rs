@@ -887,7 +887,7 @@ fn slice2_arguments_are_exact_and_admitted() {
     assert!(host_args("bo2rust", lan, None, false)
         .unwrap_err()
         .starts_with("CONFIRMATION_REQUIRED"));
-    // Loopback hosting is for the CLI and fixtures only (SD5); CGNAT and link-local never.
+    // The normal desktop host is LAN-only (SD5); CGNAT and link-local never.
     for other in ["127.0.0.1", "100.64.0.1", "169.254.1.1", "8.8.8.8"] {
         assert!(host_args("bo2rust", other.parse().unwrap(), None, true)
             .unwrap_err()
@@ -911,6 +911,31 @@ fn slice2_arguments_are_exact_and_admitted() {
         catalog_args("bo2rust").unwrap(),
         os(&["catalog", "bo2rust"])
     );
+}
+
+#[test]
+fn live_playtest_guest_uses_only_its_loopback_lobby() {
+    use nosblox_core::ports::playtest::Role;
+    use std::net::Ipv4Addr;
+
+    let guest = host_args_for(
+        "bo2rust",
+        Ipv4Addr::LOCALHOST,
+        None,
+        true,
+        Some(Role::Guest),
+    )
+    .expect("guest needs a loopback lobby for the existing switch command");
+    assert!(guest.iter().any(|argument| argument == "--playtest=guest"));
+    assert!(host_args_for("bo2rust", Ipv4Addr::LOCALHOST, None, true, Some(Role::Host)).is_err());
+    assert!(host_args_for(
+        "bo2rust",
+        Ipv4Addr::new(192, 168, 1, 8),
+        None,
+        true,
+        Some(Role::Guest),
+    )
+    .is_err());
 }
 
 #[test]

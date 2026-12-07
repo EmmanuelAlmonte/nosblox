@@ -1,0 +1,8 @@
+{
+  "schema": "t6-client/frontend-script-v2",
+  "steps": [
+    {"op":"expect_screen","screen":"ChooseClass","timeout_ms":180000},
+    {"op":"choose_class","index":0},
+    {"op":"expect_spawned","timeout_ms":30000}
+  ]
+}

@@ -387,18 +387,35 @@ fn no_lan_address() -> String {
 
 /// `launch <package> --host --lan-address <ip> --yes [--game-dir <p>] --json` (JF2).
 /// The desktop hosts only on an RFC1918 address; loopback is for the CLI and
-/// fixtures (SD5).
+/// the playtest guest's private local lobby (SD5).
+#[cfg(test)]
 pub(crate) fn host_args(
     package: &str,
     lan: Ipv4Addr,
     game_dir: Option<&Path>,
     confirmed: bool,
 ) -> Result<Vec<OsString>, String> {
+    host_args_for(package, lan, game_dir, confirmed, None)
+}
+
+fn host_args_for(
+    package: &str,
+    lan: Ipv4Addr,
+    game_dir: Option<&Path>,
+    confirmed: bool,
+    playtest: Option<nosblox_core::ports::playtest::Role>,
+) -> Result<Vec<OsString>, String> {
+    use nosblox_core::ports::playtest::Role;
+
     let package = port_package(package)?;
     if !confirmed {
         return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
     }
-    if classify(IpAddr::V4(lan)) != AddressScope::Private {
+    let private = classify(IpAddr::V4(lan)) == AddressScope::Private;
+    if match playtest {
+        Some(Role::Guest) => lan != Ipv4Addr::LOCALHOST,
+        None | Some(Role::Host) => !private,
+    } {
         return Err(no_lan_address());
     }
     let mut args: Vec<OsString> = vec![
@@ -414,6 +431,12 @@ pub(crate) fn host_args(
         args.extend(["--game-dir".into(), dir.into()]);
     }
     args.push("--json".into());
+    if let Some(role) = playtest {
+        args.push(match role {
+            Role::Host => "--playtest=host".into(),
+            Role::Guest => "--playtest=guest".into(),
+        });
+    }
     Ok(args)
 }
 
@@ -1196,6 +1219,11 @@ impl Ports {
         self.bridge.op.as_deref()
     }
 
+    #[cfg(all(debug_assertions, feature = "live-playtest"))]
+    pub(crate) fn playtest_dir(&self) -> PathBuf {
+        self.data.join("desktop").join("playtest")
+    }
+
     /// `D/desktop/port-actions.log`: one line per Play, Test, Join and Stop the window
     /// asked for, so a failure the window showed (or a player missed) can be read later.
     pub(crate) fn actions_log(&self) -> PathBuf {
@@ -1485,11 +1513,12 @@ impl Ports {
         lan: Ipv4Addr,
         confirmed: bool,
         player_name: Option<&str>,
+        playtest: Option<nosblox_core::ports::playtest::Role>,
     ) -> Result<String, String> {
         port_package(package)?;
         let game_dir = self.saved()?.game_dir;
         let args = with_player_name(
-            host_args(package, lan, game_dir.as_deref(), confirmed)?,
+            host_args_for(package, lan, game_dir.as_deref(), confirmed, playtest)?,
             player_name,
         );
         host_view(&self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.launch)))?)
@@ -1835,7 +1864,7 @@ impl PortRuntime {
 }
 
 /// Runs off the async runtime, so a long CLI step never blocks other commands.
-async fn off_runtime<T: Send + 'static>(
+pub(crate) async fn off_runtime<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(task)
@@ -1890,12 +1919,25 @@ async fn open_lobby(
         return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
     }
     let lan = lan_address(&candidates)?;
+    open_lobby_at(hub, runtime, ports, package, lan, action, None).await
+}
+
+pub(crate) async fn open_lobby_at(
+    hub: &Arc<SocialHub>,
+    runtime: &PortRuntime,
+    ports: Ports,
+    package: String,
+    lan: Ipv4Addr,
+    action: &str,
+    playtest: Option<nosblox_core::ports::playtest::Role>,
+) -> Result<String, String> {
     let _opening = Opening::new(runtime);
     let log = ports.clone();
     let started = std::time::Instant::now();
     // SD12 (2026-11-30): the window's in-game name is the player's nosblox name.
     let name = own_player_name(hub).await;
-    let result = off_runtime(move || ports.host(&package, lan, confirmed, name.as_deref())).await;
+    let result =
+        off_runtime(move || ports.host(&package, lan, true, name.as_deref(), playtest)).await;
     log.record_timed(action, None, &result, Some(started.elapsed()));
     let result = result?;
     runtime.set_running(true);
@@ -1985,7 +2027,7 @@ pub(crate) fn joining(invite_id: &str) -> bool {
 /// is away). With no game running, Join first opens this PC's own lobby as Play does.
 /// A Test window (two windows, developer mode) cannot change lobbies; the CLI refuses
 /// it (`SWITCH_UNSUPPORTED`) and it keeps running.
-async fn join_from(
+pub(crate) async fn join_from(
     hub: &Arc<SocialHub>,
     runtime: &PortRuntime,
     ports: Ports,
@@ -2031,7 +2073,7 @@ async fn join_from(
         )
         .await?;
     }
-    let pids_before = game_pids().await;
+    let pids_before = game_pids(&ports).await;
     let switching = ports.clone();
     let switch_started = std::time::Instant::now();
     let result = off_runtime(move || switching.switch_join(&request)).await;
@@ -2056,7 +2098,7 @@ async fn join_from(
     let view = switch_view(&output, Some(&invite_id))?;
     // A running window moves (SD13): same session, same game processes.
     if before.running {
-        let pids_after = game_pids().await;
+        let pids_after = game_pids(&ports).await;
         crate::diag::check_switch(
             "join",
             Some(&invite_id),
@@ -2092,7 +2134,7 @@ pub(crate) async fn switch(
     }
     let log = ports.clone();
     let asked = op.clone();
-    let pids_before = game_pids().await;
+    let pids_before = game_pids(&log).await;
     let session_before = crate::diag::last_port()
         .filter(|seen| seen.running)
         .and_then(|seen| seen.session);
@@ -2105,7 +2147,7 @@ pub(crate) async fn switch(
         Some(started.elapsed()),
     );
     let view = switch_view(&result?, None)?;
-    let pids_after = game_pids().await;
+    let pids_after = game_pids(&log).await;
     crate::diag::check_switch(
         &op,
         None,
@@ -2121,7 +2163,12 @@ pub(crate) async fn switch(
 
 /// The game processes for a switch's diagnostics check: off the async runtime, empty
 /// when diagnostics are off or the listing fails. Never fails the switch.
-async fn game_pids() -> Vec<u32> {
+async fn game_pids(ports: &Ports) -> Vec<u32> {
+    // Fake CLI sessions own no native game processes. Keep their session-ID
+    // check independent of real BO2Rust windows or probes on the test machine.
+    if ports.fixture_cli_reads() {
+        return vec![];
+    }
     off_runtime(|| Ok(crate::diag::game_pids()))
         .await
         .unwrap_or_default()
