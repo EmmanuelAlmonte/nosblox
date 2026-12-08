@@ -50,7 +50,7 @@ This table records earlier live evidence and the evidence for the current build 
 | A10 | A failed join names its real cause | SL3 typed status and failure text passed fixtures. | Check the named cause in the final live run. |
 | A11 | An invite arrives within seconds while the game runs | pass | recheck in the final live run |
 | A12 | Sleep, wake or network change | never tested | accepted limit: Stop, then Play |
-| A13 | Windows PC 1 hosts a Free-for-All match with both Macs | Free-for-All passed live on the earlier pin `ae427ba1` (2026-12-01 23:10–23:21Z). See MODLOG, “Emma's three-player match on PC 1.” | Repeat on the three-machine candidate. |
+| A13 | Windows PC 1 hosts a Free-for-All match with both Macs | Passed live on `b135b2fa` on 2026-12-08. All three played through the score limit and returned to the shared lobby. PC 1 won with 30 kills. | [Match evidence](../../MODLOG.md#free-for-all-restart-on-2026-12-08). |
 
 Note on A8 (coordinator's reading, question 4 in section 12). SL1 makes the close button and
 the Quit command safe: neither can end the app silently while a game runs. It cannot catch a
@@ -65,8 +65,8 @@ candidate. Apply A12's existing recovery limit. Record the time, build and machi
 for each live result in MODLOG.
 
 Emma first selected PC 1 and the 24 GB Mac for Phase 3. She later brought the
-8 GB Mac back for the three-machine pass. The original A13 check is in scope
-again and stays open until the three machines complete it on the same candidate.
+8 GB Mac back for the three-machine pass. All three machines completed
+the A13 Free-for-All check on December 8.
 
 The rebuilt `2ee5c55` candidate passed the full fixture gate on both hosts
 and uses the approved BO2Rust `b135b2fa` runtime. All three launchers opened
@@ -76,7 +76,7 @@ A8 are open. See the [live startup evidence](../../MODLOG.md#three-machine-scope
 
 On 2026-12-07 both Macs joined PC 1 through invites and received the result
 of its ten-minute Raid Free-for-All. PC 1 and the Air fired and reloaded.
-The Pro did not spawn during that run, so A13 stays open. This
+The Pro did not spawn during that run. This
 run verified A3 and A6 on the Air, PC 1's join and leave roster (A7), both
 Macs' return after PC 1 stopped (A4), and the Air's in-game Join (SD15).
 Both Macs' running game windows received the rerun invite in under one
@@ -92,8 +92,8 @@ later verified both Mac invitations, the shared PC 1 roster, and all three
 authoritative spawns in Raid Domination. The native driver left the game
 windows open for the players. The [separate Raid Domination rematch](../../MODLOG.md#raid-domination-rematch-review)
 verified active gameplay and the return of all three clients at the round
-limit. The final team result remains unverified. A13's three-player
-Free-for-All remains open.
+limit. The final team result remains unverified. The December 8 Raid
+Free-for-All passed A13 separately.
 
 ## 3. Platform identity table
 

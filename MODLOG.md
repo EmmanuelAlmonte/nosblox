@@ -719,4 +719,10 @@ three-player Free-for-All match and spawn checks remain open.
 After the Pro's relay connection recovered, a fresh run delivered both
 invites and verified all three spawns and rendered gameplay in Raid
 Free-for-All. Control passed to the players. The Windows firewall check
-reported zero rule changes. The match result remains unverified.
+reported zero rule changes.
+
+The Raid Free-for-All ran from 10:37:30 to 10:46:08 a.m. Eastern.
+All three players stayed connected through the score limit and returned
+to the shared lobby. PC 1 won with 30 kills. The MacBook Pro scored one
+kill and the MacBook Air finished with zero. The server and both Mac
+clients agreed on the winner. A13 passed live on BO2Rust `b135b2fa`.

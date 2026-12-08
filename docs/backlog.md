@@ -28,15 +28,13 @@ Both Macs returned home after PC 1 stopped. The rematch verified Air-to-PC
 aim synchronization, a PC-to-Air host switch and a revoked-invite refusal.
 The automated rerun verified all three spawns. A separate Raid Domination
 rematch verified active gameplay and lobby return on all three machines.
-The team result remains unverified. A13 Free-for-All and Mac-to-Mac joining
-stay open. See the
+The team result remains unverified. Mac-to-Mac joining stays open. See the
 [live result](../MODLOG.md#raid-domination-rematch-review) and the
 [one-command runbook](playtest-bo2rust.md).
 
-The December 8 Free-for-All restart reached the shared Windows lobby on
-the Air. The Pro could not reach the invite relay over its VPN route.
-The host expired while waiting for the third seat. A13 stays open.
-[Restart evidence](../MODLOG.md#free-for-all-restart-on-2026-12-08).
+On December 8, A13 passed live. PC 1 and both Macs played Raid Free-for-All
+through the score limit and returned to the shared lobby. PC 1 won with
+30 kills. [Match evidence](../MODLOG.md#free-for-all-restart-on-2026-12-08).
 
 ## Criteria
 
