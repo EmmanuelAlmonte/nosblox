@@ -13,6 +13,7 @@ pub struct ContentStatus {
 pub struct RuntimeStatus {
     pub rev: String,
     pub built: bool,
+    /// Compatibility field: the built outputs pass the runtime integrity checks.
     pub approved: bool,
     pub outputs: Vec<RuntimeOutput>,
 }
@@ -116,7 +117,7 @@ pub fn port_readiness(
                 .iter()
                 .map(|output| output_artifact(port, output))
                 .collect();
-            check_approved(data_dir, &artifacts).is_ok()
+            check_runtime_blocklist(data_dir, &artifacts).is_ok()
         });
     let active = active::status(
         &layout,

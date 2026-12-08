@@ -172,15 +172,6 @@ fn prepare_refuses_before_building_anything() {
         "{}",
         stderr(&output)
     );
-    // Without --yes in JSON mode nothing is exported or built.
-    let output = fixture.prepare(&fixture.root.join("repo"), &["--json"]);
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("CONFIRMATION_REQUIRED"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(stderr(&output).contains("Command: cargo build --locked --release --target-dir"));
     for (package, code) in [("skycraft", "NOT_A_PORT"), ("nope", "UNKNOWN_PACKAGE")] {
         let output = fixture.run(&["prepare", package, "--source", "x", "--yes", "--json"]);
         assert!(stderr(&output).starts_with(code), "{}", stderr(&output));
@@ -193,15 +184,14 @@ fn prepare_refuses_before_building_anything() {
 }
 
 #[test]
-fn confirmed_prepare_builds_approves_and_rebuilds_drift() {
+fn prepare_without_consent_builds_checks_and_rebuilds_drift() {
     let fixture = Fixture::new();
     let repo = fixture.root.join("repo");
-    let output = fixture.prepare(&repo, &["--yes", "--json"]);
+    let output = fixture.prepare(&repo, &["--json"]);
     let err = stderr(&output);
     assert!(output.status.success(), "{err}");
     assert!(err.contains("prepare: Exporting bo2rust rev"), "{err}");
-    assert!(err.contains("Recording consent from the confirmed BO2Rust build"));
-    assert_eq!(err.matches("NATIVE APPROVAL: ").count(), 3, "{err}");
+    assert!(!fixture.data().join("approvals").exists());
     assert!(fixture.runtime().join("runtime.json").is_file());
     assert!(!fixture.data().join("ports/bo2rust/tmp").exists());
 
@@ -273,7 +263,7 @@ fn confirmed_prepare_builds_approves_and_rebuilds_drift() {
     fs::remove_file(&executable).unwrap();
     fs::write(&executable, replacement).unwrap();
     let replacement_hash = nosblox_core::util::sha256_file(&executable).unwrap();
-    let output = fixture.prepare(&repo, &["--yes", "--json"]);
+    let output = fixture.prepare(&repo, &["--json"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stderr(&output).contains("Build outputs on disk differ"));
     let rebuilt: Value = serde_json::from_slice(&output.stdout).unwrap();

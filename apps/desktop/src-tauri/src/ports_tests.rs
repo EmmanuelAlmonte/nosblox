@@ -42,10 +42,6 @@ fn main() {
                     .spawn().unwrap();
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
-            if !flag("--approve-native") && !approved {
-                eprintln!("NATIVE_APPROVAL_REQUIRED: approve these outputs first: release/t6-client.exe, release/t6-session.exe");
-                std::process::exit(1);
-            }
             std::fs::write(root.join("approved"), b"yes").unwrap();
             // As the real CLI: reports, diffs and evidence in the success output only.
             let report = format!(r#"{{"{0}":{{"sha256":"{0}","analysis":"full","format":"pe","reason":null,"capabilities":[],"notes":[]}}}}"#, "b".repeat(64));
@@ -289,9 +285,6 @@ impl Fake {
             .map(|line| line.split('\u{1f}').map(str::to_owned).collect())
             .collect()
     }
-    fn outputs(&self) -> Vec<Output> {
-        outputs_at(&self.ports.status("bo2rust").unwrap(), "/runtime/outputs").unwrap()
-    }
 }
 impl Drop for Fake {
     fn drop(&mut self) {
@@ -327,7 +320,7 @@ fn only_bo2rust_and_only_the_four_contract_commands_are_admitted() {
             .unwrap_err()
             .starts_with("UNSUPPORTED_PACKAGE"));
         assert!(status_args(package, None).is_err());
-        assert!(prepare_args(package, &dir, true, false).is_err());
+        assert!(prepare_args(package, &dir).is_err());
         assert!(launch_args(package, None, true).is_err());
         assert!(stop_args(package).is_err());
     }
@@ -339,14 +332,8 @@ fn only_bo2rust_and_only_the_four_contract_commands_are_admitted() {
     with_dir.extend([dir.clone().into(), "--json".into()]);
     assert_eq!(status_args("bo2rust", Some(&dir)).unwrap(), with_dir);
     let mut build = os(&["prepare", "bo2rust", "--source"]);
-    build.extend([dir.clone().into(), "--yes".into(), "--json".into()]);
-    assert_eq!(prepare_args("bo2rust", &dir, true, false).unwrap(), build);
-    let approve = prepare_args("bo2rust", &dir, true, true).unwrap();
-    assert_eq!(approve[5], "--approve-native");
-    assert_eq!(approve.len(), 7);
-    assert!(prepare_args("bo2rust", &dir, false, false)
-        .unwrap_err()
-        .starts_with("CONFIRMATION_REQUIRED"));
+    build.extend([dir.clone().into(), "--json".into()]);
+    assert_eq!(prepare_args("bo2rust", &dir).unwrap(), build);
     assert_eq!(
         launch_args("bo2rust", None, true).unwrap(),
         os(&["launch", "bo2rust", "--yes", "--json"])
@@ -354,9 +341,7 @@ fn only_bo2rust_and_only_the_four_contract_commands_are_admitted() {
     let mut launch = os(&["launch", "bo2rust", "--yes", "--game-dir"]);
     launch.extend([dir.clone().into(), "--json".into()]);
     assert_eq!(launch_args("bo2rust", Some(&dir), true).unwrap(), launch);
-    assert!(launch_args("bo2rust", None, false)
-        .unwrap_err()
-        .starts_with("CONFIRMATION_REQUIRED"));
+    assert!(launch_args("bo2rust", None, false).is_ok());
     // SD12: the player's name is one `--player-name=` argument before `--json`, so a
     // name starting with `-` is never a flag; a blank or missing name is left out.
     let base = launch_args("bo2rust", None, true).unwrap();
@@ -458,7 +443,7 @@ fn folders_must_be_absolute_existing_local_directories() {
     assert!(status_args("bo2rust", Some(&admitted))
         .unwrap_err()
         .starts_with("FOLDER_MISSING"));
-    assert!(prepare_args("bo2rust", &admitted, true, false)
+    assert!(prepare_args("bo2rust", &admitted)
         .unwrap_err()
         .starts_with("FOLDER_MISSING"));
     assert!(launch_args("bo2rust", Some(&admitted), true)
@@ -542,25 +527,7 @@ fn saved_folders_round_trip_and_bad_files_never_reach_the_cli() {
 }
 
 #[test]
-fn approved_outputs_need_exact_valid_entries() {
-    let good = || ("release/t6-session.exe".to_string(), 10, "a".repeat(64));
-    assert!(approved_outputs(None).is_err());
-    assert!(approved_outputs(Some(vec![])).is_err());
-    assert!(approved_outputs(Some(vec![(String::new(), 1, "a".repeat(64))])).is_err());
-    assert!(approved_outputs(Some(vec![(good().0, 1, "A".repeat(64))])).is_err());
-    assert!(approved_outputs(Some(vec![(good().0, 1, "a".repeat(63))])).is_err());
-    assert!(approved_outputs(Some(vec![good(); 17])).is_err());
-    assert_eq!(approved_outputs(Some(vec![good()])).unwrap(), vec![good()]);
-    assert!(outputs_at(
-        r#"{"outputs":[{"path":"x","size":"1","sha256":"y"}]}"#,
-        "/outputs"
-    )
-    .is_err());
-    assert!(outputs_at(r#"{"runtime":{}}"#, "/runtime/outputs").is_err());
-}
-
-#[test]
-fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
+fn fixture_cli_build_then_play_and_stop_without_approval() {
     let f = Fake::new("flow");
     // Nothing runs before the BO2Rust folder is chosen.
     assert!(f
@@ -578,32 +545,7 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
     // Launch without the game folder is the CLI's GAME_MISSING, verbatim.
     let error = f.ports.launch("bo2rust", true, None).unwrap_err();
     assert!(error.starts_with("GAME_MISSING:"), "{error}");
-    // First build: the CLI asks for native approval; the host never adds the flag.
-    let error = f.ports.prepare("bo2rust", true, false, None).unwrap_err();
-    assert!(error.starts_with("NATIVE_APPROVAL_REQUIRED:"), "{error}");
-    assert!(error.ends_with("(CLI exit 1)"), "{error}");
-    // Approval needs the checked outputs, and refuses when they differ from the CLI's.
-    assert!(f
-        .ports
-        .prepare("bo2rust", true, true, None)
-        .unwrap_err()
-        .starts_with("APPROVAL_REQUIRED"));
-    let checked = f.outputs();
-    fs::write(f.root.join("drift"), b"yes").unwrap();
-    assert!(f
-        .ports
-        .prepare("bo2rust", true, true, Some(checked.clone()))
-        .unwrap_err()
-        .starts_with("APPROVAL_CHANGED"));
-    fs::remove_file(f.root.join("drift")).unwrap();
-    assert!(f
-        .calls()
-        .iter()
-        .all(|call| !call.iter().any(|arg| arg == "--approve-native")));
-    let approved = f
-        .ports
-        .prepare("bo2rust", true, true, Some(checked))
-        .unwrap();
+    let approved = f.ports.prepare("bo2rust", false, false, None).unwrap();
     assert!(approved.contains(r#""approved":true"#), "{approved}");
     // The window gets exactly the five members of `PortPrepareResult`: the reports,
     // diffs and evidence the CLI printed with them stop here (audit gap G20).
@@ -635,19 +577,7 @@ fn fixture_cli_build_then_explicit_approval_then_play_and_stop() {
     let expected: Vec<Vec<&str>> = vec![
         vec!["port-status", "bo2rust", "--json"],
         vec!["launch", "bo2rust", "--yes", "--json"],
-        vec!["prepare", "bo2rust", "--source", &source, "--yes", "--json"],
-        vec!["port-status", "bo2rust", "--json"],
-        vec!["port-status", "bo2rust", "--json"],
-        vec!["port-status", "bo2rust", "--json"],
-        vec![
-            "prepare",
-            "bo2rust",
-            "--source",
-            &source,
-            "--yes",
-            "--approve-native",
-            "--json",
-        ],
+        vec!["prepare", "bo2rust", "--source", &source, "--json"],
         vec![
             "launch",
             "bo2rust",
@@ -884,9 +814,7 @@ fn slice2_arguments_are_exact_and_admitted() {
             "--json"
         ])
     );
-    assert!(host_args("bo2rust", lan, None, false)
-        .unwrap_err()
-        .starts_with("CONFIRMATION_REQUIRED"));
+    assert!(host_args("bo2rust", lan, None, false).is_ok());
     // The normal desktop host is LAN-only (SD5); CGNAT and link-local never.
     for other in ["127.0.0.1", "100.64.0.1", "169.254.1.1", "8.8.8.8"] {
         assert!(host_args("bo2rust", other.parse().unwrap(), None, true)
@@ -1512,7 +1440,7 @@ fn va10_reports_diffs_and_evidence_survive_status_view_within_bounds() {
 
 /// `evidence` as the real CLI prints it for a port with nothing built on this PC yet.
 /// `apps/desktop/tests/capability-reports.test.ts` holds the same literal.
-const FRESH_EVIDENCE: &str = r#"{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"missing"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}"#;
+const FRESH_EVIDENCE: &str = r#"{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"not-needed"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}"#;
 
 /// VA10 on the real backend path: `port-status bo2rust --json` of the real CLI,
 /// through the bridge and `status_view`. Nothing is built in the temporary data

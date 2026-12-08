@@ -199,11 +199,7 @@ pub fn status_json(
             Some(_) if !status.runtime.built => HashPin::Mismatch,
             Some(_) => HashPin::Matches,
         },
-        local_approval: if status.runtime.approved {
-            LocalApproval::Present
-        } else {
-            LocalApproval::Missing
-        },
+        local_approval: LocalApproval::NotNeeded,
         blocklist,
         capability_report: CapabilityCheck::of(&view.collected),
         curator_recorded: view.record_outcomes.0,

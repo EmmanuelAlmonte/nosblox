@@ -267,9 +267,7 @@ function approvalFact(input: CheckInput, outcome: string | undefined): CheckFact
     const texts = checkTexts.approval;
     const make = (tone: CheckTone, text: { label: string; description: string }): CheckFact => ({ kind: 'approval', tone, ...text, details: [], blocks: false });
     if (input.port) {
-        // The port card's own approval flag is fixed; only port-status says whether the built files are approved.
-        if (!input.port.runtime.built || input.port.runtime.outputs.length === 0) return null;
-        return input.port.runtime.approved ? make('recorded', texts.present) : make('notice', texts.missing);
+        return null;
     }
     if (outcome === 'present') return make('recorded', texts.present);
     if (outcome === 'missing') return make('notice', texts.missing);

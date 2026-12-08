@@ -1018,7 +1018,7 @@ What each command sets:
 |---|---|---|---|---|
 | `plan <passthrough> --json` | `mismatch` when a cached archive, a member taken from it or a kept file does not have the planned hash, or a kept file is missing; else `not-checked` when a source archive is not cached; else `matches` | `not-needed` when the report set has no native file; `missing` when `required_approvals.native` is not empty; else `present` | `listed` when a hash `install` checks is on the blocklist (below); `unreadable` when that check fails for another reason; else `not-listed` | `not-applicable` |
 | `status --json` | `mismatch` when a kept file changed; else `not-checked`. Never `matches`: `status` hashes only kept files | `not-needed` when the recorded plan has no native file; `present` when `check_execution_approval` succeeds; else `missing` | `listed` when a hash of the recorded plan is on the blocklist; `unreadable` when the file does not load; else `not-listed` | `not-applicable` |
-| `port-status --json` | `not-checked` with no runtime record; `mismatch` when a record exists and `built` is false; else `matches` | `present` when `runtime.approved` is true; else `missing` | `TrustStore::check_hashes` on the recorded output hashes | `recorded` when a runtime record exists; else `not-applicable` |
+| `port-status --json` | `not-checked` with no runtime record; `mismatch` when a record exists and `built` is false; else `matches` | `not-needed` for pinned local builds | `TrustStore::check_hashes` on the recorded output hashes | `recorded` when a runtime record exists; else `not-applicable` |
 | `prepare --json`, on success | `matches` | `present` | `not-listed` | `recorded` |
 
 `status --json` computes `capability-report` from stored reports only (2.2), so a file

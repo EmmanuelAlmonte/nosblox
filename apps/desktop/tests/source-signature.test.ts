@@ -13,7 +13,7 @@ const tag = 'The manifest names no tag, so no tag signature was looked for.';
 const port = (sourceSignature?: unknown): PortStatus => ({
     ...emptyPortStatus(),
     runtime: { rev: emptyPortStatus().runtime.rev, built: true, approved: false, outputs: exampleOutputs, reports: examplePortReports(), diffs: examplePortDiffs(), ...(sourceSignature === undefined ? {} : { sourceSignature }) },
-    evidence: examplePortEvidence(false),
+    evidence: examplePortEvidence(),
 });
 const signatures = (status: PortStatus) => {
     const build = deriveCheckFacts({ pkg: bo2, port: status }).filter(f => f.kind === 'build');

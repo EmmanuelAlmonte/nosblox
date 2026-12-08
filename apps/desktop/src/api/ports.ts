@@ -106,8 +106,8 @@ export const examplePortReports = (): Record<string, unknown> => ({
 });
 export const examplePortDiffs = (): Record<string, unknown> => Object.fromEntries(exampleOutputs.map(output =>
     [output.sha256, { baseline_sha256: null, reason: 'no-baseline', added: [], removed: [], notes_added: [], notes_removed: [] }]));
-export const examplePortEvidence = (approved: boolean): Record<string, unknown> => ({ level: 'unverified', checks: [
-    { id: 'hash-pin', outcome: 'matches' }, { id: 'local-approval', outcome: approved ? 'present' : 'missing' }, { id: 'blocklist', outcome: 'not-listed' },
+export const examplePortEvidence = (): Record<string, unknown> => ({ level: 'unverified', checks: [
+    { id: 'hash-pin', outcome: 'matches' }, { id: 'local-approval', outcome: 'not-needed' }, { id: 'blocklist', outcome: 'not-listed' },
     { id: 'capability-report', outcome: 'ran' }, { id: 'built-from-pinned-source', outcome: 'recorded' },
     { id: 'antivirus', outcome: 'not-run' }, { id: 'dependency-scan', outcome: 'not-run' }, { id: 'reproducible-build', outcome: 'not-run' },
     { id: 'curator-attestation', outcome: 'none' },

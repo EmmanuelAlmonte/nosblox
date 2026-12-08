@@ -355,7 +355,7 @@ pub fn sync(
         None => None,
     };
     // Revocation is checked for every hash before approvals (trust.rs).
-    session::check_approved(&layout.data_dir, artifacts)?;
+    session::check_runtime_blocklist(&layout.data_dir, artifacts)?;
     let port_dir = layout.port_dir();
     crate::cache::reject_link_chain(&port_dir)?;
     let _lock = util::installation_lock(&port_dir)?;

@@ -8,11 +8,11 @@ import { dataCache, recall, remember } from '../api/cache';
 import { readDevMode } from '../devMode';
 import { hasFolderPicker, onMac, pathPlaceholder } from '../platform';
 import { ReportBlock } from './CapabilityReports';
-import { consentShown, readEvidence, reportTexts, reportViews } from '../api/reports';
+import { readEvidence, reportTexts, reportViews } from '../api/reports';
 import { CheckPanel } from './checks/CheckBadges';
 import { checksBlock, type CheckFact } from './checks/checkFacts';
 import { SetupStepper, currentStep, type SetupStep } from './setup/SetupStepper';
-import { consentTexts, failureTexts, itemTexts, portTexts, stepTexts } from './setup/setupTexts';
+import { failureTexts, itemTexts, portTexts, stepTexts } from './setup/setupTexts';
 import { launchKinds, portDiagnosis, type PortDiagnosis, type PortFixStep } from './portFailure';
 import { action as diagAction, state as diagState } from '../diag';
 import './ports.css';
@@ -34,7 +34,7 @@ export function portSteps({ status }: { status: PortStatus; folders?: PortFolder
     return [
         { id: 'files', title: 'Black Ops 2 files found', done: status.content.gameDir !== null && status.content.missing.length === 0 },
         { id: 'built', title: 'Runtime built', done: status.runtime.built },
-        { id: 'approved', title: 'Runtime approved', done: status.runtime.built && status.runtime.approved },
+        { id: 'approved', title: 'Runtime verified', done: status.runtime.built && status.runtime.approved },
         { id: 'prepared', title: 'Prepared folder imported and verified', done: status.prepared.imported && status.prepared.complete },
     ];
 }
@@ -57,12 +57,12 @@ const doneText: Record<PortTaskKind, string> = { building: '', approving: '', im
  */
 const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS',
     'HOST_UNREACHABLE', 'JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'GAME_ENDED', 'CODE_FILE_UNREADABLE', 'BAD_COMMAND', 'LOCAL_NETWORK_BLOCKED', 'SWITCH_TIMEOUT', 'SWITCH_SUPERSEDED', 'SWITCH_UNSUPPORTED', 'SESSION_ENDED', 'OWN_LOBBY']);
-/** Retained, unapproved files move the player to the review step. */
+/** Older launchers may report that the runtime needs to be rebuilt. */
 export function portOutcome(kind: PortTaskKind, failure: string | null): { notice: string; problem: PortProblem | null } {
     if (!failure) return { notice: doneText[kind], problem: null };
     const problem = portError(failure);
     if (kind === 'building' && problem.code === 'NATIVE_APPROVAL_REQUIRED')
-        return { notice: 'Build finished. Check the files, then approve them.', problem: null };
+        return { notice: 'Rebuild BO2Rust to verify its files.', problem: null };
     if (problem.code && joinCodes.has(problem.code)) return { notice: '', problem: { code: problem.code, text: joinFailureText(problem.code) } };
     return { notice: '', problem };
 }
@@ -193,7 +193,7 @@ function ImportField({ busy, chosen }: { busy: boolean; chosen: (path: string) =
 /** BO2Rust's steps for the stepper, from port-status alone (`portSteps`), plus Play. */
 export type PortStepKey = PortStepId | 'play';
 const portTitles: Record<PortStepId, string> = {
-    files: stepTexts.titles.portFiles, built: stepTexts.titles.build, approved: stepTexts.titles.review, prepared: stepTexts.titles.data,
+    files: stepTexts.titles.portFiles, built: stepTexts.titles.build, approved: 'Verify runtime', prepared: stepTexts.titles.data,
 };
 export function portSetupSteps(view: PortView): SetupStep<PortStepKey>[] {
     return [...portSteps(view).map(step => ({ id: step.id, title: portTitles[step.id], done: step.done })), { id: 'play' as const, title: stepTexts.titles.play, done: false }];
@@ -296,7 +296,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
                     : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder} pick={actions.pickFolder}/></>
                         : <>
                             <p>From <code>{folders.source}</code></p>
-                            <p>Build runs BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> build code from that folder and approves the new files it produces on this PC. It can take many minutes.</p>
+                            <p>Build runs BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> build code from that folder and verifies the files it produces on this PC. It can take many minutes.</p>
                             <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
                             <button className="btn btn-play" disabled={busy} onClick={actions.build}>{done.built ? failureTexts.buildAgain : 'Build'}</button>
                         </>}
@@ -324,32 +324,24 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
 }
 
 /**
- * The consent step of a port: "Here's exactly what will happen" for the built files. Each file
- * shows its capability list or a fixed sentence; Agree needs every one on screen and no blocklist
- * entry, and it approves exactly the files shown (the host refuses if they changed meanwhile).
+ * Runtime verification details and capability reports from port-status.
  */
-export function PortConsent({ view, phase, facts, onHowChecks, approve }: {
+export function PortConsent({ view, facts, onHowChecks }: {
     view: PortView; phase: PortPhase; facts: readonly CheckFact[]; onHowChecks: () => void; approve: (outputs: PortOutput[]) => void;
 }) {
     const { status } = view;
-    const t = consentTexts.port;
-    if (!status.runtime.built) return <p>{t.afterBuild}</p>;
-    if (status.runtime.approved) return <p>{t.done}</p>;
+    if (!status.runtime.built) return <p>Build BO2Rust to verify its runtime files.</p>;
     // Reports, diffs and evidence come from port-status only (verification-and-tips.md 2.7).
     const outputs = status.runtime.outputs;
     const files = outputs.map(file => ({ name: file.path, sha256: file.sha256 }));
     const views = reportViews(files, status.runtime.reports, status.runtime.diffs, status.runtime.unavailable);
     const blocked = readEvidence(status.evidence)?.level === 'blocked' || checksBlock(facts);
-    const consent = consentShown(files, views) && !blocked;
     return <div className="consent">
-        <h3 className="consent-title">{consentTexts.title}</h3>
-        <p>{t.lead}</p>
+        <h3 className="consent-title">Runtime verification</h3>
+        <p>Nosblox verifies the output hashes and checks the blocklist.</p>
         <ul className="list port-files">{outputs.map(file => { const shown = views.find(candidate => candidate.sha256 === file.sha256 && candidate.name === file.path); return <li key={file.path}><b>{file.path}</b> · {file.size.toLocaleString('en-US')} bytes<br/>SHA-256 <code>{file.sha256}</code>{shown && <ReportBlock view={shown}/>}</li>; })}</ul>
         {blocked && <p className="warn-text">{reportTexts.evidence.blockedNotice}</p>}
-        {!consent && !blocked && <p className="hint">{consentTexts.reportsOff}</p>}
         <CheckPanel facts={facts} onHowChecks={onHowChecks} headingLevel={3}/>
-        <p className="hint">{consentTexts.port.note}</p>
-        <div className="actions"><button className="btn btn-play" disabled={!consent || phase !== null || outputs.length === 0} onClick={() => approve(outputs)}>{phase === 'approving' ? t.approving : t.agree}</button></div>
     </div>;
 }
 

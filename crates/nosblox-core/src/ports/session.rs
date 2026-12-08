@@ -358,28 +358,12 @@ pub fn output_artifact(port: &Port, output: &RuntimeOutput) -> NativeArtifact {
     }
 }
 
-pub(crate) fn check_approved(data_dir: &Path, artifacts: &[NativeArtifact]) -> Result<()> {
-    // Revocation is checked for every hash before approvals (trust.rs).
-    let missing = TrustStore::new(data_dir)?.missing_approvals(artifacts)?;
-    if !missing.is_empty() {
-        let listed: Vec<_> = missing
-            .iter()
-            .map(|artifact| {
-                format!(
-                    "{} ({} bytes, sha256 {})",
-                    artifact.name, artifact.size, artifact.sha256
-                )
-            })
-            .collect();
-        return Err(Error::new(
-            "NATIVE_APPROVAL_REQUIRED",
-            format!(
-                "Not approved: {}. Approve with `nosblox prepare --approve-native`; approval is consent, not a safety claim.",
-                listed.join("; ")
-            ),
-        ));
-    }
-    Ok(())
+pub(crate) fn check_runtime_blocklist(data_dir: &Path, artifacts: &[NativeArtifact]) -> Result<()> {
+    let hashes = artifacts
+        .iter()
+        .map(|artifact| artifact.sha256.clone())
+        .collect::<Vec<_>>();
+    TrustStore::new(data_dir)?.check_hashes(&hashes)
 }
 
 fn read_bounded(path: &Path, max: u64, code: &'static str) -> Result<Vec<u8>> {
@@ -1106,7 +1090,7 @@ fn plan_checked(
         .iter()
         .map(|output| output_artifact(port, output))
         .collect();
-    check_approved(data_dir, &artifacts)?;
+    check_runtime_blocklist(data_dir, &artifacts)?;
     let folder = prepared::read_imported(&layout)?;
     let receipt = &folder.receipt;
     let digest = prepared::prepared_digest(receipt);
@@ -4508,7 +4492,7 @@ mod host {
             self.step("checks", |host| {
                 active::check_manifest(&layout, &host.plan.rev, &host.plan.outputs)?;
                 crate::ports::firewall::check_here(host.plan)?;
-                check_approved(data_dir, &host.plan.artifacts)?;
+                check_runtime_blocklist(data_dir, &host.plan.artifacts)?;
                 check_prepared_unchanged(host.plan)
             })?;
             self.environment = sys::environment()?;

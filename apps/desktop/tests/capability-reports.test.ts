@@ -354,23 +354,23 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
     const folders = { ...examplePortFolders, source: 'C:\\BO2Rust', gameDir: 'D:\\Games\\Black Ops II' };
     // Group 1 holds the disabled attribute of the one Agree click.
     const approve = (html: string) => /<button class="btn btn-play"( disabled="")?>Agree and approve<\/button>/.exec(html);
-    it('shows full Mac output reports, with approval still possible', () => {
+    it('shows full Mac output reports, with automatic verification', () => {
         const mac = { [A]: { ...machO, sha256: A }, [B]: { ...machO, sha256: B } };
         const html = render({ status: status({ reports: mac, diffs: { [A]: diff({ reason: 'no-baseline', baseline_sha256: null }), [B]: diff({ reason: 'not-analysed' }) } }), folders });
         expect(html.match(/None of the listed capabilities found in what nosblox read\./g)).toHaveLength(2);
         expect(html).toContain('No earlier approved version of this file to compare with.');
         expect(html).toContain('nosblox could not compare this file with the version you approved before.');
         expect(html).not.toContain('report-caps');
-        expect(approve(html)![1]).toBeUndefined();
+        expect(approve(html)).toBeNull();
         // The existing lines stay.
         expect(html).toContain(`<b>release/t6-session</b> · 1,234,567 bytes<br/>SHA-256 <code>${A}</code>`);
-        expect(html).toContain('Approval is your consent, not a safety check.');
+        expect(html).toContain('Nosblox verifies the output hashes and checks the blocklist.');
     });
     it('shows capability lists, an import-free file and a partly read file from the status only', () => {
         const html = render({ status: status({ reports: { [A]: report(A, { capabilities: [network] }), [B]: report(B, { analysis: 'partial', reason: 'malformed', notes: ['no-imports'] }) } }), folders });
         expect(html).toContain('<b><bdi>use the network</bdi></b> (9)');
         expect(html).toContain('Only part of this file could be read (its layout is damaged or unexpected). The list may be incomplete.');
-        expect(approve(html)![1]).toBeUndefined();
+        expect(approve(html)).toBeNull();
     });
     it('shows a file the host dropped, or an older host that sends no members, as not available', () => {
         const dropped = render({ status: status({ reports: { [A]: importFreePe } }), folders });
@@ -378,18 +378,18 @@ describe('BO2Rust checklist step 3: reports from port-status', () => {
         const old = { ...status(), runtime: { rev: 'f'.repeat(40), built: true, approved: false, outputs } } as unknown as PortStatus;
         const html = render({ status: old, folders });
         expect(html.match(/No capability report: it is not available\./g)).toHaveLength(2);
-        expect(approve(html)![1]).toBeUndefined();
+        expect(approve(html)).toBeNull();
         expect(render({ status: status({ unavailable: [{ name: 'release/t6-client', sha256: B, reason: 'hash-mismatch' }] }), folders })).toContain('No capability report: the file does not match its recorded hash.');
     });
-    it('keeps consent off for a blocklisted build, and for an output whose hash cannot be bound', () => {
+    it('reports blocked and unbound outputs without asking for approval', () => {
         const blocked = render({ status: status({}, { level: 'blocked', checks: [{ id: 'blocklist', outcome: 'listed' }] }), folders });
         expect(blocked).toContain(reportTexts.evidence.blockedNotice);
-        expect(approve(blocked)![1]).toBe(' disabled=""');
+        expect(approve(blocked)).toBeNull();
         const unbound = render({ status: status({ outputs: [{ path: 'release/t6-session', size: 1, sha256: 'short' }] }), folders });
-        expect(approve(unbound)![1]).toBe(' disabled=""');
-        // Control: the same build with unverified evidence can be approved.
+        expect(approve(unbound)).toBeNull();
+        // The panel displays checks and reports without an approval button.
         const open = render({ status: status({}, { level: 'unverified', checks: [] }), folders });
-        expect(approve(open)![1]).toBeUndefined();
+        expect(approve(open)).toBeNull();
     });
     it('previews example reports in the mock, and its prepare result carries none', async () => {
         const api = new MockApi(0);
@@ -449,9 +449,11 @@ describe('evidence: local records, never a verdict', () => {
 // --json` through `status_view`) compare the real output with this literal and check that this file
 // holds it byte for byte. A change on either side fails one of the two.
 const cliEvidence = '{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"missing"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}';
+const cliPortEvidence = '{"checks":[{"id":"hash-pin","outcome":"not-checked"},{"id":"local-approval","outcome":"not-needed"},{"id":"blocklist","outcome":"not-listed"},{"id":"capability-report","outcome":"not-available"},{"id":"built-from-pinned-source","outcome":"not-applicable"},{"id":"antivirus","outcome":"not-run"},{"id":"dependency-scan","outcome":"not-run"},{"id":"reproducible-build","outcome":"not-run"},{"id":"curator-attestation","outcome":"none"}],"level":"unverified"}';
 describe('the real CLI output, pinned with the backend tests', () => {
     it('has a fixed name and outcome text for every check the CLI sends: none falls back to a raw id', () => {
         const view = readEvidence(JSON.parse(cliEvidence))!;
+        expect(readEvidence(JSON.parse(cliPortEvidence))?.rows).toHaveLength(view.rows.length);
         expect(view.level).toBe('unverified');
         expect(view.rows.map(row => row.id)).toEqual(Object.keys(reportTexts.checks));
         for (const row of view.rows) {

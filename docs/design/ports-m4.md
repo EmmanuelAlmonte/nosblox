@@ -82,20 +82,20 @@ Each decision has a recommended default. **Emma accepted every recommended defau
 - Acceptance: schema tests for every rule, including unknown placeholders, escaping
   paths, executables outside the runtime, oversize counts and unknown schemas.
 
-### P4.3 Runtime build and approval
-- Build into `LOCALAPPDATA/nosblox/runtimes/bo2rust/<rev>/` from an export of the
+### P4.3 Runtime build and verification
+- Build into `LOCALAPPDATA/nosblox/ports/bo2rust/runtime/<rev>/` from an export of the
   pinned commit (E3): no `.git`, no `private/` folder, no retail files.
-- Confirm the pinned BO2Rust build and the outputs it produces in one step.
-  Record each output’s size, SHA-256 and local consent on the confirmed build.
-- Check the blocklist and verify the recorded bytes before activation and
-  launch. Rebuild drifted files from the pinned source. Use explicit native-hash
-  approval for retained outputs that lack consent.
-- Acceptance: a fixture "port" crate builds and is approved in tests; build failure and
-  hash drift are reported plainly; the first real build is Emma's call (E3, gate 1 if
-  crates must be fetched).
-- **Stable launch path** (amended 2026-11-30, Emma: "I should not have to approve firewall access every time you rebuild the game"). Windows Firewall app rules match the executable path only, and every rev used to run from its own `runtime/<rev>` folder, so each repin asked again. Sessions now run each approved output from `ports/<package>/active/<output path>` (Windows: `%LOCALAPPDATA%\nosblox\ports\bo2rust\active\release\t6-session.exe`), never from `runtime/<rev>`. Before a launch nosblox copies each output there through a temp file, checks its size and SHA-256 against the approved hash and renames it into place; it refuses while a session runs. The session host locks and re-hashes these files before anything starts. `remove` deletes the folder; `port-status` shows it. One Allow for that path covers every later rev; nothing about the rule is widened.
+- Run Build or `nosblox prepare bo2rust --source <checkout>` to build the pinned
+  commit and record the size and SHA-256 of each output.
+- Verify each output against its recorded size and hash and enforce the
+  blocklist before activation and every launch. Rebuild drifted files from the
+  pinned source. Play or `nosblox launch bo2rust` starts the verified runtime directly.
+- Acceptance: a fixture port builds, verifies and launches directly. Report
+  build failures, hash drift and blocklisted outputs. Use the existing
+  artifact acquisition rules for missing dependencies.
+- **Stable launch path** (amended 2026-11-30, Emma: "I should not have to approve firewall access every time you rebuild the game"). Windows Firewall app rules match the executable path only, and every rev used to run from its own `runtime/<rev>` folder, so each repin asked again. Sessions now run each verified output from `ports/<package>/active/<output path>` (Windows: `%LOCALAPPDATA%\nosblox\ports\bo2rust\active\release\t6-session.exe`), never from `runtime/<rev>`. Before a launch nosblox copies each output there through a temp file, checks its size and SHA-256 against the recorded hash and renames it into place; it refuses while a session runs. The session host locks and re-hashes these files before anything starts. `remove` deletes the folder; `port-status` shows it. One Allow for that path covers every later rev; nothing about the rule is widened.
 - **One firewall path per port** (amended 2026-11-30, Emma: "Fix this at the application, installation, and deployment level"). The firewall log of 2026-11-28 to 2026-11-30 showed six prompts for `t6-session.exe`, each for a different path: three rev folders (`runtime/<rev>`), the launch folder itself once, a test data folder under `%TEMP%` and a dev data folder that Windows had redirected into another app's sandbox (`%LOCALAPPDATA%\Packages\<app>\LocalCache\Local\…`: a new top-level `%LOCALAPPDATA%` folder created from inside a packaged app's process tree lands there, and the firewall sees the real path). So a lobby other PCs can reach (a non-loopback bind) starts only when its server resolves, through the file system's final path, to `%LOCALAPPDATA%\nosblox\ports\<package>\active\<output>`; anything else is refused with `FIREWALL_PATH` before a process starts (`ports::firewall`, checked by `start` and again by the session host). A plan rooted in `runtime/<rev>` is never started again (`SESSION_RECORD`). Loopback lobbies and solo play bind nothing reachable and run from any data folder, so tests and one-PC profiles host on 127.0.0.1. `t6-prepare` still runs from `runtime/<rev>` and opens no socket. `apps/desktop/scripts/firewall-path-check.ps1` (read-only, unelevated) shows the rules for the launch path and fails if any other nosblox or BO2Rust path got a rule since a given time; agents run it before and after every Windows build, repin, deploy and live test. nosblox never creates, widens or removes a firewall rule; the player's one Allow stays the only decision.
-- **macOS app bundle for the game window** (2026-11-30). macOS treats a process as an app only when its executable sits in an app bundle, and computer-use agents list apps only, so a bare `active/release/t6-client` window could not be seen or clicked. On macOS the launch folder therefore also holds `active/BO2Rust.app/Contents/MacOS/t6-client` (one more verified copy of the same approved output, written like the others) and its `Contents/Info.plist` (`CFBundleIdentifier` `dev.nosblox.port.<package>`, here `dev.nosblox.port.bo2rust`; name `BO2Rust`; package type `APPL`; no `LSUIElement`/`LSBackgroundOnly`). Only the windows (the `client`, `client-lobby-host` and `client-joiner` roles) start from it; `t6-session`, `t6-prepare` and the protocol probe keep their output paths. The path is fixed per package, a sync writes nothing when the bundle already matches, and the session host hashes the bundle's executable and checks its `Info.plist` with the other launch files. Nothing is code-signed; the copy keeps the build's embedded signature. Windows and Linux are unchanged (`ports::active::AppBundle`).
+- **macOS app bundle for the game window** (2026-11-30). macOS treats a process as an app only when its executable sits in an app bundle, and computer-use agents list apps only, so a bare `active/release/t6-client` window could not be seen or clicked. On macOS the launch folder therefore also holds `active/BO2Rust.app/Contents/MacOS/t6-client` (one more verified copy of the same verified output, written like the others) and its `Contents/Info.plist` (`CFBundleIdentifier` `dev.nosblox.port.<package>`, here `dev.nosblox.port.bo2rust`; name `BO2Rust`; package type `APPL`; no `LSUIElement`/`LSBackgroundOnly`). Only the windows (the `client`, `client-lobby-host` and `client-joiner` roles) start from it; `t6-session`, `t6-prepare` and the protocol probe keep their output paths. The path is fixed per package, a sync writes nothing when the bundle already matches, and the session host hashes the bundle's executable and checks its `Info.plist` with the other launch files. Nothing is code-signed; the copy keeps the build's embedded signature. Windows and Linux are unchanged (`ports::active::AppBundle`).
 
 ### P4.4 Assets and saves
 - `profile.json` and `transform.json` are written per run by
@@ -122,11 +122,11 @@ Each decision has a recommended default. **Emma accepted every recommended defau
   without killing the session.
 
 ### P4.6 CLI and desktop
-- CLI: `nosblox plan bo2rust`, `prepare bo2rust` (build plus approval), `launch bo2rust`,
+- CLI: `nosblox plan bo2rust`, `prepare bo2rust` (build and verify), `launch bo2rust`,
   `status`, `remove bo2rust`. Each shows its exact effects and needs confirmation, like
   the SkyCraft commands.
 - Desktop:
-  - a port package page showing BO2 content found, runtime built and approved, and
+  - a port package page showing BO2 content found, runtime built and verified, and
     what works / what's missing from the manifest status;
   - Play (Phase A);
   - Host and Join through the existing invites (Phase B).
@@ -151,7 +151,7 @@ Each decision has a recommended default. **Emma accepted every recommended defau
 - All fixture checks, plus `cargo test`, clippy `-D warnings` and fmt on the workspace
   and the desktop crate.
 - Emma's live checks:
-  1. Phase A, one PC: build approved, session starts, both clients join, orderly stop,
+  1. Phase A, one PC: build verified, session starts, both clients join, orderly stop,
      logs collected.
   2. Phase B, two PCs: invite, accept, join, play, stop.
 - The README and report record exact tested commits and versions and what stays untested.
@@ -543,7 +543,7 @@ Backend rules:
 - `invite_send_session` refuses `port-lobby` from the webview. Only the backend builds
   it, from `port-invite` output.
 - Every IPC body that carries a `Join` shows `port-lobby` as `{kind, host, port}` only.
-- `CliPackages::installed("bo2rust")`: runtime built and approved and prepared folder
+- `CliPackages::installed("bo2rust")`: runtime built and verified and prepared folder
   complete (from `port-status`) → `InstalledPackage {bo2rust, manifest version, None}`
   plus `rev` and digest for the port check. Rev differs → `UpdateRequired` with short
   revs; digest differs → `HashMismatch`.
@@ -698,7 +698,7 @@ coordinator on Emma's PC, no game window. "Emma" = a game launch (gate 3) or a p
 | JA14 | UI: every state (no folder, importing, verify failed, hosting, ready, update needed, folder differs, joining, admitted, each failure text) in mock mode; `npm test`, typecheck, lint, build. | fixture |
 | JA15 | Workspace and Tauri `cargo test`, clippy `-D warnings`, fmt, with counts. | fixture |
 | JA16 | The dev relay refuses loopback and public binds; on this PC's RFC1918 address two identities exchange an invite through it. | live |
-| JA17 | The `<PIN>` build of three outputs approved (P4.3 gate, Emma); `port-assets --import` of Emma's seeded folder → verify exit 0, cold and warm times recorded; the drift check passes on the real receipt; `t6-client --protocol-version` prints the plan's protocol. | live |
+| JA17 | The `<PIN>` build of three outputs pass runtime verification (P4.3); `port-assets --import` of Emma's seeded folder → verify exit 0, cold and warm times recorded; the drift check passes on the real receipt; `t6-client --protocol-version` prints the plan's protocol. | live |
 | JA18 | One-PC journey below. | Emma |
 | JA19 | Two-PC playtest below (guide 05). | Emma |
 
@@ -718,7 +718,7 @@ Before: JF0–JF6 done; Emma's seeded folder at `%LOCALAPPDATA%\BO2Rust\prepared
 5. In each: create an identity; follow the other; add `ws://<IPv4>:7777` as a private
    relay with the plaintext confirmation; private-only mode; presence on, the other
    picked.
-6. In each: BO2Rust page → choose folders, Build, Approve, Import the prepared folder.
+6. In each: BO2Rust page → choose folders, Build, Import the prepared folder.
    Record whether the two runtimes' output hashes match (evidence for Q2).
 7. A: **Host for friends** → one window → ONLINE → CUSTOM GAMES. B sees A "Playing
    BO2Rust".

@@ -80,18 +80,6 @@ fn va41_port_prepare_launch_release_play_and_removal_on_both_platforms() {
     assert!(!row["records"]["revocations"].as_array().unwrap().is_empty());
 
     assert_eq!(
-        runtime::missing_approvals(&p.data, &p.package, &record)
-            .unwrap_err()
-            .code,
-        "REVOKED_HASH"
-    );
-    assert_eq!(
-        runtime::approve(&p.data, &p.package, &record, true)
-            .unwrap_err()
-            .code,
-        "REVOKED_HASH"
-    );
-    assert_eq!(
         runtime::check_launch(&p.data, &p.package).unwrap_err().code,
         "REVOKED_HASH"
     );

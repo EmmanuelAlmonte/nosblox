@@ -1194,7 +1194,7 @@ fn va7_plan_for_the_port_is_byte_identical_to_before() {
         "steps": [
             {"command": "nosblox plan bo2rust --game-dir <Black Ops 2 folder>",
              "done": false, "step": "game", "writes": []},
-            {"command": "nosblox prepare bo2rust --source <BO2Rust checkout> --yes",
+            {"command": "nosblox prepare bo2rust --source <BO2Rust checkout>",
              "done": false, "step": "prepare", "writes": [port.join("runtime").join(setup.rev()), port.join("active")]},
             {"command": "nosblox port-assets bo2rust --import <prepared folder> --yes",
              "done": false, "step": "import", "writes": [port.join("assets")]},
@@ -1256,7 +1256,7 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
     let evidence = &status["evidence"];
     assert_evidence_shape(evidence);
     assert_eq!(check(evidence, "hash-pin"), "not-checked");
-    assert_eq!(check(evidence, "local-approval"), "missing");
+    assert_eq!(check(evidence, "local-approval"), "not-needed");
     assert_eq!(check(evidence, "capability-report"), "not-available");
     assert_eq!(
         check(evidence, "built-from-pinned-source"),
@@ -1274,7 +1274,7 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
         "port-status --json wrote to the data folder"
     );
     assert_eq!(status["runtime"]["built"], true);
-    assert_eq!(status["runtime"]["approved"], false);
+    assert_eq!(status["runtime"]["approved"], true);
     assert_eq!(status["runtime"]["unavailable"], json!([]));
     let reports = status["runtime"]["reports"].as_object().unwrap();
     assert_eq!(reports.len(), 3);
@@ -1296,13 +1296,13 @@ fn va7_va8_port_status_json_carries_reports_diffs_and_evidence_and_writes_nothin
     // Every output was fully read, including Mach-O.
     assert_eq!(check(evidence, "capability-report"), "ran");
     assert_eq!(check(evidence, "hash-pin"), "matches");
-    assert_eq!(check(evidence, "local-approval"), "missing");
+    assert_eq!(check(evidence, "local-approval"), "not-needed");
     assert_eq!(check(evidence, "built-from-pinned-source"), "recorded");
     assert_eq!(evidence["level"], "unverified");
     setup.approve();
     let status = ok(&run_port(&setup, &["port-status", "bo2rust", "--json"]));
     assert_eq!(status["runtime"]["approved"], true);
-    assert_eq!(check(&status["evidence"], "local-approval"), "present");
+    assert_eq!(check(&status["evidence"], "local-approval"), "not-needed");
     assert_eq!(status["evidence"]["level"], "unverified");
 
     // An invalid blocklist file is `unreadable`; a revoked output is `blocked`.

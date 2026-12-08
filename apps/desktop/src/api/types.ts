@@ -480,8 +480,7 @@ export interface PortApi {
     /** Opens the system folder picker (macOS and Windows); null when the player cancels. Saves nothing. */
     pickPortFolder?(id: string, kind: PortFolderKind): Promise<string | null>;
     /**
-     * Builds the runtime from the saved BO2Rust folder. New files fail with NATIVE_APPROVAL_REQUIRED
-     * and stay built. With `approve`, approves exactly those files (the host refuses if they changed).
+     * Builds and verifies the pinned runtime from the saved BO2Rust folder.
      */
     preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult>;
     /** Copies a prepared folder (made by BO2Rust's t6-prepare) into nosblox's data folder and verifies it. */

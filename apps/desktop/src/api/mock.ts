@@ -128,7 +128,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         if (step >= 2) folders.source = exampleSource;
         if (step >= 3) { port.runtime.built = true; port.runtime.outputs = copy(exampleOutputs); port.runtime.reports = examplePortReports(); port.runtime.diffs = examplePortDiffs(); }
         if (step >= 4) port.runtime.approved = true;
-        if (step >= 3) port.evidence = examplePortEvidence(port.runtime.approved);
+        if (step >= 3) port.evidence = examplePortEvidence();
         if (step >= 5) port.prepared = examplePrepared();
         if (scenario === 'running') port.session = { ...idleSession(), running: true, id: 'example-session-1', kind: 'play', address: '127.0.0.1:28960' };
         if (scenario === 'hosting') port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };
@@ -163,37 +163,25 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
         else this.portFolders.source = folder;
         return copy(this.portFolders);
     }
-    preparePort(id: string, options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult> {
-        const approve = options?.approve;
-        return this.portTasks.run(id, approve ? 'approving' : 'building', async () => {
+    preparePort(id: string, _options: { confirmed: boolean; approve?: PortOutput[]; diagOp?: string }): Promise<PortPrepareResult> {
+        return this.portTasks.run(id, 'building', async () => {
             this.checkPort(id);
-            if (!options?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the build first');
             if (!this.portFolders.source) throw new Error('SOURCE_REQUIRED: choose your BO2Rust folder before building');
             const port = this.port;
-            // A simulated build: about 6 s at the default latency, at once in tests.
-            await new Promise(resolve => setTimeout(resolve, approve ? this.latency : this.latency * 20));
+            await new Promise(resolve => setTimeout(resolve, this.latency * 20));
             if (port !== this.port) throw new Error('The review scenario changed. Start this action again.');
             port.runtime.built = true;
+            port.runtime.approved = true;
             port.runtime.outputs = copy(exampleOutputs);
             port.runtime.reports = examplePortReports();
             port.runtime.diffs = examplePortDiffs();
-            port.evidence = examplePortEvidence(port.runtime.approved);
-            if (approve) {
-                const same = approve.length === port.runtime.outputs.length && approve.every(o => port.runtime.outputs.some(p => p.path === o.path && p.size === o.size && p.sha256 === o.sha256));
-                if (!same) throw new Error('APPROVAL_CHANGED: the built files are not the ones you checked. Check the files again before approving');
-                port.runtime.approved = true;
-                port.evidence = examplePortEvidence(true);
-            }
-            else if (!port.runtime.approved) {
-                throw new Error('NATIVE_APPROVAL_REQUIRED: approve these new files before they can run: release/t6-session.exe, release/t6-client.exe (CLI exit 1)');
-            }
+            port.evidence = examplePortEvidence();
             return { package: PORT_ID, rev: port.runtime.rev, runtimeDir: `C:\\Users\\you\\AppData\\Local\\nosblox\\ports\\bo2rust\\runtime\\${port.runtime.rev}`, outputs: copy(port.runtime.outputs), approved: port.runtime.approved };
         });
     }
-    launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult> {
+    launchPort(id: string, _confirmation: ActionConfirmation): Promise<PortLaunchResult> {
         return this.portTasks.run(id, 'starting', async () => {
             this.checkPort(id);
-            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm Play first');
             await this.wait();
             const port = this.port;
             this.checkPrepared();
@@ -202,7 +190,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, sessionId: 'example-session-1', server: '127.0.0.1:28960', clients: 2 };
         });
     }
-    /** A BO2Rust invite is joinable when this PC's runtime is approved and its prepared folder is complete. */
+    /** A BO2Rust invite is joinable when this PC's runtime is verified and its prepared folder is complete. */
     private portCompat(): Compat {
         const port = this.port;
         return port.runtime.approved && port.prepared.complete ? { status: 'ready' } : { status: 'installRequired' };
@@ -210,7 +198,7 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     private checkPrepared() {
         const port = this.port;
         if (!port.content.gameDir) throw new Error('GAME_MISSING: choose the Black Ops 2 folder first (CLI exit 1)');
-        if (!port.runtime.built || !port.runtime.approved) throw new Error('NATIVE_APPROVAL_REQUIRED: build and approve the runtime first (CLI exit 1)');
+        if (!port.runtime.built || !port.runtime.approved) throw new Error('RUNTIME_MISSING: build and verify the runtime first (CLI exit 1)');
         if (!port.prepared.imported) throw new Error('PREPARED_MISSING: import a prepared BO2Rust folder first (CLI exit 1)');
         if (!port.prepared.complete) throw new Error('PREPARED_INCOMPLETE: import a complete prepared folder (CLI exit 3)');
         if (port.session.running) throw new Error('SESSION_RUNNING: stop the running BO2Rust session first (CLI exit 1)');
@@ -228,10 +216,9 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
             return { package: PORT_ID, prepared: copy(this.port.prepared) };
         });
     }
-    hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult> {
+    hostPort(id: string, _confirmation: ActionConfirmation): Promise<PortHostResult> {
         return this.portTasks.run(id, 'hosting', async () => {
             this.checkPort(id);
-            if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm hosting first');
             await this.wait();
             this.checkPrepared();
             this.port.session = { ...idleSession(), running: true, id: 'example-session-2', kind: 'host', address: exampleLobby };

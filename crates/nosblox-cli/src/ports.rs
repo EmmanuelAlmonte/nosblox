@@ -47,7 +47,7 @@ pub fn status(
         println!("  missing: {file}");
     }
     println!(
-        "Runtime {}: built {}, approved {}",
+        "Runtime {}: built {}, verified {}",
         status.runtime.rev,
         yes_no(status.runtime.built),
         yes_no(status.runtime.approved)
@@ -155,7 +155,7 @@ pub fn plan(
     let steps = serde_json::json!([
         {"step": "game", "command": format!("nosblox plan {id} --game-dir <Black Ops 2 folder>"),
          "writes": [], "done": content},
-        {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout> --yes"),
+        {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout>"),
          "writes": [layout.runtime_dir(&status.runtime.rev), active::dir(&layout)], "done": built},
         {"step": "import", "command": format!("nosblox port-assets {id} --import <prepared folder> --yes"),
          "writes": [layout.assets_dir()], "done": imported},
@@ -220,7 +220,7 @@ pub fn remove(
         for path in &plan.keep {
             println!("Keep: {}", path.display());
         }
-        println!("Native approvals stay; a rebuild with the same hashes needs no new approval.");
+        println!("Rebuild from the pinned source to restore the runtime files.");
     }
     confirm_output(
         yes,
@@ -430,7 +430,6 @@ pub fn launch(
     game_dir: Option<&Path>,
     mode: LaunchMode,
     player_name: Option<&str>,
-    yes: bool,
     json: bool,
 ) -> Result<()> {
     let package = load(catalog, PORT_PACKAGE)?;
@@ -451,24 +450,6 @@ pub fn launch(
             println!("{line}");
         }
     }
-    let question = match (&plan.lobby, &plan.join) {
-        (Some(lobby), _) => format!(
-            "Host {} for friends on {}: 1 lobby server and 1 window? Black Ops 2 is only read.",
-            plan.package, lobby.bind
-        ),
-        (_, Some(join)) => format!(
-            "Join the {} host at {}: verify, protocol check, world build (about 1-2 minutes), 1 window? Black Ops 2 is only read.",
-            plan.package, join.address
-        ),
-        _ => format!(
-            "Start this {} session: 1 server and {} clients on loopback? Black Ops 2 is only read.",
-            plan.package,
-            plan.clients.len()
-        ),
-    };
-    // The joiner's stdin is the request, so it never answers a prompt.
-    let interactive = !json && !matches!(mode, LaunchMode::Join(_));
-    confirm_output(yes, &question, interactive)?;
     let spawn = |session_dir: &Path| spawn_host(catalog, data, session_dir);
     let report = match &mode {
         LaunchMode::Join(request) => session::start_joiner(&plan, data, request.invite(), spawn)?,

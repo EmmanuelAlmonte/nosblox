@@ -243,13 +243,8 @@ fn port_status_json_matches_the_contract_shape() {
 }
 
 #[test]
-fn launch_requires_confirmation_and_a_game_folder_and_starts_nothing_otherwise() {
+fn launch_requires_a_game_folder_and_starts_nothing_otherwise() {
     let setup = Setup::ready_to_launch("cli-port-refuse");
-    let refused = error(&run(
-        &setup,
-        &["launch", "bo2rust", "--game-dir", game(&setup), "--json"],
-    ));
-    assert!(refused.starts_with("CONFIRMATION_REQUIRED:"), "{refused}");
     let missing = error(&run(&setup, &["launch", "bo2rust", "--yes", "--json"]));
     assert!(missing.starts_with("GAME_MISSING:"), "{missing}");
     assert!(!setup.layout().sessions_dir().exists());
@@ -271,25 +266,18 @@ fn launch_requires_confirmation_and_a_game_folder_and_starts_nothing_otherwise()
 }
 
 #[test]
-fn unapproved_runtime_is_refused_by_launch() {
-    let setup = Setup::new("cli-port-unapproved");
+fn verified_runtime_launches_without_approval_or_yes() {
+    let setup = Setup::new("cli-port-verified");
     setup.build();
     setup.assets();
-    let refused = error(&run(
+    assert!(!setup.data.join("approvals").exists());
+    let launched = json(&run(
         &setup,
-        &[
-            "launch",
-            "bo2rust",
-            "--yes",
-            "--game-dir",
-            game(&setup),
-            "--json",
-        ],
+        &["launch", "bo2rust", "--game-dir", game(&setup), "--json"],
     ));
-    assert!(
-        refused.starts_with("NATIVE_APPROVAL_REQUIRED:"),
-        "{refused}"
-    );
+    assert!(launched["sessionId"].is_string());
+    assert!(!setup.data.join("approvals").exists());
+    json(&run(&setup, &["stop", "bo2rust", "--json"]));
 }
 
 #[test]
@@ -470,22 +458,6 @@ fn join_stdin_refuses_over_4_kib_non_json_and_bad_invites_before_anything() {
     let wrong_digest = join_request(&setup.rev(), &"d".repeat(64), "127.0.0.1:9", CODE);
     let refused = join(&serde_json::to_vec(&wrong_digest).unwrap());
     assert!(refused.starts_with("PREPARED_MISMATCH:"), "{refused}");
-    // Without --yes nothing starts, and stdin never answers a prompt.
-    let unconfirmed = error(&run_stdin(
-        &setup,
-        &[
-            "launch",
-            "bo2rust",
-            "--join-stdin",
-            "--game-dir",
-            game(&setup),
-        ],
-        &good,
-    ));
-    assert!(
-        unconfirmed.starts_with("CONFIRMATION_REQUIRED:"),
-        "{unconfirmed}"
-    );
     assert!(!setup.layout().sessions_dir().exists());
 }
 
@@ -953,7 +925,7 @@ fn plan_names_each_step_its_folders_and_the_next_one() {
     let with_game = ["plan", "bo2rust", "--game-dir", game(&setup), "--json"];
     assert_eq!(next(&with_game), "prepare");
     setup.build();
-    assert_eq!(next(&with_game), "prepare", "built but not approved");
+    assert_eq!(next(&with_game), "import", "built and verified");
     setup.approve();
     assert_eq!(next(&with_game), "import");
     setup.assets();

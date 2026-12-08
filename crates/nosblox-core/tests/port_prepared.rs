@@ -302,13 +302,11 @@ fn sources_over_the_bounds_are_refused() {
 }
 
 #[test]
-fn import_needs_the_approved_t6_prepare_and_the_black_ops_2_folder() {
+fn import_needs_a_verified_t6_prepare_and_the_black_ops_2_folder() {
     let setup = Setup::new("prep-runtime");
     let source = setup.source("prepared");
     assert_eq!(code(import(&setup, &source)), "RUNTIME_MISSING");
     setup.build();
-    assert_eq!(code(import(&setup, &source)), "NATIVE_APPROVAL_REQUIRED");
-    setup.approve();
     let result = prepared::import(&setup.package, &setup.data, &source, None, &options());
     assert_eq!(code(result), "GAME_MISSING");
     let mut validate_only = setup.package.clone();

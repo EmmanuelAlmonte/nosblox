@@ -326,23 +326,6 @@ fn build_record_approval_and_hash_changes() {
     }
     assert_eq!(serde_json::to_value(&record).unwrap(), json);
 
-    // Approval required, then approved.
-    let error = runtime::check_launch(&fixture.data(), &package).unwrap_err();
-    assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(
-        error.message.contains(&exe("t6-session")),
-        "{}",
-        error.message
-    );
-    let missing = runtime::missing_approvals(&fixture.data(), &package, &record).unwrap();
-    assert_eq!(missing.len(), 3);
-    assert_eq!(
-        missing[0].source,
-        format!("https://github.com/MarniBands/BO2Rust.git#{}", fixture.good)
-    );
-    assert_eq!(missing[0].name, exe("t6-session"));
-    runtime::approve(&fixture.data(), &package, &record, false).unwrap_err();
-    runtime::approve(&fixture.data(), &package, &record, true).unwrap();
     assert_eq!(
         runtime::check_launch(&fixture.data(), &package).unwrap(),
         record
@@ -381,14 +364,6 @@ fn build_record_approval_and_hash_changes() {
     let (changed, result, _) = fixture.build(&fixture.changed);
     let new_record = result.unwrap();
     assert_ne!(new_record.outputs[0].sha256, record.outputs[0].sha256);
-    let error = runtime::check_launch(&fixture.data(), &changed).unwrap_err();
-    assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(
-        error.message.contains(&exe("t6-session")),
-        "{}",
-        error.message
-    );
-    runtime::approve(&fixture.data(), &changed, &new_record, true).unwrap();
     runtime::check_launch(&fixture.data(), &changed).unwrap();
     // The earlier pin stays approved and built.
     runtime::check_launch(&fixture.data(), &package).unwrap();

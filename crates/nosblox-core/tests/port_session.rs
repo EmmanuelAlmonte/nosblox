@@ -106,19 +106,11 @@ fn missing_game_folder_or_verify_file_is_refused_before_anything_starts() {
 }
 
 #[test]
-fn runtime_must_exist_match_its_record_and_be_approved_and_not_revoked() {
+fn runtime_must_exist_match_its_record_and_pass_revocation_checks() {
     let setup = Setup::new("port-runtime");
     setup.assets();
     assert_eq!(code(plan(&setup, quick())), "RUNTIME_MISSING");
     setup.build();
-    let error = plan(&setup, quick()).unwrap_err();
-    assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(
-        error
-            .message
-            .contains(&port_fixture::exe_name("t6-session"))
-    );
-    setup.approve();
     plan(&setup, quick()).unwrap();
 
     // Revocation wins over approval.
@@ -150,7 +142,7 @@ fn runtime_must_exist_match_its_record_and_be_approved_and_not_revoked() {
 }
 
 #[test]
-fn a_new_unapproved_hash_after_rebuild_needs_approval_again() {
+fn a_matching_new_build_is_accepted() {
     let setup = Setup::ready_to_launch("port-rehash");
     // Simulate a rebuild with different bytes and a matching new record.
     let dir = setup.runtime_dir();
@@ -161,14 +153,7 @@ fn a_new_unapproved_hash_after_rebuild_needs_approval_again() {
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
     value["outputs"][1] = serde_json::json!({"path": port_fixture::OUTPUTS[1], "size": bytes.len(), "sha256": util::sha256(&bytes)});
     fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
-    let error = plan(&setup, quick()).unwrap_err();
-    assert_eq!(error.code, "NATIVE_APPROVAL_REQUIRED");
-    assert!(error.message.contains(&port_fixture::exe_name("t6-client")));
-    assert!(
-        !error
-            .message
-            .contains(&port_fixture::exe_name("t6-session"))
-    );
+    plan(&setup, quick()).unwrap();
 }
 
 #[test]
@@ -382,7 +367,7 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
     let assets = setup.assets();
     let receipt = fs::read(assets.join("prepared.json")).unwrap();
     let built = session::port_status(&setup.package, &setup.data, Some(&setup.game)).unwrap();
-    assert!(built.runtime.built && !built.runtime.approved);
+    assert!(built.runtime.built && built.runtime.approved);
     assert_eq!(built.runtime.outputs.len(), 3);
     assert!(built.content.missing.is_empty());
     let digest = prepared::prepared_digest(&prepared::Receipt::parse(&receipt).unwrap());

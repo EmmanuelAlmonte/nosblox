@@ -30,7 +30,7 @@ const plan = (over: Partial<InstallPlan> = {}): InstallPlan => ({
 const builtPort = (approved: boolean): PortStatus => ({
     ...emptyPortStatus(),
     runtime: { rev: emptyPortStatus().runtime.rev, built: true, approved, outputs: exampleOutputs, reports: examplePortReports(), diffs: examplePortDiffs() },
-    evidence: examplePortEvidence(approved),
+    evidence: examplePortEvidence(),
 });
 
 describe('fact derivation: SkyCraft-like package', () => {
@@ -78,15 +78,14 @@ describe('fact derivation: SkyCraft-like package', () => {
 describe('fact derivation: BO2Rust-like port', () => {
     it('takes approval and reports from port-status, and the build fact from evidence', () => {
         const facts = deriveCheckFacts({ pkg: bo2, port: builtPort(false) });
-        expect(facts.map(f => f.kind)).toEqual(['hash', 'build', 'capabilities', 'approval', 'blocklist', 'review']);
+        expect(facts.map(f => f.kind)).toEqual(['hash', 'build', 'capabilities', 'blocklist', 'review']);
         expect(one(facts, 'build').details).toEqual([{ label: 'Commit', value: '5211c776e89616b8694ce2e3301f390d29bb899d', code: true }]);
         // Built from the pinned commit is not "Rebuilt and matched" and is never labelled as such.
         expect(facts.some(f => /rebuilt|matched/i.test(f.label))).toBe(false);
         const caps = one(facts, 'capabilities');
         expect(caps.label).toBe('Capabilities: network');
         expect(caps.description).not.toContain('incomplete');
-        expect(one(facts, 'approval').label).toBe('Needs your approval');
-        expect(one(deriveCheckFacts({ pkg: bo2, port: builtPort(true) }), 'approval').label).toBe('You approved this version');
+        expect(byKind(facts, 'approval')).toEqual([]);
     });
     it('never claims an approval from the package flag alone', () => {
         expect(byKind(deriveCheckFacts({ pkg: bare({ trustApprovalPending: false }) }), 'approval')).toEqual([]);

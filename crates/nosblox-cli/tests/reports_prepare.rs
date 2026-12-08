@@ -22,7 +22,6 @@ use std::{
 struct Fixture {
     root: PathBuf,
     revs: Vec<String>,
-    git_url: String,
     outputs: Vec<String>,
 }
 
@@ -76,10 +75,6 @@ impl Fixture {
             .collect();
         let fixture = Self {
             root,
-            git_url: manifest["port"]["runtime"]["git"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
             outputs,
             revs,
         };
@@ -152,17 +147,6 @@ impl Fixture {
         args.extend_from_slice(extra);
         self.run(&args)
     }
-    /// The approval line `prepare` prints for one output.
-    fn approval_line(&self, version: usize, index: usize, bytes: &[u8]) -> String {
-        format!(
-            "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}#{}",
-            self.outputs[index].rsplit('/').next().unwrap(),
-            bytes.len(),
-            sha256(bytes),
-            self.git_url,
-            self.revs[version]
-        )
-    }
     fn lineage(&self) -> Value {
         serde_json::from_slice(&fs::read(self.data().join("reports/lineage.json")).unwrap())
             .unwrap()
@@ -215,56 +199,16 @@ fn plain_pe() -> Vec<u8> {
 fn spawning_pe() -> Vec<u8> {
     pe_importing(true, "kernel32.dll", &["CreateProcessW"])
 }
-const FIRST: &str = "  No earlier approved version of this file to compare with.";
-const NONE_FOUND: &str =
-    "  None of the listed capabilities found in what nosblox read. This is not a safety result.";
 
 #[test]
-fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once_approved() {
+fn va6_va7_va15_prepare_stores_reports_and_appends_verified_lineage() {
     let fixture = Fixture::new();
     let mach = macho(true, false);
     let (v1_a, v1_b) = (network_pe(), plain_pe());
     fixture.seed(0, [&v1_a, &v1_b, &mach]);
 
-    // Declined: the state sentences come before each approval line on stderr,
-    // the reports are already stored, and no lineage is appended.
-    let output = fixture.prepare(&["--yes"]);
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let err = stderr(&output);
-    let lines: Vec<&str> = err.lines().collect();
-    let mut expected = vec![
-        "prepare: Runtime already built; outputs match runtime.json, no rebuild".to_owned(),
-        "  can: use the network (1)".to_owned(),
-        FIRST.to_owned(),
-        fixture.approval_line(0, 0, &v1_a),
-        NONE_FOUND.to_owned(),
-        FIRST.to_owned(),
-        fixture.approval_line(0, 1, &v1_b),
-        // TV7: a header-only Mach-O is read (full) and lists no imports.
-        NONE_FOUND.to_owned(),
-        "  notes: lists no imports, which does not show what it can do".to_owned(),
-        FIRST.to_owned(),
-        fixture.approval_line(0, 2, &mach),
-    ];
-    assert_eq!(lines[..lines.len() - 1], expected[..], "{err}");
-    assert!(
-        lines[lines.len() - 1].starts_with("NATIVE_APPROVAL_REQUIRED: "),
-        "{err}"
-    );
-    // Control: no bare `can:` line.
-    assert!(lines.iter().all(|line| line.trim() != "can:"));
-    assert_eq!(
-        fs::read_dir(fixture.data().join("reports"))
-            .unwrap()
-            .count(),
-        3
-    );
-    assert!(!fixture.data().join("reports/lineage.json").exists());
+    let value = ok(&fixture.prepare(&[]));
     assert!(!fixture.data().join("approvals").exists());
-
-    // Approved: the success output gains reports, diffs and evidence.
-    let value = ok(&fixture.prepare(&["--approve-native"]));
     assert_eq!(
         value.as_object().unwrap().keys().collect::<Vec<_>>(),
         [
@@ -296,7 +240,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
     let evidence = &value["evidence"];
     assert_eq!(evidence["level"], "unverified");
     assert_eq!(check(evidence, "hash-pin"), "matches");
-    assert_eq!(check(evidence, "local-approval"), "present");
+    assert_eq!(check(evidence, "local-approval"), "not-needed");
     assert_eq!(check(evidence, "blocklist"), "not-listed");
     assert_eq!(check(evidence, "capability-report"), "ran"); // TV7: every output read
     assert_eq!(check(evidence, "built-from-pinned-source"), "recorded");
@@ -332,23 +276,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
     let (v2_a, v2_c) = (spawning_pe(), elf());
     fixture.pin(1);
     fixture.seed(1, [&v2_a, &v1_b, &v2_c]);
-    let output = fixture.prepare(&[]);
-    let err = stderr(&output);
-    assert!(!output.status.success());
-    expected = vec![
-        "  can: start other programs (1)".to_owned(),
-        "  Compared with the version you approved before, this file can now: start other programs."
-            .to_owned(),
-        fixture.approval_line(1, 0, &v2_a),
-        "  nosblox cannot read this kind of file yet (elf). No capability list.".to_owned(),
-        "  nosblox could not compare this file with the version you approved before.".to_owned(),
-        fixture.approval_line(1, 2, &v2_c),
-    ];
-    let lines: Vec<&str> = err.lines().collect();
-    assert_eq!(lines[1..lines.len() - 1], expected[..], "{err}");
-    // A declined approval appended nothing.
-    assert_eq!(fixture.lineage(), lineage);
-    let value = ok(&fixture.prepare(&["--approve-native"]));
+    let value = ok(&fixture.prepare(&[]));
     assert_eq!(
         value["diffs"][sha256(&v2_a)],
         json!({"baseline_sha256": sha256(&v1_a), "reason": null, "added": ["process-start"],
@@ -413,20 +341,6 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
         fixture.seed(0, [&files[0], &files[1], &files[2]]);
         fixture
     };
-    let approvals = |fixture: &Fixture| -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(fixture.data().join("approvals"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
-    let mut expected: Vec<String> = files
-        .iter()
-        .map(|bytes| format!("{}.json", sha256(bytes)))
-        .collect();
-    expected.sort();
-
     // A corrupt lineage record.
     let fixture = seeded();
     fs::create_dir_all(fixture.data().join("reports")).unwrap();
@@ -434,7 +348,7 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
     let output = fixture.prepare(&["--approve-native"]);
     let value = ok(&output);
     assert_eq!(value["approved"], true);
-    assert_eq!(approvals(&fixture), expected);
+    assert!(!fixture.data().join("approvals").exists());
     assert_eq!(
         value["diffs"][sha256(&files[0])]["reason"],
         "lineage-unreadable"
@@ -449,7 +363,7 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
     let output = fixture.prepare(&["--approve-native"]);
     let value = ok(&output);
     assert_eq!(value["approved"], true);
-    assert_eq!(approvals(&fixture), expected);
+    assert!(!fixture.data().join("approvals").exists());
     // The reports of this run are still in the output; they were not stored.
     assert_eq!(value["reports"].as_object().unwrap().len(), 3);
     let err = stderr(&output);
@@ -476,7 +390,7 @@ fn va14_prepare_approves_the_same_way_when_reports_or_lineage_cannot_be_written(
     lock.try_lock().unwrap();
     let output = fixture.prepare(&["--approve-native"]);
     assert_eq!(ok(&output)["approved"], true);
-    assert_eq!(approvals(&fixture), expected);
+    assert!(!fixture.data().join("approvals").exists());
     assert!(
         stderr(&output).contains("LINEAGE_BUSY"),
         "{}",
@@ -521,7 +435,7 @@ fn va20_prepare_records_the_commit_signature_fact_and_inspect_shows_it() {
     assert!(!fact_path.exists());
     // Declined approval: the fact is still recorded, and nothing is printed for it.
     let output = fixture.prepare(&[]);
-    assert!(!output.status.success());
+    assert!(output.status.success(), "{}", stderr(&output));
     assert!(!stderr(&output).contains("warning:"), "{}", stderr(&output));
     let fact: Value = serde_json::from_slice(&fs::read(&fact_path).unwrap()).unwrap();
     assert_eq!(

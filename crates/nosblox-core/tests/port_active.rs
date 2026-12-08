@@ -287,27 +287,14 @@ fn bytes_that_are_not_the_approved_hash_are_never_copied_or_launched() {
 }
 
 #[test]
-fn an_unapproved_or_revoked_hash_is_never_activated() {
+fn a_revoked_hash_is_never_activated() {
     let mut setup = Setup::ready_to_launch("active-approval");
     let first = plan(&setup).unwrap();
     start(&setup, &first).unwrap();
     stop(&setup, &first);
     let before = fs::read(active_dir(&setup).join(OUTPUTS[0])).unwrap();
 
-    // A new build whose hashes nobody approved.
-    let bytes = build_rev(&mut setup, REV2, b"unapproved");
-    assert_eq!(
-        active::activate(&setup.package, &setup.data)
-            .unwrap_err()
-            .code,
-        "NATIVE_APPROVAL_REQUIRED"
-    );
-    assert_eq!(
-        fs::read(active_dir(&setup).join(OUTPUTS[0])).unwrap(),
-        before
-    );
-    // Revocation wins over approval.
-    setup.approve();
+    let bytes = build_rev(&mut setup, REV2, b"blocked");
     let blocklist = serde_json::json!({"schema_version": 1, "revoked": [{"sha256": util::sha256(&bytes), "reason": "fixture revocation"}]});
     fs::write(
         setup.data.join("blocklist.json"),

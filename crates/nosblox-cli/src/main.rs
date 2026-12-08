@@ -122,7 +122,7 @@ enum Action {
         #[arg(long)]
         player_name: Option<String>,
         /// Drives the approved native BO2Rust frontend until the player spawns.
-        #[arg(long, hide = true, requires_all = ["host", "yes"])]
+        #[arg(long, hide = true, requires = "host")]
         playtest: Option<nosblox_core::ports::playtest::Role>,
         #[arg(long)]
         json: bool,
@@ -228,16 +228,18 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
-    /// Builds a local-dev port's pinned runtime from a git checkout and approves
-    /// its native outputs (ports-m4.md P4.3).
+    /// Builds and verifies a local-dev port from its pinned Git commit.
     Prepare {
         package: String,
         /// The port's local git checkout; only read (`git archive`).
         #[arg(long)]
         source: PathBuf,
+        /// Regenerate runtime outputs from the pinned commit.
         #[arg(long)]
+        rebuild: bool,
+        #[arg(long, hide = true)]
         yes: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         approve_native: bool,
         #[arg(long)]
         json: bool,
@@ -534,20 +536,11 @@ fn run(cli: Cli) -> Result<()> {
     if let Action::Prepare {
         package,
         source,
-        yes,
-        approve_native,
-        json,
+        rebuild,
+        ..
     } = &cli.command
     {
-        return prepare_port(
-            &catalog,
-            &data,
-            package,
-            source,
-            *yes,
-            *approve_native,
-            *json,
-        );
+        return prepare_port(&catalog, &data, package, source, *rebuild);
     }
     let roots = if cli.steam_root.is_empty() {
         detect::default_steam_roots()
@@ -777,7 +770,6 @@ fn run(cli: Cli) -> Result<()> {
                     game_dir.as_deref(),
                     mode,
                     player_name.as_deref(),
-                    yes,
                     json,
                 );
             }
@@ -1517,17 +1509,8 @@ fn approve_missing_output(
     }
     Ok(())
 }
-/// Confirmed BO2Rust builds include consent for their new outputs. A kept
-/// build with unapproved outputs still requires explicit hash consent.
-fn prepare_port(
-    catalog: &Path,
-    data: &Path,
-    id: &str,
-    source: &Path,
-    yes: bool,
-    approve_native: bool,
-    json: bool,
-) -> Result<()> {
+/// Build and verify the pinned local runtime.
+fn prepare_port(catalog: &Path, data: &Path, id: &str, source: &Path, rebuild: bool) -> Result<()> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -1542,9 +1525,6 @@ fn prepare_port(
     }
     let package = Package::load(&manifest)?;
     let recipe = runtime::recipe(&package)?;
-    let confirm_build_outputs = id == ports::PORT_PACKAGE
-        && recipe.package == ports::PORT_PACKAGE
-        && recipe.git == "https://github.com/MarniBands/BO2Rust.git";
     let runtime_dir = runtime::runtime_dir(data, &package)?;
     if package
         .port
@@ -1558,8 +1538,9 @@ fn prepare_port(
         work.remove()?;
     }
     let mut progress = |line: &str| eprintln!("prepare: {line}");
-    let (record, freshly_built) = match runtime::verify_record(data, &package) {
-        Ok(record) => {
+    let existing = (!rebuild).then(|| runtime::verify_record(data, &package));
+    let record = match existing {
+        Some(Ok(record)) => {
             // The source is still checked, so the command means the same thing each time.
             let work = runtime::WorkDir::new(data, &package)?;
             runtime::check_source(
@@ -1570,11 +1551,16 @@ fn prepare_port(
             )?;
             work.remove()?;
             progress("Runtime already built; outputs match runtime.json, no rebuild");
-            (record, false)
+            record
         }
-        Err(error) if matches!(error.code, "RUNTIME_MISSING" | "RUNTIME_DRIFT") => {
-            if error.code == "RUNTIME_DRIFT" {
-                progress(&error.message);
+        record => {
+            if let Some(Err(error)) = record {
+                if !matches!(error.code, "RUNTIME_MISSING" | "RUNTIME_DRIFT") {
+                    return Err(error);
+                }
+                if error.code == "RUNTIME_DRIFT" {
+                    progress(&error.message);
+                }
             }
             let work = runtime::WorkDir::new(data, &package)?;
             let tools = runtime::BuildTools::discover(work.path())?;
@@ -1604,25 +1590,16 @@ fn prepare_port(
                 tools.cargo.display(),
                 runtime::RUSTUP_TOOLCHAIN
             );
-            eprintln!(
-                "The build runs the port's build scripts and proc macros as your user. This is consent, not a sandbox."
-            );
-            let question = if confirm_build_outputs {
-                "Export and build exactly this BO2Rust commit and approve the native outputs of this build?"
-            } else {
-                "Export and build exactly this commit?"
-            };
-            confirm_output(yes, question, !json)?;
-            (
-                runtime::build(data, &package, &checkout, &tools, &mut progress)?,
-                true,
-            )
+            eprintln!("The build runs the port's build scripts and proc macros as your user.");
+            runtime::build(data, &package, &checkout, &tools, &mut progress)?
         }
-        Err(error) => return Err(error),
     };
-    let missing = runtime::missing_approvals(data, &package, &record)?;
-    // HX16: source signature facts after the blocklist and approval-store read,
-    // so a revoked hash stores nothing. A moved tag remains a pin mismatch.
+    if runtime::check_launch(data, &package)? != record {
+        return Err(Error::new(
+            "RUNTIME_DRIFT",
+            "The completed build changed before activation. Prepare again.",
+        ));
+    }
     reports::record_source_signature(data, &package, source, &recipe.rev, &mut io::stderr())?;
     // The reports are stored before the consent prompt, also when every hash is
     // already approved. A report problem is a warning only.
@@ -1633,47 +1610,6 @@ fn prepare_port(
         reports::Mode::Write,
         &mut io::stderr(),
     );
-    if !missing.is_empty() {
-        if view.runtime_downloads {
-            eprintln!("{}", reports::RUNTIME_DOWNLOADS);
-        }
-        for artifact in &missing {
-            for line in view.lines_for(&artifact.sha256) {
-                eprintln!("{line}");
-            }
-            eprintln!(
-                "NATIVE APPROVAL: {} | {} bytes | sha256 {} | source {}",
-                artifact.name, artifact.size, artifact.sha256, artifact.source
-            );
-        }
-        if confirm_build_outputs && freshly_built {
-            if runtime::verify_record(data, &package)? != record {
-                return Err(Error::new(
-                    "RUNTIME_DRIFT",
-                    "The completed build changed before approval. Prepare again.",
-                ));
-            }
-            progress("Recording consent from the confirmed BO2Rust build");
-        } else {
-            confirm_output(
-                approve_native,
-                "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
-                !json,
-            )
-            .map_err(|_| {
-                Error::new(
-                    "NATIVE_APPROVAL_REQUIRED",
-                    format!(
-                        "{}. The build is kept; run again with --approve-native to approve these hashes. Approval is consent, not a safety claim.",
-                        runtime::describe(&missing)
-                    ),
-                )
-            })?;
-        }
-        runtime::approve(data, &package, &record, true)?;
-    }
-    let record = runtime::check_launch(data, &package)?;
-    // The native approval gate returned success.
     reports::append_lineage(data, &package.id, &view.collected.slots, &mut io::stderr());
     // The rev-independent launch folder gets the approved outputs now; while a
     // session runs it keeps the old ones and the next launch updates it. The

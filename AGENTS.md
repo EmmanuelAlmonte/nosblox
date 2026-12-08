@@ -92,7 +92,7 @@ This project is the Nostr launcher started on 2026-10-05. Ignore history from
 
 ## Windows firewall and Mac signing
 
-- Follow [Ports P4.3](docs/design/ports-m4.md#p43-runtime-build-and-approval).
+- Follow [Ports P4.3](docs/design/ports-m4.md#p43-runtime-build-and-verification).
   A LAN-reachable lobby runs only from
   `%LOCALAPPDATA%\nosblox\ports\<package>\active\…`. Keep
   `FIREWALL_PATH` enforcement. Probes, tests and second profiles bind
@@ -116,9 +116,10 @@ This project is the Nostr launcher started on 2026-10-05. Ignore history from
   self-declared trust. Require source repository, commit, licence and notices,
   plus runtime download disclosures when applicable. A real tip recipient
   requires Emma's approval and the creator's official source.
-- Check local native-hash consent and blocklist at the required install,
-  replay and launch boundaries. For a confirmed BO2Rust build from the pinned
-  checkout, record consent for the freshly built outputs during that build.
+- Verify the pinned local BO2Rust build’s output hashes and enforce the
+  blocklist at activation and launch. Run build and launch directly.
+  Apply the artifact consent and blocklist rules at install, replay, and
+  launch for acquired native artifacts.
   Keep restoration available after revocation. Deployment only contacts
   approved acquisition sources.
   Refuse policy-blocked online/anti-cheat titles and leave DRM,
@@ -160,14 +161,13 @@ is pending. An approval covers its stated scope.
 1. Artifact downloads. Provide the exact filename, official URL and byte size.
 2. First write to a real Skyrim installation. Fixture checks and fault injection
    must pass, and Emma must be told to back up Skyrim externally.
-3. Real game launch. Prepare the exact command and follow guide 05 with Emma
-   for gameplay verification. The previously approved BO2Rust launch and
-   native-hash consent exceptions apply only within their recorded scope.
+3. Real game launches outside the pinned local BO2Rust workflow. Prepare the
+   command and follow guide 05 with Emma for gameplay verification.
 4. Toolchain/system installs, system settings changes, or account sign-ins.
 5. Any real Lightning provider contact, wallet invoice or payment is Emma's.
    Public mainnet, testnet, signet and hosted providers stay outside agent tests.
    The approved private regtest lab can make regtest payments from its own node.
 
 See the [dated approvals](docs/archive/approvals-through-2026-12-04.md) for
-prior exact artifact approvals, manual SKSE and Address Library acquisition,
-and scoped BO2Rust live and native-hash approvals. Bridgeworks stays frozen.
+prior artifact approvals and manual SKSE and Address Library acquisition.
+Bridgeworks stays frozen.

@@ -1379,7 +1379,7 @@ pub fn import_with(
     let role = verify_role(port)?;
     let record = session::read_runtime(&layout, port)?;
     let runtime_dir = session::verify_outputs(&layout, &record)?;
-    session::check_approved(
+    session::check_runtime_blocklist(
         data_dir,
         &record
             .outputs

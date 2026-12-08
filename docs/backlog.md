@@ -36,11 +36,10 @@ On December 8, A13 passed live. PC 1 and both Macs played Raid Free-for-All
 through the score limit and returned to the shared lobby. PC 1 won with
 30 kills. [Match evidence](../MODLOG.md#free-for-all-restart-on-2026-12-08).
 
-A confirmed BO2Rust build records consent for the outputs it produces.
-Existing unapproved files use explicit hash approval. Activation and launch
-verify hashes and enforce the blocklist. [Build workflow](design/ports-m4.md#p43-runtime-build-and-approval).
-Windows fixtures verified one-step consent, replacement of drifted outputs,
-and the retained-file approval path.
+BO2Rust build and Play run directly. Activation and launch verify output
+hashes and enforce the blocklist. A real Windows rebuild activated and
+launched through the supervisor on loopback without confirmation flags.
+[Build workflow](design/ports-m4.md#p43-runtime-build-and-verification).
 
 ## Criteria
 

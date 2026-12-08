@@ -481,11 +481,11 @@ pub(crate) fn print_port_status(
 }
 
 /// The evidence of a `prepare` that just passed its launch gate: the outputs
-/// match `runtime.json`, every hash is approved and none is on the blocklist.
+/// match `runtime.json` and pass the blocklist.
 pub(crate) fn prepared_evidence(view: &View) -> Value {
     evidence_json(&EvidenceInput {
         hash_pin: HashPin::Matches,
-        local_approval: LocalApproval::Present,
+        local_approval: LocalApproval::NotNeeded,
         blocklist: BlocklistCheck::NotListed,
         capability_report: CapabilityCheck::of(&view.collected),
         built_from_pinned_source: PinnedSource::Recorded,

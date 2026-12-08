@@ -84,7 +84,7 @@ The BO2Rust port (`execution: local-dev`, docs/design/ports-m4.md) has its own c
 
 ```text
 nosblox plan bo2rust [--game-dir <Black Ops 2 folder>]
-nosblox prepare bo2rust --source <BO2Rust checkout> --yes
+nosblox prepare bo2rust --source <BO2Rust checkout> [--rebuild]
 nosblox port-assets bo2rust --import <prepared folder>
 nosblox launch bo2rust [--host --lan-address <ipv4>]
 nosblox port-status bo2rust
@@ -92,10 +92,8 @@ nosblox stop bo2rust
 nosblox remove bo2rust [--remove-saves]
 ```
 
-`prepare bo2rust --yes` confirms a build from the catalog’s pinned commit and
-records local consent for the outputs of that build. Use `--approve-native` to
-approve an existing build that still needs consent. Launch verifies the hashes
-and checks the blocklist.
+Prepare builds from the catalog’s pinned commit and records the output hashes.
+Activation and launch verify those hashes and enforce the blocklist automatically.
 
 `plan bo2rust` is read-only: what each step writes, which are done and what
 `remove` would delete. `remove bo2rust` deletes the built runtime and the prepared

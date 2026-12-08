@@ -4,8 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { PORT_ID, PortTasks, idleSession, joinFailureText, plainPath, portError } from '../src/api/ports';
-import { LocalLobbyRoster, PortChecklist, PortConsent, PortPlayControls, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionLabel, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
-import { isValidElement, type ReactElement } from 'react';
+import { LocalLobbyRoster, PortChecklist, PortPlayControls, droppedName, outputsKey, portOutcome, portReady, portSetupSteps, portSteps, sessionLabel, sessionText, type PortActions, type PortPhase, type PortProblem, type PortStepKey, type PortView } from '../src/components/PortSetup';
 import type { PortScenario, PortStatus } from '../src/api/types';
 import { DEV_MODE_KEY, readDevMode, writeDevMode } from '../src/devMode';
 import { DeveloperSettings } from '../src/screens/SettingsScreen';
@@ -73,7 +72,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         const build = render(view, { selected: 'built' });
         expect(build).toContain('Choose your BO2Rust folder once.');
         expect(button(build, 'Build')).toBeNull();
-        expect(render(view, { selected: 'approved' })).toContain('After the build.');
+        expect(render(view, { selected: 'approved' })).toContain('Build BO2Rust to verify its runtime files.');
     });
     it('missing files in a chosen folder: names each missing file and offers another folder', () => {
         const page = render({ status: cliStatus({ missing: ['zone/all/mp_raid.ff'] }), folders });
@@ -89,7 +88,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         expect(button(first, 'Build')).toBeNull();
         const page = render({ ...(await mockView('not-built')), folders });
         expect(page).toContain('From <code>C:\\Users\\you\\Documents\\BO2Rust</code>');
-        expect(page).toContain('build code from that folder and approves the new files it produces on this PC.');
+        expect(page).toContain('build code from that folder and verifies the files it produces on this PC.');
         expect(page).toContain('<code>5211c776</code>');
         expect(page).toContain('LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.');
         expect(button(page, 'Build')).toEqual({ disabled: false });
@@ -103,30 +102,13 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         expect(button(render(view, { phase: 'building', selected: 'play' }), 'Play')).toEqual({ disabled: true });
         expect(button(page, 'Host for friends')).toBeNull();
     });
-    it('approval needed: one consent step shows every file name, size and SHA-256, and Agree approves exactly those files', async () => {
+    it('shows the runtime hashes without an approval button', async () => {
         const view = await mockView('approval');
-        const page = render(view, { notice: portOutcome('building', 'NATIVE_APPROVAL_REQUIRED: approve these outputs (CLI exit 1)').notice });
-        expect(current(page)).toBe('Review and agree');
-        expect(page).toContain('Build finished. Check the files, then approve them.');
-        expect(page).not.toContain('role="alert"');
-        const consent = renderToStaticMarkup(React.createElement(PortConsent, { view, phase: null, facts: [], onHowChecks: noop, approve: noop }));
-        for (const file of view.status.runtime.outputs) {
-            expect(consent).toContain(`<b>${file.path}</b> · ${file.size.toLocaleString('en-US')} bytes`);
-            expect(consent).toContain(`<code>${file.sha256}</code>`);
-        }
-        expect(consent).toContain('18,432,512 bytes');
-        expect(consent).toContain('Here’s exactly what will happen');
-        expect(consent).toContain('Approval is your consent, not a safety check.');
-        expect(consent).not.toContain('type="checkbox"');
-        expect(button(consent, 'Agree and approve')).toEqual({ disabled: false });
-        expect(button(renderToStaticMarkup(React.createElement(PortConsent, { view, phase: 'approving', facts: [], onHowChecks: noop, approve: noop })), 'Approving…')).toEqual({ disabled: true });
-        // The click sends exactly the outputs that were on screen.
-        const approve = vi.fn();
-        const tree = PortConsent({ view, phase: null, facts: [], onHowChecks: noop, approve });
-        const all = (node: unknown): ReactElement<Record<string, unknown>>[] => Array.isArray(node) ? node.flatMap(all) : isValidElement<Record<string, unknown>>(node) ? [node, ...all(node.props.children)] : [];
-        const agree = all(tree).find(el => el.type === 'button' && el.props.children === 'Agree and approve')!;
-        (agree.props.onClick as () => void)();
-        expect(approve).toHaveBeenCalledExactlyOnceWith(view.status.runtime.outputs);
+        const page = render(view);
+        expect(current(page)).toBe('Verify runtime');
+        for (const file of view.status.runtime.outputs)
+            expect(page).toContain(`<code>${file.sha256}</code>`);
+        expect(page).not.toContain('Agree and approve');
     });
     it('prepared folder missing: asks for the folder t6-prepare made and says where it goes and what Import replaces', async () => {
         const view = await mockView('prepared-missing');
@@ -403,26 +385,20 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect((await api.getPortStatus(PORT_ID)).content).toEqual({ gameDir: 'D:\\Games\\Black Ops II', missing: [] });
         await expect(api.preparePort(PORT_ID, { confirmed: true })).rejects.toThrow('SOURCE_REQUIRED');
         await api.setPortFolder(PORT_ID, 'source', 'C:\\Users\\you\\Documents\\BO2Rust');
-        await expect(api.preparePort(PORT_ID, { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
-        await expect(api.preparePort(PORT_ID, { confirmed: true })).rejects.toThrow('NATIVE_APPROVAL_REQUIRED');
-        const built = await api.getPortStatus(PORT_ID);
-        expect(built.runtime).toMatchObject({ built: true, approved: false });
-        await expect(api.preparePort(PORT_ID, { confirmed: true, approve: [{ ...built.runtime.outputs[0]!, sha256: 'f'.repeat(64) }, built.runtime.outputs[1]!] })).rejects.toThrow('APPROVAL_CHANGED');
-        expect((await api.preparePort(PORT_ID, { confirmed: true, approve: built.runtime.outputs })).approved).toBe(true);
+        expect((await api.preparePort(PORT_ID, { confirmed: false })).approved).toBe(true);
+        expect((await api.getPortStatus(PORT_ID)).runtime).toMatchObject({ built: true, approved: true });
         await expect(api.launchPort(PORT_ID, { confirmed: true })).rejects.toThrow('PREPARED_MISSING');
         await expect(api.hostPort(PORT_ID, { confirmed: true })).rejects.toThrow('PREPARED_MISSING');
         await expect(api.importPrepared(PORT_ID, 'E:\\Prepared', { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         await expect(api.importPrepared(PORT_ID, 'Prepared', { confirmed: true })).rejects.toThrow('PATH_INVALID');
         await expect(api.importPrepared(PORT_ID, 'E:\\Prepared\\..\\Windows', { confirmed: true })).rejects.toThrow('PATH_INVALID');
         expect((await api.importPrepared(PORT_ID, ' E:\\Prepared ', { confirmed: true })).prepared).toMatchObject({ imported: true, complete: true });
-        await expect(api.launchPort(PORT_ID, { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         expect(await api.launchPort(PORT_ID, { confirmed: true })).toEqual({ package: 'bo2rust', sessionId: 'example-session-1', server: '127.0.0.1:28960', clients: 2 });
         expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'play' });
         await expect(api.hostPort(PORT_ID, { confirmed: true })).rejects.toThrow('SESSION_RUNNING');
         expect((await api.stopPort(PORT_ID)).stopped).toBe(true);
         expect((await api.getPortStatus(PORT_ID)).session).toEqual(idleSession());
-        await expect(api.hostPort(PORT_ID, { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
-        expect(await api.hostPort(PORT_ID, { confirmed: true })).toEqual({ package: 'bo2rust', sessionId: 'example-session-2', address: '192.168.1.20:52144' });
+        expect(await api.hostPort(PORT_ID, { confirmed: false })).toEqual({ package: 'bo2rust', sessionId: 'example-session-2', address: '192.168.1.20:52144' });
         expect((await api.getPortStatus(PORT_ID)).session).toMatchObject({ running: true, kind: 'host', address: '192.168.1.20:52144' });
         await api.stopPort(PORT_ID);
     });
@@ -459,7 +435,7 @@ describe('MockApi: BO2Rust for the browser dev server', () => {
         expect(task).toMatchObject({ kind: 'building', running: true });
         await expect(api.launchPort(PORT_ID, { confirmed: true })).rejects.toThrow('PORT_BUSY');
         await task!.done;
-        expect(api.portTask(PORT_ID)?.error).toMatch(/^NATIVE_APPROVAL_REQUIRED/);
+        expect((await api.getPortStatus(PORT_ID)).runtime.approved).toBe(true);
         api.setPortScenario('error');
         await expect(api.launchPort(PORT_ID, { confirmed: true })).rejects.toThrow('SERVER_NOT_READY');
     });

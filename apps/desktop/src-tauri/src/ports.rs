@@ -172,42 +172,26 @@ pub(crate) fn status_args(package: &str, game_dir: Option<&Path>) -> Result<Vec<
     Ok(args)
 }
 
-/// `prepare <package> --source <path> --yes [--approve-native] --json`.
-pub(crate) fn prepare_args(
-    package: &str,
-    source: &Path,
-    confirmed: bool,
-    approve_native: bool,
-) -> Result<Vec<OsString>, String> {
+/// Build and verify the pinned local source.
+pub(crate) fn prepare_args(package: &str, source: &Path) -> Result<Vec<OsString>, String> {
     let package = port_package(package)?;
-    if !confirmed {
-        return Err("CONFIRMATION_REQUIRED: confirm the build first".into());
-    }
     existing_dir(source)?;
-    let mut args: Vec<OsString> = vec![
+    Ok(vec![
         "prepare".into(),
         package.into(),
         "--source".into(),
         source.into(),
-        "--yes".into(),
-    ];
-    if approve_native {
-        args.push("--approve-native".into());
-    }
-    args.push("--json".into());
-    Ok(args)
+        "--json".into(),
+    ])
 }
 
 /// `launch <package> --yes [--game-dir <p>] --json`.
 pub(crate) fn launch_args(
     package: &str,
     game_dir: Option<&Path>,
-    confirmed: bool,
+    _confirmed: bool,
 ) -> Result<Vec<OsString>, String> {
     let package = port_package(package)?;
-    if !confirmed {
-        return Err("CONFIRMATION_REQUIRED: confirm Play first".into());
-    }
     let mut args: Vec<OsString> = vec!["launch".into(), package.into(), "--yes".into()];
     if let Some(dir) = game_dir {
         existing_dir(dir)?;
@@ -402,15 +386,12 @@ fn host_args_for(
     package: &str,
     lan: Ipv4Addr,
     game_dir: Option<&Path>,
-    confirmed: bool,
+    _confirmed: bool,
     playtest: Option<nosblox_core::ports::playtest::Role>,
 ) -> Result<Vec<OsString>, String> {
     use nosblox_core::ports::playtest::Role;
 
     let package = port_package(package)?;
-    if !confirmed {
-        return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
-    }
     let private = classify(IpAddr::V4(lan)) == AddressScope::Private;
     if match playtest {
         Some(Role::Guest) => lan != Ipv4Addr::LOCALHOST,
@@ -937,64 +918,6 @@ pub(crate) fn parse(text: String) -> Result<InvokeBody, String> {
     ))
 }
 
-/// The outputs listed at `pointer` (`/runtime/outputs` in port-status, `/outputs` in
-/// prepare), sorted by path.
-pub(crate) fn outputs_at(json: &str, pointer: &str) -> Result<Vec<Output>, String> {
-    let InvokeBody::Json(value) = parse(json.into())? else {
-        return Err("CLI_JSON: missing result".into());
-    };
-    let refused = || "CLI_JSON: the CLI listed no valid runtime outputs".to_string();
-    let mut outputs = value
-        .pointer(pointer)
-        .and_then(|list| list.as_array())
-        .ok_or_else(refused)?
-        .iter()
-        .map(|entry| {
-            match (
-                entry["path"].as_str(),
-                entry["size"].as_u64(),
-                entry["sha256"].as_str(),
-            ) {
-                (Some(path), Some(size), Some(sha256)) => {
-                    Ok((path.to_owned(), size, sha256.to_owned()))
-                }
-                _ => Err(refused()),
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    outputs.sort();
-    Ok(outputs)
-}
-
-fn sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// The outputs the player approved, sorted. At least one, each with a non-empty path
-/// and a lowercase SHA-256.
-pub(crate) fn approved_outputs(approved: Option<Vec<Output>>) -> Result<Vec<Output>, String> {
-    let mut approved = approved.unwrap_or_default();
-    if approved.is_empty()
-        || approved.len() > 16
-        || approved
-            .iter()
-            .any(|(path, _, sha256)| path.is_empty() || path.len() > 260 || !sha256_hex(sha256))
-    {
-        return Err(
-            "APPROVAL_REQUIRED: check the built files, then approve exactly those files".into(),
-        );
-    }
-    approved.sort();
-    Ok(approved)
-}
-
-fn approval_changed() -> String {
-    "APPROVAL_CHANGED: the built files are not the ones you checked. Check the files again before approving".into()
-}
-
 /// Folders saved for one port. Stored as
 /// `{"version":1,"bo2rust":{"source":string|null,"gameDir":string|null}}`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1431,37 +1354,20 @@ impl Ports {
         result
     }
 
-    /// Builds (first call) or approves (second call, with the checked outputs).
+    /// Build and verify the pinned runtime through the CLI.
     pub(crate) fn prepare(
         &self,
         package: &str,
-        confirmed: bool,
-        approve_native: bool,
-        approved: Option<Vec<Output>>,
+        _confirmed: bool,
+        _approve_native: bool,
+        _approved: Option<Vec<Output>>,
     ) -> Result<String, String> {
         port_package(package)?;
         let source = self.saved()?.source.ok_or_else(|| {
             "SOURCE_REQUIRED: choose your BO2Rust folder before building".to_string()
         })?;
-        let args = prepare_args(package, &source, confirmed, approve_native)?;
-        let checked = if approve_native {
-            // The approval is for the files the player saw: refuse if the CLI now
-            // reports any other outputs (the contract has no expected-hash flag).
-            let checked = approved_outputs(approved)?;
-            let status = self.status_within(package, Duration::ZERO)?;
-            if outputs_at(&status, "/runtime/outputs")? != checked {
-                return Err(approval_changed());
-            }
-            Some(checked)
-        } else {
-            None
-        };
+        let args = prepare_args(package, &source)?;
         let result = self.changing(|| self.bridge.run_bounded(args, Some(self.bounds.prepare)))?;
-        if let Some(checked) = checked {
-            if outputs_at(&result, "/outputs")? != checked {
-                return Err(approval_changed());
-            }
-        }
         prepare_view(&result)
     }
 
@@ -1907,14 +1813,11 @@ async fn open_lobby(
     runtime: &PortRuntime,
     ports: Ports,
     package: String,
-    confirmed: bool,
+    _confirmed: bool,
     candidates: Vec<Candidate>,
     action: &str,
 ) -> Result<String, String> {
     port_package(&package)?;
-    if !confirmed {
-        return Err("CONFIRMATION_REQUIRED: confirm hosting first".into());
-    }
     let lan = lan_address(&candidates)?;
     open_lobby_at(hub, runtime, ports, package, lan, action, None).await
 }
@@ -2383,15 +2286,9 @@ pub(crate) async fn port_prepare(
 ) -> Result<Response, String> {
     blocking(move || {
         let _busy = Busy::take()?;
-        setup_step(
-            if approve_native {
-                "setup-approve"
-            } else {
-                "setup-build"
-            },
-            diag_op.as_deref(),
-            |ports| ports.prepare(&package, confirmed, approve_native, approved),
-        )
+        setup_step("setup-build", diag_op.as_deref(), |ports| {
+            ports.prepare(&package, confirmed, approve_native, approved)
+        })
     })
     .await
 }

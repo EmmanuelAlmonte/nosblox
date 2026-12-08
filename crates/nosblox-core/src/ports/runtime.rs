@@ -4,13 +4,13 @@
 //! `git archive` (read-only on the checkout), built with the manifest's cargo recipe
 //! plus `--offline` (on Windows inside the Visual Studio x64 environment; on macOS
 //! with the Xcode tools on the system path), measured into
-//! `runtime.json` and approved through the local [`TrustStore`]. The build runs the
-//! port's build scripts as the current user: approval is consent, not a sandbox.
+//! `runtime.json` and checked against the local blocklist. The build runs the
+//! port's build scripts as the current user.
 //!
 //! Layout (slice 1 contract): `D/ports/<package>/runtime/<rev>/` is the cargo
 //! `--target-dir`; `runtime.json` there is written atomically after a good build.
 use crate::catalog::Package;
-use crate::trust::{NativeArtifact, TrustStore};
+use crate::trust::NativeArtifact;
 use crate::util::{self, valid_hash, validate_rel};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -288,46 +288,10 @@ pub fn native_artifacts(package: &Package, record: &RuntimeRecord) -> Result<Vec
         .collect()
 }
 
-/// Outputs whose hash is not approved yet. Revoked hashes fail here.
-pub fn missing_approvals(
-    data_dir: &Path,
-    package: &Package,
-    record: &RuntimeRecord,
-) -> Result<Vec<NativeArtifact>> {
-    TrustStore::new(data_dir)?.missing_approvals(&native_artifacts(package, record)?)
-}
-
-/// Records explicit local consent for every output. The caller has shown the exact
-/// metadata and obtained consent; `confirmed` false approves nothing.
-pub fn approve(
-    data_dir: &Path,
-    package: &Package,
-    record: &RuntimeRecord,
-    confirmed: bool,
-) -> Result<()> {
-    let store = TrustStore::new(data_dir)?;
-    for artifact in store.missing_approvals(&native_artifacts(package, record)?)? {
-        store.approve(&artifact, confirmed)?;
-    }
-    Ok(())
-}
-
-/// Launch gate: the runtime is built, its bytes still match `runtime.json`, and
-/// every output is approved and not blocklisted.
+/// Verify the recorded bytes and enforce the local blocklist.
 pub fn check_launch(data_dir: &Path, package: &Package) -> Result<RuntimeRecord> {
     let record = verify_record(data_dir, package)?;
-    let missing = missing_approvals(data_dir, package, &record)?;
-    if !missing.is_empty() {
-        return Err(Error::new(
-            "NATIVE_APPROVAL_REQUIRED",
-            format!(
-                "{}; run nosblox prepare {} --source <checkout> --approve-native",
-                describe(&missing),
-                record.package
-            ),
-        ));
-    }
-    TrustStore::new(data_dir)?.check_artifacts(&native_artifacts(package, &record)?)?;
+    super::session::check_runtime_blocklist(data_dir, &native_artifacts(package, &record)?)?;
     Ok(record)
 }
 
