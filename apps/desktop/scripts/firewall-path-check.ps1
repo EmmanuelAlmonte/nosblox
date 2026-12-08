@@ -9,7 +9,8 @@
   lobby from %LOCALAPPDATA%\nosblox\ports\<package>\active\..., so a new build, repin
   or redeploy replaces bytes at that same path and needs no new permission.
 
-  Run it before and after any build, repin, deploy or live test on Windows:
+  scripts/check.sh runs it before and after the Windows suite. For a standalone
+  build, repin, deploy, or live test, use the same start time for both audits:
     powershell -NoProfile -File apps\desktop\scripts\firewall-path-check.ps1 -Since <time>
 
   Read-only: it reads firewall rules and the firewall's own event log. It never

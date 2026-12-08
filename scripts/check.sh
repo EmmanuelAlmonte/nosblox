@@ -2,7 +2,7 @@
 # One command for every check (docs/design/session-lifecycle.md SL6 item 1).
 # Run it before each batch of commits: scripts/check.sh
 #
-# It runs, in order, and stops at the first failure:
+# The Windows firewall audit brackets the suite. The suite stops at the first failure:
 #   root workspace:  cargo fmt --check, clippy -D warnings, tests
 #   desktop crate:   cargo fmt --check, clippy -D warnings, tests
 #   front end:       type check, lint, tests
@@ -32,11 +32,13 @@ target_dir="${CARGO_TARGET_DIR:-$repo_dir/target}"
 temp_parent="${TMPDIR:-${TEMP:-/tmp}}"
 python=(python3)
 if [ "${OS:-}" = Windows_NT ]; then
+    # Load native Windows PowerShell modules even when launched from PowerShell 7.
+    windows_powershell=(env -u PSModulePath powershell.exe -NoProfile -NonInteractive)
     target_dir="$(cd "$repo_dir" && cygpath -am "$target_dir")" || exit 1
     temp_parent="$(cygpath -au "$temp_parent")" || exit 1
     if command -v py.exe >/dev/null 2>&1; then python=(py.exe -3); fi
     if [ -z "${LIB:-}" ] || [ -z "${VCToolsInstallDir:-}" ]; then
-        msvc_env="$(powershell.exe -NoProfile -NonInteractive -File "$(cygpath -aw "$repo_dir/scripts/windows-build-env.ps1")")" || exit 1
+        msvc_env="$("${windows_powershell[@]}" -File "$(cygpath -aw "$repo_dir/scripts/windows-build-env.ps1")")" || exit 1
         while IFS='=' read -r name value; do
             value="${value%$'\r'}"
             case "$name" in
@@ -79,6 +81,33 @@ step() {
     fi
 }
 
+finish() {
+    local status="$1"
+    if [ "${OS:-}" = Windows_NT ]; then
+        step "Windows firewall after checks" "$repo_dir" "${firewall_check[@]}"
+    fi
+    if [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
+    rm -rf "$logs"
+    if [ "$tests" = 1 ]; then
+        echo "All checks passed."
+    else
+        echo "Checks passed. Tests were skipped (--no-tests): this is not a full pass."
+    fi
+}
+
+if [ "${OS:-}" = Windows_NT ]; then
+    firewall_since="$("${windows_powershell[@]}" -Command 'Get-Date -Format o')" || exit 1
+    firewall_script="$(cygpath -aw "$desktop_dir/scripts/firewall-path-check.ps1")" || exit 1
+    firewall_check=("${windows_powershell[@]}" -File "$firewall_script"
+        -Since "${firewall_since%$'\r'}")
+    step "Windows firewall before checks" "$repo_dir" "${firewall_check[@]}"
+else
+    echo "skip  Windows firewall (requires Windows)"
+fi
+trap 'finish "$?"' EXIT
+
 step "root fmt" "$repo_dir" cargo fmt --all --check
 step "root clippy" "$repo_dir" cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 if [ "$tests" = 1 ]; then
@@ -96,11 +125,4 @@ step "front end lint" "$desktop_dir" node node_modules/eslint/bin/eslint.js src 
 if [ "$tests" = 1 ]; then
     step "front end tests" "$desktop_dir" node node_modules/vitest/vitest.mjs run
     step "diagnostics tests" "$desktop_dir/scripts" "${python[@]}" -B test_diag_trace.py
-fi
-
-rm -rf "$logs"
-if [ "$tests" = 1 ]; then
-    echo "All checks passed."
-else
-    echo "Checks passed. Tests were skipped (--no-tests): this is not a full pass."
 fi

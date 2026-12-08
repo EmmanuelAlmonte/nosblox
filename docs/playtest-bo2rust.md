@@ -4,6 +4,15 @@ Run this from the existing Nosblox checkout on Windows PC 1. It uses the
 approved BO2Rust `b135b2fa` builds, the signed Nosblox apps on both Macs, and
 the three existing identities on the private test relay.
 
+## Acceptance test plan
+
+Run `scripts/check.sh` on the 24 GB Mac and unelevated Windows PC 1 at each
+consolidation phase boundary. After the automated gates pass, use one live pass
+with the 24 GB Mac, 8 GB Mac, and Windows PC 1 for
+[A1–A13](design/session-lifecycle.md#2-acceptance-list-definition-of-done-emma-2026-11-30)
+and [SD15](design/ports-m4.md). PC 1 hosts the A13 match.
+Record the run once and link the evidence from the [backlog](backlog.md).
+
 ## Run
 
 Leave Nosblox open and BO2Rust stopped on all three machines. Use each Mac's
