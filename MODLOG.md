@@ -701,3 +701,17 @@ victory or defeat screen remain unverified.
 Three-player gameplay through match completion passed for Raid
 Domination. The three-player Free-for-All criterion (A13) and
 Mac-to-Mac joining remain open.
+
+### Free-for-All restart on 2026-12-08
+
+Emma requested a new Free-for-All with all three machines. The workflow
+now accepts `--mode free-for-all`. PC 1's approved native client used
+the pinned Free-for-All menu row and waited for all three seats.
+PC 1 sent both invitations, and the Air joined. The Pro returned
+`RELAY_UNREACHABLE`. PC 1 and the Air could reach the same relay.
+The Pro's relay route still pointed to WireGuard, and TCP timed out
+after the requested retry. The host's roster wait expired before Start.
+
+Both Windows launchers built offline. Formatting and scoped Clippy
+passed, and Windows firewall checks found zero rule changes. The
+three-player Free-for-All match and spawn checks remain open.

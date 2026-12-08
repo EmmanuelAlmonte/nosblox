@@ -36,11 +36,21 @@ enum Action {
     Host {
         lan: Ipv4Addr,
         recipients: [String; 2],
+        #[serde(default)]
+        mode: MatchMode,
     },
     Guest {
         host: String,
         invite: String,
     },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum MatchMode {
+    #[default]
+    Domination,
+    FreeForAll,
 }
 
 fn hex(value: &str, size: usize) -> bool {
@@ -119,7 +129,11 @@ async fn run(app: &AppHandle, ports: Ports, action: Action) -> Result<Value, Str
         return Err("PLAYTEST_BUSY: An existing game still owns the window".into());
     }
     match action {
-        Action::Host { lan, recipients } => {
+        Action::Host {
+            lan,
+            recipients,
+            mode,
+        } => {
             if recipients[0] == recipients[1]
                 || recipients.iter().any(|key| {
                     key == &snapshot.owner
@@ -132,7 +146,11 @@ async fn run(app: &AppHandle, ports: Ports, action: Action) -> Result<Value, Str
             {
                 return Err("PLAYTEST_CONTACTS: Select two distinct existing friends".into());
             }
-            let launch = launch(&hub, &runtime, ports, lan, Role::Host).await?;
+            let role = match mode {
+                MatchMode::Domination => Role::Host,
+                MatchMode::FreeForAll => Role::HostFreeForAll,
+            };
+            let launch = launch(&hub, &runtime, ports, lan, role).await?;
             let mut invites = Vec::with_capacity(2);
             for recipient in recipients {
                 let sent = hub.invite_send(recipient, PACKAGE.into(), None).await?;

@@ -13,6 +13,8 @@ const REV: &str = "b135b2fab0322575ee4f1292534410cbe1982e72";
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Host,
+    #[serde(rename = "host-ffa")]
+    HostFreeForAll,
     Guest,
 }
 
@@ -22,16 +24,28 @@ impl FromStr for Role {
     fn from_str(value: &str) -> Result<Self> {
         match value {
             "host" => Ok(Self::Host),
+            "host-ffa" => Ok(Self::HostFreeForAll),
             "guest" => Ok(Self::Guest),
-            _ => Err(Error::new("PLAYTEST_ROLE", "Choose host or guest")),
+            _ => Err(Error::new(
+                "PLAYTEST_ROLE",
+                "Choose host, host-ffa or guest",
+            )),
         }
     }
 }
 
 impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::HostFreeForAll => "host-ffa",
+            Self::Guest => "guest",
+        }
+    }
+
     pub(super) fn check(self, plan: &SessionPlan) -> Result<()> {
         let valid = plan.lobby.as_ref().is_some_and(|lobby| match self {
-            Self::Host => lobby.bind.is_private() && cfg!(windows),
+            Self::Host | Self::HostFreeForAll => lobby.bind.is_private() && cfg!(windows),
             Self::Guest => lobby.bind == Ipv4Addr::LOCALHOST && cfg!(target_os = "macos"),
         });
         if plan.package != "bo2rust"
@@ -49,11 +63,15 @@ impl Role {
     }
 
     pub(super) fn write_script(self, session: &Path) -> Result<()> {
-        let steps = match self {
-            Self::Host => include_bytes!("playtest/host.json").as_slice(),
-            Self::Guest => include_bytes!("playtest/guest.json").as_slice(),
+        let path = session.join(SCRIPT);
+        let mode_row = match self {
+            Self::Host => "2", // Domination
+            Self::HostFreeForAll => "1",
+            Self::Guest => return util::atomic_write(&path, include_bytes!("playtest/guest.json")),
         };
-        util::atomic_write(&session.join(SCRIPT), steps)
+        // The pinned catalog lists Team Deathmatch, Free-for-All, then Domination.
+        let script = include_str!("playtest/host.json").replace("\"@mode_row@\"", mode_row);
+        util::atomic_write(&path, script.as_bytes())
     }
 
     pub(super) fn args(self, session: &Path) -> Vec<std::ffi::OsString> {
@@ -63,7 +81,7 @@ impl Role {
             "--frontend-captured".into(),
             session.join(CAPTURED).into_os_string(),
         ];
-        if matches!(self, Self::Host) {
+        if matches!(self, Self::Host | Self::HostFreeForAll) {
             args.extend([
                 "--frontend-finish-gate".into(),
                 session.join(START_GATE).into_os_string(),

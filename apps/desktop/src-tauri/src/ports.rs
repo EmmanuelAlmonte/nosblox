@@ -414,7 +414,7 @@ fn host_args_for(
     let private = classify(IpAddr::V4(lan)) == AddressScope::Private;
     if match playtest {
         Some(Role::Guest) => lan != Ipv4Addr::LOCALHOST,
-        None | Some(Role::Host) => !private,
+        None | Some(Role::Host | Role::HostFreeForAll) => !private,
     } {
         return Err(no_lan_address());
     }
@@ -432,10 +432,7 @@ fn host_args_for(
     }
     args.push("--json".into());
     if let Some(role) = playtest {
-        args.push(match role {
-            Role::Host => "--playtest=host".into(),
-            Role::Guest => "--playtest=guest".into(),
-        });
+        args.push(format!("--playtest={}", role.as_str()).into());
     }
     Ok(args)
 }

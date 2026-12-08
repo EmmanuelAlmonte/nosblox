@@ -33,6 +33,11 @@ stay open. See the
 [live result](../MODLOG.md#raid-domination-rematch-review) and the
 [one-command runbook](playtest-bo2rust.md).
 
+The December 8 Free-for-All restart reached the shared Windows lobby on
+the Air. The Pro could not reach the invite relay over its VPN route.
+The host expired while waiting for the third seat. A13 stays open.
+[Restart evidence](../MODLOG.md#free-for-all-restart-on-2026-12-08).
+
 ## Criteria
 
 | ID | Criterion | Depends on | Status | Evidence |

@@ -17,13 +17,15 @@ Add `--preflight` to check the three apps, identities, approved builds and
 Windows firewall without opening a game. A full run checks the firewall again
 afterward. It refuses to replace a running game.
 
+Add `--mode free-for-all` to play Free-for-All. The default is Domination.
+
 PC 1 hosts a fresh Custom Games lobby and sends both Macs real Nosblox invites.
 Each Mac accepts only its designated invite from PC 1, opens its background
 loopback lobby through the regular supervisor, and moves its game window to
 PC 1's lobby. Join codes stay in the existing invite and admission paths.
 
-Once all three seats are present, the game starts Domination on the prepared
-map. The native window driver selects Custom 1 on each machine. The success
+Once all three seats are present, the game starts the requested mode on the
+prepared map. The native window driver selects Custom 1 on each machine. The success
 line requires the host's match roster, a live local actor in an authoritative
 snapshot on each machine, and game frames presented after each spawn. The
 three windows stay open for normal play. Stop the session through Nosblox

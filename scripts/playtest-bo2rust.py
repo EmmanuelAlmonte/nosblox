@@ -107,7 +107,8 @@ def machine_action(action):
             stream.seek(max(0, log.stat().st_size - 256 * 1024))
             tail = stream.read().splitlines()
         spawned = (
-            f"CLIENT_FRONTEND_MATCH_SPAWNED player={seat} match=2 mode=dom".encode() in tail
+            f"CLIENT_FRONTEND_MATCH_SPAWNED player={seat} match=2 mode={action['mode']}".encode()
+            in tail
             and any(line.startswith(f"CLIENT_FRONTEND_CAPTURED player={seat} frames=".encode())
                     for line in tail)
         )
@@ -176,6 +177,10 @@ def spawn_handoff(clients, seats, server):
 
 def run(args):
     machines = [None, args.mac_pro, args.mac_air]
+    mode_code, mode_label = {
+        "domination": ("dom", "Domination"),
+        "free-for-all": ("dm", "Free-for-All"),
+    }[args.mode]
     with ThreadPoolExecutor(max_workers=3) as pool:
         profiles = list(pool.map(lambda host: call(host, {"op": "probe"}), machines))
         keys = [profile["owner"] for profile in profiles]
@@ -190,7 +195,9 @@ def run(args):
         if args.preflight:
             return
 
-        host = call(None, {"op": "host", "lan": args.lan_address, "recipients": keys[1:]})
+        host = call(None, {
+            "op": "host", "lan": args.lan_address, "recipients": keys[1:], "mode": args.mode,
+        })
         server = host["launch"]["address"]
         print("PC 1 is hosting and sent two private Nosblox invitations.", flush=True)
         guests = list(pool.map(
@@ -204,7 +211,9 @@ def run(args):
 
         def observe():
             return list(pool.map(lambda job: call(
-                job[0], {"op": "observe", "session": job[1], "host": job[0] is None},
+                job[0], {
+                    "op": "observe", "session": job[1], "host": job[0] is None, "mode": mode_code,
+                },
             ), zip(machines, sessions)))
 
         seats = []
@@ -223,7 +232,7 @@ def run(args):
             raise RuntimeError("The host roster did not confirm the three expected clients")
 
         call(None, {"op": "start", "session": sessions[0], "host": True, "seats": sorted(seats)})
-        print("All three joined the same lobby. Starting Domination.", flush=True)
+        print(f"All three joined the same lobby. Starting {mode_label}.", flush=True)
         deadline = time.monotonic() + 110
         while time.monotonic() < deadline:
             clients = observe()
@@ -242,6 +251,8 @@ def main():
     parser.add_argument("--mac-pro", required=True, help="Existing SSH host alias")
     parser.add_argument("--mac-air", required=True, help="Existing SSH host alias")
     parser.add_argument("--lan-address", required=True, help="PC 1's private LAN IPv4 address")
+    parser.add_argument("--mode", choices=("domination", "free-for-all"), default="domination",
+                        help="Match mode (default: domination)")
     parser.add_argument("--preflight", action="store_true", help="Check setup without launching")
     args = parser.parse_args()
     if sys.platform != "win32":
