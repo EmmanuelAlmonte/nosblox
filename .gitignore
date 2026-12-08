@@ -8,6 +8,8 @@
 !LICENSE
 !Cargo.toml
 !Cargo.lock
+!.cargo/
+!.cargo/config.toml
 !docs/
 !docs/*.md
 !docs/archive/
