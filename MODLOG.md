@@ -715,3 +715,8 @@ after the requested retry. The host's roster wait expired before Start.
 Both Windows launchers built offline. Formatting and scoped Clippy
 passed, and Windows firewall checks found zero rule changes. The
 three-player Free-for-All match and spawn checks remain open.
+
+After the Pro's relay connection recovered, a fresh run delivered both
+invites and verified all three spawns and rendered gameplay in Raid
+Free-for-All. Control passed to the players. The Windows firewall check
+reported zero rule changes. The match result remains unverified.
