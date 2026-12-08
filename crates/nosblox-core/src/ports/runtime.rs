@@ -964,6 +964,25 @@ pub fn build(
     fs::create_dir_all(&runtime)?;
     crate::cache::reject_link_chain(&runtime)?;
     let args = substitute(&recipe.args, &runtime)?;
+    // Cargo may reuse its build cache. Require it to produce the declared
+    // binaries again so a rebuild cannot adopt a replaced top-level output.
+    for relative in &recipe.outputs {
+        let output = util::safe_join(&runtime, relative)?;
+        match fs::symlink_metadata(&output) {
+            Ok(metadata) if metadata.is_file() => {
+                util::reject_link(&output)?;
+                fs::remove_file(output)?;
+            }
+            Ok(_) => {
+                return Err(Error::new(
+                    "RUNTIME_OUTPUT",
+                    "Build output must be a regular file",
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
     progress(&format!(
         "Building: cargo {}",
         args.iter()

@@ -57,7 +57,7 @@ const doneText: Record<PortTaskKind, string> = { building: '', approving: '', im
  */
 const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS',
     'HOST_UNREACHABLE', 'JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'GAME_ENDED', 'CODE_FILE_UNREADABLE', 'BAD_COMMAND', 'LOCAL_NETWORK_BLOCKED', 'SWITCH_TIMEOUT', 'SWITCH_SUPERSEDED', 'SWITCH_UNSUPPORTED', 'SESSION_ENDED', 'OWN_LOBBY']);
-/** What the page says when an action ends. A new build that needs approval is the expected next step, not an error. */
+/** Retained, unapproved files move the player to the review step. */
 export function portOutcome(kind: PortTaskKind, failure: string | null): { notice: string; problem: PortProblem | null } {
     if (!failure) return { notice: doneText[kind], problem: null };
     const problem = portError(failure);
@@ -203,7 +203,7 @@ export interface PortActions {
     saveFolder: (kind: PortFolderKind, path: string) => Promise<void>;
     /** The system folder picker (macOS); absent where the host has none. */
     pickFolder?: (kind: PortFolderKind) => Promise<string | null>;
-    /** The Build click: builds from the saved folder (consent for the build itself). */
+    /** Build confirms the pinned source build and its new outputs. */
     build: () => void;
     /** The Agree click: approves exactly the outputs that were on screen. */
     approve: (outputs: PortOutput[]) => void;
@@ -296,7 +296,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
                     : folders.source === null ? <><p>Choose your BO2Rust folder once. nosblox builds the pinned version from it.</p><FolderField label="BO2Rust folder" kind="source" initial="" save={actions.saveFolder} pick={actions.pickFolder}/></>
                         : <>
                             <p>From <code>{folders.source}</code></p>
-                            <p>Build makes BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> from that folder into nosblox’s own data folder. This runs BO2Rust’s build code on this PC. It can take many minutes.</p>
+                            <p>Build runs BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> build code from that folder and approves the new files it produces on this PC. It can take many minutes.</p>
                             <p className="hint">It needs Git, Rust, the Visual Studio C++ build tools and LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.</p>
                             <button className="btn btn-play" disabled={busy} onClick={actions.build}>{done.built ? failureTexts.buildAgain : 'Build'}</button>
                         </>}
@@ -605,7 +605,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
             // The page closed meanwhile: say how it ended. Reopening the page shows it too.
             const outcome = portOutcome(kind, failure);
             if (outcome.problem) notify(`BO2Rust: ${outcome.problem.text}`, 'error');
-            else if (kind === 'building') notify('BO2Rust is built. Open it to check and approve the files.', 'info');
+            else if (kind === 'building') notify(outcome.notice || 'BO2Rust build is ready.', 'info');
         });
     };
     const actions: PortActions = {

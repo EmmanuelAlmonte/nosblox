@@ -117,8 +117,10 @@ This project is the Nostr launcher started on 2026-10-05. Ignore history from
   plus runtime download disclosures when applicable. A real tip recipient
   requires Emma's approval and the creator's official source.
 - Check local native-hash consent and blocklist at the required install,
-  replay and launch boundaries. Keep restoration available after
-  revocation. Deployment only contacts approved acquisition sources.
+  replay and launch boundaries. For a confirmed BO2Rust build from the pinned
+  checkout, record consent for the freshly built outputs during that build.
+  Keep restoration available after revocation. Deployment only contacts
+  approved acquisition sources.
   Refuse policy-blocked online/anti-cheat titles and leave DRM,
   anti-cheat and copy protection alone.
 - SkyCraft uses bounded Steam VDF and Minecraft launcher/Store detection.

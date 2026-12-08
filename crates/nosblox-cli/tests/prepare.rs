@@ -193,21 +193,14 @@ fn prepare_refuses_before_building_anything() {
 }
 
 #[test]
-fn prepare_builds_requires_approval_then_only_approves() {
+fn confirmed_prepare_builds_approves_and_rebuilds_drift() {
     let fixture = Fixture::new();
     let repo = fixture.root.join("repo");
     let output = fixture.prepare(&repo, &["--yes", "--json"]);
     let err = stderr(&output);
-    assert!(!output.status.success(), "{err}");
-    assert!(output.stdout.is_empty());
+    assert!(output.status.success(), "{err}");
     assert!(err.contains("prepare: Exporting bo2rust rev"), "{err}");
-    let last = err.lines().last().unwrap();
-    assert!(
-        last.starts_with("NATIVE_APPROVAL_REQUIRED: t6-session.exe |"),
-        "{last}"
-    );
-    assert!(last.contains("t6-client.exe |"), "{last}");
-    assert!(last.contains("t6-prepare.exe |"), "{last}");
+    assert!(err.contains("Recording consent from the confirmed BO2Rust build"));
     assert_eq!(err.matches("NATIVE APPROVAL: ").count(), 3, "{err}");
     assert!(fixture.runtime().join("runtime.json").is_file());
     assert!(!fixture.data().join("ports/bo2rust/tmp").exists());
@@ -229,12 +222,6 @@ fn prepare_builds_requires_approval_then_only_approves() {
         assert!(names.contains(&required), "{required} missing: {names:?}");
     }
 
-    // Second call approves the kept build without rebuilding.
-    let output = fixture.prepare(&repo, &["--yes", "--approve-native", "--json"]);
-    let err = stderr(&output);
-    assert!(output.status.success(), "{err}");
-    assert!(err.contains("already built"), "{err}");
-    assert!(!err.contains("Exporting"), "{err}");
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["package"], "bo2rust");
     assert_eq!(value["rev"], fixture.rev.as_str());
@@ -280,4 +267,17 @@ fn prepare_builds_requires_approval_then_only_approves() {
     assert!(output.status.success(), "{}", stderr(&output));
     let again: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(again, value);
+
+    let executable = fixture.runtime().join("release/t6-client.exe");
+    let replacement = b"untrusted replacement";
+    fs::remove_file(&executable).unwrap();
+    fs::write(&executable, replacement).unwrap();
+    let replacement_hash = nosblox_core::util::sha256_file(&executable).unwrap();
+    let output = fixture.prepare(&repo, &["--yes", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("Build outputs on disk differ"));
+    let rebuilt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(rebuilt["approved"], true);
+    assert_ne!(rebuilt["outputs"][1]["sha256"], replacement_hash);
+    assert_ne!(fs::read(&executable).unwrap(), replacement);
 }

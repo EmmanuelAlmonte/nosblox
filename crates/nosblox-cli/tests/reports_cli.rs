@@ -1194,7 +1194,7 @@ fn va7_plan_for_the_port_is_byte_identical_to_before() {
         "steps": [
             {"command": "nosblox plan bo2rust --game-dir <Black Ops 2 folder>",
              "done": false, "step": "game", "writes": []},
-            {"command": "nosblox prepare bo2rust --source <BO2Rust checkout> --yes --approve-native",
+            {"command": "nosblox prepare bo2rust --source <BO2Rust checkout> --yes",
              "done": false, "step": "prepare", "writes": [port.join("runtime").join(setup.rev()), port.join("active")]},
             {"command": "nosblox port-assets bo2rust --import <prepared folder> --yes",
              "done": false, "step": "import", "writes": [port.join("assets")]},

@@ -228,7 +228,7 @@ fn va6_va7_va15_prepare_stores_reports_shows_each_state_and_appends_lineage_once
 
     // Declined: the state sentences come before each approval line on stderr,
     // the reports are already stored, and no lineage is appended.
-    let output = fixture.prepare(&[]);
+    let output = fixture.prepare(&["--yes"]);
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let err = stderr(&output);

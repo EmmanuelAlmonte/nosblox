@@ -1517,8 +1517,8 @@ fn approve_missing_output(
     }
     Ok(())
 }
-/// `prepare <port> --source <checkout>`: build the pinned runtime once, then ask for
-/// native approval of its outputs. A kept build is only re-verified and approved.
+/// Confirmed BO2Rust builds include consent for their new outputs. A kept
+/// build with unapproved outputs still requires explicit hash consent.
 fn prepare_port(
     catalog: &Path,
     data: &Path,
@@ -1542,6 +1542,9 @@ fn prepare_port(
     }
     let package = Package::load(&manifest)?;
     let recipe = runtime::recipe(&package)?;
+    let confirm_build_outputs = id == ports::PORT_PACKAGE
+        && recipe.package == ports::PORT_PACKAGE
+        && recipe.git == "https://github.com/MarniBands/BO2Rust.git";
     let runtime_dir = runtime::runtime_dir(data, &package)?;
     if package
         .port
@@ -1555,7 +1558,7 @@ fn prepare_port(
         work.remove()?;
     }
     let mut progress = |line: &str| eprintln!("prepare: {line}");
-    let record = match runtime::verify_record(data, &package) {
+    let (record, freshly_built) = match runtime::verify_record(data, &package) {
         Ok(record) => {
             // The source is still checked, so the command means the same thing each time.
             let work = runtime::WorkDir::new(data, &package)?;
@@ -1567,7 +1570,7 @@ fn prepare_port(
             )?;
             work.remove()?;
             progress("Runtime already built; outputs match runtime.json, no rebuild");
-            record
+            (record, false)
         }
         Err(error) if matches!(error.code, "RUNTIME_MISSING" | "RUNTIME_DRIFT") => {
             if error.code == "RUNTIME_DRIFT" {
@@ -1604,8 +1607,16 @@ fn prepare_port(
             eprintln!(
                 "The build runs the port's build scripts and proc macros as your user. This is consent, not a sandbox."
             );
-            confirm_output(yes, "Export and build exactly this commit?", !json)?;
-            runtime::build(data, &package, &checkout, &tools, &mut progress)?
+            let question = if confirm_build_outputs {
+                "Export and build exactly this BO2Rust commit and approve the native outputs of this build?"
+            } else {
+                "Export and build exactly this commit?"
+            };
+            confirm_output(yes, question, !json)?;
+            (
+                runtime::build(data, &package, &checkout, &tools, &mut progress)?,
+                true,
+            )
         }
         Err(error) => return Err(error),
     };
@@ -1635,20 +1646,30 @@ fn prepare_port(
                 artifact.name, artifact.size, artifact.sha256, artifact.source
             );
         }
-        confirm_output(
-            approve_native,
-            "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
-            !json,
-        )
-        .map_err(|_| {
-            Error::new(
-                "NATIVE_APPROVAL_REQUIRED",
-                format!(
-                    "{}. The build is kept; run again with --approve-native to approve these hashes. Approval is consent, not a safety claim.",
-                    runtime::describe(&missing)
-                ),
+        if confirm_build_outputs && freshly_built {
+            if runtime::verify_record(data, &package)? != record {
+                return Err(Error::new(
+                    "RUNTIME_DRIFT",
+                    "The completed build changed before approval. Prepare again.",
+                ));
+            }
+            progress("Recording consent from the confirmed BO2Rust build");
+        } else {
+            confirm_output(
+                approve_native,
+                "Approve only these displayed native artifact hashes? Approval is consent, not a safety claim.",
+                !json,
             )
-        })?;
+            .map_err(|_| {
+                Error::new(
+                    "NATIVE_APPROVAL_REQUIRED",
+                    format!(
+                        "{}. The build is kept; run again with --approve-native to approve these hashes. Approval is consent, not a safety claim.",
+                        runtime::describe(&missing)
+                    ),
+                )
+            })?;
+        }
         runtime::approve(data, &package, &record, true)?;
     }
     let record = runtime::check_launch(data, &package)?;

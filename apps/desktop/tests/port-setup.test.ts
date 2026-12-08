@@ -89,7 +89,7 @@ describe('BO2Rust steps: every state, one step at a time', () => {
         expect(button(first, 'Build')).toBeNull();
         const page = render({ ...(await mockView('not-built')), folders });
         expect(page).toContain('From <code>C:\\Users\\you\\Documents\\BO2Rust</code>');
-        expect(page).toContain('This runs BO2Rust’s build code on this PC. It can take many minutes.');
+        expect(page).toContain('build code from that folder and approves the new files it produces on this PC.');
         expect(page).toContain('<code>5211c776</code>');
         expect(page).toContain('LLVM’s libclang on this PC. nosblox installs none of them; if one is missing, it says which and where to get it.');
         expect(button(page, 'Build')).toEqual({ disabled: false });

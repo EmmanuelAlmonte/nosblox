@@ -155,7 +155,7 @@ pub fn plan(
     let steps = serde_json::json!([
         {"step": "game", "command": format!("nosblox plan {id} --game-dir <Black Ops 2 folder>"),
          "writes": [], "done": content},
-        {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout> --yes --approve-native"),
+        {"step": "prepare", "command": format!("nosblox prepare {id} --source <BO2Rust checkout> --yes"),
          "writes": [layout.runtime_dir(&status.runtime.rev), active::dir(&layout)], "done": built},
         {"step": "import", "command": format!("nosblox port-assets {id} --import <prepared folder> --yes"),
          "writes": [layout.assets_dir()], "done": imported},

@@ -85,9 +85,11 @@ Each decision has a recommended default. **Emma accepted every recommended defau
 ### P4.3 Runtime build and approval
 - Build into `LOCALAPPDATA/nosblox/runtimes/bo2rust/<rev>/` from an export of the
   pinned commit (E3): no `.git`, no `private/` folder, no retail files.
-- Record each output's size and SHA-256. Every new output hash needs the existing
-  native-hash approval and the blocklist check before first launch.
-- A changed output hash on a later build blocks launch until approved again.
+- Confirm the pinned BO2Rust build and the outputs it produces in one step.
+  Record each output’s size, SHA-256 and local consent on the confirmed build.
+- Check the blocklist and verify the recorded bytes before activation and
+  launch. Rebuild drifted files from the pinned source. Use explicit native-hash
+  approval for retained outputs that lack consent.
 - Acceptance: a fixture "port" crate builds and is approved in tests; build failure and
   hash drift are reported plainly; the first real build is Emma's call (E3, gate 1 if
   crates must be fetched).
