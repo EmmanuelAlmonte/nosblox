@@ -7,11 +7,13 @@ import { mockMode, windowTitle } from './features';
 import type { PortScenario, Scenario, ReviewState, SignalScenario } from './api/types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { applyTheme, readTheme } from './theme/theme';
+import { restoreTextScale } from './theme/textScale';
 import { setDiagSink, watchErrors } from './diag';
 import './theme/tokens.css';
 import './styles.css';
 document.title = windowTitle();
 applyTheme(readTheme());
+if (!mockMode) void restoreTextScale();
 const api = mockMode ? new MockApi() : new TauriApi();
 // Diagnostics (docs/design/diagnostics.md 4.8): the window's records go to the backend's desktop.jsonl.
 if (api instanceof TauriApi) setDiagSink(records => api.sendDiag(records));
