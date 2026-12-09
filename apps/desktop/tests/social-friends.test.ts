@@ -68,7 +68,7 @@ function mount(component: () => React.ReactElement) {
 }
 let mounted: ReturnType<typeof mount> | undefined;
 beforeEach(() => { hooks.states = []; hooks.cursor = 0; hooks.effects = []; hooks.enabled = false; hooks.effectCursor = 0; hooks.dependencies = []; hooks.cleanups = []; });
-afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); });
+afterEach(() => { mounted?.unmount(); mounted = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const local: Identity = { kind: 'local', pubkey: 'owner', npub: 'npub1exampleowner' };
 function contact(pubkey: string, fields: { displayName?: string; name?: string; petname?: string; nip05?: string } = {}): Contact {
@@ -245,5 +245,59 @@ describe('your name and friends\' names', () => {
         mounted!.unmount(); hooks.states = []; hooks.dependencies = []; hooks.cleanups = [];
         await panel({ ...snapshotOf([]), ownProfile: null }, { kind: 'read-only', pubkey: 'owner', npub: 'npub1exampleowner' });
         expect(mounted!.input('Your name')).toBeUndefined();
+    });
+});
+
+
+describe('favorite friends', () => {
+    it('pins mutual friends locally, keeps alphabetical order within groups, and isolates identities', async () => {
+        const owner = 'd'.repeat(64), other = 'e'.repeat(64);
+        const ann = contact('a'.repeat(64), { name: 'Ann' });
+        const bea = contact('b'.repeat(64), { name: 'Bea' });
+        const cam = contact('c'.repeat(64), { name: 'Cam' });
+        const lou = { ...contact('f'.repeat(64), { name: 'Lou' }), followsMe: false };
+        const rows = snapshotOf([cam, lou, ann, bea]);
+        const data = new Map<string, string>();
+        const storage = {
+            getItem: vi.fn((key: string) => data.get(key) ?? null),
+            setItem: vi.fn((key: string, value: string) => { data.set(key, value); }),
+            removeItem: vi.fn((key: string) => { data.delete(key); }),
+        };
+        vi.stubGlobal('localStorage', storage);
+        const button = (name: string) => elements(mounted!.tree()).find(el => el.props['aria-label'] === `Pin ${name} as a favorite`);
+        const click = (name: string) => { (button(name)!.props.onClick as () => void)(); mounted!.render(); };
+        const remount = async (pubkey: string) => {
+            mounted?.unmount(); hooks.states = []; hooks.dependencies = []; hooks.cleanups = [];
+            const result = await panel({ ...rows, owner: pubkey }, { ...local, pubkey });
+            mounted!.render();
+            return result;
+        };
+        const { sync, api } = await remount(owner);
+        const follow = vi.spyOn(api, 'follow');
+        const syncCount = sync.mock.calls.length;
+        expect(names()).toEqual(['Ann', 'Bea', 'Cam', 'Lou']);
+        expect(button('Lou')).toBeUndefined();
+        click('Cam'); click('Bea');
+        expect(names()).toEqual(['Bea', 'Cam', 'Ann', 'Lou']);
+        expect(button('Cam')!.props['aria-pressed']).toBe(true);
+        expect(follow).not.toHaveBeenCalled();
+        expect(sync).toHaveBeenCalledTimes(syncCount);
+        expect(storage.setItem).toHaveBeenLastCalledWith(`nosblox.friend-favorites.${owner}`, JSON.stringify([cam.pubkey, bea.pubkey]));
+
+        await remount(other);
+        expect(names()).toEqual(['Ann', 'Bea', 'Cam', 'Lou']);
+        expect(button('Cam')!.props['aria-pressed']).toBe(false);
+
+        await remount(owner);
+        expect(names()).toEqual(['Bea', 'Cam', 'Ann', 'Lou']);
+        click('Bea');
+        expect(names()).toEqual(['Cam', 'Ann', 'Bea', 'Lou']);
+        click('Cam');
+        expect(storage.removeItem).toHaveBeenCalledExactlyOnceWith(`nosblox.friend-favorites.${owner}`);
+        expect(names()).toEqual(['Ann', 'Bea', 'Cam', 'Lou']);
+        storage.setItem.mockImplementationOnce(() => { throw new Error('storage disabled'); });
+        click('Cam');
+        expect(button('Cam')!.props['aria-pressed']).toBe(false);
+        expect(mounted!.html()).toContain('Could not save favorites on this device.');
     });
 });
