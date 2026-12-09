@@ -3,10 +3,10 @@
 use super::live::{self, InboxSchedule, LiveInbox};
 use super::store::{SignalStore, StoredSignal};
 use super::{
-    Accepted, BrokerEndpoint, FlowError, HostedInvite, Inbox, InternetRole, InternetRoute,
-    InviteBook, MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState,
-    ReceivedInvite, SeatKey, SentRecord, SessionDescriptor, SignalMessage, StoredMessage,
-    Transition, TurnCredentials, WRAP_EXPIRATION_SECS, open, seal,
+    Accepted, BrokerEndpoint, FlowError, GameJoinCode, HostedInvite, Inbox, InternetRole,
+    InternetRoute, InviteBook, MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS,
+    PresenceState, ReceivedInvite, SeatGrant, SentRecord, SessionDescriptor, SignalMessage,
+    StoredMessage, Transition, TurnCredentials, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
     ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
@@ -1343,14 +1343,15 @@ impl SignalService {
     }
 
     /// Opt-in host grant for an already verified assignment. Only opaque
-    /// NIP-59 ciphertext reaches the relay; return the key to its owner in
+    /// NIP-59 ciphertext reaches the relay; return admission secrets to the caller in
     /// memory after acknowledgment. Failure consumes the attempt: abandon this
     /// seat rather than regenerating its key after an ambiguous publication.
     pub async fn publish_seat_grant(
         &self,
         relay: &str,
         route: &mut InternetRoute,
-    ) -> Result<SeatKey> {
+        game_join_code: &GameJoinCode,
+    ) -> Result<SeatGrant> {
         let (_operation, _) = self.lock_operation("internet-grant-publish", None).await;
         let (host, guest) = route.peers(InternetRole::Answer);
         let (keys, now) = self.internet_authority(relay, host, guest)?;
@@ -1364,10 +1365,10 @@ impl SignalService {
                 super::message::invalid("The private seat needs a current accepted invite.")
             })?;
         self.check_seat_claim(host, &invite.invite_id, now)?;
-        let (wrap, key) = route.issue_seat_grant(&book, keys, now)?;
+        let (wrap, grant) = route.issue_seat_grant(&book, keys, game_join_code, now)?;
         self.record_seat_claim(host, &invite.invite_id, invite.expires_at);
         self.publish_internet_wrap(relay, &wrap).await?;
-        Ok(key)
+        Ok(grant)
     }
 
     async fn publish_internet_wrap(&self, relay: &str, wrap: &Event) -> Result<()> {
@@ -1434,12 +1435,12 @@ impl SignalService {
     }
 
     /// One bounded private fetch for a guest with the exact pending assignment.
-    /// No key goes to the ordinary inbox or is retained on disk.
+    /// No admission secret goes to the ordinary inbox or is retained on disk.
     pub async fn fetch_seat_grant(
         &self,
         relay: &str,
         route: &mut InternetRoute,
-    ) -> Result<Option<SeatKey>> {
+    ) -> Result<Option<SeatGrant>> {
         let (_operation, _) = self.lock_operation("internet-grant-fetch", None).await;
         let (host, guest) = route.peers(InternetRole::Answer);
         let (keys, now) = self.internet_authority(relay, guest, host)?;
@@ -1471,7 +1472,7 @@ impl SignalService {
         Ok(key)
     }
 
-    /// Learn the non-secret assignment and one volatile key together, only
+    /// Learn the non-secret assignment and volatile admission secrets together, only
     /// after decrypting an authenticated grant from an existing accepted host.
     pub async fn fetch_seat_assignment(
         &self,
@@ -1479,7 +1480,7 @@ impl SignalService {
         host: PublicKey,
         invite_id: &str,
         package_id: &str,
-    ) -> Result<Option<(InternetRoute, SeatKey)>> {
+    ) -> Result<Option<(InternetRoute, SeatGrant)>> {
         let (_operation, _) = self.lock_operation("internet-assignment-fetch", None).await;
         let guest = self.identity.public_key();
         let (keys, now) = self.internet_authority(relay, guest, host)?;

@@ -193,10 +193,16 @@ fn seat_grant_is_private_fresh_exact_and_single_use_for_an_accepted_invite() {
         )
         .unwrap()
     };
+    let wire_code = "0123456789ABCDEFGHJK";
+    let game_join_code = nosblox_social::signal::GameJoinCode::parse(wire_code).unwrap();
     let deadline = now + 120;
     let mut authority = make("90", 3, deadline);
     let mut target = make("90", 3, deadline);
-    assert!(authority.issue_seat_grant(&hosted, &host, now).is_err());
+    assert!(
+        authority
+            .issue_seat_grant(&hosted, &host, &game_join_code, now)
+            .is_err()
+    );
     let (response, _) = received.accept(&entry.invite_id, now).unwrap();
     hosted
         .apply_incoming(guest.public_key(), &response, now)
@@ -205,9 +211,19 @@ fn seat_grant_is_private_fresh_exact_and_single_use_for_an_accepted_invite() {
         serde_json::to_vec(&hosted).unwrap(),
         serde_json::to_vec(&received).unwrap(),
     );
-    assert!(authority.issue_seat_grant(&hosted, &stranger, now).is_err());
-    let (wrap, issued) = authority.issue_seat_grant(&hosted, &host, now).unwrap();
-    assert!(authority.issue_seat_grant(&hosted, &host, now).is_err());
+    assert!(
+        authority
+            .issue_seat_grant(&hosted, &stranger, &game_join_code, now)
+            .is_err()
+    );
+    let (wrap, issued) = authority
+        .issue_seat_grant(&hosted, &host, &game_join_code, now)
+        .unwrap();
+    assert!(
+        authority
+            .issue_seat_grant(&hosted, &host, &game_join_code, now)
+            .is_err()
+    );
     assert_eq!(open(&guest, &wrap), Err(Rejection::NotForUs));
     assert_eq!(
         target
@@ -254,8 +270,11 @@ fn seat_grant_is_private_fresh_exact_and_single_use_for_an_accepted_invite() {
         Some(Rejection::Duplicate)
     );
     let (_, separate) = make("90", 2, deadline)
-        .issue_seat_grant(&hosted, &host, now)
+        .issue_seat_grant(&hosted, &host, &game_join_code, now)
         .unwrap();
+    assert!(!wrap.content.contains(wire_code));
+    acquired.with_game_join_code(|code| assert!(code == wire_code));
+    issued.with_game_join_code(|code| assert!(code == wire_code));
     issued.with_controller_hex(|issued| {
         assert!(!wrap.content.contains(issued));
         acquired.with_controller_hex(|acquired| assert!(acquired == issued));

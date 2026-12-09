@@ -879,6 +879,8 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .is_none()
     );
 
+    let wire_code = "0123456789ABCDEFGHJK";
+    let game_join_code = nosblox_social::signal::GameJoinCode::parse(wire_code).unwrap();
     // A hidden valid grant from the wrong signer, sent directly to the local
     // fixture relay, cannot replace the invite's original host.
     let stranger = Keys::generate();
@@ -899,7 +901,7 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
     // A hosted book has no owner field, so a different local signer can have
     // structurally valid matching metadata. The guest must authenticate it.
     let (spoof, _) = spoofed_route
-        .issue_seat_grant(&spoofed_host_book, &stranger, now)
+        .issue_seat_grant(&spoofed_host_book, &stranger, &game_join_code, now)
         .unwrap();
     assert!(relay.relay.add_event(spoof).await.unwrap().is_success());
     assert!(
@@ -916,11 +918,11 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
     );
 
     let host_key = host
-        .publish_seat_grant(&relay.url, &mut host_route)
+        .publish_seat_grant(&relay.url, &mut host_route, &game_join_code)
         .await
         .unwrap();
     assert!(
-        host.publish_seat_grant(&relay.url, &mut host_route)
+        host.publish_seat_grant(&relay.url, &mut host_route, &game_join_code)
             .await
             .is_err()
     );
@@ -932,7 +934,7 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .is_none()
     );
     assert!(
-        host.publish_seat_grant(&relay.url, &mut new_route(6))
+        host.publish_seat_grant(&relay.url, &mut new_route(6), &game_join_code)
             .await
             .is_err()
     );
@@ -1000,6 +1002,8 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .is_none()
     );
     let guest_wraps = relay.wraps(b.public_key()).await;
+    guest_key.with_game_join_code(|code| assert!(code == wire_code));
+    host_key.with_game_join_code(|code| assert!(code == wire_code));
     host_key.with_controller_hex(|host_key| {
         guest_key.with_controller_hex(|guest_key| assert!(guest_key == host_key));
         assert!(
