@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import datetime
 import inspect
 import ipaddress
@@ -15,6 +16,8 @@ import time
 
 
 PIN = "f443a9e8ab88746ebd1ef143594d020a846de08e"
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+       "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2"]
 
 
 def machine_action(action):
@@ -33,6 +36,16 @@ def machine_action(action):
         else Path.home() / "Library" / "Application Support"
     ) / "nosblox"
     operation = action["op"]
+    if operation == "probe" and sys.platform == "darwin":
+        import ctypes
+
+        graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        graphics.CGMainDisplayID.restype = ctypes.c_uint32
+        graphics.CGDisplayIsActive.argtypes = [ctypes.c_uint32]
+        graphics.CGDisplayIsAsleep.argtypes = [ctypes.c_uint32]
+        display = graphics.CGMainDisplayID()
+        if not graphics.CGDisplayIsActive(display) or graphics.CGDisplayIsAsleep(display):
+            raise RuntimeError("Wake the display before the live playtest")
     if operation in ("probe", "host", "guest"):
         directory = data / "desktop" / "playtest"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -138,9 +151,7 @@ except (OSError, ValueError, RuntimeError) as err:
 """
         command = shlex.join(["/usr/bin/python3", "-c", worker])
         result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-             "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10",
-             "-o", "ServerAliveCountMax=2", machine, command],
+            [*SSH, machine, command],
             input=json.dumps(action), capture_output=True, encoding="utf-8", timeout=250,
             check=False,
         )
@@ -149,6 +160,16 @@ except (OSError, ValueError, RuntimeError) as err:
         return json.loads(result.stdout)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
         raise RuntimeError(f"{machine or 'PC 1'}: {err}") from err
+
+
+def hold_display_awake(stack, machine):
+    # EOF on the SSH pipe stops cat and releases the scoped display assertion.
+    command = "/usr/bin/caffeinate -d /bin/sh -c 'echo ready; exec /bin/cat'"
+    process = stack.enter_context(subprocess.Popen(
+        [*SSH, machine, command], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
+    ))
+    if process.stdout.readline().strip() != "ready":
+        raise RuntimeError(f"{machine}: could not hold the display awake for the playtest")
 
 
 def firewall(since):
@@ -241,8 +262,7 @@ def run(args):
 
         call(None, {"op": "start", "session": sessions[0], "host": True, "seats": sorted(seats)})
         print(f"All three joined the same lobby. Starting {mode_label}.", flush=True)
-        # A client can spawn while its window is still catching up on presentation.
-        deadline = time.monotonic() + 210
+        deadline = time.monotonic() + 110
         while time.monotonic() < deadline:
             clients = observe()
             if spawn_handoff(clients, seats, server):
@@ -285,7 +305,11 @@ def main():
     try:
         firewall(since)
         try:
-            run(args)
+            with ExitStack() as displays:
+                if not args.preflight:
+                    for host in (args.mac_pro, args.mac_air):
+                        hold_display_awake(displays, host)
+                run(args)
         finally:
             firewall(since)
     except (RuntimeError, subprocess.SubprocessError) as err:

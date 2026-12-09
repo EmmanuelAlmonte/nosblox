@@ -748,9 +748,12 @@ PC 1 and both Macs joined the same private match on the approved BO2Rust
 about 154 seconds from spawn to the required 30 presented frames, beyond
 the original 110-second handoff window. A read-only check of the same live
 match then verified all three clients against the shared roster and server.
-The verifier now reports spawn and rendering separately and allows 210
-seconds. The frame check rejects incomplete capture evidence. Both Windows
-firewall audits passed with zero rule changes.
+The Air's power log recorded DarkWake through 9:11:09 a.m. Eastern and the
+display turning on at 9:11:10. Its frame marker appeared at 9:11:34. The
+runner checks for an awake display and holds a temporary display assertion
+through handoff. The timeout is 110 seconds. The frame check rejects
+incomplete capture evidence. Both Windows firewall audits passed with zero
+rule changes.
 
 The match ended by time limit at 9:19:41 a.m. Eastern. PC 1 won with seven
 kills. All three clients logged their return to the shared lobby. This

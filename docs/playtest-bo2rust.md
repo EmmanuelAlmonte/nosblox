@@ -16,7 +16,9 @@ Record the run once and link the evidence from the [backlog](backlog.md).
 ## Run
 
 Leave Nosblox open and BO2Rust stopped on all three machines. Use each Mac's
-existing SSH alias. Pass PC 1's private IPv4 address on the LAN the Macs use.
+existing SSH alias, with its display awake and the desktop unlocked. The
+runner holds a temporary display assertion on each Mac through handoff.
+Pass PC 1's private IPv4 address on the LAN the Macs use.
 
 ```powershell
 python scripts/playtest-bo2rust.py --mac-pro nosblox-mac --mac-air mac8gb --lan-address <PC-1-LAN-IP>
