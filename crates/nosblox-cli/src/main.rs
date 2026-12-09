@@ -219,6 +219,14 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Archive an exact missing SkyCraft deployment; do not restore or touch either game folder.
+    #[cfg(windows)]
+    ArchiveMissingSkycraft {
+        transaction_id: String,
+        /// A distinct registered, supported Skyrim installation.
+        #[arg(long)]
+        game_dir: PathBuf,
+    },
     RecoverSessions {
         package: String,
         #[arg(long)]
@@ -547,6 +555,15 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         cli.steam_root
     };
+    #[cfg(windows)]
+    if matches!(&cli.command, Action::ArchiveMissingSkycraft { .. })
+        && !std::fs::symlink_metadata(&data)?.is_dir()
+    {
+        return Err(Error::new(
+            "DATA_DIR",
+            "Archive requires the existing deployment data directory",
+        ));
+    }
     let engine = Engine::with_steam_roots(&data, roots)?;
     match cli.command {
         Action::Components {
@@ -999,6 +1016,11 @@ fn run(cli: Cli) -> Result<()> {
                 )),
             }
         }
+        #[cfg(windows)]
+        Action::ArchiveMissingSkycraft {
+            transaction_id,
+            game_dir,
+        } => print_json(engine.archive_missing_skycraft(&catalog, &transaction_id, &game_dir)?),
         Action::RecoverSessions {
             package,
             confirm_closed,

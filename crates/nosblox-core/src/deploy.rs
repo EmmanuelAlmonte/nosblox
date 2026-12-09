@@ -928,8 +928,11 @@ impl Engine {
         if path.exists() {
             util::reject_link(&path)?;
         }
+        Self::lock_file(&path, true)
+    }
+    fn lock_file(path: &Path, create: bool) -> Result<OperationGuard> {
         let file = OpenOptions::new()
-            .create(true)
+            .create(create)
             .truncate(false)
             .read(true)
             .write(true)
@@ -959,6 +962,9 @@ impl Engine {
         util::safe_join(&root, &ledger.plan.transaction_id)
     }
     fn validate_ledger(&self, ledger: &Ledger) -> Result<()> {
+        self.validate_ledger_inner(ledger, true)
+    }
+    fn validate_ledger_inner(&self, ledger: &Ledger, check_game_paths: bool) -> Result<()> {
         if ledger.schema_version != 1
             || ledger.plan.schema_version != 1
             || !matches!(ledger.direction.as_str(), "deploy" | "restore")
@@ -986,35 +992,37 @@ impl Engine {
                 "Ready installation owner lacks file identity",
             ));
         }
-        let canonical_root = ledger.plan.game_root.canonicalize().map_err(|error| {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Error::from(error);
+        if check_game_paths {
+            let canonical_root = ledger.plan.game_root.canonicalize().map_err(|error| {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Error::from(error);
+                }
+                // RV2: say what is gone and what helps. A restored package is already
+                // removed, so it gets no "remove the package" step.
+                let remedy = match ledger.state {
+                    State::Restored => GAME_FOLDER_RESTORED_REMEDY,
+                    _ => GAME_FOLDER_REMEDY,
+                };
+                Error::new(
+                    "GAME_FOLDER_MISSING",
+                    format!(
+                        "The game folder recorded for {} is not there: {}. {remedy}",
+                        ledger.plan.package_id,
+                        ledger.plan.game_root.display()
+                    ),
+                )
+            })?;
+            if canonical_root != ledger.plan.game_root
+                || self.data_dir.starts_with(&ledger.plan.game_root)
+                || ledger.plan.game_root.starts_with(&self.data_dir)
+            {
+                return Err(Error::new(
+                    "PATH_ESCAPE",
+                    "Managed data and game roots must be separate canonical trees",
+                ));
             }
-            // RV2: say what is gone and what helps. A restored package is already
-            // removed, so it gets no "remove the package" step.
-            let remedy = match ledger.state {
-                State::Restored => GAME_FOLDER_RESTORED_REMEDY,
-                _ => GAME_FOLDER_REMEDY,
-            };
-            Error::new(
-                "GAME_FOLDER_MISSING",
-                format!(
-                    "The game folder recorded for {} is not there: {}. {remedy}",
-                    ledger.plan.package_id,
-                    ledger.plan.game_root.display()
-                ),
-            )
-        })?;
-        if canonical_root != ledger.plan.game_root
-            || self.data_dir.starts_with(&ledger.plan.game_root)
-            || ledger.plan.game_root.starts_with(&self.data_dir)
-        {
-            return Err(Error::new(
-                "PATH_ESCAPE",
-                "Managed data and game roots must be separate canonical trees",
-            ));
+            util::reject_link(&ledger.plan.game_root)?;
         }
-        util::reject_link(&ledger.plan.game_root)?;
         util::validate_rel(&ledger.plan.game_executable)?;
         if !util::valid_hash(&ledger.plan.game_sha256) {
             return Err(Error::new("JOURNAL_CORRUPT", "Invalid game fingerprint"));
@@ -1061,7 +1069,9 @@ impl Engine {
                     "Invalid write entry or temporary ownership",
                 ));
             }
-            util::safe_join(&ledger.plan.game_root, &entry.path)?;
+            if check_game_paths {
+                util::safe_join(&ledger.plan.game_root, &entry.path)?;
+            }
             let before = baseline.get(&entry.path.to_ascii_lowercase());
             if before.is_some_and(|b| b.directory)
                 || before.is_some() != entry.pre_sha256.is_some()
@@ -2052,6 +2062,214 @@ impl Engine {
         }
         Ok(())
     }
+    /// Retire a missing installation's active ledger without claiming restoration.
+    /// This intentionally uses no game-root locks, which would write there.
+    #[cfg(windows)]
+    pub fn archive_missing_skycraft(
+        &self,
+        catalog: &Path,
+        transaction_id: &str,
+        replacement: &Path,
+    ) -> Result<AbandonedDeployment> {
+        // Bind to a real, validated local catalog, not a supplied ledger or pin.
+        ordinary_existing_ancestors(catalog)?;
+        util::safe_join(catalog, "registry/catalog")?;
+        crate::hub::require_listed_strict(catalog, "skycraft")?;
+        let mut roots = self.steam_roots.clone();
+        for root in crate::detect::default_steam_roots() {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        self.archive_missing_skycraft_inner(&roots, transaction_id, replacement, |exe| {
+            let fingerprint = crate::detect::fingerprint(exe)?;
+            Ok(Registry::bundled()?
+                .game("skyrim-se")?
+                .versions
+                .iter()
+                .any(|v| {
+                    Some(v.file_version.as_str()) == fingerprint.file_version.as_deref()
+                        && v.sha256.contains(&fingerprint.sha256)
+                }))
+        })
+    }
+
+    #[cfg(windows)]
+    fn archive_missing_skycraft_inner(
+        &self,
+        steam_roots: &[PathBuf],
+        transaction_id: &str,
+        replacement: &Path,
+        supports: impl FnOnce(&Path) -> Result<bool>,
+    ) -> Result<AbandonedDeployment> {
+        util::validate_rel(transaction_id)?;
+        if transaction_id.contains('/') {
+            return Err(Error::new(
+                "JOURNAL_AUTHORITY",
+                "Expected one exact transaction ID",
+            ));
+        }
+        ordinary_existing_ancestors(replacement)?;
+        let replacement = replacement.canonicalize()?;
+        ordinary_existing_ancestors(&self.data_dir)?;
+        require_separate_trees(&self.data_dir, &replacement)?;
+
+        let lock_path = util::safe_join(&self.data_dir, "operation.lock")?;
+        // An established deployment already has this file. Never create anything
+        // during recovery, even if a caller passed a surprising data directory.
+        let _lock = Self::lock_file(&lock_path, false)?;
+        let active = util::safe_join(&self.data_dir, "ledgers/skycraft.json")?;
+        let archive = util::safe_join(
+            &self.data_dir,
+            &format!("transactions/{transaction_id}/abandoned-not-restored.json"),
+        )?;
+        let archived = archive.try_exists()?;
+        let ledger: Ledger = util::read_json(if archived { &archive } else { &active })?;
+        self.validate_ledger_inner(&ledger, false)?;
+        if ledger.plan.transaction_id != transaction_id
+            || ledger.plan.package_id != "skycraft"
+            || ledger.plan.game_id != "skyrim-se"
+            || ledger.plan.game_executable != "SkyrimSE.exe"
+            || ledger.state == State::Restored
+        {
+            return Err(Error::new(
+                "JOURNAL_AUTHORITY",
+                "No matching unrestored SkyCraft transaction",
+            ));
+        }
+        self.check_plan_intent(&ledger)?;
+
+        let old = &ledger.plan.game_root;
+        require_separate_trees(&self.data_dir, old)?;
+        require_separate_trees(&replacement, old)?;
+        if archived {
+            // A new transaction may already be active. Never touch it on retry.
+            if active.try_exists()? {
+                let current: Ledger = util::read_json(&active)?;
+                if current
+                    .plan
+                    .transaction_id
+                    .eq_ignore_ascii_case(transaction_id)
+                {
+                    return Err(Error::new(
+                        "JOURNAL_AUTHORITY",
+                        "Same transaction is both active and archived; preserve both records",
+                    ));
+                }
+            }
+        } else {
+            let apps = old
+                .parent()
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("common"))
+                })
+                .and_then(Path::parent)
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))
+                })
+                .ok_or_else(|| {
+                    Error::new(
+                        "INSTALLATION_AUTHORITY",
+                        "Original root is not under a Steam library",
+                    )
+                })?;
+            let old_manifest = apps.join("appmanifest_489830.acf");
+            self.require_irrecoverable_skycraft(&ledger, &old_manifest)?;
+
+            let detected = crate::detect::discover_steam(steam_roots)?;
+            if !detected.diagnostics.is_empty()
+                || !detected
+                    .installations
+                    .iter()
+                    .any(|copy| copy.app_id == "489830" && copy.install_path == replacement)
+                || detected
+                    .installations
+                    .iter()
+                    .any(|copy| copy.app_id == "489830" && copy.install_path == *old)
+            {
+                return Err(Error::new(
+                    "INSTALLATION_AUTHORITY",
+                    "Steam discovery was incomplete or did not register the replacement Skyrim root",
+                ));
+            }
+            let exe = util::safe_join(&replacement, "SkyrimSE.exe")?;
+            if !supports(&exe)? {
+                return Err(Error::new(
+                    "UNSUPPORTED_RUNTIME",
+                    "Replacement Skyrim is not an admitted version and executable hash",
+                ));
+            }
+            require_missing(&util::safe_join(&replacement, OWNER_MARKER)?)?;
+
+            // Recheck immediately before the sole mutation. The destination must
+            // not exist. Same-volume, no-clobber rename is the commit point.
+            self.require_irrecoverable_skycraft(&ledger, &old_manifest)?;
+            move_to_archive(&active, &archive)?;
+        }
+        Ok(AbandonedDeployment {
+            transaction_id: ledger.plan.transaction_id,
+            original_root: ledger.plan.game_root,
+            status: "abandoned-not-restored",
+            ledger_path: archive,
+        })
+    }
+
+    /// A directory stub left after Steam removed every original file is not
+    /// a second installation. Retire metadata only when that fact is proven.
+    #[cfg(windows)]
+    fn require_irrecoverable_skycraft(&self, ledger: &Ledger, manifest: &Path) -> Result<()> {
+        let old = &ledger.plan.game_root;
+        ordinary_existing_ancestors(old)?;
+        ordinary_existing_ancestors(manifest)?;
+        require_missing(manifest)?;
+        match fs::symlink_metadata(old) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+            Ok(metadata) if metadata.is_dir() && old.canonicalize()? == *old => {}
+            Ok(_) => {
+                return Err(Error::new(
+                    "INSTALLATION_AUTHORITY",
+                    "Original location is not the exact canonical Skyrim directory",
+                ));
+            }
+        }
+        let exe = &ledger.plan.game_executable;
+        require_missing(&util::safe_join(old, exe)?)?;
+        let installed_files = ledger.plan.baseline.iter().filter(|entry| !entry.directory);
+        if !installed_files.clone().any(|entry| entry.path == *exe) {
+            return Err(Error::new(
+                "JOURNAL_AUTHORITY",
+                "Original baseline did not record the game executable",
+            ));
+        }
+        for file in installed_files {
+            require_missing(&util::safe_join(old, &file.path)?)?;
+        }
+        // If the original directory still exists, don't abandon another
+        // transaction's marker or an unknown replacement for our marker.
+        self.check_owner(ledger)?;
+        if crate::supervisor::inspect_stale_sessions(&self.data_dir, old)?
+            .iter()
+            .any(|inspection| {
+                !matches!(
+                    inspection.state,
+                    crate::supervisor::RecoveryState::Finished
+                        | crate::supervisor::RecoveryState::RebootProven
+                )
+            })
+        {
+            return Err(Error::new(
+                "SESSION_UNVERIFIED",
+                "Original Skyrim session is not verified closed",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn repair(&self, id: &str, rollback: bool) -> Result<Ledger> {
         self.repair_with_game_additions(id, rollback, false)
     }
@@ -2581,6 +2799,89 @@ impl Engine {
         Ok(())
     }
 }
+#[cfg(windows)]
+#[derive(Debug, Serialize)]
+pub struct AbandonedDeployment {
+    pub transaction_id: String,
+    pub original_root: PathBuf,
+    pub status: &'static str,
+    pub ledger_path: PathBuf,
+}
+
+#[cfg(windows)]
+fn ordinary_existing_ancestors(path: &Path) -> Result<()> {
+    // Refuses UNC/device, ambiguous and relative paths. Validate even the
+    // existing ancestors of missing paths (including dangling reparse points).
+    let path = util::ordinary_child_path(path)?;
+    let components: Vec<_> = path.ancestors().filter(|p| p.parent().is_some()).collect();
+    for component in components.into_iter().rev() {
+        match fs::symlink_metadata(component) {
+            Ok(_) => util::reject_link(component)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_separate_trees(a: &Path, b: &Path) -> Result<()> {
+    let normalize = |path: &Path| -> Result<PathBuf> {
+        Ok(util::ordinary_child_path(path)?
+            .to_string_lossy()
+            .to_lowercase()
+            .into())
+    };
+    let (a, b) = (normalize(a)?, normalize(b)?);
+    if a.starts_with(&b) || b.starts_with(&a) {
+        return Err(Error::new(
+            "PATH_ESCAPE",
+            "Data, original and replacement roots must be separate trees",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn require_missing(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(_) => Err(Error::new(
+            "INSTALLATION_AUTHORITY",
+            format!(
+                "Expected this path to be absent: {}; no deployment was archived",
+                path.display()
+            ),
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn move_to_archive(source: &Path, destination: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
+        core::PCWSTR,
+    };
+    let from: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    // Both paths were bounded beneath the same canonical data directory and are
+    // under the data lock. Do not allow Windows to copy across volumes or replace.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|error| Error::new("ARCHIVE_MOVE", error.to_string()))
+}
+
 /// Files recorded in the pre-install baseline that are no longer files in the game
 /// folder (RV2). One listing of the folder, metadata only: nothing is read or hashed.
 /// Paths nosblox wrote are left out; the write-hash check reports those as drift.
@@ -3742,6 +4043,145 @@ mod tests {
             full_baseline: false,
         };
         assert!(plan(request, &Fixture::changes()).is_ok());
+    }
+    #[test]
+    fn archive_missing_skycraft_moves_only_the_exact_ledger_and_is_replayable() {
+        let old = Fixture::new();
+        let new = Fixture::new();
+        let engine = old.engine();
+        let ledger = engine.install(old.plan(true), &Fixture::changes()).unwrap();
+        let id = &ledger.plan.transaction_id;
+        let active = engine.ledger_path("skycraft").unwrap();
+        let bytes = fs::read(&active).unwrap();
+        let transaction = engine.transaction_dir(&ledger).unwrap();
+        let saved_name = old.root.join("removed-copy");
+        let old_manifest = old.root.join("steam/steamapps/appmanifest_489830.acf");
+        let marker = fs::read(old.game.join(OWNER_MARKER)).unwrap();
+        let new_snapshot = snapshot(&new.game, true).unwrap();
+        let roots = [old.root.join("steam"), new.root.join("steam")];
+        let archive = |id: &str, target: &Path, supported: bool| {
+            engine.archive_missing_skycraft_inner(&roots, id, target, |exe| {
+                assert_eq!(exe, new.game.canonicalize()?.join("SkyrimSE.exe"));
+                Ok(supported)
+            })
+        };
+
+        // Neither a distinct target nor missing game files authorize detaching
+        // a root when the directory or its original Steam manifest still exists.
+        assert_eq!(
+            archive(id, &new.game, true).unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        fs::rename(&old.game, &saved_name).unwrap();
+        assert_eq!(
+            archive(id, &new.game, true).unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        fs::remove_file(old_manifest).unwrap();
+
+        assert!(
+            engine
+                .archive_missing_skycraft(&old.root, id, &new.game)
+                .is_err()
+        );
+        assert_eq!(
+            archive("wrong-id", &new.game, true).unwrap_err().code,
+            "JOURNAL_AUTHORITY"
+        );
+        assert_eq!(
+            archive(id, &saved_name, true).unwrap_err().code,
+            "INSTALLATION_AUTHORITY"
+        );
+        assert_eq!(
+            archive(id, &new.game, false).unwrap_err().code,
+            "UNSUPPORTED_RUNTIME"
+        );
+        let guard = engine.lock().unwrap();
+        assert_eq!(archive(id, &new.game, true).unwrap_err().code, "BUSY");
+        drop(guard);
+        let intent = transaction.join("intent.json");
+        let intent_bytes = fs::read(&intent).unwrap();
+        let backup_bytes = fs::read(transaction.join("pre-0")).unwrap();
+        let post_bytes = fs::read(transaction.join("post-0")).unwrap();
+        let mut tampered = ledger.plan.clone();
+        tampered.game_root = new.game.canonicalize().unwrap();
+        fs::write(&intent, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert_eq!(
+            archive(id, &new.game, true).unwrap_err().code,
+            "JOURNAL_AUTHORITY"
+        );
+        assert_eq!(fs::read(&active).unwrap(), bytes);
+        fs::write(&intent, &intent_bytes).unwrap();
+
+        let archived = archive(id, &new.game, true).unwrap();
+        assert_eq!(archived.status, "abandoned-not-restored");
+        assert_eq!(archived.original_root, ledger.plan.game_root);
+        assert!(!active.exists());
+        assert!(engine.status_entries().unwrap().is_empty());
+        assert_eq!(fs::read(&archived.ledger_path).unwrap(), bytes);
+        assert_eq!(fs::read(&intent).unwrap(), intent_bytes);
+        assert_eq!(fs::read(transaction.join("pre-0")).unwrap(), backup_bytes);
+        assert_eq!(fs::read(transaction.join("post-0")).unwrap(), post_bytes);
+        assert_eq!(fs::read(saved_name.join(OWNER_MARKER)).unwrap(), marker);
+        assert!(!old.game.exists());
+        assert_eq!(
+            serde_json::to_vec(&snapshot(&new.game, true).unwrap()).unwrap(),
+            serde_json::to_vec(&new_snapshot).unwrap(),
+        );
+        assert_eq!(
+            archive(id, &new.game, true).unwrap().ledger_path,
+            archived.ledger_path
+        );
+        fs::write(&intent, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert_eq!(
+            archive(id, &new.game, true).unwrap_err().code,
+            "JOURNAL_AUTHORITY"
+        );
+        assert_eq!(fs::read(archived.ledger_path).unwrap(), bytes);
+    }
+    #[test]
+    fn archive_requires_total_old_baseline_loss_and_preserves_the_stranded_root() {
+        let old = Fixture::new();
+        let new = Fixture::new();
+        let engine = old.engine();
+        let ledger = engine.install(old.plan(true), &Fixture::changes()).unwrap();
+        let old_manifest = old.root.join("steam/steamapps/appmanifest_489830.acf");
+        fs::remove_file(old_manifest).unwrap();
+        let roots = [old.root.join("steam"), new.root.join("steam")];
+        let archive = || {
+            engine.archive_missing_skycraft_inner(
+                &roots,
+                &ledger.plan.transaction_id,
+                &new.game,
+                |_| Ok(true),
+            )
+        };
+
+        // A live executable or a single surviving baseline file holds the ledger.
+        assert_eq!(archive().unwrap_err().code, "INSTALLATION_AUTHORITY");
+        fs::remove_file(old.game.join("SkyrimSE.exe")).unwrap();
+        assert_eq!(archive().unwrap_err().code, "INSTALLATION_AUTHORITY");
+        for entry in ledger
+            .plan
+            .baseline
+            .iter()
+            .filter(|e| !e.directory && e.path != "SkyrimSE.exe")
+        {
+            fs::remove_file(old.game.join(&entry.path)).unwrap();
+        }
+        let marker_path = old.game.join(OWNER_MARKER);
+        let marker = fs::read(&marker_path).unwrap();
+        fs::write(&marker_path, b"unrelated marker").unwrap();
+        assert_eq!(archive().unwrap_err().code, "INSTALLATION_MANAGED");
+        fs::write(&marker_path, &marker).unwrap();
+        let before = snapshot(&old.game, true).unwrap();
+
+        assert_eq!(archive().unwrap().status, "abandoned-not-restored");
+        assert_eq!(
+            serde_json::to_vec(&snapshot(&old.game, true).unwrap()).unwrap(),
+            serde_json::to_vec(&before).unwrap(),
+        );
+        assert_eq!(fs::read(marker_path).unwrap(), marker);
     }
     #[test]
     fn edited_ledger_root_and_package_are_refused_before_writes() {
