@@ -86,14 +86,14 @@ impl InternetRoute {
         })
     }
 
-    fn peers(&self, role: InternetRole) -> (PublicKey, PublicKey) {
+    pub(super) fn peers(&self, role: InternetRole) -> (PublicKey, PublicKey) {
         match role {
             InternetRole::Offer => (self.seat.guest, self.seat.host),
             InternetRole::Answer => (self.seat.host, self.seat.guest),
         }
     }
 
-    fn allowed(&self, book: &InviteBook, local: PublicKey, now: u64) -> bool {
+    pub(super) fn allowed(&self, book: &InviteBook, local: PublicKey, now: u64) -> bool {
         self.seat.expires_at > now
             && if local == self.seat.host {
                 book.hosted.iter().any(|i| {
@@ -114,6 +114,10 @@ impl InternetRoute {
             } else {
                 false
             }
+    }
+
+    pub(super) fn consumed(&self) -> bool {
+        self.accepted
     }
 
     /// Wrap exactly one controller offer/answer for its authenticated peer.

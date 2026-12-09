@@ -1,6 +1,6 @@
 use nosblox_social::signal::{
-    HostedInviteState, InviteBook, Join, ReceivedInviteState, SIGNAL_STATE_FILE, SessionDescriptor,
-    SignalMessage, seal,
+    HostedInviteState, InternetRole, InternetRoute, InternetSeat, InviteBook, Join,
+    ReceivedInviteState, SIGNAL_STATE_FILE, SessionDescriptor, SignalMessage, seal,
 };
 use nosblox_social::{ErrorCode, LoadedIdentity, RelayEntry, SignalConfig, SignalService, npub};
 use nostr::event::{Event, Kind};
@@ -784,5 +784,130 @@ async fn sync_expires_both_books_and_clock_rollback_cannot_restore_them() {
     assert_eq!(unchanged(&guest, &b_dir), before);
     host.shutdown().await;
     guest.shutdown().await;
+    relay.stop().await;
+}
+
+#[tokio::test]
+async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_private_relay() {
+    let _guard = RELAY_TEST_LOCK.lock().await;
+    let relay = Fixture::new().await;
+    let (a, b) = (Keys::generate(), Keys::generate());
+    let (a_dir, b_dir) = (TempDir::new(), TempDir::new());
+    let host = relay.service(&a_dir, &a, contacts(&[&b])).await;
+    let guest = relay.service(&b_dir, &b, contacts(&[&a])).await;
+    let mut private = entry(&relay.url);
+    private.private = true;
+    host.set_relays(vec![private.clone()]).await.unwrap();
+
+    let (invite, _) = host
+        .invite(
+            &b.public_key(),
+            "bo2rust".into(),
+            "0.2.0".into(),
+            None,
+            None,
+            600,
+        )
+        .await
+        .unwrap();
+    accept(&host, &guest, &invite.invite_id).await;
+    let now = nosblox_social::util::unix_now();
+    let new_route = || {
+        InternetRoute::new(
+            InternetSeat {
+                invite_id: invite.invite_id.clone(),
+                package_id: invite.package_id.clone(),
+                session: "13".repeat(16),
+                slot: 7,
+                expires_at: now + 120,
+                host: a.public_key(),
+                guest: b.public_key(),
+            },
+            now,
+        )
+        .unwrap()
+    };
+    let (mut host_route, mut guest_route) = (new_route(), new_route());
+    let offer = "ac".repeat(1600);
+    let answer = "3e".repeat(1500);
+    assert_eq!(
+        guest
+            .publish_internet_frame(&relay.url, &guest_route, InternetRole::Offer, offer.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRelayUrl
+    );
+    guest.set_relays(vec![private]).await.unwrap();
+    let before = (unchanged(&host, &a_dir), unchanged(&guest, &b_dir));
+    guest.set_allowlist(HashSet::new()).await;
+    assert_eq!(
+        guest
+            .publish_internet_frame(&relay.url, &guest_route, InternetRole::Offer, offer.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::SignalNotContact
+    );
+    guest.set_allowlist(contacts(&[&a])).await;
+    assert_eq!(
+        host.fetch_internet_frame(&relay.url, &mut host_route, InternetRole::Offer)
+            .await
+            .unwrap(),
+        None
+    );
+
+    guest
+        .publish_internet_frame(&relay.url, &guest_route, InternetRole::Offer, offer.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        host.fetch_internet_frame(&relay.url, &mut host_route, InternetRole::Offer)
+            .await
+            .unwrap(),
+        Some(offer.clone())
+    );
+    assert_eq!(
+        host.fetch_internet_frame(&relay.url, &mut host_route, InternetRole::Offer)
+            .await
+            .unwrap(),
+        None
+    );
+    host.publish_internet_frame(
+        &relay.url,
+        &host_route,
+        InternetRole::Answer,
+        answer.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        guest
+            .fetch_internet_frame(&relay.url, &mut guest_route, InternetRole::Answer)
+            .await
+            .unwrap(),
+        Some(answer.clone())
+    );
+
+    assert_eq!(
+        before,
+        (unchanged(&host, &a_dir), unchanged(&guest, &b_dir))
+    );
+    assert!(
+        relay
+            .wraps(a.public_key())
+            .await
+            .iter()
+            .all(|wrap| !wrap.content.contains(&offer))
+    );
+    assert!(
+        relay
+            .wraps(b.public_key())
+            .await
+            .iter()
+            .all(|wrap| !wrap.content.contains(&answer))
+    );
+    guest.shutdown().await;
+    host.shutdown().await;
     relay.stop().await;
 }

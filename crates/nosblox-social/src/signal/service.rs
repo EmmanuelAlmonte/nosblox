@@ -3,9 +3,10 @@
 use super::live::{self, InboxSchedule, LiveInbox};
 use super::store::{SignalStore, StoredSignal};
 use super::{
-    Accepted, FlowError, HostedInvite, Inbox, InviteBook, MAX_FUTURE_SKEW_SECS,
-    NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState, ReceivedInvite, SentRecord,
-    SessionDescriptor, SignalMessage, StoredMessage, Transition, WRAP_EXPIRATION_SECS, open, seal,
+    Accepted, FlowError, HostedInvite, Inbox, InternetRole, InternetRoute, InviteBook,
+    MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState,
+    ReceivedInvite, SentRecord, SessionDescriptor, SignalMessage, StoredMessage, Transition,
+    WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
     ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
@@ -1319,6 +1320,126 @@ impl SignalService {
             rejected_by,
             inbox_source: source.into(),
         })
+    }
+
+    /// Opt in for one private internet seat by naming a private read/write
+    /// relay already configured on both devices. No discovery or durable send.
+    pub async fn publish_internet_frame(
+        &self,
+        relay: &str,
+        route: &InternetRoute,
+        role: InternetRole,
+        sealed: String,
+    ) -> Result<()> {
+        let (_operation, _) = self.lock_operation("internet-publish", None).await;
+        let (from, to) = route.peers(role);
+        let (keys, now) = self.internet_authority(relay, from, to)?;
+        let wrap = route.seal_frame(&self.invites(), keys, role, sealed, now)?;
+        let (accepted, refused) = self
+            .publish(&wrap, BTreeSet::from([relay.into()]), None)
+            .await?;
+        if accepted.is_empty() {
+            return Err(
+                crate::auth::every_relay_refused(refused.iter().map(|r| r.error.as_str()))
+                    .unwrap_or_else(publish_failed),
+            );
+        }
+        Ok(())
+    }
+
+    /// One bounded private-relay search using the existing authorized Nostr
+    /// fetch path. Never starts a background worker, updates the invitation
+    /// book, or persists the returned controller ciphertext.
+    pub async fn fetch_internet_frame(
+        &self,
+        relay: &str,
+        route: &mut InternetRoute,
+        role: InternetRole,
+    ) -> Result<Option<String>> {
+        let (_operation, _) = self.lock_operation("internet-fetch", None).await;
+        let (from, to) = route.peers(role);
+        let (keys, now) = self.internet_authority(relay, to, from)?;
+        let book = self.invites();
+        if !route.allowed(&book, to, now) {
+            return Err(super::message::invalid(
+                "The private internet seat is not authorized.",
+            ));
+        }
+        if route.consumed() {
+            return Ok(None);
+        }
+        // NIP-59 intentionally randomizes the outer timestamp. Filter only
+        // on the existing gift-wrap kind, recipient and privacy-safe window.
+        let start = now.saturating_sub(WRAP_EXPIRATION_SECS);
+        let filter = Filter::new()
+            .kind(Kind::GiftWrap)
+            .pubkey(to)
+            .since(Timestamp::from_secs(start))
+            .until(Timestamp::from_secs(now));
+        let fetched = self
+            .fetch(
+                BTreeSet::from([relay.into()]),
+                filter,
+                Some(start),
+                Gate::Player,
+            )
+            .await;
+        if fetched.answered.is_empty() {
+            return Err(crate::auth::every_relay_refused(
+                fetched.failed.iter().map(|r| r.error.as_str()),
+            )
+            .unwrap_or_else(|| {
+                SocialError::new(
+                    ErrorCode::RelayUnreachable,
+                    "The private internet relay did not answer.",
+                )
+            }));
+        }
+        let (_, now) = self.internet_authority(relay, to, from)?;
+        let found = fetched
+            .events
+            .into_values()
+            .find_map(|event| route.open_frame(&book, keys, role, &event, now).ok());
+        if found.is_none() && fetched.truncated {
+            return Err(SocialError::new(
+                ErrorCode::RelayUnreachable,
+                "The private internet relay did not complete the request.",
+            ));
+        }
+        Ok(found)
+    }
+
+    fn internet_authority(
+        &self,
+        relay: &str,
+        own: PublicKey,
+        peer: PublicKey,
+    ) -> Result<(&Keys, u64)> {
+        let keys = self.signing_keys()?;
+        let settings = lock(&self.settings);
+        if !settings
+            .relays
+            .iter()
+            .any(|r| r.private && r.read && r.write && r.url == relay)
+        {
+            return Err(SocialError::new(
+                ErrorCode::InvalidRelayUrl,
+                "Choose an existing private read/write relay for this internet seat.",
+            ));
+        }
+        if keys.public_key() != own || !settings.allowlist.contains(&peer) {
+            return Err(SocialError::new(
+                ErrorCode::SignalNotContact,
+                "The internet seat is not addressed to your current contact.",
+            ));
+        }
+        drop(settings);
+        let wall = (self.clock)();
+        let floor = lock(&self.state).high_water_now;
+        if floor.saturating_sub(wall) > MAX_FUTURE_SKEW_SECS {
+            return Err(clock_behind(wall, floor));
+        }
+        Ok((keys, wall.max(floor)))
     }
 
     #[allow(clippy::too_many_arguments)] // The typed invite schema is the public operation.
