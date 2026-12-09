@@ -358,9 +358,20 @@ mod windows {
                 pause().await?;
                 Ok(None)
             }
-            Err(error) if error.code == nosblox_social::ErrorCode::RelayRateLimited => {
+            Err(error)
+                if matches!(
+                    error.code,
+                    nosblox_social::ErrorCode::RelayRateLimited
+                        | nosblox_social::ErrorCode::RelayUnreachable
+                ) =>
+            {
                 // Reads are safe to retry. Never retry a one-shot grant or
                 // frame write. The callers re-check the live seat and deadline.
+                nosblox_diag::info(
+                    "internet.signal.retry",
+                    None,
+                    nosblox_diag::fields!({ "stage": stage, "code": error.code.as_str() }),
+                );
                 off_runtime(|| {
                     std::thread::sleep(Duration::from_secs(3));
                     Ok(())
