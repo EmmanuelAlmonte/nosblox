@@ -15,10 +15,10 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Friends and Invites | Invite inbox | Present: `components/Invites.tsx` groups received and sent invites, labels Pending/Accepted explicitly, and shows an expired count in the Earlier history. |
 | Friends and Invites | Quiet hours | Open: no scheduled invite notification policy. |
 | Launching and Troubleshooting | Startup timeline | Partial: diagnostics record launch steps; no player-visible elapsed-time sequence. |
-| Launching and Troubleshooting | Crash summary | Partial: `components/portFailure.ts` humanizes known port launch failures, not arbitrary previous crashes. |
+| Launching and Troubleshooting | Crash summary | Partial (fixture verified): `components/PortSetup.tsx` summarizes confirmed local startup failures (`SERVER_EXITED`, `PROCESS_START`) without raw details and distinguishes an intentional stop. Historical and post-launch crashes still need a trusted, sanitized terminal reason in port status. |
 | Launching and Troubleshooting | Previous build | Partial: the package page can roll back supported installs; no general approved local build selector. |
 | Launching and Troubleshooting | Safe launch | Open: no one-launch override for launcher settings. |
-| Launching and Troubleshooting | Support export | Partial: traces and diagnostics exist; no end-user preview/redact/share workflow identified. |
+| Launching and Troubleshooting | Support export | Partial (fixture verified): Profile → Support previews and explicitly copies the last 24 allowlisted launcher UI events from memory. No raw logs, paths, addresses, identifiers, or uploads. Full component/game log preview needs a separate safe per-record export boundary. |
 | Game Library | Resume setup | Partial: `components/setup/SetupStepper.tsx` and `screens/PackageScreen.tsx` derive progress from current checks; no consistent checkpoint/resume flow across adapters. |
 | Game Library | Favorites shelf | Open: Home shelves are not user-pinned favorites. |
 | Game Library | Library filters | Partial: `screens/CatalogScreens.tsx` filters Discover, not the installed library by platform/setup. |
@@ -49,7 +49,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Accessibility | Screen reader announcements | Partial: `App.tsx` and `components/Invites.tsx` announce individual toasts and invite states; not comprehensive session-change narration. |
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
-| Settings and Maintenance | Relay health | Partial: `components/Invites.tsx` and `components/SocialSettings.tsx` report sync/relay issues; no unified recent-health view. |
+| Settings and Maintenance | Relay health | Present (fixture verified): Profile → Online status displays current presence-relay health and retains the last observed failure over recovery during the same visit. The retained summary holds only the count, fixed reasons and observation time; no polling or background history. |
 | Settings and Maintenance | Settings backup | Open: no portable preferences export. |
 | Settings and Maintenance | Storage breakdown | Present: `components/StorageBreakdown.tsx` displays read-only totals for managed builds, archives and logs under Profile; runtime UI smoke not yet performed. |
 | Settings and Maintenance | Cache cleanup | Open: no unused-download deletion preview. |
@@ -67,3 +67,6 @@ On the 24 GB Mac, a production Vite build before and after the same scoped chang
 - **Windows Lightning regtest:** At source `45045796db6a25468dee4ce17f4ba85019bcdad1`, `lab/lightning/check.ps1 -Sats 21 -WaitSeconds 75` passed. The local HTTPS pay request returned the exact invoice amount and description hash; independent payer and recipient LND nodes both reported regtest; 21 test sats moved with zero fee, and the existing local Nostr relay accepted a signed receipt. No real funds, external provider, desktop click-through, or Windows visual proof. Only the test-owned provider was stopped; existing containers were preserved.
 
 - **BO2 internet controller signaling slice:** The social library can wrap and authenticate the controller’s already-sealed offer and answer for an accepted invite using the existing NIP-59 envelope. An in-process fixture verified both directions and rejection cases; the opt-in service also published and fetched both directions over one real private loopback WebSocket relay using two generated identities without changing saved invitation data. The core also verified the bounded stdio codec and ran a harmless Mac dummy child under the existing supervisor over anonymous pipes: READY reached the parent and timeout led to close, termination and reaping. Actual BO2 child launch, Windows runtime handoff, private seat provisioning, UI/controller coordination, and public-internet BO2 gameplay remain unverified.
+
+
+- **Mac8 combined diagnostics review:** On consolidation base `666bb1a`, the three UI patches (`0a99907`, `b2d962a`, `5b21bc1`) passed **321 tests in 11 targeted suites** together, scoped ESLint, TypeScript and a production Vite build. The fixtures verify a relay recovery without retaining its address in history, confirmed startup failure without raw details and with a separate stop outcome, and copy of exactly the reviewed support snapshot without sensitive fields. No OS crash, real identity, relay probe, log read, upload, or full desktop click-through was tested.
