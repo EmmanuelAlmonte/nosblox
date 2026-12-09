@@ -7,7 +7,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     sync::mpsc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const SDP_BYTES: usize = 256 * 1024;
@@ -171,6 +171,229 @@ impl ControllerReplies {
     }
 }
 
+/// Private configuration supplied only by the trusted launch controller.
+/// It is intentionally not Debug and cannot enter a session plan.
+pub struct TrustedControllerIce {
+    pub servers: Vec<ControllerIceServer>,
+    pub relay_only: bool,
+    pub expires: Instant,
+}
+
+pub struct ControllerIceServer {
+    pub urls: Vec<String>,
+    pub username: String,
+    pub credential: String,
+}
+
+/// This check must inspect the original, current accepted route, including
+/// cancellation and revocation. A stale route cannot keep a child running.
+pub struct ControllerLease<'a> {
+    pub session: String,
+    pub slot: u8,
+    pub expires: Instant,
+    pub is_live: &'a dyn Fn() -> bool,
+}
+
+#[derive(Serialize)]
+struct AuthorityStart<'a> {
+    session: &'a str,
+    ice: Vec<PrivateIce<'a>>,
+    relay_only: bool,
+}
+
+#[derive(Serialize)]
+struct PrivateIce<'a> {
+    urls: &'a [String],
+    username: &'a str,
+    credential: &'a str,
+}
+
+#[cfg(any(unix, windows))]
+pub struct OwnedInternetAuthority<'a> {
+    stdin: Option<File>,
+    replies: ControllerReplies,
+    lease: ControllerLease<'a>,
+    expires: Instant,
+    cleanup: Option<Box<dyn FnOnce() + 'a>>,
+}
+
+#[cfg(any(unix, windows))]
+impl<'a> OwnedInternetAuthority<'a> {
+    /// Invoke the caller's already-verified authority-role spawn using the
+    /// existing supervisor. The closure must drop the child ends after spawn
+    /// and return the owned Job's bounded terminate-and-reap operation.
+    /// Neither normal TCP launches nor runtime verification call into here.
+    pub fn start(
+        config: TrustedControllerIce,
+        lease: ControllerLease<'a>,
+        startup_timeout: Duration,
+        spawn: impl FnOnce(ControllerChildStdio) -> io::Result<Box<dyn FnOnce() + 'a>>,
+    ) -> io::Result<Self> {
+        let now = Instant::now();
+        if !valid_authority_config(&config, &lease, now) || startup_timeout.is_zero() {
+            return Err(invalid());
+        }
+        let startup_deadline = now + startup_timeout.min(Duration::from_secs(45));
+        let expires = lease.expires.min(config.expires);
+        let mut body = serde_json::to_vec(&AuthorityStart {
+            session: &lease.session,
+            ice: config
+                .servers
+                .iter()
+                .map(|server| PrivateIce {
+                    urls: &server.urls,
+                    username: &server.username,
+                    credential: &server.credential,
+                })
+                .collect(),
+            relay_only: config.relay_only,
+        })
+        .map_err(|_| invalid())?;
+        if body.len() > 4095 {
+            return Err(invalid());
+        }
+        body.push(b'\n');
+        let (mut stdin, stdout, child_ends) = ControllerChildStdio::anonymous()?;
+        let replies = ControllerReplies::watch(
+            stdout,
+            ControllerSide::Authority,
+            lease.session.clone(),
+            lease.slot,
+        )?;
+        let cleanup = spawn(child_ends)?;
+        let mut owned = Self {
+            stdin: None,
+            replies,
+            lease,
+            expires,
+            cleanup: Some(cleanup),
+        };
+
+        // Writing startup can block when the child doesn't read. The process
+        // owner stays in control of the deadline and closes the child on error.
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("bo2-authority-input".into())
+            .spawn(move || {
+                let written = stdin
+                    .write_all(&body)
+                    .and_then(|_| stdin.flush())
+                    .map(|()| stdin);
+                let _ = tx.send(written);
+            })?;
+        loop {
+            match rx.recv_timeout(owned.next_wait(startup_deadline)?) {
+                Ok(Ok(stdin)) => {
+                    owned.stdin = Some(stdin);
+                    break;
+                }
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err(invalid()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        match owned.receive_until(startup_deadline)? {
+            ControllerOutput::AuthorityReady => Ok(owned),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn check_lease(&self) -> io::Result<()> {
+        if self.cleanup.is_none() || !(self.lease.is_live)() || self.expires <= Instant::now() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "The private internet seat ended.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Allows the existing supervisor loop to reap an expired or revoked idle
+    /// role without waiting for another private reply.
+    pub fn poll_lease(&mut self) -> io::Result<()> {
+        let result = self.check_lease();
+        if result.is_err() {
+            self.stop();
+        }
+        result
+    }
+
+    fn next_wait(&self, deadline: Instant) -> io::Result<Duration> {
+        self.check_lease()?;
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The BO2 internet controller stopped answering.",
+            ));
+        }
+        Ok(wait.min(Duration::from_millis(25)))
+    }
+
+    /// Receiving is bounded by both the operation deadline and live seat.
+    /// Any closed pipe, cancellation, protocol error or timeout consumes the
+    /// authority. The caller must keep polling the lease while it owns the role.
+    pub fn receive_until(&mut self, deadline: Instant) -> io::Result<ControllerOutput> {
+        let result = loop {
+            let wait = match self.next_wait(deadline) {
+                Ok(wait) => wait,
+                Err(error) => break Err(error),
+            };
+            match self.replies.0.recv_timeout(wait) {
+                Ok(result) => break self.next_wait(deadline).and(result),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break Err(invalid()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if result.is_err() {
+            self.stop();
+        }
+        result
+    }
+
+    pub fn stop(&mut self) {
+        drop(self.stdin.take());
+        if let Some(cleanup) = self.cleanup.take() {
+            cleanup();
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for OwnedInternetAuthority<'_> {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn valid_authority_config(
+    config: &TrustedControllerIce,
+    lease: &ControllerLease<'_>,
+    now: Instant,
+) -> bool {
+    lease.session.len() == 32
+        && hex(&lease.session)
+        && lease.slot < 8
+        && lease.expires > now
+        && (lease.is_live)()
+        && config.expires > now
+        && config.expires.duration_since(now) <= Duration::from_secs(900)
+        && (1..=4).contains(&config.servers.len())
+        && config.servers.iter().all(|server| {
+            (1..=4).contains(&server.urls.len())
+                && server.urls.iter().all(|url| {
+                    url.len() <= 255
+                        && url.bytes().all(|b| b.is_ascii_graphic())
+                        && ["stun:", "stuns:", "turn:", "turns:"]
+                            .iter()
+                            .any(|prefix| url.starts_with(prefix))
+                })
+                && server.username.is_empty() == server.credential.is_empty()
+                && [&server.username, &server.credential]
+                    .into_iter()
+                    .all(|field| field.len() <= 512 && field.bytes().all(|b| b.is_ascii_graphic()))
+        })
+}
+
 fn hex(value: &str) -> bool {
     value
         .bytes()
@@ -291,7 +514,7 @@ mod tests {
             )
             .is_err()
         );
-        let injected = format!("INTERNET_OFFER {{\"secret\":\"never-log-this\"}}\n");
+        let injected = "INTERNET_OFFER {\"secret\":\"never-log-this\"}\n";
         let error = read_controller_output(
             &mut Cursor::new(injected.as_bytes()),
             ControllerSide::Guest,

@@ -3833,61 +3833,83 @@ mod sys {
 mod private_internet_pipe_tests {
     use super::*;
     use crate::ports::internet_control::{
-        ControllerChildStdio, ControllerOutput, ControllerReplies, ControllerSide,
+        ControllerChildStdio, ControllerIceServer, ControllerLease, OwnedInternetAuthority,
+        TrustedControllerIce,
     };
-    use std::{ffi::OsString, fs::File, io::Write};
+    use std::{cell::Cell, ffi::OsString, fs::File, io};
 
     #[test]
-    fn supervised_dummy_child_uses_owned_pipes_and_is_reaped_after_handshake_timeout() {
+    fn verified_authority_handoff_closes_and_reaps_on_revocation_or_startup_timeout() {
         let job = sys::Job::create("fixture-internet-controller").unwrap();
-        let (mut stdin, stdout, child_ends) = ControllerChildStdio::anonymous().unwrap();
-        let stderr = File::options().write(true).open("/dev/null").unwrap();
         let environment = sys::environment().unwrap();
-        let args = [
-            OsString::from("-c"),
-            OsString::from(
-                "IFS= read -r line || exit 2; printf '%s\n' 'untrusted child output' INTERNET_CONTROL_READY; IFS= read -r line",
-            ),
-        ];
-        let replies =
-            ControllerReplies::watch(stdout, ControllerSide::Authority, "aa".repeat(16), 0)
-                .unwrap();
-        let started = job
-            .start(
-                Path::new("/bin/sh"),
-                &args,
-                Path::new("/"),
-                &environment,
-                child_ends.files(&stderr),
-                false,
+        let stderr = File::options().write(true).open("/dev/null").unwrap();
+        // Verify shape, never pass the dummy credential to argv. Only the JSON
+        // sent down the anonymous pipe contains its value.
+        let authority = r#"IFS= read -r secret || exit 2
+case "$secret" in
+  *'"session"'*'"ice"'*'"credential"'*'"relay_only"'*) printf '%s\n' 'ordinary output' INTERNET_CONTROL_READY ;;
+  *) printf '%s\n' INTERNET_CONTROL_INVALID ;;
+esac
+IFS= read -r command"#;
+        let silent = "IFS= read -r start; IFS= read -r command";
+        let active = Cell::new(true);
+        let live = || active.get();
+        let start = |body: &str, timeout| {
+            let args = [OsString::from("-c"), OsString::from(body)];
+            let expires = Instant::now() + Duration::from_secs(10);
+            OwnedInternetAuthority::start(
+                TrustedControllerIce {
+                    servers: vec![ControllerIceServer {
+                        urls: vec!["turn:127.0.0.1:9".into()],
+                        username: "synthetic-user".into(),
+                        credential: "synthetic-credential".into(),
+                    }],
+                    relay_only: true,
+                    expires,
+                },
+                ControllerLease {
+                    session: "aa".repeat(16),
+                    slot: 0,
+                    expires,
+                    is_live: &live,
+                },
+                timeout,
+                |child_ends: ControllerChildStdio| {
+                    let mut child = job
+                        .start(
+                            Path::new("/bin/sh"),
+                            &args,
+                            Path::new("/"),
+                            &environment,
+                            child_ends.files(&stderr),
+                            false,
+                        )
+                        .and_then(|role| role.resume())
+                        .map_err(|_| io::Error::other("Dummy authority could not start."))?;
+                    Ok(Box::new(move || {
+                        child.kill();
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while child.exit_code().unwrap().is_none() && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }))
+                },
             )
+        };
+        let mut ready = start(authority, Duration::from_secs(3)).unwrap();
+        assert_eq!(job.active().unwrap(), 1);
+        active.set(false);
+        let canceled = ready
+            .receive_until(Instant::now() + Duration::from_secs(3))
+            .err()
             .unwrap();
-        drop(child_ends);
-        let mut child = started.resume().unwrap();
-        let result = (|| -> std::io::Result<()> {
-            stdin.write_all(b"synthetic startup\n")?;
-            let ready = replies.recv_until(Instant::now() + Duration::from_secs(3))?;
-            if !matches!(ready, Some(ControllerOutput::AuthorityReady)) {
-                return Err(std::io::Error::other(
-                    "dummy authority did not report READY",
-                ));
-            }
-            match replies.recv_until(Instant::now() + Duration::from_millis(30)) {
-                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(()),
-                _ => Err(std::io::Error::other(
-                    "dummy authority wait did not time out",
-                )),
-            }
-        })();
-        child.kill();
-        drop(stdin);
-        let stop = Instant::now() + Duration::from_secs(3);
-        while child.exit_code().unwrap().is_none() && Instant::now() < stop {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        assert_eq!(canceled.kind(), io::ErrorKind::Interrupted);
         assert_eq!(job.active().unwrap(), 0);
-        assert!(replies.recv_until(stop).unwrap().is_none());
-        result.unwrap();
+        drop(ready);
+        active.set(true);
+        let timeout = start(silent, Duration::from_millis(80)).err().unwrap();
+        assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(job.active().unwrap(), 0);
     }
 }
 
