@@ -735,3 +735,8 @@ the caller timed out. The 60-second probe passed on PC 1 and both Macs.
 All three reported distinct private-relay identities and the approved
 BO2Rust `b135b2fa` runtime. Both Windows firewall checks recorded zero
 changes. This was preflight evidence. It did not start a match.
+
+The 24 GB Mac's Rust check failed three private-relay tests at the default
+256 open files. With a 4096-file soft limit, all 12 tests in that suite
+passed on both Macs. The check script now raises the macOS process limit
+before starting its test commands.

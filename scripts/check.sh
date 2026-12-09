@@ -52,6 +52,13 @@ if [ "${OS:-}" = Windows_NT ]; then
     export PATH="$link_bin:$PATH"
 else
     case "$target_dir" in /*) ;; *) target_dir="$repo_dir/$target_dir" ;; esac
+    if [ "$(uname -s)" = Darwin ]; then
+        open_files="$(ulimit -Sn)"
+        # The private-relay suite opens many simultaneous loopback connections.
+        if [ "$open_files" != unlimited ] && [ "$open_files" -lt 4096 ]; then
+            ulimit -Sn 4096 || exit 1
+        fi
+    fi
 fi
 export CARGO_TARGET_DIR="$target_dir"
 TMPDIR="$(cd "$temp_parent" && pwd -P)" || exit 1
