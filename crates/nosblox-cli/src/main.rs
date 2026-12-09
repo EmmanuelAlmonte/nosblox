@@ -2036,6 +2036,7 @@ fn prepare(
     require_skycraft(id)?;
     let package = resolved_package(catalog)?;
     let root = select_game(path, engine.steam_roots())?;
+    engine.check_install_target(id, &root)?;
     let cache = Cache::new(&engine.data_dir)?;
     nosblox_core::trust::TrustStore::new(&engine.data_dir)?
         .check_hashes(&known_hashes(&package))?;
@@ -2849,6 +2850,26 @@ mod tests {
         let ledger = install_with_rollback(&engine, actual, &changes, true).unwrap();
         assert_eq!(ledger.state, State::Deployed);
         engine.verify("skycraft", false).unwrap();
+        // A separate Steam install must not strand the active deployment's restore data.
+        let moved = fixture.join("steam/steamapps/common/MovedSkyrim");
+        fs::create_dir(&moved).unwrap();
+        fs::write(moved.join("SkyrimSE.exe"), b"synthetic new location").unwrap();
+        let executable = root.join("SkyrimSE.exe");
+        let original_executable = fs::read(&executable).unwrap();
+        fs::remove_file(&executable).unwrap();
+        let journal = data.join("ledgers/skycraft.json");
+        let original_journal = fs::read(&journal).unwrap();
+        let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let error = preview(&catalog, &engine, "skycraft", Some(&moved), false).unwrap_err();
+        assert_eq!(error.code, "ALREADY_MANAGED");
+        assert!(error.message.contains("FixtureSkyrim") && error.message.contains("MovedSkyrim"));
+        assert_eq!(fs::read(journal).unwrap(), original_journal);
+        assert_eq!(
+            fs::read(root.join("original.ini")).unwrap(),
+            b"modified settings"
+        );
+        assert_eq!(fs::read_dir(moved).unwrap().count(), 1);
+        fs::write(executable, original_executable).unwrap();
         // A failure in a different transaction must never roll back this install.
         let mut other_plan = ledger.plan.clone();
         other_plan.transaction_id = util::unique_id();

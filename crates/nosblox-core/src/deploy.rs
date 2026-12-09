@@ -1271,6 +1271,40 @@ impl Engine {
         )?;
         hook(&format!("journal.{step}.after"))
     }
+    /// Read-only admission shared by previews and execution. An install pinned to
+    /// one Steam library may not silently abandon its ownership ledger for another.
+    pub fn check_install_target(&self, id: &str, game_root: &Path) -> Result<()> {
+        self.check_install_slot(id, game_root, true)
+    }
+    fn check_install_slot(&self, id: &str, game_root: &Path, preview: bool) -> Result<()> {
+        let path = self.ledger_path(id)?;
+        match fs::symlink_metadata(path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+        let ledger = self.load(id)?;
+        if ledger.state == State::Restored {
+            return Ok(());
+        }
+        if ledger.plan.game_root != game_root {
+            return Err(Error::new(
+                "ALREADY_MANAGED",
+                format!(
+                    "{id} still has a managed deployment at {}. The selected game is at {}. Recover the game at its previous location and remove the existing deployment before setting up this copy; neither folder was changed.",
+                    ledger.plan.game_root.display(),
+                    game_root.display()
+                ),
+            ));
+        }
+        if preview {
+            return Ok(());
+        }
+        Err(Error::new(
+            "ALREADY_MANAGED",
+            "Uninstall or repair existing deployment first",
+        ))
+    }
     pub fn install(&self, plan: Plan, changes: &[Change]) -> Result<Ledger> {
         self.install_with_memo(plan, changes, &mut crate::approval::Memo::default())
     }
@@ -1306,16 +1340,8 @@ impl Engine {
                 "Run nosblox unelevated. Deployment never requests administrator rights.",
             ));
         }
+        self.check_install_slot(&plan.package_id, &plan.game_root, false)?;
         let _installation = util::installation_lock(&plan.game_root)?;
-        if self.ledger_path(&plan.package_id)?.exists() {
-            let existing = self.load(&plan.package_id)?;
-            if existing.state != State::Restored {
-                return Err(Error::new(
-                    "ALREADY_MANAGED",
-                    "Uninstall or repair existing deployment first",
-                ));
-            }
-        }
         // Bind cleanup age to the accepted install transaction, not preview or
         // planning time. Legacy plans without a start remain conservative.
         if plan.transaction_started_ns.is_some() {

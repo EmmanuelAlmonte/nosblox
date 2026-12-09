@@ -77,6 +77,7 @@ pub(crate) fn preview(
         }
         copies[0].install_path.canonicalize()?
     };
+    engine.check_install_target(id, &root)?;
     let mut missing = Vec::new();
     if let Err(error) = select_game(Some(&root), engine.steam_roots()) {
         missing.push(error.to_string());
