@@ -153,6 +153,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/84a91b596c26bf7b78d6b120f96dbe395e070743",
       "checked_on": "2026-12-09",
       "note": "Adds the private two-guest authority controller with independent slot revocation and expiry. The v1 guest controller, approved launch recipe, FX v3 assets and gameplay protocol 52 are unchanged. The two-guest fixture does not attest to public gameplay."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "2071886f9073ea13c121e139a17f3d40de373ce4",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/2071886f9073ea13c121e139a17f3d40de373ce4",
+      "checked_on": "2026-12-09",
+      "note": "Reserves one local host and two authenticated remote seats in private authority v2, with an approved owned spawn catalog. Ordinary play, v1 guests, checked prepared asset bytes and gameplay protocol 52 are unchanged. Three simulated actors and installed spawn catalog were checked separately; public gameplay is not attested by this pin."
     }
   ],
   "status": {
@@ -201,7 +210,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "84a91b596c26bf7b78d6b120f96dbe395e070743",
+      "rev": "2071886f9073ea13c121e139a17f3d40de373ce4",
       "build": {
         "tool": "cargo",
         "args": [

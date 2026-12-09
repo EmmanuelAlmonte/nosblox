@@ -71,7 +71,7 @@ pub(crate) async fn port_join_internet(
 
 #[cfg(windows)]
 mod windows {
-    use super::super::{off_runtime, status_view, Ports, PORT_PACKAGE};
+    use super::super::{PORT_PACKAGE, Ports, off_runtime, status_view};
     use crate::social::SocialHub;
     use nosblox_core::ports::{
         internet_control::{
@@ -79,24 +79,25 @@ mod windows {
         },
         secret,
         session::{
-            start_internet_authority, start_internet_group, start_internet_guest,
-            InternetAuthorityLaunch, InternetGuestLaunch, Timeouts,
+            InternetAuthorityLaunch, InternetGuestLaunch, Timeouts, start_internet_authority,
+            start_internet_group, start_internet_guest,
         },
     };
     use nosblox_social::{
+        SignalService,
         signal::{
             BrokerEndpoint, GameJoinCode, HostedInvite, HostedInviteState, InternetRole,
             InternetRoute, InternetSeat, ReceivedInvite, ReceivedInviteState, TurnCredentials,
         },
         util::unix_now,
-        SignalService,
     };
     use std::{
         fmt::Write,
         path::PathBuf,
         sync::{
+            Arc, Weak,
             atomic::{AtomicBool, Ordering},
-            mpsc, Arc, Weak,
+            mpsc,
         },
         time::{Duration, Instant},
     };
@@ -321,13 +322,30 @@ mod windows {
                     "CONTENT_MISSING: Select your complete Black Ops II folder first.".into(),
                 );
             }
-            local
-                .game_dir()?
+            // The same readiness result already checked either the saved
+            // folder or Steam discovery. Do not require a second manual save.
+            status
+                .pointer("/content/gameDir")
+                .and_then(serde_json::Value::as_str)
+                .map(PathBuf::from)
                 .ok_or_else(|| "CONTENT_MISSING: Select your Black Ops II folder first.".into())
         })
         .await?;
 
         Ok((ports, game_dir))
+    }
+
+    fn signal_failure(stage: &'static str, error: nosblox_social::SocialError) -> String {
+        // Stable class and operation only: no relay event, key, credentials,
+        // candidate, endpoint, invitation or error body reaches diagnostics.
+        nosblox_diag::record(
+            nosblox_diag::Level::Warn,
+            "internet.signal.failed",
+            None,
+            None,
+            nosblox_diag::fields!({ "stage": stage, "code": error.code.as_str() }),
+        );
+        HANDSHAKE_FAILED.into()
     }
 
     struct SeatExchange {
@@ -369,7 +387,7 @@ mod windows {
                 .signal
                 .publish_seat_grant(&self.settings.relay, &mut route, code)
                 .await
-                .map_err(|_| HANDSHAKE_FAILED)?;
+                .map_err(|error| signal_failure("host-grant", error))?;
             if !self.live(&invite, expires) {
                 return Err(ACCEPTED_REQUIRED.into());
             }
@@ -377,7 +395,7 @@ mod windows {
                 self.signal
                     .request_internet_turn(&self.settings.relay, &route, &self.settings.endpoint)
                     .await
-                    .map_err(|_| HANDSHAKE_FAILED)?,
+                    .map_err(|error| signal_failure("turn-credentials", error))?,
                 self.settings.relay_only,
             )?;
             let deadline = monotonic(expires)?
@@ -451,7 +469,7 @@ mod windows {
                     .signal
                     .fetch_internet_frame(&self.settings.relay, &mut route, InternetRole::Offer)
                     .await
-                    .map_err(|_| HANDSHAKE_FAILED)?
+                    .map_err(|error| signal_failure("host-offer", error))?
                 {
                     break sealed;
                 }
@@ -479,7 +497,7 @@ mod windows {
                     frame.into_sealed(),
                 )
                 .await
-                .map_err(|_| HANDSHAKE_FAILED)?;
+                .map_err(|error| signal_failure("host-answer", error))?;
             pending.1 = true;
             Ok(())
         }
