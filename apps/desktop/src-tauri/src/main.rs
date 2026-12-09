@@ -12,6 +12,8 @@ mod presence;
 mod signal;
 mod social;
 mod spawn;
+mod storage;
+mod storage_command;
 mod terminate;
 mod zap;
 use tauri::Manager;
@@ -87,6 +89,7 @@ fn main() {
             bridge::launch,
             bridge::uninstall,
             bridge::status,
+            storage_command::storage_breakdown,
             bridge::updates_list,
             bridge::repair,
             bridge::verify,
