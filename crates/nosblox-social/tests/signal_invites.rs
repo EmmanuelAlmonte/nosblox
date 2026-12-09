@@ -879,6 +879,42 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .is_none()
     );
 
+    // A hidden valid grant from the wrong signer, sent directly to the local
+    // fixture relay, cannot replace the invite's original host.
+    let stranger = Keys::generate();
+    let spoofed_host_book = host.invites();
+    let mut spoofed_route = InternetRoute::new(
+        InternetSeat {
+            invite_id: invite.invite_id.clone(),
+            package_id: invite.package_id.clone(),
+            session: "40".repeat(16),
+            slot: 1,
+            expires_at: now + 120,
+            host: stranger.public_key(),
+            guest: b.public_key(),
+        },
+        now,
+    )
+    .unwrap();
+    // A hosted book has no owner field, so a different local signer can have
+    // structurally valid matching metadata. The guest must authenticate it.
+    let (spoof, _) = spoofed_route
+        .issue_seat_grant(&spoofed_host_book, &stranger, now)
+        .unwrap();
+    assert!(relay.relay.add_event(spoof).await.unwrap().is_success());
+    assert!(
+        guest
+            .fetch_seat_assignment(
+                &relay.url,
+                a.public_key(),
+                &invite.invite_id,
+                &invite.package_id
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     let host_key = host
         .publish_seat_grant(&relay.url, &mut host_route)
         .await
@@ -895,11 +931,67 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .unwrap()
             .is_none()
     );
-    let guest_key = guest
-        .fetch_seat_grant(&relay.url, &mut guest_route)
+    assert!(
+        host.publish_seat_grant(&relay.url, &mut new_route(6))
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .fetch_seat_assignment(
+                &relay.url,
+                a.public_key(),
+                &invite.invite_id,
+                "wrong-package"
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .fetch_seat_assignment(
+                &relay.url,
+                a.public_key(),
+                &"a0".repeat(16),
+                &invite.package_id
+            )
+            .await
+            .is_err()
+    );
+    let (mut guest_route, guest_key) = guest
+        .fetch_seat_assignment(
+            &relay.url,
+            a.public_key(),
+            &invite.invite_id,
+            &invite.package_id,
+        )
         .await
         .unwrap()
         .unwrap();
+    assert!(guest_route.assignment() == host_route.assignment());
+    assert!(
+        guest
+            .fetch_seat_assignment(
+                &relay.url,
+                a.public_key(),
+                &invite.invite_id,
+                &invite.package_id
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .fetch_seat_grant(&relay.url, &mut new_route(7))
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .fetch_seat_grant(&relay.url, &mut new_route(6))
+            .await
+            .is_err()
+    );
     assert!(
         guest
             .fetch_seat_grant(&relay.url, &mut guest_route)

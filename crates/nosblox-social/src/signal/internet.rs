@@ -28,6 +28,7 @@ pub enum InternetRole {
 
 /// One controller assignment. The controller's independent key is deliberately
 /// not part of the routing record.
+#[derive(PartialEq, Eq)]
 pub struct InternetSeat {
     pub invite_id: String,
     pub package_id: String,
@@ -214,39 +215,42 @@ impl InternetRoute {
         if !self.allowed(book, self.seat.guest, now) {
             return Err(Rejection::SenderNotAllowed);
         }
-        let (mut rumor, live_only) = open_rumor(guest, wrap, Kind::Custom(SEAT_GRANT_KIND))?;
-        let contents = Zeroizing::new(std::mem::take(&mut rumor.content));
-        if live_only {
-            return Err(Rejection::NotForUs);
-        }
-        if rumor.pubkey != self.seat.host {
-            return Err(Rejection::SenderNotAllowed);
-        }
-        let sent_at = rumor.created_at.as_secs();
-        if sent_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
-            return Err(Rejection::FutureMessage);
-        }
-        if !(1..=MAX_SEAT_TTL).contains(&self.seat.expires_at.saturating_sub(sent_at)) {
-            return Err(Rejection::TtlTooLong);
-        }
-        let grant: Grant<'_> =
-            serde_json::from_str(&contents).map_err(|_| Rejection::InvalidMessage)?;
-        if grant.v != 1
-            || grant.invite_id != self.seat.invite_id
-            || grant.package_id != self.seat.package_id
-            || grant.session != self.seat.session
-            || grant.slot != self.seat.slot
-            || grant.expires_at != self.seat.expires_at
-            || grant.guest_signer != self.seat.guest.to_hex()
-            || !lower_hex(grant.key, 64)
-        {
+        let (assigned, key) = receive_grant(guest, self.seat.host, wrap, now)?;
+        if assigned != self.seat {
             return Err(Rejection::InvalidMessage);
         }
         if self.granted {
             return Err(Rejection::Duplicate);
         }
         self.granted = true;
-        Ok(SeatKey(Zeroizing::new(grant.key.into())))
+        Ok(key)
+    }
+
+    pub fn assignment(&self) -> &InternetSeat {
+        &self.seat
+    }
+
+    /// Initial guest rendezvous trusts only a locally accepted invite from the
+    /// original host. No unauthenticated assignment field is supplied by a caller.
+    pub(super) fn receive_assignment(
+        invite: &super::ReceivedInvite,
+        guest: &Keys,
+        wrap: &Event,
+        now: u64,
+    ) -> std::result::Result<(Self, SeatKey), Rejection> {
+        if invite.state != ReceivedInviteState::Accepted || invite.expires_at <= now {
+            return Err(Rejection::SenderNotAllowed);
+        }
+        let (seat, key) = receive_grant(guest, invite.host, wrap, now)?;
+        if seat.invite_id != invite.invite_id
+            || seat.package_id != invite.package_id
+            || seat.expires_at > invite.expires_at
+        {
+            return Err(Rejection::InvalidMessage);
+        }
+        let mut route = Self::new(seat, now).map_err(|_| Rejection::InvalidMessage)?;
+        route.granted = true;
+        Ok((route, key))
     }
 
     /// Wrap exactly one controller offer/answer for its authenticated peer.
@@ -337,4 +341,55 @@ impl InternetRoute {
         self.accepted = true;
         Ok(frame.sealed)
     }
+}
+
+fn receive_grant(
+    guest: &Keys,
+    expected_host: PublicKey,
+    wrap: &Event,
+    now: u64,
+) -> std::result::Result<(InternetSeat, SeatKey), Rejection> {
+    let (mut rumor, live_only) = open_rumor(guest, wrap, Kind::Custom(SEAT_GRANT_KIND))?;
+    let contents = Zeroizing::new(std::mem::take(&mut rumor.content));
+    if live_only {
+        return Err(Rejection::NotForUs);
+    }
+    if rumor.pubkey != expected_host {
+        return Err(Rejection::SenderNotAllowed);
+    }
+    let sent_at = rumor.created_at.as_secs();
+    if sent_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
+        return Err(Rejection::FutureMessage);
+    }
+    let grant: Grant<'_> =
+        serde_json::from_str(&contents).map_err(|_| Rejection::InvalidMessage)?;
+    if grant.expires_at <= now {
+        return Err(Rejection::Expired);
+    }
+    if !(1..=MAX_SEAT_TTL).contains(&grant.expires_at.saturating_sub(sent_at))
+        || grant.expires_at.saturating_sub(now) > MAX_SEAT_TTL
+    {
+        return Err(Rejection::TtlTooLong);
+    }
+    if grant.v != 1
+        || !lower_hex(grant.invite_id, 32)
+        || !lower_hex(grant.session, 32)
+        || grant.slot > 7
+        || grant.guest_signer != guest.public_key().to_hex()
+        || !lower_hex(grant.key, 64)
+    {
+        return Err(Rejection::InvalidMessage);
+    }
+    Ok((
+        InternetSeat {
+            invite_id: grant.invite_id.into(),
+            package_id: grant.package_id.into(),
+            session: grant.session.into(),
+            slot: grant.slot,
+            expires_at: grant.expires_at,
+            host: expected_host,
+            guest: guest.public_key(),
+        },
+        SeatKey(Zeroizing::new(grant.key.into())),
+    ))
 }

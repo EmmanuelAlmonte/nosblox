@@ -571,6 +571,9 @@ pub struct SignalService {
     identity: LoadedIdentity,
     store: SignalStore,
     state: Mutex<StoredSignal>,
+    // One authenticated assignment per invite during this service lifetime.
+    // No seat key or assignment is stored here: only the invite expiry.
+    seat_claims: Mutex<HashMap<(PublicKey, String), u64>>,
     settings: Mutex<Settings>,
     /// Serialize settings changes and every fetch/publish/commit transaction.
     operation: tokio::sync::Mutex<Option<&'static str>>,
@@ -681,6 +684,7 @@ impl SignalService {
             identity,
             store,
             state: Mutex::new(state),
+            seat_claims: Mutex::new(HashMap::new()),
             settings: Mutex::new(Settings {
                 relays,
                 allowlist,
@@ -1350,7 +1354,18 @@ impl SignalService {
         let (_operation, _) = self.lock_operation("internet-grant-publish", None).await;
         let (host, guest) = route.peers(InternetRole::Answer);
         let (keys, now) = self.internet_authority(relay, host, guest)?;
-        let (wrap, key) = route.issue_seat_grant(&self.invites(), keys, now)?;
+        let book = self.invites();
+        let assignment = route.assignment();
+        let invite = book
+            .hosted
+            .iter()
+            .find(|invite| invite.invite_id == assignment.invite_id && invite.invitee == guest)
+            .ok_or_else(|| {
+                super::message::invalid("The private seat needs a current accepted invite.")
+            })?;
+        self.check_seat_claim(host, &invite.invite_id, now)?;
+        let (wrap, key) = route.issue_seat_grant(&book, keys, now)?;
+        self.record_seat_claim(host, &invite.invite_id, invite.expires_at);
         self.publish_internet_wrap(relay, &wrap).await?;
         Ok(key)
     }
@@ -1414,10 +1429,90 @@ impl SignalService {
         if route.grant_consumed() {
             return Ok(None);
         }
-        self.fetch_internet_wrap(relay, guest, host, now, |event, now| {
-            route.open_seat_grant(&book, keys, event, now).ok()
-        })
-        .await
+        let assignment = route.assignment();
+        let invite = self.claimable_seat(
+            &book,
+            host,
+            &assignment.invite_id,
+            &assignment.package_id,
+            now,
+        )?;
+        let key = self
+            .fetch_internet_wrap(relay, guest, host, now, |event, now| {
+                route.open_seat_grant(&book, keys, event, now).ok()
+            })
+            .await?;
+        if key.is_some() {
+            self.record_seat_claim(invite.host, &invite.invite_id, invite.expires_at);
+        }
+        Ok(key)
+    }
+
+    /// Learn the non-secret assignment and one volatile key together, only
+    /// after decrypting an authenticated grant from an existing accepted host.
+    pub async fn fetch_seat_assignment(
+        &self,
+        relay: &str,
+        host: PublicKey,
+        invite_id: &str,
+        package_id: &str,
+    ) -> Result<Option<(InternetRoute, SeatKey)>> {
+        let (_operation, _) = self.lock_operation("internet-assignment-fetch", None).await;
+        let guest = self.identity.public_key();
+        let (keys, now) = self.internet_authority(relay, guest, host)?;
+        let book = self.invites();
+        let invite = self.claimable_seat(&book, host, invite_id, package_id, now)?;
+        let assignment = self
+            .fetch_internet_wrap(relay, guest, host, now, |event, now| {
+                InternetRoute::receive_assignment(invite, keys, event, now).ok()
+            })
+            .await?;
+        if assignment.is_some() {
+            self.record_seat_claim(invite.host, &invite.invite_id, invite.expires_at);
+        }
+        Ok(assignment)
+    }
+
+    // Called under the existing operation lock; a failed reply never reserves a slot.
+    fn claimable_seat<'a>(
+        &self,
+        book: &'a InviteBook,
+        host: PublicKey,
+        invite_id: &str,
+        package_id: &str,
+        now: u64,
+    ) -> Result<&'a ReceivedInvite> {
+        let invite = book
+            .received
+            .iter()
+            .find(|invite| {
+                invite.host == host
+                    && invite.invite_id == invite_id
+                    && invite.package_id == package_id
+                    && invite.expires_at > now
+                    && invite.state == super::ReceivedInviteState::Accepted
+            })
+            .ok_or_else(|| {
+                super::message::invalid("The private seat needs a current accepted invite.")
+            })?;
+        self.check_seat_claim(host, invite_id, now)?;
+        Ok(invite)
+    }
+
+    fn check_seat_claim(&self, host: PublicKey, invite_id: &str, now: u64) -> Result<()> {
+        let mut claims = lock(&self.seat_claims);
+        claims.retain(|_, expires| *expires > now);
+        if claims.contains_key(&(host, invite_id.into())) || claims.len() >= super::INVITE_CAPACITY
+        {
+            return Err(super::message::invalid(
+                "A new private seat cannot be assigned to this invite.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_seat_claim(&self, host: PublicKey, invite_id: &str, expires_at: u64) {
+        lock(&self.seat_claims).insert((host, invite_id.into()), expires_at);
     }
 
     async fn fetch_internet_wrap<T>(
