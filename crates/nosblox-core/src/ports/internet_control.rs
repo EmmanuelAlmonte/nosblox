@@ -13,6 +13,9 @@ use std::{
 const SDP_BYTES: usize = 256 * 1024;
 const MAX_SEALED_HEX: usize = 2 * (SDP_BYTES + 28);
 const MAX_CONTROL_LINE: usize = MAX_SEALED_HEX + 4096;
+// The approved full-size game initializes its world before private READY.
+// Keep the pipe bounded without cutting it off at the old lab-sized deadline.
+const AUTHORITY_START_LIMIT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ControllerSide {
@@ -469,7 +472,7 @@ impl<'a> OwnedInternetAuthority<'a> {
         if !valid_authority_config(&config, &lease, now) || startup_timeout.is_zero() {
             return Err(invalid());
         }
-        let startup_deadline = now + startup_timeout.min(Duration::from_secs(45));
+        let startup_deadline = now + startup_timeout.min(AUTHORITY_START_LIMIT);
         let expires = lease.expires.min(config.expires);
         let body = serde_json::to_vec(&AuthorityStart {
             session: &lease.session,
@@ -631,7 +634,7 @@ impl<'a> OwnedInternetGroup<'a> {
         if lease.session.len() != 32 || !hex(&lease.session) {
             return Err(invalid());
         }
-        let deadline = Instant::now() + startup_timeout.min(Duration::from_secs(45));
+        let deadline = Instant::now() + startup_timeout.min(AUTHORITY_START_LIMIT);
         let body = serde_json::to_vec(&Start {
             session: &lease.session,
         })
