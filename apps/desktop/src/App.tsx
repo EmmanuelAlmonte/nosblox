@@ -1,5 +1,5 @@
 import { features, mockMode } from './features';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { LauncherApi, PortScenario, ReviewState, Scenario, ScenarioControl, SignalScenario } from './api/types';
 import { NavRail } from './components/NavRail';
 import { useSocialSummary } from './components/railSocial';
@@ -16,12 +16,13 @@ import { nav as diagNav, toast as diagToast } from './diag';
 import { Create, Discover, MyGames } from './screens/CatalogScreens';
 import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
-import { HowChecksScreen } from './screens/HowChecksScreen';
-import { UpdatesScreen } from './screens/UpdatesScreen';
-import { PackageScreen } from './screens/PackageScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { backTarget, goBack, goTo, openPackage, openPage, pageFromName, pageNames, railSection, startRoute, type Page, type Route } from './router';
 export type { Page } from './router';
+const HowChecksScreen = lazy(() => import('./screens/HowChecksScreen').then(module => ({ default: module.HowChecksScreen })));
+const UpdatesScreen = lazy(() => import('./screens/UpdatesScreen').then(module => ({ default: module.UpdatesScreen })));
+const PackageScreen = lazy(() => import('./screens/PackageScreen').then(module => ({ default: module.PackageScreen })));
+
 export interface InitialReview {
     page: Page;
     packageId: string;
@@ -101,6 +102,7 @@ export function App({ api, scenarios, initial }: {
     const [toasts, setToasts] = useState<ToastItem[]>([]);
     const stage = useRef<HTMLElement>(null);
     const toastId = useRef(0);
+    const [focusShortcut, setFocusShortcut] = useState<{ id: string } | null>(null);
     const refresh = () => setRevision(n => n + 1);
     const dismiss = (id: number) => setToasts(list => list.filter(item => item.id !== id));
     // Each Toast times itself out (TOAST_MS) and pauses while hovered or focused.
@@ -109,13 +111,16 @@ export function App({ api, scenarios, initial }: {
         diagToast(message, tone);
         setToasts(list => pushToast(list, { id, message, tone }));
     };
-    const move = (next: (old: Route) => Route) => { setRoute(next); stage.current?.scrollTo({ top: 0 }); };
+    const move = (next: (old: Route) => Route) => { setFocusShortcut(null); setRoute(next); stage.current?.scrollTo({ top: 0 }); };
     const navigate = (next: Page) => move(old => goTo(old, next));
     const back = () => move(goBack);
     const openZap = (request: ZapRequest) => { setZapRequest(request); setModal('zap'); };
     const open = (id: string, play = false) => move(old => openPackage(old, id, play));
     const summary = useSocialSummary(api, revision + settingsRevision + socialRevision, page === 'together');
-    useEffect(() => { stage.current?.focus(); }, [page, packageId]);
+    useEffect(() => {
+        const target = focusShortcut && page === 'together' && document.getElementById(focusShortcut.id);
+        (target || stage.current)?.focus();
+    }, [page, packageId, focusShortcut]);
     // ui.nav: every page change, with the package for a game page.
     const place = page === 'package' ? `package:${packageId}` : page;
     const lastPlace = useRef<string | null>(null);
@@ -125,6 +130,20 @@ export function App({ api, scenarios, initial }: {
     }, [place]);
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
+            if (!event.defaultPrevented && !event.repeat && !event.isComposing && event.altKey &&
+                !event.ctrlKey && !event.shiftKey && !event.metaKey && !document.querySelector('dialog[open]') &&
+                !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
+                const section = event.code === 'Digit2' && features.friends ? 'shortcut-friends'
+                    : event.code === 'Digit3' && features.friends && features.invites ? 'shortcut-invites'
+                    : event.code === 'Digit1' ? 'stage' : null;
+                if (section) {
+                    event.preventDefault();
+                    stage.current?.scrollTo({ top: 0 });
+                    setRoute(old => goTo(old, section === 'stage' ? 'games' : 'together'));
+                    setFocusShortcut({ id: section });
+                    return;
+                }
+            }
             const target = reviewShortcut(event);
             if (!target) return;
             event.preventDefault();
@@ -143,7 +162,7 @@ export function App({ api, scenarios, initial }: {
     <SignerApprovalBanner/>
     <RepairBanner api={api} revision={revision} changed={refresh} notify={notify}/>
     <KeepOpen api={api}/>
-    <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen">
+    <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen"><Suspense fallback={<p role="status">Loading screen…</p>}>
       {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
       {page === 'games' && <MyGames api={api} revision={revision} open={open} updates={() => move(old => openPage(old, 'updates'))}/>}
       {page === 'updates' && <UpdatesScreen api={api} revision={revision} open={(id, next) => move(old => openPackage(old, id, false, next))} back={back} backLabel={pageNames[backTarget(route)]}/>}
@@ -153,7 +172,7 @@ export function App({ api, scenarios, initial }: {
       {page === 'profile' && features.settings && <SettingsScreen api={api} revision={revision + socialRevision} saved={() => setSettingsRevision(n => n + 1)} notify={notify}/>}
       {page === 'how-checks' && <HowChecksScreen onBack={back}/>}
       {page === 'package' && <PackageScreen key={`${packageId}-${scenario}-${review}-${portScenario}`} api={api} id={packageId} revision={revision} autoPlay={autoPlay} flow={flow} back={back} backLabel={pageNames[backTarget(route)]} invite={() => setModal('invite')} tip={openZap} refresh={refresh} notify={notify} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
-    </ErrorBoundary></main></div>
+    </Suspense></ErrorBoundary></main></div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} count={item.count} stamp={item.stamp} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
     {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}

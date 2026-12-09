@@ -837,6 +837,20 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         await page(portBook({ state: 'declined' }));
         expect(mounted!.tree()).toBeNull();
     });
+    it('shows cached invites and starts syncing while optional labels are still loading', async () => {
+        const book = receivedBook({ state: 'pending' });
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        vi.spyOn(api, 'getInvites').mockResolvedValue(book);
+        vi.spyOn(api, 'getSocial').mockImplementation(() => new Promise(() => {}));
+        vi.spyOn(api, 'listCatalog').mockImplementation(() => new Promise(() => {}));
+        const sync = vi.spyOn(api, 'syncInvites').mockResolvedValue(report(book));
+        mounted = mount(() => React.createElement(Invites, { api, revision: 0, open: vi.fn(), notify: vi.fn() }));
+        await settle(); mounted.render();
+        expect(text(mounted.tree())).toContain('invited you to');
+        expect(text(mounted.tree())).not.toContain('Loading invites');
+        expect(sync).toHaveBeenCalledTimes(1);
+    });
     it('the Invites list re-reads the book when the backend says it changed', async () => {
         const book = receivedBook({ state: 'accepted' });
         const api = new MockApi(0);

@@ -192,14 +192,15 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             const version = bookRevision.current;
             try {
                 const report = await (diagOp ? api.syncInvites(manual, diagOp) : api.syncInvites(manual));
-                const social = await api.getSocial();
                 if (current()) {
                     // A dialog can send while a poll is in flight. Its newer state wins.
                     if (version === bookRevision.current) {
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
-                    setSnapshot(social); setClockError(null); setError('');
+                    setClockError(null); setError('');
+                    // Render new invites immediately; contact labels can arrive separately.
+                    void api.getSocial().then(social => { if (current()) setSnapshot(social); }, () => undefined);
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
                     setPartial(syncIncomplete(report.summary));
                 }
@@ -209,16 +210,19 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         syncRef.current = sync;
         void (async () => {
             try {
-                const [social, owner] = await Promise.all([api.getSocial(), api.getIdentity()]);
+                const owner = await api.getIdentity();
                 if (!current()) return;
-                setSnapshot(social); setIdentity(owner);
+                setIdentity(owner);
                 if (!owner) return;
                 localIdentity = owner.kind === 'local';
                 if (localIdentity) timer = setInterval(() => void sync(), INVITE_POLL_MS);
-                const [cached, catalog] = await Promise.all([api.getInvites(), api.listCatalog().catch(() => [])]);
-                if (!current()) return;
-                setLists(cached); setSnapshot(social); setIdentity(owner);
-                setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
+                // Contact and game labels are optional; do not gate cached invites or first sync on them.
+                void api.getSocial().then(social => { if (current()) setSnapshot(social); }, () => undefined);
+                void api.listCatalog().then(catalog => {
+                    if (current()) setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
+                }, () => undefined);
+                const cached = await api.getInvites();
+                if (current()) setLists(cached);
             } catch (e) { fail(e, true); } // Once per opening, about the saved invites on this PC.
             finally { if (current()) { setLoading(false); working.current = false; setBusy(false); } }
             if (current() && localIdentity) await sync();

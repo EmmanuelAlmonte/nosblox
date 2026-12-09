@@ -21,7 +21,7 @@ export function PlayTogether({ api, revision, inviteRevision = revision, open, n
         : <SocialFriends api={api} revision={revision} settings={settings} changed={changed} tip={tipFriend && (contact => tipFriend({ target: { kind: 'contact', pubkey: contact.pubkey }, label: contactName(contact) }))}/>;
     return <section className="play-together" aria-label="Play together">
         <div className="page-head"><h1 className="display">Play together</h1><span className="hint">Invites go privately to your friends. Games connect to each other; nosblox never carries game traffic.</span></div>
-        <div className="together-grid"><div className="together-friends">{friends}</div>
-            {features.invites && <div className="together-invites"><Invites api={api} revision={inviteRevision} open={open} notify={notify}/></div>}</div>
+        <div className="together-grid"><div className="together-friends" id="shortcut-friends" role="region" aria-label="Friends" tabIndex={-1}>{friends}</div>
+            {features.invites && <div className="together-invites" id="shortcut-invites" role="region" aria-label="Invites" tabIndex={-1}><Invites api={api} revision={inviteRevision} open={open} notify={notify}/></div>}</div>
     </section>;
 }
