@@ -12,6 +12,7 @@ import { presenceErrorMessage } from '../api/socialErrors';
 import type { ContactPresence } from '../api/types';
 import { action as diagAction, inlineError } from '../diag';
 import { appearOfflineSwitch, presenceTexts, useAppearOffline } from './PresenceSettings';
+import { favoritesFirst, isFriendKey, readFriendFavorites, writeFriendFavorites } from './friendFavorites';
 
 /** Friends are mutual follows. A one-way follow stays a follow (multiplayer-m3.md D6). */
 export const friendTexts = {
@@ -72,6 +73,21 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const [removing, setRemoving] = useState<Contact | null>(null);
     const [adding, setAdding] = useState(false);
     const [query, setQuery] = useState('');
+    const favoritesOwner = snapshot?.owner === identity?.pubkey && isFriendKey(identity?.pubkey) ? identity.pubkey : null;
+    const [favoriteState, setFavoriteState] = useState<{ owner: string | null; keys: ReadonlySet<string>; error: boolean }>({
+        owner: null, keys: new Set(), error: false,
+    });
+    useEffect(() => {
+        setFavoriteState({ owner: favoritesOwner, keys: readFriendFavorites(favoritesOwner), error: false });
+    }, [favoritesOwner]);
+    const loadedFavorites = favoriteState.owner === favoritesOwner ? favoriteState : null;
+    const toggleFavorite = (friend: Contact) => {
+        if (!favoritesOwner || !loadedFavorites || !friend.followsMe || !isFriendKey(friend.pubkey)) return;
+        const keys = new Set(loadedFavorites.keys);
+        if (!keys.delete(friend.pubkey)) keys.add(friend.pubkey);
+        const saved = writeFriendFavorites(favoritesOwner, keys);
+        setFavoriteState({ owner: favoritesOwner, keys: saved ? keys : loadedFavorites.keys, error: !saved });
+    };
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
     const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
@@ -149,7 +165,8 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const searchable = contacts.length + followers.length > SEARCH_THRESHOLD;
     const needle = searchable ? query.trim() : '';
     const matching = (list: readonly Contact[]) => sortContacts(list).filter(contact => !needle || matchesContact(contact, needle));
-    const shown = matching(contacts.filter(contact => contact.followsMe));
+    const friends = matching(contacts.filter(contact => contact.followsMe));
+    const shown = loadedFavorites ? favoritesFirst(friends, loadedFavorites.keys) : friends;
     const following = matching(contacts.filter(contact => !contact.followsMe));
     const wanting = matching(followers);
     const person = (contact: Contact, extra?: ReactNode) => {
@@ -191,9 +208,16 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
             {searchable && <label className="social-search"><span className="social-visually-hidden">Search friends</span>
                 <input type="search" autoComplete="off" spellCheck={false} placeholder="Search friends" value={query} onChange={e => setQuery(e.target.value)}/></label>}
             {needle && shown.length + following.length + wanting.length === 0 && <p className="hint">{`No friends match "${needle}".`}</p>}
+            {loadedFavorites?.error && <p className="error-text" role="alert">Could not save favorites on this device.</p>}
             {shown.length > 0 && <ul className="social-contacts" aria-label="Friends list">{shown.map(contact => {
                 const name = contactName(contact);
+                const pinned = loadedFavorites?.keys.has(contact.pubkey) ?? false;
                 return <li className="social-contact" key={contact.pubkey}>
+                    {favoritesOwner && loadedFavorites && isFriendKey(contact.pubkey) && <button type="button" className="small-btn social-favorite"
+                        aria-label={`Pin ${name} as a favorite`} aria-pressed={pinned}
+                        title={pinned ? 'Unpin favorite on this device' : 'Pin favorite on this device'} onClick={() => toggleFavorite(contact)}>
+                        <span aria-hidden="true">{pinned ? '★' : '☆'}</span>
+                    </button>}
                     {person(contact, <PresenceStatus presence={presence.find(entry => entry.npub === contact.npub)}/>)}
                     {tip && <button className={`social-tip${canSign ? '' : ' social-tip-only'}`} aria-label={`Tip ${name}`} onClick={() => tip(contact)}>Tip</button>}
                     {canSign && <button className="social-unfollow" disabled={busy} aria-label={`Unfollow ${name}`} onClick={() => { setError(''); setRemoving(contact); }}>Unfollow</button>}
