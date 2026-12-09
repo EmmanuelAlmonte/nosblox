@@ -188,3 +188,127 @@ section 0 defaults the same day.
 | LX12 | Session lifecycle steps 1 and 2: check command, two-player and host-death tests, crash hook, SL1 nosblox stays open, one start script | LX11 | in-progress (step 1 done; step 2 built and `scripts/check.sh` green on f9888a2; A8's catchable paths passed live on both Macs; the Dock's own Quit is caught since 7fffd2a/e49be84, a real Dock click passed on the 8 GB Mac at 08:12Z (MODLOG 2026-12-01); still open in step 2: a live start-up look with a game running); step 5 remains open for live acceptance | Emma, 2026-11-30: "Yes, build 1 and 2". Commits 6a0cc3c, edb9cfc, 1ad3060, 3ff6ede, c6471c8, fb85a01, 4dd60f1, 1a5e1b2. Evidence and the not-tested list: MODLOG 2026-11-30 "Session lifecycle steps 1 and 2 built". The relay's firewall now also admits the 24 GB Mac's VPN address (Emma's instruction; MODLOG). Findings and follow-ups: (1) L11: the Phase 3 fixture passed on both hosts. Status reports a lost session host, new invites and switching are refused, and Stop clears the remaining game and its secrets; (2) fixed in f9888a2: `port_active a_repin…` failed while macOS assessed the just-launched app bundle; the Phase 2 platform gates passed, and the current pin still needs live replacement in the stable active path; (3) after Back to my lobby the game window still drew the lobby it left, although the game's records and status say it is home (seen three times, both Macs; may be a covered window not redrawing; touches A3); (4) `PORT_BUSY` covers builds, so closing during a build hides the window. The direct session-read fixture confirms game state without a CLI; (5) `tauri.conf.json` identifier `dev.nosblox.mock` differs from the signed `dev.nosblox.desktop`; (6) the start script does not stop a pinned-release game or a Play still starting. |
 | LX13 | Session lifecycle step 3 (SL2 rejoin, SL4 one owner per fact), the Dock Quit catch, PC 1 back in, three-way match | LX12 | in-progress (step 3 built and `scripts/check.sh` green; A6 and A4 guest side passed live once; three-way match passed live; Step 4 built and source pinned. SL3 passed the Phase 3 fixture gates on both hosts. Native-hash approval and consolidated live pass pending) | Emma, 2026-11-30: "Yes, build step 3"; "include Windows again as PC1 and do the three-way multiplayer … game mode free for all". Commits c4a91bf, 7e6b0da, a6692f6, 3b06128, 7fffd2a, e49be84, c49cda0, 27a0025. Evidence, the not-tested list and what was left on the machines: MODLOG 2026-12-01. Free-for-All passed live with all three machines on `ae427ba1` (MODLOG 2026-12-01). Record two-player Free-for-All on the consolidation candidate. Repeat the original three-player A13 criterion separately. Findings logged: Friends' lobbies offered Join for a dead lobby for about 25 s until the revoke arrived (within SL2 rule 7); the older Windows `source_tags_cli va45` failure cleared in the phase checks; the operators' tools often see a covered game window as stale. |
 | LX14 | In-game invites, launcher side (ports-m4.md SD15; BO2Rust `docs/designs/ingame-invites.md`) | LX13 | built (Phase 3 fixtures passed on both hosts); live pending; the window side is BO2Rust branch `nosblox/invites`; Phase 2 routes reads and exchanges through core without a CLI subprocess; review ACCEPT WITH FIXES (docs/review-sd15-ingame-invites.md): both must-fixes and should-fixes 3-6, 8-10 fixed, 7 left with its reason (SD15 note 12) | Emma, 2026-12-01: invites in the game screen with Join, while the game runs. Core: `ports::ingame` (`invites.json` and `answer-<seq>.json`, `answersSince`), `control/` made at lobby-host start, CLI `port-ingame`; tests `port_ingame` (4), `port_cli` (1 new), `diag_privacy` (extended), unit tests. Desktop: `ingame.rs` bridge, started by every look that sees a running lobby host, ended with the session; `join` refuses an in-game Join of an ended or other session (`GAME_ENDED`). Tests in ports_tests, all with a fake CLI and a local relay: `sd15_*` (8): pending → Accept → details → switch; busy → `BUSY` → offered again, dismiss, unknown answer; Test session and no `control/` end the bridge; a new session gets the offers; a bridge ended at start-up starts again and a window move rewrites the offers; an in-game Join never opens a lobby or moves another session; the app's Join of the same invite is waited for; a bridge that gives up leaves `[]`. Also signal_tests `sd15_*` (2) and ingame_tests (4). Implementation choices: ports-m4.md "SD15 implementation notes". |
+
+---
+
+50 NosBlox Feature Ideas
+
+Playing Together
+
+Lobby presets. Save your usual map, mode, and rules.
+
+Rematch button. Reuse the last match settings.
+
+Invite the last group. Reassemble the same group in one click.
+
+Lobby activity. See who joined, left, or returned.
+
+Match history. Keep results the game reports locally.
+
+Friends and Invites
+
+Favorite friends. Pin frequent teammates.
+
+Presence freshness. Show when a friend’s status last updated.
+
+Invite snooze. Mute invites until the match ends.
+
+Invite inbox. Keep pending, accepted, and expired invites visible.
+
+Quiet hours. Schedule when invite notifications stay silent.
+
+Launching and Troubleshooting
+
+Startup timeline. Show which launch step is taking time.
+
+Crash summary. Explain the last failure in plain language.
+
+Previous build. Switch back to an approved local build.
+
+Safe launch. Start with default launcher settings once.
+
+Support export. Preview and redact logs before sharing.
+
+Game Library
+
+Resume setup. Continue an interrupted game setup.
+
+Favorites shelf. Pin games and mods to Home.
+
+Library filters. Find entries by platform or setup status.
+
+Installation locations. Show where each game and mod lives.
+
+Move an installation. Relink a moved library and verify it.
+
+Mods and Updates
+
+Update preview. Show files and settings an update will change.
+
+Mod profiles. Save different mod sets for one game.
+
+Conflict preview. Identify packages that touch the same files.
+
+Archive picker. Identify which required component a file satisfies.
+
+Uninstall preview. List files to restore, remove, or keep.
+
+Approvals and Safety
+
+Approval history. Show when each exact build was approved.
+
+Capability details. Show which files triggered each finding.
+
+Source links. Open official release and license pages.
+
+Blocklist lookup. Explain why a specific build was blocked.
+
+Integrity check. Verify installed files from the game page.
+
+Tools for Creators
+
+Manifest editor. Build package manifests with field-by-field help.
+
+Catalog preview. See how a package will appear.
+
+Compatibility table. List the game versions a package supports.
+
+Release checklist. Catch missing hashes, licenses, and download details.
+
+Tip recipient preview. Show who receives tips before release.
+
+Playtesting
+
+Playtest templates. Reuse a cross-platform test checklist.
+
+Machine comparison. Compare build, app, and game versions.
+
+Join timing report. Compare invite-to-lobby times across runs.
+
+Evidence attachments. Link screenshots and logs to test results.
+
+Result export. Generate a short Markdown playtest report.
+
+Accessibility
+
+Keyboard shortcuts. Reach Play, Friends, and Invites quickly.
+
+Text scaling. Enlarge labels without clipping controls.
+
+Screen reader announcements. Read out invite and session changes.
+
+Reduced motion. Respect the system animation setting.
+
+Controller-friendly navigation. Browse the launcher from the couch.
+
+Settings and Maintenance
+
+Relay health. Show connection status and recent failures.
+
+Settings backup. Export preferences for another machine.
+
+Storage breakdown. Show space used by builds, archives, and logs.
+
+Cache cleanup. Remove unused downloads from a preview.
+
+Portable presets. Export lobby and mod setups for friends.
