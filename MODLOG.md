@@ -779,5 +779,8 @@ PC 1 hosted Raid Free-for-All with seats 1, 2 and 3. The host recorded
 PC 1 and the Pro logged 30 presented frames. The Air had an awake display and
 a live display assertion, but its console was locked. Its frame marker was
 absent at the 110-second deadline. The runner now checks the lock state
-before launching. The real HUD resize, Mac-to-Mac joins and launcher
-close/reopen are still open on this candidate.
+before launching. The server recorded the Pro winning with five kills at
+10:54:30 a.m. Eastern. Each client logged `CLIENT_FRONTEND_LOBBY_RETURN`
+with `level_exits=1`, and the host lobby still had seats 1, 2 and 3. The
+real HUD resize, Mac-to-Mac joins and launcher close/reopen are still open
+on this candidate.
