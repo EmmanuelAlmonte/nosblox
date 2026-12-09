@@ -43,20 +43,34 @@ impl Role {
         }
     }
 
-    pub(super) fn check(self, plan: &SessionPlan) -> Result<()> {
+    pub(super) fn check_start(self, plan: &SessionPlan) -> Result<()> {
+        if plan.rev != REV {
+            return Err(Error::new(
+                "PLAYTEST_CONTRACT",
+                "New playtests require the current BO2Rust pin",
+            ));
+        }
+        self.check_record(plan)
+    }
+
+    pub(super) fn check_record(self, plan: &SessionPlan) -> Result<()> {
         let valid = plan.lobby.as_ref().is_some_and(|lobby| match self {
             Self::Host | Self::HostFreeForAll => lobby.bind.is_private() && cfg!(windows),
             Self::Guest => lobby.bind == Ipv4Addr::LOCALHOST && cfg!(target_os = "macos"),
         });
         if plan.package != "bo2rust"
-            || plan.rev != REV
+            || plan.rev.len() != 40
+            || !plan
+                .rev
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
             || plan.kind != SessionKind::LobbyHost
             || plan.clients.len() != 1
             || !valid
         {
             return Err(Error::new(
                 "PLAYTEST_CONTRACT",
-                "Playtest requires the approved BO2Rust pin, a private Windows host and loopback Mac guests",
+                "Playtest requires a BO2Rust revision, a private Windows host and loopback Mac guests",
             ));
         }
         Ok(())

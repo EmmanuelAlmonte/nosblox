@@ -2142,7 +2142,7 @@ pub fn load_plan(data_dir: &Path, session_dir: &Path) -> Result<SessionPlan> {
         ));
     }
     if let Some(role) = plan.playtest {
-        role.check(&plan)?;
+        role.check_record(&plan)?;
     }
     Ok(plan)
 }
@@ -2419,7 +2419,7 @@ fn start_checked(
     spawn_host: impl FnOnce(&Path) -> Result<HostProbe>,
 ) -> Result<LaunchReport> {
     if let Some(role) = plan.playtest {
-        role.check(plan)?;
+        role.check_start(plan)?;
     }
     let layout = Layout::new(data_dir, &plan.package)?;
     if let Some(id) = running_session(&layout)? {
@@ -4941,13 +4941,25 @@ mod host {
                 text.push_str(&format!("note: {note}\n"));
             }
             let _ = util::atomic_write(&self.plan.session_dir.join("session.log"), text.as_bytes());
-            // The terminal state is published last, after the summary exists.
+            // Stop may return as soon as the terminal state is visible. Release
+            // output locks first once the owned processes have exited.
+            if self.job.active().is_ok_and(|count| count == 0)
+                && self
+                    .processes
+                    .iter()
+                    .all(|process| self.state.processes[process.record].exit_code.is_some())
+            {
+                self.locks = None;
+            }
             self.save();
         }
     }
 
     pub(super) fn host(data_dir: &Path, session_dir: &Path) -> Result<()> {
         let plan = load_plan(data_dir, session_dir)?;
+        if let Some(role) = plan.playtest {
+            role.check_start(&plan)?;
+        }
         let _lease = ownership::start(session_dir)?;
         let mut state = SessionState::starting(&plan);
         write_state(&plan, &state)?;

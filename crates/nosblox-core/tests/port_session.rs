@@ -1130,6 +1130,40 @@ fn plan_host(setup: &Setup, lan: Ipv4Addr) -> Result<SessionPlan> {
     )
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_playtest_record_from_a_previous_pin_can_be_read_but_not_started() {
+    use nosblox_core::ports::playtest::Role;
+
+    let mut setup = Setup::new("previous-playtest-pin");
+    setup.package.port.as_mut().unwrap().runtime.rev =
+        "b135b2fab0322575ee4f1292534410cbe1982e72".into();
+    setup.build();
+    setup.approve();
+    setup.assets();
+    let (role, lan) = if cfg!(windows) {
+        (Role::Host, Ipv4Addr::new(192, 168, 1, 10))
+    } else {
+        (Role::Guest, Ipv4Addr::LOCALHOST)
+    };
+    let mut plan = plan_host(&setup, lan).unwrap();
+    plan.playtest = Some(role);
+    fs::create_dir_all(&plan.session_dir).unwrap();
+    fs::write(
+        plan.session_dir.join("plan.json"),
+        serde_json::to_vec(&plan).unwrap(),
+    )
+    .unwrap();
+    let record = session::load_plan(&setup.data, &plan.session_dir).unwrap();
+    assert_eq!(record.rev, plan.rev);
+    assert_eq!(code(start(&setup, &plan)), "PLAYTEST_CONTRACT");
+    assert_eq!(
+        code(session::host_session(&setup.data, &plan.session_dir)),
+        "PLAYTEST_CONTRACT"
+    );
+    assert!(!plan.session_dir.join("state.json").exists());
+}
+
 #[test]
 fn the_lobby_host_plan_binds_the_lan_address_and_holds_no_secret() {
     let setup = Setup::ready_to_launch("host-plan");
