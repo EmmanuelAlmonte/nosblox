@@ -101,7 +101,7 @@ const report = (book: InviteLists): InviteSyncReport => ({ ...book, summary: { a
 function receivedBook(state: ReceivedInvite['state'], compat: Compat | null = null): InviteLists {
     const book = inviteFixtures(now()); book.hosted = []; book.received[0]!.state = state; book.received[0]!.compat = compat; return book;
 }
-async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false, internet?: Pick<LauncherApi, 'internetHostAvailable' | 'hostPortInternet'>) {
+async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false, internet?: Pick<LauncherApi, 'internetHostAvailable' | 'hostPortInternet' | 'joinPortInternet'>) {
     const api = Object.assign(new MockApi(0), internet);
     vi.spyOn(api, 'getIdentity').mockResolvedValue(identity);
     const social = (await api.getSocial())!; social.privateOnly = privateOnly;
@@ -161,6 +161,55 @@ describe('explicit Internet hosting on an accepted outbound invite', () => {
         await settle(); mounted!.render();
         expect(mounted!.html()).toContain('private Internet seat');
         expect(mounted!.html()).not.toContain('fixture-sensitive-details');
+    });
+});
+
+describe('explicit Internet joining on an accepted received invite', () => {
+    const label = 'Join over the internet';
+    const actions = () => elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === label);
+    const book = () => {
+        const received = { ...inviteFixtures(now()).received[0]!, expiresAt: now() + 300, packageId: PORT_ID };
+        return { hosted: [], received: [
+            { ...received, inviteId: '1'.repeat(32), state: { state: 'pending' as const } },
+            { ...received, inviteId: '2'.repeat(32), state: { state: 'accepted' as const } },
+            { ...received, inviteId: '3'.repeat(32), state: { state: 'accepted' as const }, packageId: 'skycraft' },
+            { ...received, inviteId: '4'.repeat(32), state: { state: 'accepted' as const }, expiresAt: now() - 1 },
+        ] };
+    };
+    it('requires a current accepted BO2 invite and explicit consent, and reports joined only after native admission', async () => {
+        let admitted!: () => void;
+        const joinPortInternet = vi.fn(() => new Promise<void>(resolve => { admitted = resolve; }));
+        const { api } = await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => true });
+        const ordinary = vi.spyOn(api, 'joinPort');
+        await settle(); mounted!.render();
+        expect(actions()).toHaveLength(1);
+        mounted!.click(label); mounted!.render(); mounted!.click('Cancel'); mounted!.render();
+        expect(joinPortInternet).not.toHaveBeenCalled();
+        mounted!.click(label); mounted!.render();
+        (actions()[1]!.props.onClick as () => void)();
+        await settle(); mounted!.render();
+        expect(joinPortInternet).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true);
+        expect(ordinary).not.toHaveBeenCalled();
+        expect(mounted!.html()).toContain('Connecting to your friend');
+        expect(mounted!.html()).not.toContain('Joined your friend');
+        admitted(); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('Joined your friend');
+    });
+    it('fails closed when unavailable and never falls back when native joining fails', async () => {
+        const joinPortInternet = vi.fn(async () => { throw new Error('INTERNET_SIGNAL: private-fixture'); });
+        await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => false });
+        await settle(); mounted!.render();
+        expect(actions()).toHaveLength(0);
+        reset();
+        const { api } = await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => true });
+        const ordinary = vi.spyOn(api, 'joinPort');
+        await settle(); mounted!.render(); mounted!.click(label); mounted!.render();
+        (actions()[1]!.props.onClick as () => void)();
+        await settle(); mounted!.render();
+        expect(ordinary).not.toHaveBeenCalled();
+        expect(mounted!.html()).toContain('Couldn’t connect to the private Internet session');
+        expect(mounted!.html()).not.toContain('private-fixture');
+        expect(mounted!.html()).not.toContain('Joined your friend');
     });
 });
 

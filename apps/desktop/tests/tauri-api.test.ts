@@ -50,6 +50,11 @@ it('uses exact native Internet host IPC and fails closed on absent capability', 
     expect(invoke).toHaveBeenLastCalledWith('port_internet_host_available', undefined);
     await api.hostPortInternet('fixture-invite', true);
     expect(invoke).toHaveBeenLastCalledWith('port_host_internet', { inviteId: 'fixture-invite', confirmed: true });
+    const beforeJoin = invoke.mock.calls.length;
+    await expect(api.joinPortInternet('fixture-invite', false)).rejects.toThrow('confirm Internet joining');
+    expect(invoke).toHaveBeenCalledTimes(beforeJoin);
+    await api.joinPortInternet('fixture-invite', true);
+    expect(invoke).toHaveBeenLastCalledWith('port_join_internet', { inviteId: 'fixture-invite', confirmed: true });
     const unsupported = setup(() => { throw new Error('unknown command'); });
     await expect(unsupported.api.internetHostAvailable()).resolves.toBe(false);
 });
