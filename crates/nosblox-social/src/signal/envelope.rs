@@ -71,6 +71,14 @@ pub fn seal(sender: &Keys, recipient: &PublicKey, message: &SignalMessage) -> Re
             .finalize(&ephemeral)
             .map_err(|_| invalid("The signaling message could not be encrypted."));
     }
+    seal_stored(sender, recipient, rumor)
+}
+
+pub(super) fn seal_stored(
+    sender: &Keys,
+    recipient: &PublicKey,
+    rumor: UnsignedEvent,
+) -> Result<Event> {
     GiftWrapBuilder::new(*recipient, rumor)
         .expiration(Duration::from_secs(WRAP_EXPIRATION_SECS))
         .finalize(sender)
@@ -80,6 +88,40 @@ pub fn seal(sender: &Keys, recipient: &PublicKey, message: &SignalMessage) -> Re
 /// Unwrap and check the typed protocol. Wrong kinds are ignored (`NotForUs`).
 /// No library error or untrusted content is included in rejection messages.
 pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejection> {
+    let (rumor, presence_wrap) = open_rumor(recipient, wrap, Kind::Custom(NOSBLOX_SIGNAL_KIND))?;
+    let message = parse_message(&rumor.content)?;
+    if message.sent_at() != rumor.created_at.as_secs() {
+        return Err(Rejection::SentAtMismatch);
+    }
+    let ttl = message
+        .expires_at()
+        .checked_sub(message.sent_at())
+        .filter(|ttl| *ttl > 0)
+        .ok_or(Rejection::InvalidMessage)?;
+    if ttl > message.max_ttl_secs() {
+        return Err(Rejection::TtlTooLong);
+    }
+    message.validate().map_err(|_| Rejection::InvalidMessage)?;
+    if presence_wrap != matches!(message, SignalMessage::Presence { .. }) {
+        return Err(Rejection::NotForUs);
+    }
+    if presence_wrap
+        && (wrap.created_at.as_secs() != message.sent_at()
+            || wrap.tags.expiration().map(|t| t.as_secs()) != Some(message.expires_at()))
+    {
+        return Err(Rejection::InvalidMessage);
+    }
+    Ok(Opened {
+        sender: rumor.pubkey,
+        message,
+    })
+}
+
+pub(super) fn open_rumor(
+    recipient: &Keys,
+    wrap: &Event,
+    expected_kind: Kind,
+) -> std::result::Result<(UnsignedEvent, bool), Rejection> {
     let presence_wrap = wrap.kind == Kind::Custom(NOSBLOX_PRESENCE_KIND);
     if wrap.kind != Kind::GiftWrap && !presence_wrap {
         return Err(Rejection::NotForUs);
@@ -112,7 +154,7 @@ pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejec
         return Err(Rejection::TamperedWrap);
     }
     rumor.verify_id().map_err(|_| Rejection::TamperedWrap)?;
-    if rumor.kind != Kind::Custom(NOSBLOX_SIGNAL_KIND) {
+    if rumor.kind != expected_kind {
         return Err(Rejection::NotForUs);
     }
     // Match the protocol's single, unambiguous recipient tag. Do not trust the
@@ -127,32 +169,7 @@ pub fn open(recipient: &Keys, wrap: &Event) -> std::result::Result<Opened, Rejec
     if rumor.content.len() > MAX_SIGNAL_CONTENT_BYTES {
         return Err(Rejection::OversizeContent);
     }
-    let message = parse_message(&rumor.content)?;
-    if message.sent_at() != rumor.created_at.as_secs() {
-        return Err(Rejection::SentAtMismatch);
-    }
-    let ttl = message
-        .expires_at()
-        .checked_sub(message.sent_at())
-        .filter(|ttl| *ttl > 0)
-        .ok_or(Rejection::InvalidMessage)?;
-    if ttl > message.max_ttl_secs() {
-        return Err(Rejection::TtlTooLong);
-    }
-    message.validate().map_err(|_| Rejection::InvalidMessage)?;
-    if presence_wrap != matches!(message, SignalMessage::Presence { .. }) {
-        return Err(Rejection::NotForUs);
-    }
-    if presence_wrap
-        && (wrap.created_at.as_secs() != message.sent_at()
-            || wrap.tags.expiration().map(|t| t.as_secs()) != Some(message.expires_at()))
-    {
-        return Err(Rejection::InvalidMessage);
-    }
-    Ok(Opened {
-        sender: seal.pubkey,
-        message,
-    })
+    Ok((rumor, presence_wrap))
 }
 
 fn bounded_outer_tags(wrap: &Event) -> bool {

@@ -343,3 +343,12 @@ Emma's relay (Netstr) limits REQs to 60 a minute per client IP, so every app beh
 - P1 `ui/polish` (crash screens, toast tones, library art, real title) — review and merge.
 - P2 Refresh `apps/desktop/docs/screenshots` after S4 lands.
 - P3 Real-app Windows check of the window title and crash screen (Emma, with S8.2).
+
+
+## Internet controller negotiation: isolated routing slice
+
+The launcher-side `signal::InternetRoute` reuses NIP-59 with a separate private inner rumor kind (7471). It is not an ordinary invite or `port-lobby` session descriptor. The regular invite decoder ignores it, so it cannot overwrite legacy TCP join state or persist in the ordinary invite inbox. The envelope is addressed to exactly one recipient. Its strictly typed version-1 fields are `inviteId`, `session`, `slot`, `expiresAt`, `guestSigner`, `role`, and `sealed` (plus `v`). Only the BO2 controller's opaque hex ciphertext may appear in `sealed`; no plaintext SDP, seat key, or ICE credential is a protocol field.
+
+The guest signs the offer and the host signs the answer. The route requires the exact accepted invite and peer pair, package, caller-supplied private seat assignment, matching nonce domain inputs (session, slot, expiry and guest signer), and expiry no more than 900 seconds from assignment. A consumed in-memory route rejects replay until discarded. Future controller wiring must keep one route per seat, apply the current follow and relay policies, and dispose of the route on cancellation, revoke or expiry. An envelope over the existing 8 KiB serialized message limit is refused rather than truncated.
+
+This slice only seals and opens frames. It does not provision seat keys, subscribe or send on a relay, or start either BO2 process. Those require separate controller integration and a live authorized-device match. The proof uses generated identities in-process; legacy invite flow and loopback tests remain independent.

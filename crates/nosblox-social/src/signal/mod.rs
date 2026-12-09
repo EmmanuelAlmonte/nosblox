@@ -8,6 +8,7 @@
 mod envelope;
 mod flow;
 mod inbox;
+mod internet;
 mod live;
 mod message;
 mod service;
@@ -15,6 +16,7 @@ mod store;
 
 pub use envelope::{MAX_SEAL_JSON_BYTES, MAX_WRAP_CONTENT_CHARS, Opened, open, seal};
 pub use inbox::{Accepted, Inbox, Rejection, ReplayEntry};
+pub use internet::{InternetRole, InternetRoute, InternetSeat};
 pub use message::{Join, PresenceState, SessionDescriptor, SignalMessage};
 
 pub use flow::{
