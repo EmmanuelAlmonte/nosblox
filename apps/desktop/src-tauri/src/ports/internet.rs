@@ -348,6 +348,30 @@ mod windows {
         HANDSHAKE_FAILED.into()
     }
 
+    async fn poll_signal<T>(
+        result: nosblox_social::Result<Option<T>>,
+        stage: &'static str,
+    ) -> Result<Option<T>, String> {
+        match result {
+            Ok(Some(value)) => Ok(Some(value)),
+            Ok(None) => {
+                pause().await?;
+                Ok(None)
+            }
+            Err(error) if error.code == nosblox_social::ErrorCode::RelayRateLimited => {
+                // Reads are safe to retry. Never retry a one-shot grant or
+                // frame write. The callers re-check the live seat and deadline.
+                off_runtime(|| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    Ok(())
+                })
+                .await?;
+                Ok(None)
+            }
+            Err(error) => Err(signal_failure(stage, error)),
+        }
+    }
+
     struct SeatExchange {
         route: InternetRoute,
         invite: HostedInvite,
@@ -465,15 +489,13 @@ mod windows {
             };
             let sealed = loop {
                 check()?;
-                if let Some(sealed) = self
+                let result = self
                     .signal
                     .fetch_internet_frame(&self.settings.relay, &mut route, InternetRole::Offer)
-                    .await
-                    .map_err(|error| signal_failure("host-offer", error))?
-                {
+                    .await;
+                if let Some(sealed) = poll_signal(result, "host-offer").await? {
                     break sealed;
                 }
-                pause().await?;
             };
             check()?;
             let seat = route.assignment();
@@ -659,19 +681,17 @@ mod windows {
             {
                 return Err(HANDSHAKE_FAILED.into());
             }
-            if let Some(assigned) = signal
+            let result = signal
                 .fetch_seat_assignment(
                     &settings.relay,
                     invite.host,
                     &invite.invite_id,
                     &invite.package_id,
                 )
-                .await
-                .map_err(|_| HANDSHAKE_FAILED)?
-            {
+                .await;
+            if let Some(assigned) = poll_signal(result, "guest-grant").await? {
                 break assigned;
             }
-            pause().await?;
         };
         let seat = route.assignment();
         if seat.guest != identity || seat.host != invite.host || seat.invite_id != invite.invite_id
@@ -763,16 +783,14 @@ mod windows {
             {
                 return Err(HANDSHAKE_FAILED.into());
             }
-            if let Some(sealed) = signal
+            let result = signal
                 .fetch_internet_frame(&settings.relay, &mut route, InternetRole::Answer)
-                .await
-                .map_err(|_| HANDSHAKE_FAILED)?
-            {
+                .await;
+            if let Some(sealed) = poll_signal(result, "guest-answer").await? {
                 let seat = route.assignment();
                 break ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
                     .map_err(|_| HANDSHAKE_FAILED)?;
             }
-            pause().await?;
         };
         send_answer
             .try_send(incoming)
