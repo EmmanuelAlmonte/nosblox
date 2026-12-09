@@ -10,7 +10,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Playing Together | Lobby activity | Partial: `components/Invites.tsx` displays current lobby and invite state, not join/leave/return history. |
 | Playing Together | Match history | Open: no local, game-reported results list in the launcher. |
 | Friends and Invites | Favorite friends | Open: no pin action in `components/SocialFriends.tsx`. |
-| Friends and Invites | Presence freshness | Partial: presence expiry is modeled in `api/types.ts` and `components/railSocial.ts`; no per-friend last-updated display. |
+| Friends and Invites | Presence freshness | Present: `components/PresenceStatus.tsx` displays each friend’s existing published-status timestamp without additional polling. Validated in UI/API and memory fixtures; live timing has not been measured. |
 | Friends and Invites | Invite snooze | Open: no mute-until-match-ends action. |
 | Friends and Invites | Invite inbox | Present: `components/Invites.tsx` groups received and sent invites and renders current/historical states. |
 | Friends and Invites | Quiet hours | Open: no scheduled invite notification policy. |
