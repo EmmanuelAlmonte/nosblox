@@ -208,6 +208,52 @@ struct PrivateIce<'a> {
     credential: &'a str,
 }
 
+/// One offer decoded and authenticated by the trusted in-process invite route.
+/// Never deserialize this from CLI input or any plan file. No printable form.
+#[cfg(windows)]
+pub struct AuthorityOffer {
+    pub frame: ControllerFrame,
+    pub expires_at: u64,
+    pub guest_signer: String,
+    pub key: String,
+}
+
+#[cfg(windows)]
+impl AuthorityOffer {
+    pub(crate) fn seat(&self) -> (String, u8) {
+        (self.frame.session.clone(), self.frame.slot)
+    }
+
+    pub(crate) fn monotonic_deadline(&self) -> Option<Instant> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let remaining = Duration::from_secs(self.expires_at).checked_sub(now)?;
+        (!remaining.is_zero() && remaining <= Duration::from_secs(900))
+            .then(|| Instant::now() + remaining)
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.frame.valid()
+            && self.monotonic_deadline().is_some()
+            && self.guest_signer.len() == 64
+            && hex(&self.guest_signer)
+            && self.key.len() == 64
+            && hex(&self.key)
+    }
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct PrivateOffer<'a> {
+    session: &'a str,
+    slot: u8,
+    expires_at: u64,
+    guest_signer: &'a str,
+    key: &'a str,
+    sealed: &'a str,
+}
+
 #[cfg(any(unix, windows))]
 pub struct OwnedInternetAuthority<'a> {
     stdin: Option<File>,
@@ -219,6 +265,60 @@ pub struct OwnedInternetAuthority<'a> {
 
 #[cfg(any(unix, windows))]
 impl<'a> OwnedInternetAuthority<'a> {
+    /// Submit the accepted route's exact guest offer privately. As in startup,
+    /// a nonreading child cannot block its owner past the lease or deadline.
+    #[cfg(windows)]
+    pub(crate) fn send_offer(
+        &mut self,
+        offer: AuthorityOffer,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let result = self.send_offer_inner(offer, deadline);
+        if result.is_err() {
+            self.stop();
+        }
+        result
+    }
+
+    #[cfg(windows)]
+    fn send_offer_inner(&mut self, offer: AuthorityOffer, deadline: Instant) -> io::Result<()> {
+        self.next_wait(deadline)?;
+        if offer.frame.session != self.lease.session
+            || offer.frame.slot != self.lease.slot
+            || !offer.valid()
+        {
+            return Err(invalid());
+        }
+        let mut body = serde_json::to_vec(&PrivateOffer {
+            session: &offer.frame.session,
+            slot: offer.frame.slot,
+            expires_at: offer.expires_at,
+            guest_signer: &offer.guest_signer,
+            key: &offer.key,
+            sealed: &offer.frame.sealed,
+        })
+        .map_err(|_| invalid())?;
+        body.push(b'\n');
+        let mut stdin = self.stdin.take().ok_or_else(invalid)?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("bo2-authority-offer".into())
+            .spawn(move || {
+                let result = stdin.write_all(&body).and_then(|_| stdin.flush());
+                let _ = tx.send(result.map(|()| stdin));
+            })?;
+        loop {
+            match rx.recv_timeout(self.next_wait(deadline)?) {
+                Ok(Ok(stdin)) => {
+                    self.stdin = Some(stdin);
+                    return self.next_wait(deadline).map(|_| ());
+                }
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err(invalid()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
     /// Invoke the caller's already-verified authority-role spawn using the
     /// existing supervisor. The closure must drop the child ends after spawn
     /// and return the owned Job's bounded terminate-and-reap operation.
@@ -365,7 +465,7 @@ impl Drop for OwnedInternetAuthority<'_> {
     }
 }
 
-fn valid_authority_config(
+pub(crate) fn valid_authority_config(
     config: &TrustedControllerIce,
     lease: &ControllerLease<'_>,
     now: Instant,
