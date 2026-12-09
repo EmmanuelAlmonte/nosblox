@@ -45,7 +45,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Playtesting | Evidence attachments | Partial: playtest docs record evidence links manually; no attachments interface in the launcher. |
 | Playtesting | Result export | Partial: reports exist as Markdown docs; no launcher export. |
 | Accessibility | Keyboard shortcuts | Present: `App.tsx` and `components/NavRail.tsx` add Alt/Option+1/2/3 for games/Friends/Invites, with focus destinations in `screens/PlayTogetherScreen.tsx`. |
-| Accessibility | Text scaling | Partial: responsive styles exist; no dedicated scaling control or verified large-text coverage. |
+| Accessibility | Text scaling | Present: Profile offers a per-device text scale through `components/TextScaleSettings.tsx`. A Mac WKWebView fixture confirmed the 130% layout controls fit at the checked width; Windows and broad visual acceptance remain open. |
 | Accessibility | Screen reader announcements | Partial: `App.tsx` and `components/Invites.tsx` announce individual toasts and invite states; not comprehensive session-change narration. |
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
