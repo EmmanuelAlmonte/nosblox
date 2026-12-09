@@ -42,6 +42,18 @@ const host = (status: unknown[], games: unknown[] = [skyrim], verified = true) =
 }[command]);
 const deployed = { package: 'skycraft', state: 'deployed', game_root: 'C:\\Fixture', native_approved: true, game_drift: false, session_active: false, session_error: null, approval_error: null };
 afterEach(() => vi.unstubAllGlobals());
+it('uses exact native Internet host IPC and fails closed on absent capability', async () => {
+    const { api, invoke } = setup(command => command === 'port_internet_host_available' ? true : null);
+    await expect(api.hostPortInternet('fixture-invite', false)).rejects.toThrow('confirm Internet hosting');
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(api.internetHostAvailable()).resolves.toBe(true);
+    expect(invoke).toHaveBeenLastCalledWith('port_internet_host_available', undefined);
+    await api.hostPortInternet('fixture-invite', true);
+    expect(invoke).toHaveBeenLastCalledWith('port_host_internet', { inviteId: 'fixture-invite', confirmed: true });
+    const unsupported = setup(() => { throw new Error('unknown command'); });
+    await expect(unsupported.api.internetHostAvailable()).resolves.toBe(false);
+});
+
 describe('real Tauri IPC: confirmation flags only after confirmation', () => {
     it('refuses unconfirmed install, launch, uninstall and repair without invoking the host', () => {
         const { api, invoke } = setup();

@@ -101,8 +101,8 @@ const report = (book: InviteLists): InviteSyncReport => ({ ...book, summary: { a
 function receivedBook(state: ReceivedInvite['state'], compat: Compat | null = null): InviteLists {
     const book = inviteFixtures(now()); book.hosted = []; book.received[0]!.state = state; book.received[0]!.compat = compat; return book;
 }
-async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false) {
-    const api = new MockApi(0);
+async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false, internet?: Pick<LauncherApi, 'internetHostAvailable' | 'hostPortInternet'>) {
+    const api = Object.assign(new MockApi(0), internet);
     vi.spyOn(api, 'getIdentity').mockResolvedValue(identity);
     const social = (await api.getSocial())!; social.privateOnly = privateOnly;
     social.contacts[0]!.profile!.displayName = 'Alex Display';
@@ -113,6 +113,56 @@ async function panel(book: InviteLists, identity: Identity | null = local, priva
     mounted = mount(() => React.createElement(Invites, { api, revision: 0, open, notify })); await settle(); mounted.render();
     return { api, cached, sync, notify, open };
 }
+
+describe('explicit Internet hosting on an accepted outbound invite', () => {
+    function book() {
+        const invited = { ...inviteFixtures(now()).hosted[0]!, packageId: PORT_ID, expiresAt: now() + 300 };
+        return { hosted: [
+            { ...invited, inviteId: '1'.repeat(32), state: 'invited' as const },
+            { ...invited, inviteId: '2'.repeat(32), state: 'accepted' as const },
+            { ...invited, inviteId: '3'.repeat(32), state: 'accepted' as const, packageId: 'skycraft' },
+            { ...invited, inviteId: '4'.repeat(32), state: 'accepted' as const, expiresAt: now() - 1 },
+        ], received: [] };
+    }
+    const label = 'Host over the internet';
+    const actions = () => elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === label);
+    it('shows only the eligible accepted invite and requires independent confirmation before invoking', async () => {
+        let finish!: () => void;
+        const hostPortInternet = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+        const internetHostAvailable = vi.fn(async () => true);
+        await panel(book(), local, false, { hostPortInternet, internetHostAvailable });
+        await settle(); mounted!.render();
+        expect(actions()).toHaveLength(1);
+        expect(internetHostAvailable).toHaveBeenCalledTimes(1);
+        mounted!.click(label); mounted!.render(); mounted!.click('Cancel'); mounted!.render();
+        expect(hostPortInternet).not.toHaveBeenCalled();
+        mounted!.click(label); mounted!.render();
+        (actions()[1]!.props.onClick as () => void)();
+        await settle(); mounted!.render();
+        expect(hostPortInternet).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true);
+        expect(mounted!.html()).toContain('Waiting for your friend to connect');
+        expect(mounted!.html()).not.toContain('Internet host started');
+        expect(actions()[0]!.props.disabled).toBe(true);
+        finish(); await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('Internet host started. Waiting for your friend to join in-game.');
+    });
+    it('hides the action if native deployment support is absent', async () => {
+        const hostPortInternet = vi.fn();
+        await panel(book(), local, false, { hostPortInternet, internetHostAvailable: async () => false });
+        await settle(); mounted!.render();
+        expect(actions()).toHaveLength(0);
+        expect(hostPortInternet).not.toHaveBeenCalled();
+    });
+    it('shows a safe failure instead of displaying the native error payload', async () => {
+        const hostPortInternet = vi.fn(async () => { throw new Error('INTERNET_SIGNAL: fixture-sensitive-details'); });
+        await panel(book(), local, false, { hostPortInternet, internetHostAvailable: async () => true });
+        await settle(); mounted!.render(); mounted!.click(label); mounted!.render();
+        (actions()[1]!.props.onClick as () => void)();
+        await settle(); mounted!.render();
+        expect(mounted!.html()).toContain('private Internet seat');
+        expect(mounted!.html()).not.toContain('fixture-sensitive-details');
+    });
+});
 
 describe('received invite states', () => {
     it('checks every 5 s while an accepted invite waits for join details, and every 15 s otherwise', async () => {
