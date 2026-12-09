@@ -4,18 +4,16 @@ Track open criteria here and update the row in the same commit as its evidence. 
 
 ## Active work
 
-Emma paused feature work on 2026-12-04. HX12 title additions, new game modes,
-Nostr and curator features, and Lightning work are on hold. Bridgeworks is
-frozen. Approved BO2Rust source scope covers SL3 and SD15 on
-`nosblox/invites`. The primary BO2Rust checkout remains read-only.
+Use Git branches in the primary checkout and reuse its single build directory.
+Do not create additional worktrees, duplicate clones, or ZIP checkpoints.
 
 1. Audit and clean up the repo and hosts.
 2. Finish SL3 and session ownership, replace desktop CLI polling with core
    library calls, and split touched monoliths.
 3. Expand fixture coverage, then run the [live acceptance plan](playtest-bo2rust.md#acceptance-test-plan).
 
-Stop at each phase boundary and report Status, Changed, Verified, and Needs
-Emma. See [session lifecycle](design/session-lifecycle.md) for A1–A13 and
+Continue independent work and record verified outcomes and blockers. See
+[session lifecycle](design/session-lifecycle.md) for A1–A13 and
 [native ports](design/ports-m4.md) for SD15. See the
 [Phase 1 audit](archive/repo-hygiene-2026-12-04.md) for repo,
 Windows access and check results. The Mac and PC 1 automated gates passed at
