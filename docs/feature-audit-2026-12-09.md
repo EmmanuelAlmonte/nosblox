@@ -9,7 +9,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Playing Together | Invite the last group | Open: the invite picker does not reassemble the previous group. |
 | Playing Together | Lobby activity | Partial: `components/Invites.tsx` displays current lobby and invite state, not join/leave/return history. |
 | Playing Together | Match history | Open: no local, game-reported results list in the launcher. |
-| Friends and Invites | Favorite friends | Open: no pin action in `components/SocialFriends.tsx`. |
+| Friends and Invites | Favorite friends | Present: `components/SocialFriends.tsx` can pin mutual friends above the unpinned list. Pins are local to the signed-in profile and device, never published to relays. Tested in the desktop suite; live cross-platform UI acceptance is open. |
 | Friends and Invites | Presence freshness | Present: `components/PresenceStatus.tsx` displays each friend’s existing published-status timestamp without additional polling. Validated in UI/API and memory fixtures; live timing has not been measured. |
 | Friends and Invites | Invite snooze | Open: no mute-until-match-ends action. |
 | Friends and Invites | Invite inbox | Present: `components/Invites.tsx` groups received and sent invites and renders current/historical states. |
@@ -58,3 +58,10 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 ## Measured in this change
 
 On the 24 GB Mac, a production Vite build before and after the same scoped change reduced the eager Home JavaScript from 574.61 to 522.11 kB (176.98 to 163.52 kB gzipped). The package, update and check explanation routes now load when selected. This is bundle size, not native cold-start latency. The invite list and first sync no longer wait for optional contact names and catalog titles; a timing delta on public networks has not been measured. This audit does not validate a live four-machine match.
+
+
+## Isolated acceptance evidence (2026-12-09)
+
+- **Mac24 invite/lobby fixtures:** 15 desktop backend tests (JA13, SL2 and SD15), two CLI supervisor tests, and 200 invite UI/API/privacy tests passed. The desktop fixture used two generated in-memory identities, separate temporary data, a real local Nostr relay and fixture game commands. It verified invite, accept, details, admission, leave/rejoin, revocation, and in-game offer/accept/switch or refusal. The CLI separately exercised real loopback TCP admission and window switching with fixture executables. No signed-in profile, actual BO2Rust game, public-internet route, or physical-device match was tested.
+- **Mac24 fixture timing:** Five direct, sequential runs of `ports::tests::ja13_host_invite_join_admit_and_stop_through_the_backend` were 2,270, 2,163, 2,110, 2,115 and 2,167 ms wall time; median **2,163 ms**. Each sample includes test-process startup, fixture and game-stand-in setup and teardown, mutual follow, Nostr invite/accept, simulated admission/stop and privacy checks. It excludes compilation and is not a native app cold start or an invite-to-lobby number on the internet.
+- **Windows Lightning regtest:** At source `45045796db6a25468dee4ce17f4ba85019bcdad1`, `lab/lightning/check.ps1 -Sats 21 -WaitSeconds 75` passed. The local HTTPS pay request returned the exact invoice amount and description hash; independent payer and recipient LND nodes both reported regtest; 21 test sats moved with zero fee, and the existing local Nostr relay accepted a signed receipt. No real funds, external provider, desktop click-through, or Windows visual proof. Only the test-owned provider was stopped; existing containers were preserved.
