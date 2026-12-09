@@ -106,6 +106,26 @@ describe('the failure notice on the page', () => {
     ])('%s offers %s', (failure, label) => {
         expect(button(page('joining', failure), label)).toEqual({ disabled: false });
     });
+    it.each([
+        ['SERVER_EXITED', 'The game server closed before the launcher could finish starting the game.'],
+        ['PROCESS_START', 'The launcher could not start a game process.'],
+    ])('summarizes local %s without the raw CLI message', (code, reason) => {
+        const raw = `${code}: /private/session/stderr.log --token hidden-session-key (CLI exit 137)`;
+        const html = page('starting', raw);
+        expect(html).toContain('Last launch failed');
+        expect(html).toContain(reason);
+        expect(html).toContain(`<code>${code}</code>`);
+        expect(html).not.toMatch(/stderr|--token|hidden-session-key|137/);
+        expect(portOutcome('starting', raw)).toMatchObject({ problem: { code, text: reason } });
+    });
+    it('does not classify an explicit stop or an idle view as a crash', () => {
+        expect(portOutcome('starting', 'STOPPED: Requested by the user')).toEqual({
+            notice: 'Launch stopped before the game was ready.', problem: null,
+        });
+        expect(portOutcome('stopping', null)).toEqual({ notice: 'Stopped.', problem: null });
+        expect(portFailure('starting', null)).toBeNull();
+        expect(page('starting', 'STOPPED: Requested by the user')).not.toContain('Last launch failed');
+    });
     it('a failure with no fix shows its line and no action', () => {
         const html = page('hosting', 'ELEVATED_LAUNCH: Port launch refused: nosblox is elevated. (CLI exit 1)');
         expect(html).toContain('Failed check: Game start');
