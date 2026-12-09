@@ -146,13 +146,25 @@ describe('online status settings (D6)', () => {
 
 const presence = (state: PresenceState): ContactPresence => ({ npub: 'npub1examplealex', state, packageId: null, packageTitle: null, sentAt: 1000, expiresAt: 1180 });
 describe('friends and their status', () => {
-    it.each([['online', 'Online'], ['offline', 'Offline'], ['unknown', 'Offline']] as const)('renders %s as %s', (state, label) => {
+    it.each([['online', 'Online'], ['offline', 'Offline']] as const)('shows a fresh %s update on %s', (state, label) => {
         const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: presence(state), now: 1100 }));
-        expect(html).toContain(`presence-dot presence-${label.toLowerCase()}`); expect(html.replace(/<[^>]*>/g, '')).toBe(label);
+        expect(html).toContain(`presence-dot presence-${label.toLowerCase()}`);
+        expect(html).toContain(`>${label}</span>`);
+        expect(html).toContain('Last update <time dateTime="1970-01-01T00:16:40.000Z">');
+        expect(html).not.toContain('(expired)');
     });
-    it('shows Offline, never nothing, for an absent or expired status', () => {
-        for (const entry of [undefined, { ...presence('online'), expiresAt: 1100 }]) {
-            expect(renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }))).toContain('presence-offline');
+    it('distinguishes a missing status from an expired trusted update', () => {
+        for (const entry of [undefined, { ...presence('unknown'), sentAt: 0, expiresAt: 0 }]) {
+            const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }));
+            expect(html).toContain('presence-offline');
+            expect(html).toContain('No status update received');
+            expect(html).not.toContain('<time');
+        }
+        for (const entry of [{ ...presence('online'), expiresAt: 1100 }, { ...presence('unknown'), expiresAt: 1100 }]) {
+            const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }));
+            expect(html).toContain('presence-offline');
+            expect(html).toContain('Last update <time dateTime="1970-01-01T00:16:40.000Z">');
+            expect(html).toContain('(expired)');
         }
     });
     const friendsPanel = async (api = new MockApi(0)) => {
@@ -167,6 +179,7 @@ describe('friends and their status', () => {
         const section = (label: string) => html.slice(html.indexOf(`aria-label="${label}"`)).split('</ul>')[0]!;
         expect(section('Friends list')).toContain('Alex'); expect(section('Friends list')).toContain('Casey'); expect(section('Friends list')).not.toContain('Riley');
         expect(section('Friends list')).toContain('presence-online'); expect(section('Friends list')).toContain('presence-offline');
+        expect(section('Friends list')).toContain('Last update <time'); expect(section('Friends list')).toContain('No status update received');
         expect(section(friendTexts.followingTitle)).toContain('Riley'); expect(section(friendTexts.followingTitle)).toContain(friendTexts.requestSent);
         expect(section(friendTexts.followersTitle)).toContain('Jordan'); expect(section(friendTexts.followersTitle)).toContain(friendTexts.addBack);
         expect(html).toContain('aria-label="3 friends"');
@@ -196,6 +209,7 @@ describe('friends and their status', () => {
         get.mockResolvedValue({ ...view, contacts: [{ ...presence('online'), expiresAt: 1100 }] });
         await vi.advanceTimersByTimeAsync(5000); mounted!.render();
         expect(get.mock.calls.length).toBeGreaterThan(before); expect(mounted!.html()).not.toContain('presence-online');
+        expect(mounted!.html()).toContain('(expired)');
         mounted!.unmount(); const calls = get.mock.calls.length;
         await vi.advanceTimersByTimeAsync(5000); expect(get).toHaveBeenCalledTimes(calls);
     });

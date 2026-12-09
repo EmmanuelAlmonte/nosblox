@@ -116,6 +116,7 @@ describe('mock friends and presence', () => {
         expect((await api.getPresence()).contacts[0]!.state).toBe('offline');
         api.simulatePresence({ ...status, npub: riley.npub });
         expect((await api.getPresence()).contacts.some(contact => contact.npub === riley.npub)).toBe(false);
-        now = 1180; view = await api.getPresence(); expect(view.contacts[0]!.state).toBe('unknown');
+        now = 1180; view = await api.getPresence();
+        expect(view.contacts[0]).toMatchObject({ state: 'unknown', sentAt: status.sentAt, expiresAt: status.expiresAt });
     });
 });
