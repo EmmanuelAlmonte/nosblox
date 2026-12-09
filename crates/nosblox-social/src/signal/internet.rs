@@ -9,12 +9,14 @@ use super::{
 };
 use crate::Result;
 use nostr::event::{Event, EventBuilder, FinalizeUnsignedEvent, Kind, Tag};
-use nostr::key::{Keys, PublicKey};
+use nostr::key::{Keys, PublicKey, SecretKey};
 use nostr::types::Timestamp;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 // Inner rumor only. Inbox's legacy decoder does not retain or apply this kind.
 const INTERNET_KIND: u16 = 7471;
+const SEAT_GRANT_KIND: u16 = 7472;
 const MAX_SEAT_TTL: u64 = 900;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +43,7 @@ pub struct InternetSeat {
 pub struct InternetRoute {
     seat: InternetSeat,
     accepted: bool,
+    granted: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -54,6 +57,29 @@ struct Frame {
     guest_signer: String,
     role: InternetRole,
     sealed: String,
+}
+
+/// Volatile key for the verified BO2 controller pipe only. This type is never
+/// serializable, clonable or printable. Drop zeroizes the retained hex string.
+pub struct SeatKey(Zeroizing<String>);
+
+impl SeatKey {
+    pub fn with_controller_hex<T>(&self, write: impl FnOnce(&str) -> T) -> T {
+        write(&self.0)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Grant<'a> {
+    v: u8,
+    invite_id: &'a str,
+    package_id: &'a str,
+    session: &'a str,
+    slot: u8,
+    expires_at: u64,
+    guest_signer: &'a str,
+    key: &'a str,
 }
 
 fn lower_hex(value: &str, len: usize) -> bool {
@@ -83,6 +109,7 @@ impl InternetRoute {
         Ok(Self {
             seat,
             accepted: false,
+            granted: false,
         })
     }
 
@@ -118,6 +145,104 @@ impl InternetRoute {
 
     pub(super) fn consumed(&self) -> bool {
         self.accepted
+    }
+
+    /// Issue a fresh seat key once, for the authenticated guest only. This
+    /// creates a private envelope; it cannot publish, persist or start a child.
+    pub fn issue_seat_grant(
+        &mut self,
+        book: &InviteBook,
+        host: &Keys,
+        now: u64,
+    ) -> Result<(Event, SeatKey)> {
+        if self.granted
+            || host.public_key() != self.seat.host
+            || !self.allowed(book, self.seat.host, now)
+            || self.seat.expires_at.saturating_sub(now) > MAX_SEAT_TTL
+        {
+            return Err(invalid("The private seat grant is not authorized."));
+        }
+        // The same CSPRNG already used for invite IDs, but use the full fresh
+        // secret here. It is never a Nostr identity and signs nothing.
+        let key = SeatKey(Zeroizing::new(SecretKey::generate().to_secret_hex()));
+        let guest_signer = self.seat.guest.to_hex();
+        let body = key
+            .with_controller_hex(|key| {
+                serde_json::to_string(&Grant {
+                    v: 1,
+                    invite_id: &self.seat.invite_id,
+                    package_id: &self.seat.package_id,
+                    session: &self.seat.session,
+                    slot: self.seat.slot,
+                    expires_at: self.seat.expires_at,
+                    guest_signer: &guest_signer,
+                    key,
+                })
+            })
+            .map_err(|_| invalid("The private seat grant could not be encoded."))?;
+        if body.len() > MAX_SIGNAL_CONTENT_BYTES {
+            return Err(invalid("The private seat grant exceeds 8 KiB."));
+        }
+        let rumor = EventBuilder::new(Kind::Custom(SEAT_GRANT_KIND), body)
+            .custom_created_at(Timestamp::from_secs(now))
+            .tag(Tag::public_key(self.seat.guest))
+            .finalize_unsigned(self.seat.host);
+        let wrap = seal_stored(host, &self.seat.guest, rumor)?;
+        self.granted = true;
+        Ok((wrap, key))
+    }
+
+    /// Authenticate a grant against the guest's pending assignment, accepted
+    /// invite and time. Consume once without changing persistent invite state.
+    pub fn open_seat_grant(
+        &mut self,
+        book: &InviteBook,
+        guest: &Keys,
+        wrap: &Event,
+        now: u64,
+    ) -> std::result::Result<SeatKey, Rejection> {
+        if guest.public_key() != self.seat.guest {
+            return Err(Rejection::RecipientMismatch);
+        }
+        if now >= self.seat.expires_at {
+            return Err(Rejection::Expired);
+        }
+        if !self.allowed(book, self.seat.guest, now) {
+            return Err(Rejection::SenderNotAllowed);
+        }
+        let (mut rumor, live_only) = open_rumor(guest, wrap, Kind::Custom(SEAT_GRANT_KIND))?;
+        let contents = Zeroizing::new(std::mem::take(&mut rumor.content));
+        if live_only {
+            return Err(Rejection::NotForUs);
+        }
+        if rumor.pubkey != self.seat.host {
+            return Err(Rejection::SenderNotAllowed);
+        }
+        let sent_at = rumor.created_at.as_secs();
+        if sent_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
+            return Err(Rejection::FutureMessage);
+        }
+        if !(1..=MAX_SEAT_TTL).contains(&self.seat.expires_at.saturating_sub(sent_at)) {
+            return Err(Rejection::TtlTooLong);
+        }
+        let grant: Grant<'_> =
+            serde_json::from_str(&contents).map_err(|_| Rejection::InvalidMessage)?;
+        if grant.v != 1
+            || grant.invite_id != self.seat.invite_id
+            || grant.package_id != self.seat.package_id
+            || grant.session != self.seat.session
+            || grant.slot != self.seat.slot
+            || grant.expires_at != self.seat.expires_at
+            || grant.guest_signer != self.seat.guest.to_hex()
+            || !lower_hex(grant.key, 64)
+        {
+            return Err(Rejection::InvalidMessage);
+        }
+        if self.granted {
+            return Err(Rejection::Duplicate);
+        }
+        self.granted = true;
+        Ok(SeatKey(Zeroizing::new(grant.key.into())))
     }
 
     /// Wrap exactly one controller offer/answer for its authenticated peer.

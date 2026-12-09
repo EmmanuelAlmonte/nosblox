@@ -158,3 +158,123 @@ fn accepted_invite_routes_sealed_offer_and_answer_only_once_to_the_assigned_seat
         Err(Rejection::Duplicate)
     );
 }
+
+#[test]
+fn seat_grant_is_private_fresh_exact_and_single_use_for_an_accepted_invite() {
+    let (host, guest, stranger) = (Keys::generate(), Keys::generate(), Keys::generate());
+    let (mut hosted, mut received) = (InviteBook::default(), InviteBook::default());
+    let now = 1_700_000_000;
+    let (invite, entry) = hosted
+        .create_invite(
+            guest.public_key(),
+            "bo2rust".into(),
+            "0.2.0".into(),
+            None,
+            None,
+            600,
+            now,
+        )
+        .unwrap();
+    received
+        .apply_incoming(host.public_key(), &invite, now)
+        .unwrap();
+    let make = |session: &str, slot, expires_at| {
+        InternetRoute::new(
+            InternetSeat {
+                invite_id: entry.invite_id.clone(),
+                package_id: entry.package_id.clone(),
+                session: session.repeat(16),
+                slot,
+                expires_at,
+                host: host.public_key(),
+                guest: guest.public_key(),
+            },
+            now,
+        )
+        .unwrap()
+    };
+    let deadline = now + 120;
+    let mut authority = make("90", 3, deadline);
+    let mut target = make("90", 3, deadline);
+    assert!(authority.issue_seat_grant(&hosted, &host, now).is_err());
+    let (response, _) = received.accept(&entry.invite_id, now).unwrap();
+    hosted
+        .apply_incoming(guest.public_key(), &response, now)
+        .unwrap();
+    let snapshots = (
+        serde_json::to_vec(&hosted).unwrap(),
+        serde_json::to_vec(&received).unwrap(),
+    );
+    assert!(authority.issue_seat_grant(&hosted, &stranger, now).is_err());
+    let (wrap, issued) = authority.issue_seat_grant(&hosted, &host, now).unwrap();
+    assert!(authority.issue_seat_grant(&hosted, &host, now).is_err());
+    assert_eq!(open(&guest, &wrap), Err(Rejection::NotForUs));
+    assert_eq!(
+        target
+            .open_seat_grant(&received, &stranger, &wrap, now)
+            .err(),
+        Some(Rejection::RecipientMismatch)
+    );
+    assert_eq!(
+        make("91", 3, deadline)
+            .open_seat_grant(&received, &guest, &wrap, now)
+            .err(),
+        Some(Rejection::InvalidMessage)
+    );
+    assert_eq!(
+        make("90", 2, deadline)
+            .open_seat_grant(&received, &guest, &wrap, now)
+            .err(),
+        Some(Rejection::InvalidMessage)
+    );
+    assert_eq!(
+        make("90", 3, deadline + 1)
+            .open_seat_grant(&received, &guest, &wrap, now)
+            .err(),
+        Some(Rejection::InvalidMessage)
+    );
+    assert_eq!(
+        target
+            .open_seat_grant(&received, &guest, &wrap, deadline)
+            .err(),
+        Some(Rejection::Expired)
+    );
+    let mut revoked = received.clone();
+    revoked.received[0].state = nosblox_social::signal::ReceivedInviteState::Revoked;
+    assert_eq!(
+        target.open_seat_grant(&revoked, &guest, &wrap, now).err(),
+        Some(Rejection::SenderNotAllowed)
+    );
+
+    let acquired = target
+        .open_seat_grant(&received, &guest, &wrap, now)
+        .unwrap();
+    assert_eq!(
+        target.open_seat_grant(&received, &guest, &wrap, now).err(),
+        Some(Rejection::Duplicate)
+    );
+    let (_, separate) = make("90", 2, deadline)
+        .issue_seat_grant(&hosted, &host, now)
+        .unwrap();
+    issued.with_controller_hex(|issued| {
+        assert!(!wrap.content.contains(issued));
+        acquired.with_controller_hex(|acquired| assert!(acquired == issued));
+        separate.with_controller_hex(|separate| assert!(separate != issued));
+    });
+    assert_eq!(
+        snapshots,
+        (
+            serde_json::to_vec(&hosted).unwrap(),
+            serde_json::to_vec(&received).unwrap()
+        )
+    );
+    // The separate private grant does not consume the controller response route.
+    let answer = authority
+        .seal_frame(&hosted, &host, InternetRole::Answer, "a1".repeat(40), now)
+        .unwrap();
+    assert!(
+        target
+            .open_frame(&received, &guest, InternetRole::Answer, &answer, now)
+            .is_ok()
+    );
+}
