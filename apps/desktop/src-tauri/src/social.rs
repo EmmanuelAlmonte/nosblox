@@ -121,10 +121,20 @@ fn decide_auth_url(latest: Option<&str>, url: &str) -> Result<(), String> {
     }
 }
 
-/// `%LOCALAPPDATA%` on Windows; `~/Library/Application Support` on macOS.
+/// `%LOCALAPPDATA%` on Windows, `~/Library/Application Support` on macOS, and
+/// an absolute `XDG_DATA_HOME` (or `~/.local/share`) on Linux.
 pub(crate) fn local_data_root(var: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let root = if cfg!(target_os = "macos") {
         var("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
+    } else if cfg!(target_os = "linux") {
+        var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                var("HOME")
+                    .map(|home| PathBuf::from(home).join(".local/share"))
+                    .filter(|path| path.is_absolute())
+            })
     } else {
         var("LOCALAPPDATA").map(PathBuf::from)
     };
@@ -141,6 +151,11 @@ fn platform_store(dir: PathBuf) -> IdentityStore {
 #[cfg(target_os = "macos")]
 fn platform_store(dir: PathBuf) -> IdentityStore {
     IdentityStore::macos(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_store(dir: PathBuf) -> IdentityStore {
+    IdentityStore::linux(dir)
 }
 
 /// A regtest lab build (cargo feature `zap-lab`) started without the lab's data
@@ -309,7 +324,7 @@ impl SocialHub {
     }
 
     fn from_config(config: Result<SocialConfig, String>) -> Arc<Self> {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         let init = config.map(|config| Ready {
             store: Some(platform_store(config.data_dir.clone())),
             config,
@@ -318,11 +333,11 @@ impl SocialHub {
             #[cfg(test)]
             zap_client: None,
         });
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let init = config.and_then(|_| {
             Err(SocialError::new(
                 ErrorCode::ProtectFailed,
-                "Identity storage requires Windows or macOS.",
+                "Identity storage is not supported on this platform.",
             )
             .to_string())
         });
@@ -459,7 +474,7 @@ impl SocialHub {
         let hub = Arc::clone(self);
         tauri::async_runtime::spawn_blocking(move || {
             let store = hub.ready()?.store.as_ref().ok_or_else(|| {
-                "PROTECT_FAILED: Identity storage requires Windows or macOS.".to_string()
+                "PROTECT_FAILED: Identity storage is not supported on this platform.".to_string()
             })?;
             job(store).map_err(|e| e.to_string())
         })

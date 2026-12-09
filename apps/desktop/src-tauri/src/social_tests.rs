@@ -63,6 +63,8 @@ fn auth_url_requires_the_latest_secure_signer_url_and_is_consumed_after_opening(
 /// The variable the local data folder comes from, and that folder below it.
 const ROOT_VAR: &str = if cfg!(target_os = "macos") {
     "HOME"
+} else if cfg!(target_os = "linux") {
+    "XDG_DATA_HOME"
 } else {
     "LOCALAPPDATA"
 };
@@ -72,6 +74,27 @@ fn local_root(root: &std::path::Path) -> std::path::PathBuf {
     } else {
         root.to_path_buf()
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_data_root_uses_absolute_xdg_or_home() {
+    let dir = |xdg: Option<&str>, home: Option<&str>| {
+        local_data_root(&|name| match name {
+            "XDG_DATA_HOME" => xdg.map(OsString::from),
+            "HOME" => home.map(OsString::from),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        dir(Some("/tmp/xdg"), Some("/tmp/home")).unwrap(),
+        PathBuf::from("/tmp/xdg")
+    );
+    assert_eq!(
+        dir(Some("relative"), Some("/tmp/home")).unwrap(),
+        PathBuf::from("/tmp/home/.local/share")
+    );
+    assert!(dir(Some("relative"), Some("relative")).is_err());
 }
 
 // Not in a `zap-lab` build: there `config_from` follows the lab rule instead, which

@@ -14,7 +14,7 @@ const messages: Record<SocialErrorCode, string> = {
     IDENTITY_EXISTS: 'Remove your current identity before adding another.',
     IDENTITY_MISSING: 'Create or import an identity in Settings first.',
     PROTECT_FAILED: "Your key couldn't be protected on this PC.",
-    KEYCHAIN_UNAVAILABLE: "macOS kept your key locked. Your identity is still saved. Allow nosblox when the keychain asks, then try again.",
+    KEYCHAIN_UNAVAILABLE: "Your device’s keyring is locked or unavailable. Unlock it or allow NosBlox to use it, then try again.",
     INVALID_RELAY_URL: 'Use a valid secure relay address starting with wss://.',
     INVALID_RELAY_LIST: 'Check your relay list for duplicates and read or write permissions.',
     PRIVATE_RELAY_MENTIONED: 'This would publish text that mentions one of your private relays, so nothing was sent. Remove that text with another Nostr app, or mark the relay public.',

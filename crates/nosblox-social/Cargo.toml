@@ -67,6 +67,12 @@ security-framework = "=3.5.1"
 core-foundation = "=0.10.1"
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
 
+# Linux desktop keyring: Secret Service over the user's D-Bus session, with encrypted exchange.
+[target.'cfg(target_os = "linux")'.dependencies]
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+getrandom = "=0.4.3"
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+
 [dev-dependencies]
 nostr-sdk = { version = "=0.45.4", features = ["local-relay"] }
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "time", "sync"] }

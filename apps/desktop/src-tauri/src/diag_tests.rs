@@ -289,6 +289,8 @@ fn the_inventory_tracks_game_cli_and_desktop_processes_only() {
 fn the_data_folder_follows_the_clis_rule() {
     let local = if cfg!(target_os = "macos") {
         "HOME"
+    } else if cfg!(target_os = "linux") {
+        "XDG_DATA_HOME"
     } else {
         "LOCALAPPDATA"
     };

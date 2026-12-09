@@ -74,6 +74,8 @@
 !crates/nosblox-social/Cargo.toml
 !crates/nosblox-social/src/
 !crates/nosblox-social/src/*.rs
+!crates/nosblox-social/src/identity/
+!crates/nosblox-social/src/identity/linux.rs
 !crates/nosblox-social/src/signal/
 !crates/nosblox-social/src/signal/*.rs
 !crates/nosblox-social/tests/

@@ -249,7 +249,7 @@ describe('zap errors show fixed text only', () => {
         expect(zapErrorMessage('ZAP_RECIPIENT_UNAVAILABLE: recipient 1 has no usable address')).toContain('Recipient 2 cannot receive a tip');
         expect(zapErrorMessage('ZAP_RECIPIENT_UNAVAILABLE: no index')).toBe(zapTexts.errors.ZAP_RECIPIENT_UNAVAILABLE);
         expect(zapErrorMessage('ZAP_RECIPIENT_UNAVAILABLE: recipient 99')).toBe(zapTexts.errors.ZAP_RECIPIENT_UNAVAILABLE);
-        expect(zapErrorMessage('KEYCHAIN_UNAVAILABLE: locked')).toContain('macOS kept your key locked');
+        expect(zapErrorMessage('KEYCHAIN_UNAVAILABLE: locked')).toContain('Your device’s keyring is locked or unavailable');
         expect(zapErrorMessage('REMOTE_SIGNER_REJECTED: no')).toContain('signer app refused');
     });
     it('words no payment result outside the fixed disclosure and no-receipt sentences', () => {

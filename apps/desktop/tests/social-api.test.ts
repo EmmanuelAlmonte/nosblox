@@ -92,7 +92,7 @@ describe('player-facing errors', () => {
         ['INVALID_PASSWORD', 'Wrong password, or the password is too short (8 characters minimum).'],
         ['IDENTITY_READ_ONLY', "This identity is watch-only, so it can't make changes."],
         ['IDENTITY_CORRUPT', "Your saved identity can't be read. Remove it and import your backup."],
-        ['KEYCHAIN_UNAVAILABLE', 'macOS kept your key locked. Your identity is still saved. Allow nosblox when the keychain asks, then try again.'],
+        ['KEYCHAIN_UNAVAILABLE', 'Your device’s keyring is locked or unavailable. Unlock it or allow NosBlox to use it, then try again.'],
         ['SELF_FOLLOW', "That's your own key."],
     ])('%s has plain English text', (code, message) => {
         expect(socialErrorCode(`${code}: detail`)).toBe(code);

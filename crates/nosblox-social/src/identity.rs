@@ -38,6 +38,9 @@ use security_framework::{
     random::SecRandom,
 };
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 const IDENTITY_FILE: &str = "identity.json";
 
 #[derive(Serialize, Deserialize)]
@@ -457,6 +460,11 @@ impl IdentityStore {
     #[cfg(target_os = "macos")]
     pub fn macos(dir: PathBuf) -> Self {
         Self::new(dir, Arc::new(KeychainProtector::new()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn linux(dir: PathBuf) -> Self {
+        Self::new(dir, Arc::new(linux::LinuxProtector))
     }
 
     /// `Ok(None)` when no identity.json exists.
