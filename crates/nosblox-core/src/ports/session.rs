@@ -3829,6 +3829,203 @@ mod sys {
     }
 }
 
+/// Transport arguments are already bound by the manifest and prepared recipe.
+/// Never inject this flag or attach its child stdout to a normal role log.
+#[cfg(windows)]
+fn checked_windows_role_control(
+    package: &str,
+    spec: &ProcessSpec,
+    verified_planned_role: bool,
+    private_pipe: bool,
+) -> Result<()> {
+    let flags = spec
+        .args
+        .iter()
+        .filter(|arg| {
+            arg.as_str() == "--internet-control" || arg.starts_with("--internet-control=")
+        })
+        .count();
+    if !private_pipe && flags == 0 {
+        return Ok(());
+    }
+    let expected = match spec.role.as_str() {
+        "server-lobby-host" => Some(&["--lobby", "--join-token-file"][..]),
+        "client-joiner" => Some(
+            &[
+                "--frontend",
+                "--join-only",
+                "--join-on-start",
+                "--join-code-file",
+            ][..],
+        ),
+        _ => None,
+    };
+    if package != "bo2rust"
+        || !verified_planned_role
+        || !private_pipe
+        || flags != 1
+        || !spec
+            .args
+            .windows(2)
+            .any(|p| p[0] == "--internet-control" && p[1] == "private-stdio-v1")
+        || !expected.is_some_and(|flags| {
+            flags
+                .iter()
+                .all(|flag| spec.args.iter().any(|arg| arg == flag))
+        })
+    {
+        return Err(Error::new(
+            "INTERNET_CONTROLLER_REQUIRED",
+            "This internet role needs a verified BO2 runtime, approved recipe, and private controller.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod windows_private_role_tests {
+    use super::*;
+    use crate::ports::internet_control::{
+        ControllerIceServer, ControllerLease, OwnedInternetAuthority, TrustedControllerIce,
+    };
+    use std::{cell::Cell, ffi::OsString, io, rc::Rc};
+
+    #[test]
+    fn controller_flag_requires_exact_windows_role_and_never_ordinary_stdio() {
+        let mut authority = ProcessSpec {
+            role: "server-lobby-host".into(),
+            instance: 1,
+            exe: PathBuf::from("approved-test-image.exe"),
+            args: [
+                "server",
+                "--lobby",
+                "tdm",
+                "--join-token-file",
+                "private.token",
+            ]
+            .map(String::from)
+            .to_vec(),
+        };
+        assert!(checked_windows_role_control("bo2rust", &authority, false, false).is_ok());
+        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+        authority
+            .args
+            .extend(["--internet-control".into(), "private-stdio-v1".into()]);
+        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_ok());
+        for (package, checked, pipe) in [
+            ("bo2rust", false, true),
+            ("bo2rust", true, false),
+            ("other", true, true),
+        ] {
+            let error =
+                checked_windows_role_control(package, &authority, checked, pipe).unwrap_err();
+            assert_eq!(error.code, "INTERNET_CONTROLLER_REQUIRED");
+        }
+        authority
+            .args
+            .push("--internet-control=private-stdio-v1".into());
+        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+        authority.role = "server-identity-only".into();
+        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+    }
+
+    #[test]
+    fn windows_job_inherits_only_private_controller_input_and_output() {
+        let process = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let cwd = process.parent().unwrap();
+        let new_job = || {
+            Rc::new(
+                sys::Job::create(&format!("nosblox-fixture-private-{}", util::unique_id()))
+                    .unwrap(),
+            )
+        };
+        let environment = sys::environment().unwrap();
+        let discarded = fs::File::options().write(true).open("NUL").unwrap();
+        // Real Win32 Job/handle inheritance with a non-networked protocol fixture.
+        // Values enter only through stdin, never argv or the ordinary role logs.
+        let ready = r#"
+$ErrorActionPreference = 'Stop'
+$x = [Console]::ReadLine() | ConvertFrom-Json
+[Console]::Error.WriteLine('discarded-private-fixture')
+if ($x.session.Length -eq 32 -and $x.ice[0].credential -and $x.relay_only) {
+    [Console]::WriteLine('ordinary output cannot reach controller events')
+    [Console]::WriteLine('INTERNET_CONTROL_READY')
+} else { [Console]::WriteLine('INTERNET_CONTROL_INVALID') }
+[void][Console]::ReadLine()
+"#;
+        let silent = "[void][Console]::ReadLine(); [void][Console]::ReadLine()";
+        let active = Cell::new(true);
+        let live = || active.get();
+        let start = |job: Rc<sys::Job>, body: &str, timeout| {
+            let args = ["-NoProfile", "-NonInteractive", "-Command", body].map(OsString::from);
+            let expires = Instant::now() + Duration::from_secs(15);
+            OwnedInternetAuthority::start(
+                TrustedControllerIce {
+                    servers: vec![ControllerIceServer {
+                        urls: vec!["turn:127.0.0.1:9".into()],
+                        username: "fixture-user".into(),
+                        credential: "fixture-private-input".into(),
+                    }],
+                    relay_only: true,
+                    expires,
+                },
+                ControllerLease {
+                    session: "aa".repeat(16),
+                    slot: 0,
+                    expires,
+                    is_live: &live,
+                },
+                timeout,
+                |ends| {
+                    let mut child = job
+                        .start(
+                            &process,
+                            &args,
+                            cwd,
+                            &environment,
+                            ends.files(&discarded),
+                            false,
+                        )
+                        .and_then(|child| child.resume())
+                        .map_err(|_| io::Error::other("Windows fixture process did not start"))?;
+                    Ok(Box::new(move || {
+                        // A Windows helper may have a child console process.
+                        // Reap the whole owned fixture Job, not unrelated PIDs.
+                        job.terminate().unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(2);
+                        while (child.exit_code().unwrap().is_none() || job.active().unwrap() != 0)
+                            && Instant::now() < deadline
+                        {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }))
+                },
+            )
+        };
+        let job = new_job();
+        let mut role = start(Rc::clone(&job), ready, Duration::from_secs(5)).unwrap();
+        assert!(job.active().unwrap() > 0);
+        active.set(false);
+        assert_eq!(
+            role.receive_until(Instant::now() + Duration::from_secs(2))
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(job.active().unwrap(), 0);
+        drop(role);
+        active.set(true);
+        let timeout_job = new_job();
+        let timeout = start(Rc::clone(&timeout_job), silent, Duration::from_millis(200))
+            .err()
+            .unwrap();
+        assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(timeout_job.active().unwrap(), 0);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod private_internet_pipe_tests {
     use super::*;
@@ -3952,6 +4149,8 @@ mod host {
         environment: Environment,
         terminated: bool,
         locks: Option<OutputLocks>,
+        #[cfg(windows)]
+        roles_verified: bool,
         /// The join code, in memory only (lobby host and joiner), for the code scan
         /// and to keep it out of the recorded failure arguments.
         code: Option<String>,
@@ -4169,6 +4368,52 @@ mod host {
         /// Starts one process in the Job; returns its index in `processes`. A game
         /// `window` is the target of close requests.
         fn spawn(&mut self, spec: &ProcessSpec, window: bool) -> Result<usize> {
+            #[cfg(windows)]
+            {
+                self.spawn_with_private_stdio(spec, window, None)
+            }
+            #[cfg(unix)]
+            {
+                self.spawn_role(spec, window)
+            }
+        }
+
+        #[cfg(windows)]
+        fn spawn_with_private_stdio(
+            &mut self,
+            spec: &ProcessSpec,
+            window: bool,
+            control: Option<crate::ports::internet_control::ControllerChildStdio>,
+        ) -> Result<usize> {
+            let approved_role = self.roles_verified
+                && match spec.role.as_str() {
+                    "server-lobby-host" => {
+                        !window
+                            && self.plan.kind == SessionKind::LobbyHost
+                            && &self.plan.server == spec
+                    }
+                    "client-joiner" => {
+                        window
+                            && self.plan.kind == SessionKind::Joiner
+                            && self.plan.clients.contains(spec)
+                    }
+                    _ => false,
+                };
+            checked_windows_role_control(
+                &self.plan.package,
+                spec,
+                approved_role,
+                control.is_some(),
+            )?;
+            self.spawn_role(spec, window, control)
+        }
+
+        fn spawn_role(
+            &mut self,
+            spec: &ProcessSpec,
+            window: bool,
+            #[cfg(windows)] control: Option<crate::ports::internet_control::ControllerChildStdio>,
+        ) -> Result<usize> {
             if let Some(locks) = &self.locks {
                 locks.check()?;
             }
@@ -4195,14 +4440,29 @@ mod host {
             if window && let Some(role) = self.plan.playtest {
                 args.extend(role.args(&self.plan.session_dir));
             }
+            // Controller stdout is only an anonymous pipe. Both normal log files
+            // stay empty for private traffic, including the controller's stderr.
+            #[cfg(windows)]
+            let discarded;
+            #[cfg(windows)]
+            let stdio = if let Some(control) = &control {
+                discarded = OpenOptions::new().write(true).open("NUL")?;
+                control.files(&discarded)
+            } else {
+                [&stdin, &stdout, &stderr]
+            };
+            #[cfg(unix)]
+            let stdio = [&stdin, &stdout, &stderr];
             let started = self.job.start(
                 &spec.exe,
                 &args,
                 &self.plan.session_dir,
                 &self.environment,
-                [&stdin, &stdout, &stderr],
+                stdio,
                 window,
             )?;
+            #[cfg(windows)]
+            drop(control);
             // No arguments: the host put the shutdown token into them.
             super::super::diag::session(
                 nosblox_diag::Level::Info,
@@ -4588,6 +4848,10 @@ mod host {
             self.step("verify", Self::verify_prepared)?;
             // Verify read the folder; it must still be the planned one.
             check_prepared_unchanged(self.plan)?;
+            #[cfg(windows)]
+            {
+                self.roles_verified = true;
+            }
             match self.plan.kind {
                 SessionKind::Play => self.run_play(),
                 SessionKind::LobbyHost => self.run_lobby_host(),
@@ -5085,6 +5349,8 @@ mod host {
             environment: Environment::default(),
             terminated: false,
             locks: None,
+            #[cfg(windows)]
+            roles_verified: false,
             code: None,
             stdout_offset: 0,
             line: vec![],
