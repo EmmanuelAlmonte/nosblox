@@ -82,6 +82,7 @@ mod native {
     use nosblox_core::ports::{
         internet_control::{
             ControllerFrame, ControllerIceServer, PrivateSeatBinding, TrustedControllerIce,
+            PRIVATE_GUEST_ANSWER_TIMEOUT,
         },
         session::{start_internet_guest, InternetGuestLaunch, Timeouts},
     };
@@ -526,6 +527,10 @@ mod native {
         HANDSHAKE_FAILED.into()
     }
 
+    fn guest_answer_deadline(now: Instant, lease_end: Instant) -> Instant {
+        lease_end.min(now + PRIVATE_GUEST_ANSWER_TIMEOUT)
+    }
+
     fn guest_read_backoff(code: ErrorCode, now: Instant, deadline: Instant) -> Option<Duration> {
         let delay = Duration::from_secs(3);
         (matches!(
@@ -669,7 +674,7 @@ mod native {
             )
             .await
             .map_err(|_| HANDSHAKE_FAILED)?;
-        let answer_deadline = lease_end.min(Instant::now() + Duration::from_secs(40));
+        let answer_deadline = guest_answer_deadline(Instant::now(), lease_end);
         let incoming = loop {
             if launched.inner().is_finished() {
                 launched.await.map_err(|_| HANDSHAKE_FAILED)??;
@@ -710,6 +715,15 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn guest_accepts_slow_authority_without_extending_the_signed_lease() {
+            let now = Instant::now();
+            let secs = Duration::from_secs;
+            assert_eq!(guest_answer_deadline(now, now + secs(200)), now + secs(100));
+            assert_eq!(guest_answer_deadline(now, now + secs(35)), now + secs(35));
+            assert_eq!(guest_answer_deadline(now, now), now);
+        }
 
         #[test]
         fn guest_backoff_is_only_for_transient_reads_with_time_remaining() {

@@ -14,6 +14,10 @@ const SDP_BYTES: usize = 256 * 1024;
 const MAX_SEALED_HEX: usize = 2 * (SDP_BYTES + 28);
 const MAX_CONTROL_LINE: usize = MAX_SEALED_HEX + 4096;
 
+/// Private guest answer/admission can outlast initial authority world loading.
+/// Existing signed-seat and trusted ICE deadlines still apply independently.
+pub const PRIVATE_GUEST_ANSWER_TIMEOUT: Duration = Duration::from_secs(100);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ControllerSide {
     Authority,

@@ -5717,8 +5717,10 @@ mod host {
             offer
                 .try_send(outgoing)
                 .map_err(|_| internet_controller_failed())?;
-            // The native exchange starts at its frontend, not at process creation.
-            let deadline = Instant::now() + Duration::from_secs(40);
+            // The private exchange starts at its frontend, not process creation.
+            // The owned controller also stops at the original seat/ICE expiry.
+            let deadline =
+                Instant::now() + crate::ports::internet_control::PRIVATE_GUEST_ANSWER_TIMEOUT;
             let incoming = wait_controller_frame(&mut guest, &answer, deadline)?;
             guest
                 .apply_guest_answer(incoming, deadline)
