@@ -77,27 +77,26 @@ pub(crate) async fn port_join_internet(
 
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 mod native {
-    use super::super::{PORT_PACKAGE, Ports, off_runtime, status_view};
+    use super::super::{off_runtime, status_view, Ports, PORT_PACKAGE};
     use crate::social::SocialHub;
     use nosblox_core::ports::{
         internet_control::{
             ControllerFrame, ControllerIceServer, PrivateSeatBinding, TrustedControllerIce,
         },
-        session::{InternetGuestLaunch, Timeouts, start_internet_guest},
+        session::{start_internet_guest, InternetGuestLaunch, Timeouts},
     };
     use nosblox_social::{
-        SignalService,
         signal::{
             BrokerEndpoint, InternetRole, ReceivedInvite, ReceivedInviteState, TurnCredentials,
         },
         util::unix_now,
+        ErrorCode, SignalService, SocialError,
     };
     use std::{
         path::PathBuf,
         sync::{
-            Arc, Weak,
             atomic::{AtomicBool, Ordering},
-            mpsc,
+            mpsc, Arc, Weak,
         },
         time::{Duration, Instant},
     };
@@ -105,7 +104,7 @@ mod native {
     #[cfg(windows)]
     use nosblox_core::ports::{
         secret,
-        session::{InternetAuthorityLaunch, start_internet_authority},
+        session::{start_internet_authority, InternetAuthorityLaunch},
     };
     #[cfg(windows)]
     use nosblox_social::signal::{
@@ -280,8 +279,12 @@ mod native {
     }
 
     async fn pause() -> Result<(), String> {
-        off_runtime(|| {
-            std::thread::sleep(Duration::from_millis(500));
+        pause_for(Duration::from_millis(500)).await
+    }
+
+    async fn pause_for(duration: Duration) -> Result<(), String> {
+        off_runtime(move || {
+            std::thread::sleep(duration);
             Ok(())
         })
         .await
@@ -505,6 +508,30 @@ mod native {
         Ok(())
     }
 
+    // Safe diagnostics label only the fixed step and an enum; never log a
+    // relay URL, request body, recipient, native frame or provider text.
+    enum GuestStage {
+        Grant,
+        Turn,
+        Answer,
+    }
+
+    fn guest_failure(stage: GuestStage, error: &SocialError) -> String {
+        let stage = match stage {
+            GuestStage::Grant => "grant",
+            GuestStage::Turn => "turn",
+            GuestStage::Answer => "answer",
+        };
+        eprintln!("internet-guest stage={stage} code={}", error.code.as_str());
+        HANDSHAKE_FAILED.into()
+    }
+
+    fn guest_rate_wait(code: ErrorCode, now: Instant, deadline: Instant) -> Option<Duration> {
+        let delay = Duration::from_secs(3);
+        (code == ErrorCode::RelayRateLimited && deadline.saturating_duration_since(now) > delay)
+            .then_some(delay)
+    }
+
     pub(super) async fn join(
         hub: &Arc<SocialHub>,
         invite_id: &str,
@@ -539,7 +566,7 @@ mod native {
             {
                 return Err(HANDSHAKE_FAILED.into());
             }
-            if let Some(assigned) = signal
+            match signal
                 .fetch_seat_assignment(
                     &settings.relay,
                     invite.host,
@@ -547,11 +574,18 @@ mod native {
                     &invite.package_id,
                 )
                 .await
-                .map_err(|_| HANDSHAKE_FAILED)?
             {
-                break assigned;
+                Ok(Some(assigned)) => break assigned,
+                Ok(None) => pause().await?,
+                Err(error) => {
+                    let failure = guest_failure(GuestStage::Grant, &error);
+                    let delay = guest_rate_wait(error.code, Instant::now(), grant_deadline)
+                        .ok_or(failure)?;
+                    // The original deadline and accepted invite are checked again
+                    // at the top of the loop, after the backoff and before every read.
+                    pause_for(delay).await?;
+                }
             }
-            pause().await?;
         };
         let seat = route.assignment();
         if seat.guest != identity || seat.host != invite.host || seat.invite_id != invite.invite_id
@@ -566,7 +600,7 @@ mod native {
             signal
                 .request_internet_turn(&settings.relay, &route, &settings.endpoint)
                 .await
-                .map_err(|_| HANDSHAKE_FAILED)?,
+                .map_err(|error| guest_failure(GuestStage::Turn, &error))?,
             settings.relay_only,
         )?;
         if !guest_live(&weak_hub, &signal, &invite, expires) {
@@ -643,16 +677,24 @@ mod native {
             {
                 return Err(HANDSHAKE_FAILED.into());
             }
-            if let Some(sealed) = signal
+            match signal
                 .fetch_internet_frame(&settings.relay, &mut route, InternetRole::Answer)
                 .await
-                .map_err(|_| HANDSHAKE_FAILED)?
             {
-                let seat = route.assignment();
-                break ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
-                    .map_err(|_| HANDSHAKE_FAILED)?;
+                Ok(Some(sealed)) => {
+                    let seat = route.assignment();
+                    break ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
+                        .map_err(|_| HANDSHAKE_FAILED)?;
+                }
+                Ok(None) => pause().await?,
+                Err(error) => {
+                    let failure = guest_failure(GuestStage::Answer, &error);
+                    let delay = guest_rate_wait(error.code, Instant::now(), answer_deadline)
+                        .ok_or(failure)?;
+                    // Recheck the original lease, invite and child before each read.
+                    pause_for(delay).await?;
+                }
             }
-            pause().await?;
         };
         send_answer
             .try_send(incoming)
@@ -665,6 +707,25 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn guest_backoff_is_only_for_rate_limited_reads_with_time_remaining() {
+            let now = Instant::now();
+            let delay = Duration::from_secs(3);
+            assert_eq!(
+                guest_rate_wait(ErrorCode::RelayRateLimited, now, now + delay * 2),
+                Some(delay),
+            );
+            assert_eq!(
+                guest_rate_wait(ErrorCode::RelayUnreachable, now, now + delay * 2),
+                None,
+            );
+            assert_eq!(
+                guest_rate_wait(ErrorCode::RelayRateLimited, now, now + delay),
+                None,
+            );
+            assert_eq!(guest_rate_wait(ErrorCode::RelayRateLimited, now, now), None,);
+        }
 
         #[test]
         fn backend_config_requires_explicit_https_turn_and_private_wss_selection() {
