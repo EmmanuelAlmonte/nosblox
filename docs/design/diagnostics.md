@@ -435,3 +435,17 @@ appears in the files after a full fixture flow.
   The tool merges by `ts`, prints one line per record
   (`ts host comp ev corr key=value…`) and writes the merged JSONL next to it.
 - `nosblox-diag` depends only on `serde_json`; no new package.
+
+### Desktop support preview
+
+Profile → Support can preview and copy the last 24 launcher UI activity
+events from the current app run. The preview uses a separate, memory-only
+projection: event type, UTC minute, and allowlisted severity and error code.
+It excludes free text, paths, addresses, identity or correlation IDs, and
+does not read log files or upload anything. Copy sends only the exact preview
+to the local clipboard when clicked.
+
+This is not a preview of the CLI's general `diag export` output. Offering
+that in the UI would require a separate allowlisted export boundary for each
+desktop, component and game record, with fixtures proving that sensitive
+fields and messages cannot reach the preview.
