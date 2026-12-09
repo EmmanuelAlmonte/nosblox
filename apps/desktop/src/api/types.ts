@@ -493,6 +493,8 @@ export interface PortApi {
     internetHostAvailable?(): Promise<boolean>;
     /** Host for this accepted invitation. No credentials, addresses or config cross IPC. */
     hostPortInternet?(inviteId: string, confirmed: boolean): Promise<void>;
+    /** Join the accepted Internet invite; resolves only after native admission. */
+    joinPortInternet?(inviteId: string, confirmed: boolean): Promise<void>;
     /**
      * Joins the host of a joinable BO2Rust invite. The join code never reaches this window. A
      * running game is not closed: its window moves into the friend's lobby and this PC's own
