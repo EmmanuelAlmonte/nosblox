@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Identity, PresenceView, SocialApi, SocialSnapshot } from '../api/types';
 import { contactName, untrustedText } from '../api/socialMapping';
 import { presenceErrorMessage, presenceSettingsErrorMessage, socialErrorCode } from '../api/socialErrors';
@@ -32,6 +32,8 @@ export function relayReason(error: string | null): string {
     return code && Object.hasOwn(presenceRelayTexts.reasons, code) ? presenceRelayTexts.reasons[code]! : presenceRelayTexts.fallback;
 }
 const MAX_RELAY_TEXT = 200;
+const observedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+type RelayProblem = { at: number; count: number; reasons: string[] };
 const initial: PresenceView = { appearOffline: false, contacts: [], live: false, settingsError: null };
 
 /** The one global Appear offline choice (multiplayer-m3.md D6). Used in Settings and on the friends list. */
@@ -88,6 +90,23 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
     const local = identity?.kind === 'local';
     const relays = local ? presence.relays ?? [] : [];
     const notLive = relays.filter(relay => !relay.live);
+    const owner = identity?.pubkey;
+    const previousOwner = useRef(owner);
+    const [lastRelayProblem, setLastRelayProblem] = useState<RelayProblem | null>(null);
+    // Remember only one observation for this visit; keep no URLs or raw errors in the history.
+    useEffect(() => {
+        if (previousOwner.current !== owner) {
+            previousOwner.current = owner;
+            setLastRelayProblem(null);
+            return;
+        }
+        if (loading || !local) return;
+        const failed = (presence.relays ?? []).filter(relay => !relay.live);
+        if (failed.length) setLastRelayProblem({
+            at: Date.now(), count: failed.length, reasons: [...new Set(failed.map(relay => relayReason(relay.error)))],
+        });
+    }, [owner, local, loading, presence]);
+    const recovered = local && !loading && previousOwner.current === owner && notLive.length === 0 ? lastRelayProblem : null;
     const contacts = snapshot?.contacts ?? [];
     return <section className="panel presence-settings" aria-label={presenceTexts.title}>
         <h2>{presenceTexts.title}</h2>
@@ -98,12 +117,17 @@ export function PresenceSettings({ api, identity, snapshot, revision }: { api: S
         {!identity && <p className="hint">{presenceTexts.noIdentity}</p>}
         {identity && identity.kind !== 'local' && <p className="hint">{identity.kind === 'remote' ? presenceTexts.remote : presenceTexts.readOnly}</p>}
         {local && !loading && !presence.live && <p className="hint">{presenceTexts.waiting}</p>}
-        {relays.length > 0 && <div className="presence-relays">
+        {relays.length > 0 && <section className="presence-relays" aria-label="Relay health">
+            <h3>Relay health</h3>
             <p className="hint">{presenceRelayTexts.summary(relays.length - notLive.length, relays.length)}</p>
             {notLive.length > 0 && <details><summary>{presenceRelayTexts.details(notLive.length)}</summary><ul>{notLive.map(relay =>
                 <li key={relay.url}><bdi className="mono">{untrustedText(relay.url, MAX_RELAY_TEXT)}</bdi><span className="hint">{relayReason(relay.error)}</span></li>)}</ul></details>}
             {notLive.length > 0 && <button className="small-btn" disabled={loading || busy || checking} onClick={() => void recheck()}>{presenceRelayTexts.recheck}</button>}
-        </div>}
+            {recovered && <details><summary>Last observed relay problem this visit</summary>
+                <p className="hint">{recovered.count === 1 ? '1 relay was not connected' : `${recovered.count} relays were not connected`} · <time dateTime={new Date(recovered.at).toISOString()}>{observedTime.format(recovered.at)}</time></p>
+                <ul>{recovered.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+            </details>}
+        </section>}
         {snapshot?.privateOnly && <p className="hint">Friends receive your status only through a private relay you both added.</p>}
         {busy && <p role="status">Saving online status…</p>}
         {presence.settingsError && <p className="error-text" role="alert">{presenceSettingsErrorMessage(presence.settingsError)}</p>}

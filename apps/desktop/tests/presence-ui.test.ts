@@ -258,7 +258,15 @@ describe('per-relay presence report', () => {
         expect(mounted!.input('Appear offline').props.checked).toBe(false);
         await settle(); mounted!.render();
         expect(read.mock.calls.length).toBe(before + 1);
-        expect(mounted!.html().replaceAll('&#x27;', "'")).toContain(presenceRelayTexts.summary(1, 1));
+        const html = mounted!.html().replaceAll('&#x27;', "'");
+        expect(html).toContain(presenceRelayTexts.summary(1, 1));
+        expect(html).toContain('Last observed relay problem this visit');
+        expect(html).toContain(presenceRelayTexts.reasons.RELAY_AUTH_REQUIRED);
+        expect(html).toContain('<time dateTime=');
+        expect(html).not.toContain('wss://auth.example.test');
+        mounted!.unmount(); hooks.states = []; hooks.deps = []; hooks.cleanups = []; hooks.effects = [];
+        await mountWith(view([{ url: 'wss://auth.example.test', live: true, error: null }]));
+        expect(mounted!.html()).not.toContain('Last observed relay problem this visit');
     });
     it('mock path: the relay-auth preview reports two relays with the sign-in reasons', async () => {
         const api = new MockApi(0); api.setSignalScenario('relay-auth');
