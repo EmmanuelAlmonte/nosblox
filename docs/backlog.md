@@ -77,9 +77,9 @@ lexer regression test.
 All three machines activated BO2Rust `f443a9e8`. The Windows HUD resize
 fixture passed. In the five-point Free-for-All, all three clients joined,
 spawned and returned to the shared lobby after the Pro won with five kills.
-The Air's locked desktop prevented verification of its rendered frames
-within the handoff deadline. The real HUD resize, Mac-to-Mac joins,
-launcher close and reopen, and final release push remain open.
+Emma confirmed the match result and Windows HUD alignment after resizing.
+She accepted the live result. The Air frame marker, Mac-to-Mac invites,
+and launcher close and reopen have no separate verification on this pin.
 [Candidate evidence](../MODLOG.md#hud-pin-verification-on-2026-12-09).
 
 ## Criteria

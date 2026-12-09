@@ -50,7 +50,7 @@ This table records earlier live evidence and the evidence for the current build 
 | A10 | A failed join names its real cause | SL3 typed status and failure text passed fixtures. | Check the named cause in the final live run. |
 | A11 | An invite arrives within seconds while the game runs | pass | recheck in the final live run |
 | A12 | Sleep, wake or network change | never tested | accepted limit: Stop, then Play |
-| A13 | Windows PC 1 hosts a Free-for-All match with both Macs | Passed live on `b135b2fa` on 2026-12-08. All three played through the score limit and returned to the shared lobby. PC 1 won with 30 kills. | [Match evidence](../../MODLOG.md#free-for-all-restart-on-2026-12-08). |
+| A13 | Windows PC 1 hosts a Free-for-All match with both Macs | Passed live on `f443a9e8` on 2026-12-09. Emma confirmed the five-kill score limit and match end. All three clients returned to the shared lobby. | [Match evidence](../../MODLOG.md#hud-pin-verification-on-2026-12-09). |
 
 Note on A8 (coordinator's reading, question 4 in section 12). SL1 makes the close button and
 the Quit command safe: neither can end the app silently while a game runs. It cannot catch a

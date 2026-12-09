@@ -781,6 +781,9 @@ a live display assertion, but its console was locked. Its frame marker was
 absent at the 110-second deadline. The runner now checks the lock state
 before launching. The server recorded the Pro winning with five kills at
 10:54:30 a.m. Eastern. Each client logged `CLIENT_FRONTEND_LOBBY_RETURN`
-with `level_exits=1`, and the host lobby still had seats 1, 2 and 3. The
-real HUD resize, Mac-to-Mac joins and launcher close/reopen are still open
-on this candidate.
+with `level_exits=1`, and the host lobby still had seats 1, 2 and 3. Emma
+confirmed reaching five kills, the expected match ending, and that the
+Windows HUD stayed aligned when she resized the game window. She accepted
+the live result and requested closeout. The Air frame marker remained
+absent. The current run did not include a separate Mac-to-Mac invite or
+launcher close and reopen check.
