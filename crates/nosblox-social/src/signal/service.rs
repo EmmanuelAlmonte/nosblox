@@ -3,10 +3,10 @@
 use super::live::{self, InboxSchedule, LiveInbox};
 use super::store::{SignalStore, StoredSignal};
 use super::{
-    Accepted, FlowError, HostedInvite, Inbox, InternetRole, InternetRoute, InviteBook,
-    MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState,
+    Accepted, BrokerEndpoint, FlowError, HostedInvite, Inbox, InternetRole, InternetRoute,
+    InviteBook, MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState,
     ReceivedInvite, SeatKey, SentRecord, SessionDescriptor, SignalMessage, StoredMessage,
-    Transition, WRAP_EXPIRATION_SECS, open, seal,
+    Transition, TurnCredentials, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
     ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
@@ -1381,6 +1381,29 @@ impl SignalService {
             );
         }
         Ok(())
+    }
+
+    /// Obtain a volatile TURN lease only for the current, granted private seat.
+    /// Do not hold the social operation lock while TLS is in flight: revoking
+    /// the invitation must still be able to complete during the request.
+    pub async fn request_internet_turn(
+        &self,
+        relay: &str,
+        route: &InternetRoute,
+        endpoint: &BrokerEndpoint,
+    ) -> Result<TurnCredentials> {
+        let local = self.signing_keys()?.public_key();
+        let (host, guest) = route.peers(InternetRole::Answer);
+        let peer = if local == host { guest } else { host };
+        let (keys, _) = self.internet_authority(relay, local, peer)?;
+        let credentials = route.request_turn(&self.invites(), keys, endpoint).await?;
+        let (_, now) = self.internet_authority(relay, local, peer)?;
+        if !route.allowed(&self.invites(), local, now) {
+            return Err(super::message::invalid(
+                "The private internet seat is no longer authorized.",
+            ));
+        }
+        Ok(credentials)
     }
 
     /// One bounded private-relay search using the existing authorized Nostr

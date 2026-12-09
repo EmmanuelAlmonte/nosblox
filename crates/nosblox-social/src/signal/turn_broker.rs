@@ -127,7 +127,7 @@ fn authorization(keys: &Keys, host: &str, body: &[u8], now: u64) -> Result<Zeroi
 
 impl InternetRoute {
     /// Use the request only while this device holds the verified, current granted seat.
-    pub async fn request_turn(
+    pub(in crate::signal) async fn request_turn(
         &self,
         book: &InviteBook,
         keys: &Keys,
