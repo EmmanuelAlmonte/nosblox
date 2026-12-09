@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 
 const PATH: &str = "/v1/turn-credentials";
 const AUTH_AGE: u64 = 30;
+const AUTH_FUTURE_SKEW: u64 = 5;
 const TTL: u64 = 300;
 const MAX_ACTIVE: usize = 16;
 const MAX_HEADER: usize = 8192;
@@ -97,9 +98,11 @@ impl Broker {
         let stamped = event.created_at.as_secs();
         if event.kind != Kind::Custom(27235)
             || !event.content.is_empty()
-            || stamped <= self.started
-            || stamped > now
-            || now - stamped > AUTH_AGE
+            // Reject every timestamp that a previous process could have
+            // accepted, including events within its small forward skew.
+            || stamped <= self.started.saturating_add(AUTH_FUTURE_SKEW)
+            || stamped > now.saturating_add(AUTH_FUTURE_SKEW)
+            || now.saturating_sub(stamped) > AUTH_AGE
             || event.tags.len() != 3
             || event.verify().is_err()
         {
@@ -518,7 +521,7 @@ mod tests {
         );
         assert_eq!(
             issue(
-                &authorization(&member, &target, "POST", &first, 1001),
+                &authorization(&member, &target, "POST", &first, 1006),
                 &first
             )
             .err(),
@@ -590,10 +593,59 @@ mod tests {
     }
 
     #[test]
+    fn tolerates_small_forward_clock_skew_without_admitting_a_pre_restart_event() {
+        let member = Keys::generate();
+        let existing = fixture(&member, 900);
+        let target = format!("https://{}{PATH}", existing.origin);
+        for (nonce, created) in [(5, 1002), (6, 1005)] {
+            let bytes = body(nonce, 1600);
+            assert!(
+                existing
+                    .issue(
+                        "POST",
+                        PATH,
+                        &existing.origin,
+                        &authorization(&member, &target, "POST", &bytes, created),
+                        &bytes,
+                        1000,
+                    )
+                    .is_ok()
+            );
+        }
+        let restarted = fixture(&member, 1000);
+        let bytes = body(6, 1600);
+        assert_eq!(
+            restarted
+                .issue(
+                    "POST",
+                    PATH,
+                    &restarted.origin,
+                    &authorization(&member, &target, "POST", &bytes, 1005),
+                    &bytes,
+                    1006,
+                )
+                .err(),
+            Some(Deny::Auth)
+        );
+        assert!(
+            restarted
+                .issue(
+                    "POST",
+                    PATH,
+                    &restarted.origin,
+                    &authorization(&member, &target, "POST", &bytes, 1006),
+                    &bytes,
+                    1006,
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn loopback_http_returns_no_store_credentials_on_a_signed_post_only() {
         let member = Keys::generate();
         let now = unix_now().unwrap();
-        let broker = fixture(&member, now - 5);
+        let broker = fixture(&member, now - 10);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let bytes = body(9, now + 120);
