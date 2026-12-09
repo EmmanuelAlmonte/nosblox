@@ -8,7 +8,7 @@ import { readReleasePlan, releasePackage } from '../src/api/release';
 import { readUpdates, rowFlow } from '../src/api/updates';
 import { updatesFixture } from '../src/api/fixtures';
 import type { ReleasePlan, UpdateItem } from '../src/api/types';
-import { ReleaseConsent, ReleaseFilesStep, ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseStepper, reasonText, releaseProblem, releaseSteps, type ReleaseActions } from '../src/components/ReleaseSetup';
+import { ReleaseApprovalHistory, ReleaseConsent, ReleaseFilesStep, ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseStepper, reasonText, releaseProblem, releaseSteps, type ReleaseActions } from '../src/components/ReleaseSetup';
 import { PortRemoveBody } from '../src/components/PortSetup';
 import { CheckPanel } from '../src/components/checks/CheckBadges';
 import { Cover } from '../src/components/Cover';
@@ -72,6 +72,24 @@ function cliPlan(over: Record<string, unknown> = {}): Record<string, unknown> {
 }
 const plan = (over: Record<string, unknown> = {}): ReleasePlan => readReleasePlan(cliPlan(over));
 const actions = (over: Partial<ReleaseActions> = {}): ReleaseActions => ({ setup: vi.fn(), approve: vi.fn(), remove: vi.fn(), ...over });
+
+it('shows only a validated exact release approval date, and never an inferred date', () => {
+    const row = (cliPlan().approvals as Record<string, unknown>[])[0]!;
+    const approved = { ...row, approved: true, approvedAt: 1_790_000_000, privatePath: '/private/approval.json' };
+    const markup = (value: ReleasePlan | null) => renderToStaticMarkup(React.createElement(ReleaseApprovalHistory, { plan: value }));
+    const html = markup(plan({ approvals: [approved] }));
+    expect(html).toContain('Local approval history');
+    expect(html).toContain('e'.repeat(64));
+    expect(html).toContain('Approved on this device: <time dateTime="' + new Date(1_790_000_000_000).toISOString());
+    expect(html).not.toContain('/private/approval.json');
+    for (const entry of [{ ...approved, approvedAt: undefined }, { ...approved, approvedAt: 'unix:1790000000' }, { ...approved, size: -1 }]) {
+        expect(markup(plan({ approvals: [entry] }))).toContain('Original approval time unavailable.');
+        expect(markup(plan({ approvals: [entry] }))).not.toContain('<time');
+    }
+    expect(markup(plan({ approvals: [{ ...approved, approved: false }] }))).toContain('No matching local approval recorded.');
+    expect(markup(plan({ approvalsKnown: false, digest: null, approvals: [approved] }))).not.toContain('<time');
+    expect(markup(null)).toContain('Original approval information is unavailable');
+});
 
 describe('the desktop host commands (TauriApi)', () => {
     it('port remove sends exactly the confirmed command with the saves choice, and refuses without confirmation', async () => {

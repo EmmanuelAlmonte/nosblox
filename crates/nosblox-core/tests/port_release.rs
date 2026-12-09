@@ -670,6 +670,48 @@ fn an_interrupted_unpack_is_never_trusted_and_the_next_setup_converges() {
 }
 
 #[test]
+fn selected_release_reads_only_its_original_exact_approval_times() {
+    let (fixture, package) = approved("approval-timestamps", &["--exit"]);
+    let initial = release::plan(&package, &fixture.data).unwrap();
+    assert!(!initial.approvals.is_empty());
+    let mut expected = vec![];
+    for (index, file) in initial.approvals.iter().enumerate() {
+        let path = fixture
+            .data
+            .join("approvals")
+            .join(format!("{}.json", file.sha256));
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let time = 1_790_000_000 + index as u64;
+        record["approved_at"] = format!("unix:{time}").into();
+        let saved = serde_json::to_vec(&record).unwrap();
+        fs::write(&path, &saved).unwrap();
+        expected.push((path, saved, time));
+    }
+    let selected = release::plan(&package, &fixture.data).unwrap();
+    assert_eq!(selected.stage, Stage::Ready);
+    assert_eq!(selected.digest, initial.digest);
+    for (file, (path, saved, time)) in selected.approvals.iter().zip(&expected) {
+        assert_eq!(file.approved_at, Some(*time));
+        assert_eq!(
+            fs::read(path).unwrap(),
+            *saved,
+            "planning cannot rewrite approval"
+        );
+    }
+    let json = serde_json::to_value(&selected).unwrap();
+    assert_eq!(json["approvals"][0]["approvedAt"], expected[0].2);
+    let (path, saved, _) = &expected[0];
+    let mut wrong: serde_json::Value = serde_json::from_slice(saved).unwrap();
+    wrong["artifact"]["size"] = (selected.approvals[0].size + 1).into();
+    fs::write(path, serde_json::to_vec(&wrong).unwrap()).unwrap();
+    assert_eq!(
+        code(release::plan(&package, &fixture.data)),
+        "APPROVAL_MISMATCH"
+    );
+}
+
+#[test]
 fn a_new_hash_needs_a_new_approval() {
     let (fixture, package) = approved("new-hash", &["--exit"]);
     assert_eq!(
@@ -698,6 +740,12 @@ fn a_new_hash_needs_a_new_approval() {
         .collect();
     // The unchanged library keeps its approval; the new program needs one.
     assert_eq!(pending, [format!("win/{EXE}")]);
+    assert!(
+        plan.approvals
+            .iter()
+            .all(|file| file.approved == file.approved_at.is_some())
+    );
+
     // Pinned-release Play is Windows-only; plan/setup/approval remain portable.
     #[cfg(windows)]
     assert_eq!(
