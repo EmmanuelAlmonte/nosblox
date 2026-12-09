@@ -26,7 +26,8 @@ Add `--preflight` to check the three apps, identities, approved builds and
 Windows firewall without opening a game. A full run checks the firewall again
 afterward. It refuses to replace a running game.
 
-Add `--mode free-for-all` to play Free-for-All. The default is Domination.
+Add `--mode free-for-all` to play Free-for-All to five kills, the lowest score
+limit in the pinned build. The default mode is Domination.
 
 PC 1 hosts a fresh Custom Games lobby and sends both Macs real Nosblox invites.
 Each Mac accepts only its designated invite from PC 1, opens its background

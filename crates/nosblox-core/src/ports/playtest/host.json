@@ -17,6 +17,7 @@
     {"op":"step","down":true,"count":"@mode_row@"},
     {"op":"expect_focus","index":"@mode_row@"},
     {"op":"activate"},
+    "@rules@",
     {"op":"escape"},
     {"op":"expect_screen","screen":"Lobby"},
     {"op":"expect_players","count":3,"timeout_ms":180000},

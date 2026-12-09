@@ -2,7 +2,7 @@
 use super::session::{SessionKind, SessionPlan};
 use crate::{Error, Result, util};
 use serde::{Deserialize, Serialize};
-use std::{net::Ipv4Addr, path::Path, str::FromStr};
+use std::{borrow::Cow, net::Ipv4Addr, path::Path, str::FromStr};
 
 pub const CAPTURED: &str = "playtest-captured.marker";
 pub const START_GATE: &str = "playtest-start.marker";
@@ -63,15 +63,32 @@ impl Role {
     }
 
     pub(super) fn write_script(self, session: &Path) -> Result<()> {
-        let path = session.join(SCRIPT);
-        let mode_row = match self {
-            Self::Host => "2", // Domination
-            Self::HostFreeForAll => "1",
-            Self::Guest => return util::atomic_write(&path, include_bytes!("playtest/guest.json")),
+        util::atomic_write(&session.join(SCRIPT), self.script().as_bytes())
+    }
+
+    fn script(self) -> Cow<'static, str> {
+        let (mode_row, rules) = match self {
+            Self::Host => ("2", ""), // Domination
+            // Edit Game Rules follows Change Game Mode. The pinned Free-for-All
+            // default is 30, and moving left five times sets the lowest limit, 5.
+            Self::HostFreeForAll => (
+                "1",
+                r#"{"op":"expect_screen","screen":"SetupGame"},
+                {"op":"step","down":true},
+                {"op":"expect_focus","index":2},
+                {"op":"activate"},
+                {"op":"expect_screen","screen":"Rules"},
+                {"op":"cycle","setting":"score_limit","steps":-5},
+                {"op":"escape"},
+                {"op":"expect_screen","screen":"SetupGame"},"#,
+            ),
+            Self::Guest => return include_str!("playtest/guest.json").into(),
         };
         // The pinned catalog lists Team Deathmatch, Free-for-All, then Domination.
-        let script = include_str!("playtest/host.json").replace("\"@mode_row@\"", mode_row);
-        util::atomic_write(&path, script.as_bytes())
+        include_str!("playtest/host.json")
+            .replace("\"@mode_row@\"", mode_row)
+            .replace("\"@rules@\",", rules)
+            .into()
     }
 
     pub(super) fn args(self, session: &Path) -> Vec<std::ffi::OsString> {
@@ -88,5 +105,25 @@ impl Role {
             ]);
         }
         args
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn only_the_free_for_all_playtest_lowers_the_score_limit() {
+        for (role, expected) in [(Role::Host, None), (Role::HostFreeForAll, Some(-5))] {
+            let script: Value = serde_json::from_str(&role.script()).unwrap();
+            let steps = script["steps"].as_array().unwrap();
+            let expected =
+                expected.map(|steps| json!({"op":"cycle", "setting":"score_limit", "steps":steps}));
+            assert_eq!(
+                steps.iter().find(|step| step["op"] == "cycle"),
+                expected.as_ref()
+            );
+        }
     }
 }
