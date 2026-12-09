@@ -2,17 +2,18 @@
 
 Original AI-generated environment covers: [art provenance, prompts and hashes](art-provenance.md); no third-party game artwork is included.
 
-Generated from the installed npm manifests and offline Cargo metadata on 2026-10-05.
+Generated from installed npm manifests and offline Cargo metadata.
+The npm inventory was refreshed on 2026-12-09.
 Includes build/dev dependencies; not every dependency is part of the shipped UI.
 The all-platform lockfiles can include uninstalled target-specific packages.
 Full licence/NOTICE texts found in dependency roots follow; identical texts are grouped.
 Licences not found in package roots are not claimed to be copied here. Registry sources retain their licences.
 
-## npm: 153 installed packages
+## npm: 154 installed packages
 
 | Package | Version | Declared licence |
 |---|---|---|
-| @esbuild/win32-x64 | 0.27.7 | MIT |
+| @esbuild/win32-x64 | 0.28.2 | MIT |
 | @eslint-community/eslint-utils | 4.10.1 | MIT |
 | @eslint-community/regexpp | 4.12.2 | MIT |
 | @eslint/config-array | 0.21.2 | Apache-2.0 |
@@ -49,13 +50,13 @@ Licences not found in package roots are not claimed to be copied here. Registry 
 | @typescript-eslint/typescript-estree | 8.71.1 | MIT |
 | @typescript-eslint/utils | 8.71.1 | MIT |
 | @typescript-eslint/visitor-keys | 8.71.1 | MIT |
-| @vitest/expect | 4.0.18 | MIT |
-| @vitest/mocker | 4.0.18 | MIT |
-| @vitest/pretty-format | 4.0.18 | MIT |
-| @vitest/runner | 4.0.18 | MIT |
-| @vitest/snapshot | 4.0.18 | MIT |
-| @vitest/spy | 4.0.18 | MIT |
-| @vitest/utils | 4.0.18 | MIT |
+| @vitest/expect | 4.1.12 | MIT |
+| @vitest/mocker | 4.1.12 | MIT |
+| @vitest/pretty-format | 4.1.12 | MIT |
+| @vitest/runner | 4.1.12 | MIT |
+| @vitest/snapshot | 4.1.12 | MIT |
+| @vitest/spy | 4.1.12 | MIT |
+| @vitest/utils | 4.1.12 | MIT |
 | acorn | 8.19.0 | MIT |
 | acorn-jsx | 5.3.2 | MIT |
 | ajv | 6.15.0 | MIT |
@@ -72,12 +73,13 @@ Licences not found in package roots are not claimed to be copied here. Registry 
 | color-convert | 2.0.1 | MIT |
 | color-name | 1.1.4 | MIT |
 | concat-map | 0.0.1 | MIT |
+| convert-source-map | 2.0.0 | MIT |
 | cross-spawn | 7.0.6 | MIT |
 | csstype | 3.2.3 | MIT |
 | debug | 4.4.3 | MIT |
 | deep-is | 0.1.4 | MIT |
-| es-module-lexer | 1.7.0 | MIT |
-| esbuild | 0.27.7 | MIT |
+| es-module-lexer | 2.3.2 | MIT |
+| esbuild | 0.28.2 | MIT |
 | escape-string-regexp | 4.0.0 | MIT |
 | eslint | 9.39.2 | MIT |
 | eslint-scope | 8.4.0 | BSD-2-Clause |
@@ -147,7 +149,7 @@ Licences not found in package roots are not claimed to be copied here. Registry 
 | siginfo | 2.0.0 | ISC |
 | source-map-js | 1.2.2 | BSD-3-Clause |
 | stackback | 0.0.2 | MIT |
-| std-env | 3.10.0 | MIT |
+| std-env | 4.3.0 | MIT |
 | strip-json-comments | 3.1.1 | MIT |
 | supports-color | 7.2.0 | MIT |
 | tinybench | 2.9.0 | MIT |
@@ -159,8 +161,8 @@ Licences not found in package roots are not claimed to be copied here. Registry 
 | typescript | 5.9.3 | Apache-2.0 |
 | typescript-eslint | 8.71.1 | MIT |
 | uri-js | 4.4.1 | BSD-2-Clause |
-| vite | 7.3.1 | MIT |
-| vitest | 4.0.18 | MIT |
+| vite | 7.3.8 | MIT |
+| vitest | 4.1.12 | MIT |
 | which | 2.0.2 | ISC |
 | why-is-node-running | 2.3.0 | MIT |
 | word-wrap | 1.2.5 | MIT |
@@ -1418,7 +1420,7 @@ software or this license, under any kind of legal claim._**
 
 ### Text 17
 
-@vitest/expect@4.0.18, @vitest/mocker@4.0.18, @vitest/pretty-format@4.0.18, @vitest/runner@4.0.18, @vitest/snapshot@4.0.18, @vitest/spy@4.0.18, @vitest/utils@4.0.18
+@vitest/expect@4.1.12, @vitest/mocker@4.1.12, @vitest/pretty-format@4.1.12, @vitest/runner@4.1.12, @vitest/snapshot@4.1.12, @vitest/spy@4.1.12, @vitest/utils@4.1.12
 
 ```text
 MIT License
@@ -2093,7 +2095,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ### Text 34
 
-es-module-lexer@1.7.0
+es-module-lexer@2.3.2
 
 ```text
 MIT License
@@ -2110,7 +2112,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### Text 35
 
-esbuild@0.27.7
+esbuild@0.28.2
 
 ```text
 MIT License
@@ -3967,7 +3969,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Text 72
 
-std-env@3.10.0
+std-env@4.3.0
 
 ```text
 MIT License
@@ -4186,7 +4188,7 @@ The views and conclusions contained in the software and documentation are those 
 
 ### Text 79
 
-vite@7.3.1
+vite@7.3.8
 
 ```text
 # Vite core license
@@ -5276,7 +5278,7 @@ Repository: https://github.com/lydell/js-tokens
 ## launch-editor, launch-editor-middleware
 License: MIT
 By: Evan You
-Repositories: https://github.com/yyx990803/launch-editor, https://github.com/yyx990803/launch-editor
+Repositories: https://github.com/vitejs/launch-editor, https://github.com/vitejs/launch-editor
 
 > The MIT License (MIT)
 >
@@ -6313,7 +6315,7 @@ Repository: https://github.com/websockets/ws
 
 ### Text 80
 
-vitest@4.0.18
+vitest@4.1.12
 
 ```text
 # Vitest core license
@@ -6372,6 +6374,13 @@ Repository: git+https://github.com/antfu/install-pkg.git
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+---------------------------------------
+
+## @bomb.sh/tab
+License: MIT
+By: Bombshell Authors
+Repository: git+https://github.com/bombshell-dev/tab.git
 
 ---------------------------------------
 
@@ -6511,6 +6520,35 @@ Repository: git+https://github.com/sinonjs/fake-timers.git
 
 ---------------------------------------
 
+## acorn
+License: MIT
+By: Marijn Haverbeke, Ingvar Stepanyan, Adrian Heine
+Repository: https://github.com/acornjs/acorn.git
+
+> MIT License
+>
+> Copyright (C) 2012-2022 by various contributors (see AUTHORS)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
 ## acorn-walk
 License: MIT
 By: Marijn Haverbeke, Ingvar Stepanyan, Adrian Heine
@@ -6645,7 +6683,7 @@ Repository: lydell/js-tokens
 
 > The MIT License (MIT)
 >
-> Copyright (c) 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024 Simon Lydell
+> Copyright (c) 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Simon Lydell
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
@@ -6924,6 +6962,90 @@ Repository: git+https://github.com/antfu/strip-literal.git
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+---------------------------------------
+
+## tinyhighlight
+License: MIT
+Repository: git+https://github.com/tinylibs/tinyhighlight.git
+
+> # Tinyhighlight core license
+>
+> MIT License
+>
+> Copyright (c) 2023 Tinylibs
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+>
+> # Additionaly Tinyhighlight modifies code with the following licenses:
+>
+> MIT
+>
+> ## @babel/highlight
+>
+> MIT License
+>
+> Copyright (c) 2014-present Sebastian McKenzie and other contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining
+> a copy of this software and associated documentation files (the
+> "Software"), to deal in the Software without restriction, including
+> without limitation the rights to use, copy, modify, merge, publish,
+> distribute, sublicense, and/or sell copies of the Software, and to
+> permit persons to whom the Software is furnished to do so, subject to
+> the following conditions:
+>
+> The above copyright notice and this permission notice shall be
+> included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+> EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+> MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+> LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+> OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+> WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+>
+> ## @babel/helper-validator-identifier
+>
+> MIT License
+>
+> Copyright (c) 2014-present Sebastian McKenzie and other contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining
+> a copy of this software and associated documentation files (the
+> "Software"), to deal in the Software without restriction, including
+> without limitation the rights to use, copy, modify, merge, publish,
+> distribute, sublicense, and/or sell copies of the Software, and to
+> permit persons to whom the Software is furnished to do so, subject to
+> the following conditions:
+>
+> The above copyright notice and this permission notice shall be
+> included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+> EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+> MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+> LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+> OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+> WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---------------------------------------
 
@@ -15789,4 +15911,34 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+```
+
+### Text 221
+
+convert-source-map@2.0.0
+
+```text
+Copyright 2013 Thorsten Lorenz.
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
 ```

@@ -54,6 +54,18 @@ hashes and enforce the blocklist. A real Windows rebuild activated and
 launched through the supervisor on loopback without confirmation flags.
 [Build workflow](design/ports-m4.md#p43-runtime-build-and-verification).
 
+### Frontend dependency security
+
+Emma approved the 14 Windows npm patch archives on 2026-12-09. Vite 7.3.8,
+Vitest and its mocking package 4.1.12, and esbuild 0.28.2 were installed
+offline with install scripts disabled. The full Windows automated suite
+passed, including 1,582 frontend tests and both firewall audits.
+
+The two-week minimum still blocks cross-spawn 7.1.1 and minimatch 11.0.10.
+Recheck those fixes after December 12 and December 14, respectively.
+Socket reported no malware alerts for the 14 approved packages. Its
+potential vulnerability alert for es-module-lexer 2.3.2 remains unconfirmed.
+
 ## Criteria
 
 | ID | Criterion | Depends on | Status | Evidence |
