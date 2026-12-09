@@ -15,6 +15,7 @@ pub mod control;
 mod diag;
 pub mod firewall;
 pub mod ingame;
+pub mod internet_control;
 pub mod join;
 pub mod playtest;
 pub mod prepared;
