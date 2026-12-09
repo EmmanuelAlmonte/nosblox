@@ -492,7 +492,7 @@ export interface PortApi {
     /** Native deployment capability only; examples and unsupported builds need not expose it. */
     internetHostAvailable?(): Promise<boolean>;
     /** Host for this accepted invitation. No credentials, addresses or config cross IPC. */
-    hostPortInternet?(inviteId: string, confirmed: boolean): Promise<void>;
+    hostPortInternet?(inviteId: string, confirmed: boolean, secondInviteId?: string): Promise<number | void>;
     /** Join the accepted Internet invite; resolves only after native admission. */
     joinPortInternet?(inviteId: string, confirmed: boolean): Promise<void>;
     /**

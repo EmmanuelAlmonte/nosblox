@@ -470,9 +470,9 @@ export class TauriApi implements LauncherApi, DataCache {
     internetHostAvailable(): Promise<boolean> {
         return this.invoke<unknown>('port_internet_host_available').then(value => value === true, () => false);
     }
-    hostPortInternet(inviteId: string, confirmed: boolean): Promise<void> {
+    hostPortInternet(inviteId: string, confirmed: boolean, secondInviteId?: string): Promise<number> {
         if (confirmed !== true) return Promise.reject(new Error('CONFIRM_REQUIRED: confirm Internet hosting first.'));
-        return this.afterPort(PORT_ID, () => this.invoke<void>('port_host_internet', { inviteId, confirmed: true }))();
+        return this.afterPort(PORT_ID, () => this.invoke<number>('port_host_internet', { inviteId, confirmed: true, secondInviteId }))();
     }
     joinPortInternet(inviteId: string, confirmed: boolean): Promise<void> {
         if (confirmed !== true) return Promise.reject(new Error('CONFIRM_REQUIRED: confirm Internet joining first.'));

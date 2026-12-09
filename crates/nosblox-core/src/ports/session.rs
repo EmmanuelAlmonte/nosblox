@@ -3037,6 +3037,36 @@ pub fn start_internet_authority(
     controller: InternetAuthorityLaunch,
 ) -> Result<LaunchReport> {
     controller.check()?;
+    start_internet_host(
+        data_dir,
+        game_dir,
+        timeouts,
+        ProvisionedInternet::Authority(controller),
+        "private-stdio-v1",
+    )
+}
+
+/// Host exactly two independently accepted seats in the same authority.
+#[cfg(windows)]
+pub fn start_internet_group(
+    data_dir: &Path,
+    game_dir: Option<&Path>,
+    timeouts: Timeouts,
+    controllers: [InternetAuthorityLaunch; 2],
+) -> Result<LaunchReport> {
+    let controller = ProvisionedInternet::Group(controllers);
+    controller.check()?;
+    start_internet_host(data_dir, game_dir, timeouts, controller, "private-stdio-v2")
+}
+
+#[cfg(windows)]
+fn start_internet_host(
+    data_dir: &Path,
+    game_dir: Option<&Path>,
+    timeouts: Timeouts,
+    controller: ProvisionedInternet,
+    mode: &'static str,
+) -> Result<LaunchReport> {
     let package = internet_runtime_package()?;
     let mut plan = plan_checked(
         &package,
@@ -3065,8 +3095,8 @@ pub fn start_internet_authority(
     }
     plan.server
         .args
-        .extend(["--internet-control".into(), "private-stdio-v1".into()]);
-    start_internet_role(data_dir, plan, ProvisionedInternet::Authority(controller))
+        .extend(["--internet-control".into(), mode.into()]);
+    start_internet_role(data_dir, plan, controller)
 }
 
 /// In-process receipt of an authenticated v2 guest seat. The provider routes
@@ -3096,6 +3126,7 @@ impl InternetGuestLaunch {
 #[cfg(windows)]
 enum ProvisionedInternet {
     Authority(InternetAuthorityLaunch),
+    Group([InternetAuthorityLaunch; 2]),
     Guest(InternetGuestLaunch),
 }
 
@@ -3104,6 +3135,19 @@ impl ProvisionedInternet {
     fn check(&self) -> Result<()> {
         match self {
             Self::Authority(authority) => authority.check(),
+            Self::Group([first, second]) => {
+                if first.binding.session != second.binding.session
+                    || first.binding.slot != 0
+                    || second.binding.slot != 1
+                    || first.binding.guest_signer == second.binding.guest_signer
+                    || first.binding.key == second.binding.key
+                    || first.join_code != second.join_code
+                {
+                    return Err(internet_controller_failed());
+                }
+                first.check()?;
+                second.check()
+            }
             Self::Guest(guest) => guest.check(),
         }
     }
@@ -4131,10 +4175,11 @@ fn checked_windows_role_control(
         || !verified_planned_role
         || !private_pipe
         || flags != 1
-        || !spec
-            .args
-            .windows(2)
-            .any(|p| p[0] == "--internet-control" && p[1] == "private-stdio-v1")
+        || !spec.args.windows(2).any(|p| {
+            p[0] == "--internet-control"
+                && (p[1] == "private-stdio-v1"
+                    || (spec.role == "server-lobby-host" && p[1] == "private-stdio-v2"))
+        })
         || !expected.is_some_and(|flags| {
             flags
                 .iter()
@@ -5324,7 +5369,7 @@ mod host {
                         .ok_or_else(internet_controller_failed)?
                         .canonicalize()?;
                     let (spec, path) = match controller {
-                        ProvisionedInternet::Authority(_) => {
+                        ProvisionedInternet::Authority(_) | ProvisionedInternet::Group(_) => {
                             (&host.plan.server, "release/t6-session.exe")
                         }
                         ProvisionedInternet::Guest(_) => (
@@ -5367,6 +5412,7 @@ mod host {
                         ProvisionedInternet::Authority(authority) => {
                             self.run_internet_authority(authority)
                         }
+                        ProvisionedInternet::Group(group) => self.run_internet_group(group),
                         ProvisionedInternet::Guest(guest) => self.run_internet_guest(guest),
                     };
                 }
@@ -5552,6 +5598,127 @@ mod host {
                         .poll_lease()
                         .map_err(|_| internet_controller_failed())
                 }
+            })
+        }
+
+        #[cfg(windows)]
+        fn run_internet_group(&mut self, mut seats: [InternetAuthorityLaunch; 2]) -> Result<()> {
+            use crate::ports::internet_control::{
+                AuthorityOffer, ControllerLease, OwnedInternetGroup,
+            };
+            use std::sync::mpsc::TryRecvError;
+
+            let lobby = self
+                .plan
+                .lobby
+                .clone()
+                .ok_or_else(internet_controller_failed)?;
+            if self.plan.kind != SessionKind::LobbyHost || lobby.bind != Ipv4Addr::LOCALHOST {
+                return Err(internet_controller_failed());
+            }
+            let stop = self.plan.shutdown_file.clone();
+            let running = || !stop.exists();
+            let mut deadlines = [Instant::now(); 2];
+            for (seat, deadline) in seats.iter().zip(&mut deadlines) {
+                *deadline = seat
+                    .binding
+                    .deadline()
+                    .ok_or_else(internet_controller_failed)?
+                    .min(seat.ice.expires);
+            }
+            let code = std::mem::take(&mut seats[0].join_code);
+            seats[1].join_code.clear();
+            self.code = Some(code.clone());
+            secret::create_user_only(&lobby.host_token_file, random_token()?.as_bytes())?;
+            secret::create_user_only(&lobby.join_code_file, code.as_bytes())?;
+            secret::ensure_user_only_dir(&self.plan.session_dir.join(secret::CONTROL_DIR))?;
+            self.write_userinfo()?;
+            let server = self.plan.server.clone();
+            let job = Job::open(&self.plan.job_name)?.ok_or_else(internet_controller_failed)?;
+            let startup = Duration::from_millis(self.plan.ready_timeout_ms);
+            let mut group = OwnedInternetGroup::start(
+                ControllerLease {
+                    session: seats[0].binding.session.clone(),
+                    slot: 0,
+                    expires: deadlines[0].max(deadlines[1]),
+                    is_live: &running,
+                },
+                startup,
+                |stdio| {
+                    let index = self
+                        .spawn_with_private_stdio(&server, false, Some(stdio))
+                        .map_err(|_| std::io::Error::other("Private authority spawn failed."))?;
+                    self.server = Some(index);
+                    Ok(Box::new(move || {
+                        let _ = job.terminate();
+                    }))
+                },
+            )
+            .map_err(|_| internet_controller_failed())?;
+            let ready = self.step("ready", Self::await_ready)?;
+            self.state.server = Some(ready.address.to_string());
+            self.write_launch(ready.address, &ready.baseline)?;
+            self.step("clients", Self::start_clients)?;
+            self.state.phase = Phase::Ready;
+            self.save();
+
+            let mut active = [true; 2];
+            let mut offered = [false; 2];
+            self.supervise(|| {
+                if stop.exists() {
+                    return Ok(());
+                }
+                let now = Instant::now();
+                let operation = now + Duration::from_secs(1);
+                for (slot, seat) in seats.iter_mut().enumerate() {
+                    if !active[slot] {
+                        continue;
+                    }
+                    if now >= deadlines[slot] || !(seat.seat_is_live)() {
+                        active[slot] = false;
+                        group
+                            .revoke(slot as u8, operation)
+                            .map_err(|_| internet_controller_failed())?;
+                    } else if !offered[slot] {
+                        match seat.offer.try_recv() {
+                            Ok(frame) => {
+                                let offer = AuthorityOffer {
+                                    frame,
+                                    expires_at: seat.binding.expires_at,
+                                    guest_signer: seat.binding.guest_signer.clone(),
+                                    key: std::mem::take(&mut seat.binding.key),
+                                };
+                                group
+                                    .offer(slot as u8, offer, &seat.ice, operation)
+                                    .map_err(|_| internet_controller_failed())?;
+                                offered[slot] = true;
+                            }
+                            Err(TryRecvError::Disconnected) => {
+                                active[slot] = false;
+                                group
+                                    .revoke(slot as u8, operation)
+                                    .map_err(|_| internet_controller_failed())?;
+                            }
+                            Err(TryRecvError::Empty) => {}
+                        }
+                    }
+                }
+                if !active.into_iter().any(|seat| seat) {
+                    return Err(internet_controller_failed());
+                }
+                if let Some((slot, frame)) = group
+                    .poll_reply()
+                    .map_err(|_| internet_controller_failed())?
+                {
+                    let index = usize::from(slot);
+                    if active[index] && seats[index].answer.try_send(frame).is_err() {
+                        active[index] = false;
+                        group
+                            .revoke(slot, operation)
+                            .map_err(|_| internet_controller_failed())?;
+                    }
+                }
+                Ok(())
             })
         }
 

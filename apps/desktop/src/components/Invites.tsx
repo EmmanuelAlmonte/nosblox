@@ -192,6 +192,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const notifyRef = useRef(notify); notifyRef.current = notify;
     const [internetAvailable, setInternetAvailable] = useState(false);
     const [confirmInternet, setConfirmInternet] = useState<{ id: string; role: 'host' | 'join' } | null>(null);
+    const [secondGuest, setSecondGuest] = useState('');
     const [internetStatus, setInternetStatus] = useState<{ id: string; role: 'host' | 'join'; state: 'connecting' | 'started' | 'failed'; message: string } | null>(null);
     const internetPending = useRef(false);
     const clock = useMinuteClock();
@@ -335,6 +336,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const canJoinInternet = (invite: ReceivedInvite) => canAct && internetAvailable && Boolean(api.joinPortInternet)
         && invite.packageId === PORT_ID && invite.state.state === 'accepted' && receivedDeadline(invite) > nowSec;
     const hostInvite = confirmInternet?.role === 'host' ? outgoing.current.find(invite => invite.inviteId === confirmInternet.id && canHostInternet(invite)) : undefined;
+    const additionalGuests = hostInvite ? outgoing.current.filter(invite => invite.inviteeNpub !== hostInvite.inviteeNpub && canHostInternet(invite)) : [];
+    const secondInvite = additionalGuests.find(invite => invite.inviteId === secondGuest);
     const joinInvite = confirmInternet?.role === 'join' ? incoming.current.find(invite => invite.inviteId === confirmInternet.id && canJoinInternet(invite)) : undefined;
     const internetActionDisabled = (id: string, role: 'host' | 'join') => busy || internetPending.current
         || (internetStatus?.id === id && internetStatus.role === role && internetStatus.state === 'started');
@@ -343,16 +346,25 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         if (!confirmInternet || internetPending.current || working.current) return;
         const role = confirmInternet.role;
         const deadline = role === 'host' ? hostInvite?.expiresAt : joinInvite && receivedDeadline(joinInvite);
-        if (!deadline || deadline <= Math.floor(Date.now() / 1000)) return;
+        const now = Math.floor(Date.now() / 1000);
+        if (!deadline || deadline <= now || (role === 'host' && secondGuest && (!secondInvite || secondInvite.expiresAt <= now))) return;
         const id = confirmInternet.id;
         const request = session.current;
         internetPending.current = true;
-        setInternetStatus({ id, role, state: 'connecting', message: role === 'host' ? 'Waiting for your friend to connect…' : 'Connecting to your friend’s Internet session…' });
+        setInternetStatus({ id, role, state: 'connecting', message: role === 'host' ? (secondInvite ? 'Waiting for both friends to connect…' : 'Waiting for your friend to connect…') : 'Connecting to your friend’s Internet session…' });
         try {
-            if (role === 'host' && api.hostPortInternet) await api.hostPortInternet(id, true);
-            else if (role === 'join' && api.joinPortInternet) await api.joinPortInternet(id, true);
+            let message = 'Joined your friend’s Internet session.';
+            if (role === 'host' && api.hostPortInternet) {
+                if (secondInvite) {
+                    const seats = await api.hostPortInternet(id, true, secondInvite.inviteId);
+                    message = seats === 2 ? 'Internet host started. Waiting for both friends to join in-game.' : 'Internet host started, but only one friend received a connection response.';
+                } else {
+                    await api.hostPortInternet(id, true);
+                    message = 'Internet host started. Waiting for your friend to join in-game.';
+                }
+            } else if (role === 'join' && api.joinPortInternet) await api.joinPortInternet(id, true);
             else throw new Error('INTERNET_PLATFORM:');
-            if (request === session.current) setInternetStatus({ id, role, state: 'started', message: role === 'host' ? 'Internet host started. Waiting for your friend to join in-game.' : 'Joined your friend’s Internet session.' });
+            if (request === session.current) setInternetStatus({ id, role, state: 'started', message });
         } catch (error) {
             if (request === session.current) setInternetStatus({ id, role, state: 'failed', message: internetError(error, role) });
         } finally {
@@ -412,14 +424,20 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const automatic = invite.packageId === PORT_ID;
                 return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{canHostInternet(invite) && <button className="small-btn" disabled={internetActionDisabled(invite.inviteId, 'host')} onClick={() => setConfirmInternet({ id: invite.inviteId, role: 'host' })}>Host over the internet</button>}{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
+                    {canAct && <div className="actions">{canHostInternet(invite) && <button className="small-btn" disabled={internetActionDisabled(invite.inviteId, 'host')} onClick={() => { setSecondGuest(''); setConfirmInternet({ id: invite.inviteId, role: 'host' }); }}>Host over the internet</button>}{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
                 </li>;
             })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
         </>}
         {internetStatus && <p className={internetStatus.state === 'failed' ? 'error-text' : 'hint'} role={internetStatus.state === 'failed' ? 'alert' : 'status'}>{internetStatus.message}</p>}
         {hostInvite && <Dialog title="Host over the internet?" onClose={() => setConfirmInternet(null)}>
             <p>Start a private BO2Rust session for <bdi>{person(hostInvite.invitee, hostInvite.inviteeNpub)}</bdi>. They’ll need to join from their own device.</p>
-            <div className="actions"><button className="btn btn-play" disabled={busy} onClick={() => void startInternet()}>Host over the internet</button><button className="btn" onClick={() => setConfirmInternet(null)}>Cancel</button></div>
+            {additionalGuests.length > 0 && <label>Second guest (optional)
+                <select value={secondGuest} onChange={event => setSecondGuest(event.currentTarget.value)}>
+                    <option value="">No second guest</option>
+                    {additionalGuests.map(invite => <option key={invite.inviteId} value={invite.inviteId}>{person(invite.invitee, invite.inviteeNpub)}</option>)}
+                </select>
+            </label>}
+            <div className="actions"><button className="btn btn-play" disabled={busy || Boolean(secondGuest && !secondInvite)} onClick={() => void startInternet()}>Host over the internet</button><button className="btn" onClick={() => setConfirmInternet(null)}>Cancel</button></div>
         </Dialog>}
         {joinInvite && <Dialog title="Join over the internet?" onClose={() => setConfirmInternet(null)}>
             <p>Connect to <bdi>{person(joinInvite.host, joinInvite.hostNpub)}</bdi>’s private BO2Rust session. They need to choose “Host over the internet” on their device.</p>

@@ -128,13 +128,29 @@ impl ControllerReplies {
         session: String,
         slot: u8,
     ) -> io::Result<Self> {
-        let (tx, rx) = mpsc::sync_channel(1);
+        Self::watch_slots(
+            stdout,
+            side,
+            session,
+            1_u8.checked_shl(slot.into()).ok_or_else(invalid)?,
+            1,
+        )
+    }
+
+    fn watch_slots(
+        stdout: File,
+        side: ControllerSide,
+        session: String,
+        slots: u8,
+        capacity: usize,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(capacity);
         std::thread::Builder::new()
             .name("bo2-controller-output".into())
             .spawn(move || {
                 let mut reader = BufReader::new(stdout);
                 loop {
-                    match read_controller_output(&mut reader, side, &session, slot) {
+                    match read_controller_slots(&mut reader, side, &session, slots) {
                         Ok(Some(ControllerOutput::OrdinaryOutput)) => {}
                         Ok(Some(response)) => {
                             if tx.send(Ok(response)).is_err() {
@@ -401,8 +417,15 @@ impl<'a> OwnedInternetAuthority<'a> {
             relay_only: config.relay_only,
         })
         .map_err(|_| invalid())?;
-        let mut owned =
-            Self::start_pipe(ControllerSide::Guest, lease, expires, body, deadline, spawn)?;
+        let mut owned = Self::start_pipe(
+            ControllerSide::Guest,
+            lease,
+            expires,
+            body,
+            deadline,
+            None,
+            spawn,
+        )?;
         match owned.receive_until(deadline)? {
             ControllerOutput::Frame(offer) => Ok((owned, offer)),
             _ => Err(invalid()),
@@ -468,6 +491,7 @@ impl<'a> OwnedInternetAuthority<'a> {
             expires,
             body,
             startup_deadline,
+            None,
             spawn,
         )?;
         match owned.receive_until(startup_deadline)? {
@@ -482,6 +506,7 @@ impl<'a> OwnedInternetAuthority<'a> {
         expires: Instant,
         mut body: Vec<u8>,
         deadline: Instant,
+        group_slots: Option<u8>,
         spawn: impl FnOnce(ControllerChildStdio) -> io::Result<Box<dyn FnOnce() + 'a>>,
     ) -> io::Result<Self> {
         if body.len() > 4095 || Instant::now() >= deadline.min(expires) || !(lease.is_live)() {
@@ -489,7 +514,11 @@ impl<'a> OwnedInternetAuthority<'a> {
         }
         body.push(b'\n');
         let (stdin, stdout, child_ends) = ControllerChildStdio::anonymous()?;
-        let replies = ControllerReplies::watch(stdout, side, lease.session.clone(), lease.slot)?;
+        let replies = if let Some(slots) = group_slots {
+            ControllerReplies::watch_slots(stdout, side, lease.session.clone(), slots, 2)?
+        } else {
+            ControllerReplies::watch(stdout, side, lease.session.clone(), lease.slot)?
+        };
         let cleanup = spawn(child_ends)?;
         let mut owned = Self {
             stdin: Some(stdin),
@@ -570,6 +599,165 @@ impl Drop for OwnedInternetAuthority<'_> {
     }
 }
 
+/// Owns one two-guest v2 authority. Each answer can be delivered only once
+/// to its matching offered slot; a revoked slot cannot be issued again.
+#[cfg(windows)]
+pub(crate) struct OwnedInternetGroup<'a> {
+    pipe: OwnedInternetAuthority<'a>,
+    seats: [GroupSeat; 2],
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+enum GroupSeat {
+    #[default]
+    Empty,
+    Waiting(String),
+    Answered(String),
+    Revoked,
+}
+
+#[cfg(windows)]
+impl<'a> OwnedInternetGroup<'a> {
+    pub(crate) fn start(
+        lease: ControllerLease<'a>,
+        startup_timeout: Duration,
+        spawn: impl FnOnce(ControllerChildStdio) -> io::Result<Box<dyn FnOnce() + 'a>>,
+    ) -> io::Result<Self> {
+        #[derive(Serialize)]
+        struct Start<'a> {
+            session: &'a str,
+        }
+        if lease.session.len() != 32 || !hex(&lease.session) {
+            return Err(invalid());
+        }
+        let deadline = Instant::now() + startup_timeout.min(Duration::from_secs(45));
+        let body = serde_json::to_vec(&Start {
+            session: &lease.session,
+        })
+        .map_err(|_| invalid())?;
+        let expires = lease.expires;
+        let mut pipe = OwnedInternetAuthority::start_pipe(
+            ControllerSide::Authority,
+            lease,
+            expires,
+            body,
+            deadline,
+            Some(0b11),
+            spawn,
+        )?;
+        if !matches!(
+            pipe.receive_until(deadline)?,
+            ControllerOutput::AuthorityReady
+        ) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            pipe,
+            seats: Default::default(),
+        })
+    }
+
+    pub(crate) fn offer(
+        &mut self,
+        slot: u8,
+        offer: AuthorityOffer,
+        ice: &TrustedControllerIce,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let index = usize::from(slot);
+        if offer.frame.slot != slot
+            || !matches!(self.seats.get(index), Some(GroupSeat::Empty))
+            || offer.frame.session != self.pipe.lease.session
+            || !offer.valid()
+            || !valid_authority_config(ice, &self.pipe.lease, Instant::now())
+        {
+            return Err(invalid());
+        }
+        #[derive(Serialize)]
+        struct Offer<'a> {
+            command: &'static str,
+            #[serde(flatten)]
+            offer: PrivateOffer<'a>,
+            ice: Vec<PrivateIce<'a>>,
+            relay_only: bool,
+        }
+        let mut body = serde_json::to_vec(&Offer {
+            command: "offer",
+            offer: PrivateOffer {
+                session: &offer.frame.session,
+                slot: offer.frame.slot,
+                expires_at: offer.expires_at,
+                guest_signer: &offer.guest_signer,
+                key: &offer.key,
+                sealed: &offer.frame.sealed,
+            },
+            ice: ice
+                .servers
+                .iter()
+                .map(|server| PrivateIce {
+                    urls: &server.urls,
+                    username: &server.username,
+                    credential: &server.credential,
+                })
+                .collect(),
+            relay_only: ice.relay_only,
+        })
+        .map_err(|_| invalid())?;
+        body.push(b'\n');
+        self.pipe.write_private(body, deadline.min(ice.expires))?;
+        self.seats[index] = GroupSeat::Waiting(offer.guest_signer);
+        Ok(())
+    }
+
+    pub(crate) fn revoke(&mut self, slot: u8, deadline: Instant) -> io::Result<()> {
+        let seat = self.seats.get_mut(usize::from(slot)).ok_or_else(invalid)?;
+        #[derive(Serialize)]
+        struct Revoke<'a> {
+            command: &'static str,
+            session: &'a str,
+            slot: u8,
+            guest_signer: &'a str,
+        }
+        if let GroupSeat::Waiting(signer) | GroupSeat::Answered(signer) = seat {
+            let mut body = serde_json::to_vec(&Revoke {
+                command: "revoke",
+                session: &self.pipe.lease.session,
+                slot,
+                guest_signer: signer,
+            })
+            .map_err(|_| invalid())?;
+            body.push(b'\n');
+            self.pipe.write_private(body, deadline)?;
+        }
+        *seat = GroupSeat::Revoked;
+        Ok(())
+    }
+
+    pub(crate) fn poll_reply(&mut self) -> io::Result<Option<(u8, ControllerFrame)>> {
+        self.pipe.poll_lease()?;
+        match self.pipe.replies.0.try_recv() {
+            Ok(Ok(ControllerOutput::Frame(frame))) => {
+                let slot = frame.slot;
+                let seat = self.seats.get_mut(usize::from(slot)).ok_or_else(invalid)?;
+                match std::mem::take(seat) {
+                    GroupSeat::Waiting(signer) => {
+                        *seat = GroupSeat::Answered(signer);
+                        Ok(Some((slot, frame)))
+                    }
+                    GroupSeat::Revoked => {
+                        *seat = GroupSeat::Revoked;
+                        Ok(None)
+                    }
+                    _ => Err(invalid()),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            _ => Err(invalid()),
+        }
+    }
+}
+
 pub(crate) fn valid_authority_config(
     config: &TrustedControllerIce,
     lease: &ControllerLease<'_>,
@@ -621,6 +809,20 @@ pub fn read_controller_output(
     session: &str,
     slot: u8,
 ) -> io::Result<Option<ControllerOutput>> {
+    read_controller_slots(
+        reader,
+        side,
+        session,
+        1_u8.checked_shl(slot.into()).ok_or_else(invalid)?,
+    )
+}
+
+fn read_controller_slots(
+    reader: &mut impl BufRead,
+    side: ControllerSide,
+    session: &str,
+    slots: u8,
+) -> io::Result<Option<ControllerOutput>> {
     let mut line = Vec::new();
     reader
         .take((MAX_CONTROL_LINE + 1) as u64)
@@ -657,7 +859,7 @@ pub fn read_controller_output(
         };
     };
     let frame: ControllerFrame = serde_json::from_slice(json).map_err(|_| invalid())?;
-    if frame.session != session || frame.slot != slot || !frame.valid() {
+    if frame.session != session || !frame.valid() || slots & (1 << frame.slot) == 0 {
         return Err(invalid());
     }
     Ok(Some(ControllerOutput::Frame(frame)))
@@ -667,6 +869,84 @@ pub fn read_controller_output(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(windows)]
+    #[test]
+    fn two_seat_pipe_routes_crossed_answers_and_discards_a_revoked_answer() {
+        let session = "ab".repeat(16);
+        let signers = ["aa".repeat(32), "bb".repeat(32)];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut group = OwnedInternetGroup::start(
+            ControllerLease { session: session.clone(), slot: 0, expires: deadline, is_live: &|| true },
+            Duration::from_secs(3),
+            |mut child| {
+                let worker = std::thread::spawn(move || {
+                    let mut lines = BufReader::new(child.stdin).lines();
+                    let mut next = || serde_json::from_str::<serde_json::Value>(&lines.next().unwrap().unwrap()).unwrap();
+                    let startup = next();
+                    assert_eq!(startup.as_object().unwrap().len(), 1);
+                    writeln!(child.stdout, "INTERNET_CONTROL_READY").unwrap();
+                    let first = next();
+                    let second = next();
+                    let revoke = next();
+                    assert_eq!(first["command"], "offer");
+                    assert_eq!(second["command"], "offer");
+                    assert_eq!(second["ice"][0]["username"], "only-slot-1");
+                    assert_eq!(revoke["command"], "revoke");
+                    assert_eq!(revoke["slot"], first["slot"]);
+                    assert_eq!(revoke["guest_signer"], first["guest_signer"]);
+                    for offer in [&second, &first] {
+                        let output = serde_json::json!({
+                            "session": offer["session"], "slot": offer["slot"], "sealed": offer["sealed"],
+                        });
+                        writeln!(child.stdout, "INTERNET_ANSWER {output}").unwrap();
+                    }
+                    let _ = lines.next();
+                });
+                Ok(Box::new(move || worker.join().unwrap()))
+            },
+        ).unwrap();
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 30;
+        let offer = |slot: u8| AuthorityOffer {
+            frame: ControllerFrame::for_seat(
+                session.clone(),
+                slot,
+                format!("{:02x}", slot).repeat(40),
+            )
+            .unwrap(),
+            expires_at,
+            guest_signer: signers[usize::from(slot)].clone(),
+            key: "ad".repeat(32),
+        };
+        let ice = |slot| TrustedControllerIce {
+            servers: vec![ControllerIceServer {
+                urls: vec!["turn:127.0.0.1:9".into()],
+                username: format!("only-slot-{slot}"),
+                credential: "fixture-password".into(),
+            }],
+            relay_only: true,
+            expires: deadline,
+        };
+        assert!(group.offer(0, offer(1), &ice(1), deadline).is_err());
+        group.offer(0, offer(0), &ice(0), deadline).unwrap();
+        group.offer(1, offer(1), &ice(1), deadline).unwrap();
+        group.revoke(0, deadline).unwrap();
+        assert!(group.offer(0, offer(0), &ice(0), deadline).is_err());
+        let mut answers = Vec::new();
+        while answers.is_empty() && Instant::now() < deadline {
+            if let Some((slot, frame)) = group.poll_reply().unwrap() {
+                answers.push((slot, frame.into_sealed()));
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(answers, [(1, "01".repeat(40))]);
+        assert!(group.poll_reply().unwrap().is_none());
+    }
 
     #[test]
     fn private_stdio_routes_only_matching_frames_and_uses_exact_guest_record() {
