@@ -10,6 +10,8 @@
  * secret (private keys, signer URIs, invoices, 64-hex runs) is redacted before it leaves the
  * window; the backend checks again. Nothing here ever throws into the caller.
  */
+import { rememberSupportEvent, resetSupportActivity } from './supportActivity';
+
 export type DiagRecord = Record<string, string>;
 export type DiagSink = (records: DiagRecord[]) => unknown;
 export type DiagLevel = 'error' | 'warn' | 'info' | 'debug' | 'trace';
@@ -81,6 +83,7 @@ export function pendingDiag(): readonly DiagRecord[] { return queue; }
 export function resetDiag(): void {
     if (timer !== null) clearTimeout(timer);
     timer = null; queue = []; sink = null;
+    resetSupportActivity();
 }
 
 type Fields = Record<string, string | number | boolean | null | undefined>;
@@ -88,6 +91,7 @@ type Fields = Record<string, string | number | boolean | null | undefined>;
 /** Queues one record. Secret-looking keys are dropped; `code` is kept only as an error code. */
 export function record(ev: `ui.${'nav' | 'action' | 'toast' | 'state' | 'error'}`, fields: Fields, options: { op?: string; corr?: string; lvl?: DiagLevel } = {}): void {
     try {
+        rememberSupportEvent(ev, options.lvl, fields.code);
         const entry: DiagRecord = { ev };
         if (options.lvl) entry.lvl = options.lvl;
         if (options.op) entry.op = options.op;
