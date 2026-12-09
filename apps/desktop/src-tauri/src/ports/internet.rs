@@ -526,9 +526,12 @@ mod native {
         HANDSHAKE_FAILED.into()
     }
 
-    fn guest_rate_wait(code: ErrorCode, now: Instant, deadline: Instant) -> Option<Duration> {
+    fn guest_read_backoff(code: ErrorCode, now: Instant, deadline: Instant) -> Option<Duration> {
         let delay = Duration::from_secs(3);
-        (code == ErrorCode::RelayRateLimited && deadline.saturating_duration_since(now) > delay)
+        (matches!(
+            code,
+            ErrorCode::RelayRateLimited | ErrorCode::RelayUnreachable
+        ) && deadline.saturating_duration_since(now) > delay)
             .then_some(delay)
     }
 
@@ -579,7 +582,7 @@ mod native {
                 Ok(None) => pause().await?,
                 Err(error) => {
                     let failure = guest_failure(GuestStage::Grant, &error);
-                    let delay = guest_rate_wait(error.code, Instant::now(), grant_deadline)
+                    let delay = guest_read_backoff(error.code, Instant::now(), grant_deadline)
                         .ok_or(failure)?;
                     // The original deadline and accepted invite are checked again
                     // at the top of the loop, after the backoff and before every read.
@@ -689,7 +692,7 @@ mod native {
                 Ok(None) => pause().await?,
                 Err(error) => {
                     let failure = guest_failure(GuestStage::Answer, &error);
-                    let delay = guest_rate_wait(error.code, Instant::now(), answer_deadline)
+                    let delay = guest_read_backoff(error.code, Instant::now(), answer_deadline)
                         .ok_or(failure)?;
                     // Recheck the original lease, invite and child before each read.
                     pause_for(delay).await?;
@@ -709,22 +712,29 @@ mod native {
         use super::*;
 
         #[test]
-        fn guest_backoff_is_only_for_rate_limited_reads_with_time_remaining() {
+        fn guest_backoff_is_only_for_transient_reads_with_time_remaining() {
             let now = Instant::now();
             let delay = Duration::from_secs(3);
             assert_eq!(
-                guest_rate_wait(ErrorCode::RelayRateLimited, now, now + delay * 2),
+                guest_read_backoff(ErrorCode::RelayRateLimited, now, now + delay * 2),
                 Some(delay),
             );
             assert_eq!(
-                guest_rate_wait(ErrorCode::RelayUnreachable, now, now + delay * 2),
+                guest_read_backoff(ErrorCode::RelayUnreachable, now, now + delay * 2),
+                Some(delay),
+            );
+            assert_eq!(
+                guest_read_backoff(ErrorCode::InvalidRelayUrl, now, now + delay * 2),
                 None,
             );
             assert_eq!(
-                guest_rate_wait(ErrorCode::RelayRateLimited, now, now + delay),
+                guest_read_backoff(ErrorCode::RelayRateLimited, now, now + delay),
                 None,
             );
-            assert_eq!(guest_rate_wait(ErrorCode::RelayRateLimited, now, now), None,);
+            assert_eq!(
+                guest_read_backoff(ErrorCode::RelayRateLimited, now, now),
+                None,
+            );
         }
 
         #[test]
