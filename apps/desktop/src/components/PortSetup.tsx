@@ -57,10 +57,22 @@ const doneText: Record<PortTaskKind, string> = { building: '', approving: '', im
  */
 const joinCodes = new Set(['INVITE_INVALID', 'REV_MISMATCH', 'PREPARED_MISMATCH', 'PREPARED_VERIFY_FAILED', 'PREPARED_INCOMPLETE', 'DIFFERENT_BUILD', 'NO_LAN_ADDRESS',
     'HOST_UNREACHABLE', 'JOIN_CODE_REJECTED', 'LOBBY_FULL', 'BASELINE_MISMATCH', 'GAME_ENDED', 'CODE_FILE_UNREADABLE', 'BAD_COMMAND', 'LOCAL_NETWORK_BLOCKED', 'SWITCH_TIMEOUT', 'SWITCH_SUPERSEDED', 'SWITCH_UNSUPPORTED', 'SESSION_ENDED', 'OWN_LOBBY']);
+/** Local supervisor results only. No message, path, exit value or log is needed. */
+function confirmedStartFailure(code: string | null): string | null {
+    if (code === 'SERVER_EXITED') return 'The game server closed before the launcher could finish starting the game.';
+    if (code === 'PROCESS_START') return 'The launcher could not start a game process.';
+    return null;
+}
+
 /** Older launchers may report that the runtime needs to be rebuilt. */
 export function portOutcome(kind: PortTaskKind, failure: string | null): { notice: string; problem: PortProblem | null } {
     if (!failure) return { notice: doneText[kind], problem: null };
     const problem = portError(failure);
+    if (launchKinds.has(kind)) {
+        if (problem.code === 'STOPPED') return { notice: 'Launch stopped before the game was ready.', problem: null };
+        const text = confirmedStartFailure(problem.code);
+        if (text) return { notice: '', problem: { code: problem.code, text } };
+    }
     if (kind === 'building' && problem.code === 'NATIVE_APPROVAL_REQUIRED')
         return { notice: 'Rebuild BO2Rust to verify its files.', problem: null };
     if (problem.code && joinCodes.has(problem.code)) return { notice: '', problem: { code: problem.code, text: joinFailureText(problem.code) } };
@@ -68,7 +80,7 @@ export function portOutcome(kind: PortTaskKind, failure: string | null): { notic
 }
 
 /** A launch failure the page can name: its check, why, the one fix, and the technical line for Details. */
-export interface PortFailure { diagnosis: PortDiagnosis; detail: string }
+export interface PortFailure { diagnosis: PortDiagnosis; detail: string; confirmedStart?: true }
 /** The CLI's `CODE: message` without its exit suffix, as the diagnosis reads it. */
 const failureLine = (failure: string): string => failure.trim().replace(/\s*\(CLI exit -?\d+\)$/, '');
 /** A Play, Join or Test that ended with a known code; null for any other action or code. */
@@ -76,7 +88,11 @@ export function portFailure(kind: PortTaskKind, failure: string | null): PortFai
     if (!failure || !launchKinds.has(kind)) return null;
     const line = failureLine(failure);
     const diagnosis = portDiagnosis(line);
-    return diagnosis ? { diagnosis, detail: line } : null;
+    if (!diagnosis) return null;
+    const { code } = portError(line);
+    const summary = confirmedStartFailure(code);
+    if (code && summary) return { diagnosis: { ...diagnosis, why: summary }, detail: code, confirmedStart: true };
+    return { diagnosis, detail: line };
 }
 /** The join that ended last, with a failure ID port-status recorded, when that ID is known. */
 export function joinFailure(session: PortSession): PortFailure | null {
@@ -96,7 +112,7 @@ export function PortFailureNotice({ text, failure, onFix }: { text: string; fail
     const { diagnosis } = failure;
     const fix = diagnosis.fix;
     return <div className="notice error port-failure" role="alert">
-        <p><b>{failureTexts.failed(failureTexts.checks[diagnosis.check])}</b></p>
+        <p><b>{failure.confirmedStart ? 'Last launch failed' : failureTexts.failed(failureTexts.checks[diagnosis.check])}</b></p>
         <p>{diagnosis.why}</p>
         {fix && onFix && <div className="actions"><button className="btn" onClick={() => onFix(fix)}>{failureTexts.actions[fix]}</button></div>}
         <details className="disclosure"><summary>{failureTexts.details}</summary><p><code>{failure.detail}</code></p></details>
