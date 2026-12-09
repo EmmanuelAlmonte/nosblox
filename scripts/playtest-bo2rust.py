@@ -101,21 +101,27 @@ def machine_action(action):
 
     seat = connection.get("player")
     spawned = False
+    rendered = False
     capture = folder / "playtest-captured.marker"
     witness = folder / "playtest-captured-2.marker"
-    if running and capture.is_file() and witness.is_file() and seat:
+    if running and witness.is_file() and seat:
         log = folder / "logs" / "client-lobby-host-1.stdout.log"
-        with log.open("rb") as stream:
-            stream.seek(max(0, log.stat().st_size - 256 * 1024))
-            tail = stream.read().splitlines()
-        spawned = (
-            f"CLIENT_FRONTEND_MATCH_SPAWNED player={seat} match=2 mode={action['mode']}".encode()
-            in tail
-            and any(line.startswith(f"CLIENT_FRONTEND_CAPTURED player={seat} frames=".encode())
-                    for line in tail)
+        try:
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 256 * 1024))
+                tail = stream.read().splitlines()
+        except FileNotFoundError:
+            tail = []
+        spawn = f"CLIENT_FRONTEND_MATCH_SPAWNED player={seat} match=2 mode={action['mode']}".encode()
+        frame_report = re.compile(
+            rb"CLIENT_FRONTEND_CAPTURED player=" + str(seat).encode() + rb" frames=([0-9]{1,10})"
+        )
+        spawned = spawn in tail
+        rendered = spawned and capture.is_file() and any(
+            int(report[1]) >= 30 for line in tail if (report := frame_report.fullmatch(line))
         )
     return {"seat": seat, "server": connection.get("server"), "state": connection.get("state"),
-            "lobby": lobby, "spawned": spawned}
+            "lobby": lobby, "spawned": spawned, "rendered": rendered}
 
 
 def call(machine, action):
@@ -171,7 +177,7 @@ def spawn_handoff(clients, seats, server):
         and sorted(seats) == sorted(player["seat"] for player in lobby.get("players", []))
         and [client["state"] for client in clients] == ["own", "remote", "remote"]
         and all(
-            client["spawned"] and client["seat"] == seat and client["server"] == server
+            client["spawned"] and client["rendered"] and client["seat"] == seat and client["server"] == server
             for client, seat in zip(clients, seats)
         )
     )
@@ -235,7 +241,8 @@ def run(args):
 
         call(None, {"op": "start", "session": sessions[0], "host": True, "seats": sorted(seats)})
         print(f"All three joined the same lobby. Starting {mode_label}.", flush=True)
-        deadline = time.monotonic() + 110
+        # A client can spawn while its window is still catching up on presentation.
+        deadline = time.monotonic() + 210
         while time.monotonic() < deadline:
             clients = observe()
             if spawn_handoff(clients, seats, server):
@@ -243,8 +250,13 @@ def run(args):
                       f"Pro {seats[1]}, Air {seats[2]}). The controls are yours.", flush=True)
                 return
             time.sleep(1)
-        missing = [name for name, client in zip(("PC 1", "Pro", "Air"), clients) if not client["spawned"]]
-        reason = "Missing live spawn evidence for " + ", ".join(missing) if missing else "Match roster changed"
+        reasons = []
+        for name, client in zip(("PC 1", "Pro", "Air"), clients):
+            if not client["spawned"]:
+                reasons.append(f"{name} missing live spawn evidence")
+            elif not client["rendered"]:
+                reasons.append(f"{name} spawned without evidence of 30 presented frames")
+        reason = "; ".join(reasons) or "Match roster changed"
         raise RuntimeError("Spawn handoff was not verified. " + reason)
 
 

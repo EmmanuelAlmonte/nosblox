@@ -740,3 +740,14 @@ The 24 GB Mac's Rust check failed three private-relay tests at the default
 256 open files. With a 4096-file soft limit, all 12 tests in that suite
 passed on both Macs. The check script now raises the macOS process limit
 before starting its test commands.
+
+### Raid Free-for-All verification on 2026-12-09
+
+PC 1 and both Macs joined the same private match on the approved BO2Rust
+`b135b2fa` runtime. All three reached an authoritative spawn. The Air took
+about 154 seconds from spawn to the required 30 presented frames, beyond
+the original 110-second handoff window. A read-only check of the same live
+match then verified all three clients against the shared roster and server.
+The verifier now reports spawn and rendering separately and allows 210
+seconds. The frame check rejects incomplete capture evidence. Both Windows
+firewall audits passed with zero rule changes.
