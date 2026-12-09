@@ -143,6 +143,10 @@ impl InternetRoute {
             }
     }
 
+    pub(super) fn grant_consumed(&self) -> bool {
+        self.granted
+    }
+
     pub(super) fn consumed(&self) -> bool {
         self.accepted
     }

@@ -5,8 +5,8 @@ use super::store::{SignalStore, StoredSignal};
 use super::{
     Accepted, FlowError, HostedInvite, Inbox, InternetRole, InternetRoute, InviteBook,
     MAX_FUTURE_SKEW_SECS, NOSBLOX_PRESENCE_KIND, PRESENCE_SEND_TTL_SECS, PresenceState,
-    ReceivedInvite, SentRecord, SessionDescriptor, SignalMessage, StoredMessage, Transition,
-    WRAP_EXPIRATION_SECS, open, seal,
+    ReceivedInvite, SeatKey, SentRecord, SessionDescriptor, SignalMessage, StoredMessage,
+    Transition, WRAP_EXPIRATION_SECS, open, seal,
 };
 use crate::auth::{
     ACCOUNT_REFUSED, RelayAuth, SIGN_IN_REFUSED, SIGN_IN_REQUIRED, needs_sign_in, refuses_account,
@@ -1335,8 +1335,29 @@ impl SignalService {
         let (from, to) = route.peers(role);
         let (keys, now) = self.internet_authority(relay, from, to)?;
         let wrap = route.seal_frame(&self.invites(), keys, role, sealed, now)?;
+        self.publish_internet_wrap(relay, &wrap).await
+    }
+
+    /// Opt-in host grant for an already verified assignment. Only opaque
+    /// NIP-59 ciphertext reaches the relay; return the key to its owner in
+    /// memory after acknowledgment. Failure consumes the attempt: abandon this
+    /// seat rather than regenerating its key after an ambiguous publication.
+    pub async fn publish_seat_grant(
+        &self,
+        relay: &str,
+        route: &mut InternetRoute,
+    ) -> Result<SeatKey> {
+        let (_operation, _) = self.lock_operation("internet-grant-publish", None).await;
+        let (host, guest) = route.peers(InternetRole::Answer);
+        let (keys, now) = self.internet_authority(relay, host, guest)?;
+        let (wrap, key) = route.issue_seat_grant(&self.invites(), keys, now)?;
+        self.publish_internet_wrap(relay, &wrap).await?;
+        Ok(key)
+    }
+
+    async fn publish_internet_wrap(&self, relay: &str, wrap: &Event) -> Result<()> {
         let (accepted, refused) = self
-            .publish(&wrap, BTreeSet::from([relay.into()]), None)
+            .publish(wrap, BTreeSet::from([relay.into()]), None)
             .await?;
         if accepted.is_empty() {
             return Err(
@@ -1368,12 +1389,51 @@ impl SignalService {
         if route.consumed() {
             return Ok(None);
         }
+        self.fetch_internet_wrap(relay, to, from, now, |event, now| {
+            route.open_frame(&book, keys, role, event, now).ok()
+        })
+        .await
+    }
+
+    /// One bounded private fetch for a guest with the exact pending assignment.
+    /// No key goes to the ordinary inbox or is retained on disk.
+    pub async fn fetch_seat_grant(
+        &self,
+        relay: &str,
+        route: &mut InternetRoute,
+    ) -> Result<Option<SeatKey>> {
+        let (_operation, _) = self.lock_operation("internet-grant-fetch", None).await;
+        let (host, guest) = route.peers(InternetRole::Answer);
+        let (keys, now) = self.internet_authority(relay, guest, host)?;
+        let book = self.invites();
+        if !route.allowed(&book, guest, now) {
+            return Err(super::message::invalid(
+                "The private internet seat is not authorized.",
+            ));
+        }
+        if route.grant_consumed() {
+            return Ok(None);
+        }
+        self.fetch_internet_wrap(relay, guest, host, now, |event, now| {
+            route.open_seat_grant(&book, keys, event, now).ok()
+        })
+        .await
+    }
+
+    async fn fetch_internet_wrap<T>(
+        &self,
+        relay: &str,
+        own: PublicKey,
+        peer: PublicKey,
+        now: u64,
+        mut open: impl FnMut(&Event, u64) -> Option<T>,
+    ) -> Result<Option<T>> {
         // NIP-59 intentionally randomizes the outer timestamp. Filter only
         // on the existing gift-wrap kind, recipient and privacy-safe window.
         let start = now.saturating_sub(WRAP_EXPIRATION_SECS);
         let filter = Filter::new()
             .kind(Kind::GiftWrap)
-            .pubkey(to)
+            .pubkey(own)
             .since(Timestamp::from_secs(start))
             .until(Timestamp::from_secs(now));
         let fetched = self
@@ -1395,11 +1455,11 @@ impl SignalService {
                 )
             }));
         }
-        let (_, now) = self.internet_authority(relay, to, from)?;
+        let (_, now) = self.internet_authority(relay, own, peer)?;
         let found = fetched
             .events
             .into_values()
-            .find_map(|event| route.open_frame(&book, keys, role, &event, now).ok());
+            .find_map(|event| open(&event, now));
         if found.is_none() && fetched.truncated {
             return Err(SocialError::new(
                 ErrorCode::RelayUnreachable,

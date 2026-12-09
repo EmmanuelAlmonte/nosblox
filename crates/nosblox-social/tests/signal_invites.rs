@@ -812,13 +812,13 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
         .unwrap();
     accept(&host, &guest, &invite.invite_id).await;
     let now = nosblox_social::util::unix_now();
-    let new_route = || {
+    let new_route = |slot| {
         InternetRoute::new(
             InternetSeat {
                 invite_id: invite.invite_id.clone(),
                 package_id: invite.package_id.clone(),
                 session: "13".repeat(16),
-                slot: 7,
+                slot,
                 expires_at: now + 120,
                 host: a.public_key(),
                 guest: b.public_key(),
@@ -827,7 +827,7 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
         )
         .unwrap()
     };
-    let (mut host_route, mut guest_route) = (new_route(), new_route());
+    let (mut host_route, mut guest_route) = (new_route(7), new_route(7));
     let offer = "ac".repeat(1600);
     let answer = "3e".repeat(1500);
     assert_eq!(
@@ -838,7 +838,7 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
             .code,
         ErrorCode::InvalidRelayUrl
     );
-    guest.set_relays(vec![private]).await.unwrap();
+    guest.set_relays(vec![private.clone()]).await.unwrap();
     let before = (unchanged(&host, &a_dir), unchanged(&guest, &b_dir));
     guest.set_allowlist(HashSet::new()).await;
     assert_eq!(
@@ -850,6 +850,73 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
         ErrorCode::SignalNotContact
     );
     guest.set_allowlist(contacts(&[&a])).await;
+    let watcher_dir = TempDir::new();
+    let watcher = SignalService::start(
+        SignalConfig {
+            data_dir: watcher_dir.0.clone(),
+            timeout: TIMEOUT,
+            allow_loopback_ws: true,
+            discovery_relays: vec![],
+        },
+        LoadedIdentity::ReadOnly(b.public_key()),
+        vec![private],
+        contacts(&[&a]),
+    )
+    .await
+    .unwrap();
+    let unsupported = watcher
+        .fetch_seat_grant(&relay.url, &mut guest_route)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(unsupported.code, ErrorCode::IdentityReadOnly);
+    watcher.shutdown().await;
+    assert!(
+        guest
+            .fetch_seat_grant(&relay.url, &mut guest_route)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let host_key = host
+        .publish_seat_grant(&relay.url, &mut host_route)
+        .await
+        .unwrap();
+    assert!(
+        host.publish_seat_grant(&relay.url, &mut host_route)
+            .await
+            .is_err()
+    );
+    assert!(
+        guest
+            .fetch_seat_grant(&relay.url, &mut new_route(6))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let guest_key = guest
+        .fetch_seat_grant(&relay.url, &mut guest_route)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        guest
+            .fetch_seat_grant(&relay.url, &mut guest_route)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let guest_wraps = relay.wraps(b.public_key()).await;
+    host_key.with_controller_hex(|host_key| {
+        guest_key.with_controller_hex(|guest_key| assert!(guest_key == host_key));
+        assert!(
+            guest_wraps
+                .iter()
+                .all(|wrap| !wrap.content.contains(host_key))
+        );
+    });
+
     assert_eq!(
         host.fetch_internet_frame(&relay.url, &mut host_route, InternetRole::Offer)
             .await
@@ -889,10 +956,7 @@ async fn accepted_internet_invite_exchanges_opaque_frames_on_one_opted_in_privat
         Some(answer.clone())
     );
 
-    assert_eq!(
-        before,
-        (unchanged(&host, &a_dir), unchanged(&guest, &b_dir))
-    );
+    assert!(before == (unchanged(&host, &a_dir), unchanged(&guest, &b_dir)));
     assert!(
         relay
             .wraps(a.public_key())
