@@ -126,6 +126,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/f443a9e8ab88746ebd1ef143594d020a846de08e",
       "checked_on": "2026-12-09",
       "note": "Adds native HUD resize alignment to the SL3 and SD15 source. Launch arguments, prepared input and T6_PROTOCOL 44 are unchanged."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
+      "checked_on": "2026-12-09",
+      "note": "Verified Windows optimized local BO2Rust source with the private Internet controller enabled (T6_PROTOCOL 52). The launcher must wire authenticated Internet private control separately; this pin is not a live public match or a change to default transport."
     }
   ],
   "status": {
@@ -174,7 +183,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "f443a9e8ab88746ebd1ef143594d020a846de08e",
+      "rev": "b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
       "build": {
         "tool": "cargo",
         "args": [
@@ -188,7 +197,9 @@
           "-p",
           "t6-client",
           "-p",
-          "t6-prepare"
+          "t6-prepare",
+          "--features",
+          "t6-client/internet,t6-session/internet"
         ],
         "outputs": [
           {
