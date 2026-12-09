@@ -435,6 +435,8 @@ export interface ReleaseUserFile { id: string; label: string; argument: string; 
 export interface ReleaseApproval {
     name: string; size: number; sha256: string; source: string; format: string;
     reasons: string[]; approved: boolean; capabilities: string[];
+    /** Validated original local consent time in Unix seconds; older responses may omit it. */
+    approvedAt?: number | null;
 }
 /** nosblox's own release folder, what `release remove` deletes; `unrecorded` were written there by the program. */
 export interface ReleaseRemoval { path: string; files: number; bytes: number; unrecorded: string[]; }

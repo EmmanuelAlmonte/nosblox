@@ -62,6 +62,25 @@ export function ReleaseFilesStep({ plan, phase, blocked, setup }: { plan: Releas
     </div>;
 }
 
+const approvalTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/** Read only: exact files already in the selected pinned release's plan, never approval lineage. */
+export function ReleaseApprovalHistory({ plan }: { plan: ReleasePlan | null }) {
+    return <details className="disclosure"><summary>Local approval history</summary>
+        <p className="hint">Original approval of each exact file in this release. This doesn’t check what is installed now.</p>
+        {!plan?.approvalsKnown || !plan.digest ? <p>Original approval information is unavailable for this build.</p>
+            : plan.approvals.length === 0 ? <p>No native files in this build require approval.</p>
+                : <ul className="list">{plan.approvals.map(file => {
+                    const date = file.approved && file.approvedAt != null ? new Date(file.approvedAt * 1000) : null;
+                    return <li key={`${file.name}-${file.sha256}`}><bdi>{file.name}</bdi> · {releaseTexts.files.bytes(bytes(file.size))}<br/>
+                        SHA-256 <code>{file.sha256}</code><br/>
+                        {date && Number.isFinite(date.getTime()) ? <>Approved on this device: <time dateTime={date.toISOString()}>{approvalTime.format(date)}</time></>
+                            : file.approved ? 'Original approval time unavailable.' : 'No matching local approval recorded.'}
+                    </li>;
+                })}</ul>}
+    </details>;
+}
+
 function ApprovalItem({ file }: { file: ReleaseApproval }) {
     const t = releaseTexts.review;
     return <li><b><bdi>{file.name}</bdi></b> · {releaseTexts.files.bytes(bytes(file.size))}<br/>
