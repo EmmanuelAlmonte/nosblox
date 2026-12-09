@@ -562,7 +562,9 @@ mod windows {
             package_id: invite.package_id.clone(),
             session: session.clone(),
             slot,
-            expires_at: invite.expires_at.min(unix_now().saturating_add(900)),
+            // The broker enforces a 900s future limit by its own clock.
+            // Keep a margin for clock skew without relaxing either expiry gate.
+            expires_at: invite.expires_at.min(unix_now().saturating_add(890)),
             host,
             guest: invite.invitee,
         };
