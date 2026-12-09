@@ -421,6 +421,7 @@ pub(crate) async fn join_offer<R>(
 where
     R: Deref<Target = PortRuntime>,
 {
+    let entered = Instant::now();
     let gone = |now: IngameNow, fallback: &'static str| match now {
         IngameNow::Gone(code) => code,
         IngameNow::Stage(_) => fallback,
@@ -452,6 +453,7 @@ where
         hub.invites_changed();
     }
     let deadline = Instant::now() + timing.details_wait;
+    let mut pause = Duration::ZERO;
     loop {
         if runtime.seen_ended() {
             return Err("ENDED");
@@ -472,9 +474,12 @@ where
             hub.invites_changed();
         }
         if look.arrived.is_empty() {
+            let started = Instant::now();
             hub.details_pause(left.min(timing.tick * 2)).await;
+            pause += started.elapsed();
         }
     }
+    let details_ready = Instant::now();
     // The app's own Join of this invite holds the guard: wait for it, and its
     // success is this Join's success (the same invite, the same window).
     let _busy = loop {
@@ -494,6 +499,7 @@ where
             }
         }
     };
+    let busy_acquired = Instant::now();
     match hub.ingame_stage(invite_id).await {
         IngameNow::Stage(IngameStage::Joined) => return Ok(()),
         IngameNow::Gone(code) => return Err(code),
@@ -502,6 +508,19 @@ where
     if runtime.seen_ended() {
         return Err("ENDED");
     }
+    nosblox_diag::record(
+        nosblox_diag::Level::Debug,
+        "invite.join_offer.timing",
+        Some(invite_id),
+        ports.op(),
+        nosblox_diag::fields!({
+            "details_ready_ms": details_ready.duration_since(entered).as_millis() as u64,
+            "pause_ms": pause.as_millis() as u64,
+            "busy_wait_ms": busy_acquired.duration_since(details_ready).as_millis() as u64,
+            "post_stage_ms": busy_acquired.elapsed().as_millis() as u64,
+            "to_action_ms": entered.elapsed().as_millis() as u64,
+        }),
+    );
     // The Join moves this session's window (SD13); it never opens a lobby, and a
     // session that ended or was replaced meanwhile refuses (`GAME_ENDED`).
     let joined = ports::join_action(

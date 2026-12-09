@@ -110,11 +110,14 @@ pub(crate) async fn watch_with(
 ) {
     let mut failures = 0;
     while runtime.keep_watching(failures >= WATCH_FAILURES) {
+        let sleeping = Instant::now();
         let _ = off_runtime(move || {
             std::thread::sleep(every);
             Ok(())
         })
         .await;
+        let sleep_ms = sleeping.elapsed().as_millis() as u64;
+        let reading = Instant::now();
         let located = ports();
         let epoch = runtime.lobby_epoch();
         let started = Instant::now();
@@ -125,6 +128,7 @@ pub(crate) async fn watch_with(
             }
             Err(error) => Err(error.clone()),
         };
+        let session_facts_ms = reading.elapsed().as_millis() as u64;
         if let Ok(facts) = &looked {
             observe(hub, runtime, facts, facts.diagnostics(), started, epoch).await;
         }
@@ -135,7 +139,27 @@ pub(crate) async fn watch_with(
             bridge();
         }
         if looked.as_ref().is_ok_and(|facts| facts.hosting) {
+            let sync_started = Instant::now();
+            let before_sync_ms = reading.elapsed().as_millis() as u64;
             let sent = hub.sync_port_invites().await;
+            let sync_port_invites_ms = sync_started.elapsed().as_millis() as u64;
+            if nosblox_diag::enabled(nosblox_diag::Level::Debug)
+                && (!sent.is_empty() || before_sync_ms + sync_port_invites_ms >= 200)
+            {
+                let invites = sent.iter().map(|id| Some(id.as_str()));
+                for corr in invites.chain(sent.is_empty().then_some(None)) {
+                    nosblox_diag::debug(
+                        "port.watcher.timing",
+                        corr,
+                        nosblox_diag::fields!({
+                            "sleep_ms": sleep_ms,
+                            "session_facts_ms": session_facts_ms,
+                            "before_sync_ms": before_sync_ms,
+                            "sync_port_invites_ms": sync_port_invites_ms,
+                        }),
+                    );
+                }
+            }
             if let Ok(ports) = &located {
                 ports.sent(hub, sent);
             }

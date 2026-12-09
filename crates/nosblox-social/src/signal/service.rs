@@ -12,7 +12,7 @@ use crate::auth::{
     send_with_sign_in, send_without_sign_in,
 };
 use crate::busy::{self, RATE_LIMITED};
-use crate::diag::{self, Deferred, rec};
+use crate::diag::{self, Deferred, LockWait, OperationGuard, rec};
 use crate::relays::{validate_relay_entry, validate_relay_url};
 use crate::transport::{ConnectionPolicy, PolicyTransport, TransportLimits};
 use crate::util::unix_now;
@@ -572,7 +572,7 @@ pub struct SignalService {
     state: Mutex<StoredSignal>,
     settings: Mutex<Settings>,
     /// Serialize settings changes and every fetch/publish/commit transaction.
-    operation: tokio::sync::Mutex<()>,
+    operation: tokio::sync::Mutex<Option<&'static str>>,
     client: Client,
     policy: ConnectionPolicy,
     /// NIP-42 sign-in (S7.2); holds keys only for a local-key identity.
@@ -602,6 +602,14 @@ enum Gate {
 }
 
 impl SignalService {
+    async fn lock_operation(
+        &self,
+        operation: &'static str,
+        corr: Option<&str>,
+    ) -> (OperationGuard<'_>, LockWait) {
+        diag::lock_timed(&self.operation, "signal.operation.wait", operation, corr).await
+    }
+
     /// No public relay is named as the player's own: only private relays may
     /// be signed in to. `start_with_own` names the own list from the start.
     pub async fn start(
@@ -677,7 +685,7 @@ impl SignalService {
                 allowlist,
                 own,
             }),
-            operation: tokio::sync::Mutex::new(()),
+            operation: tokio::sync::Mutex::new(None),
             // ClientBuilder applies these limits to every relay before it can
             // forward events into SDK notification and subscription buffers.
             client,
@@ -711,7 +719,7 @@ impl SignalService {
     }
 
     pub async fn set_allowlist(&self, allowlist: HashSet<PublicKey>) {
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("set_allowlist", None).await;
         if let Some(memory) = lock(&self.presence_memory).as_mut() {
             memory.set_allowlist(if allowlist.len() <= MAX_CONTACTS {
                 allowlist.clone()
@@ -740,7 +748,7 @@ impl SignalService {
     ) -> Result<()> {
         let relays = normalize_relays(relays, self.config.allow_loopback_ws)?;
         let own = own_urls(&own, self.config.allow_loopback_ws);
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("set_relays_with_own", None).await;
         self.close_presence_subscription().await;
         self.close_live_inbox().await;
         lock(&self.inbox_schedule).restart();
@@ -782,7 +790,7 @@ impl SignalService {
             ));
         }
         self.signing_keys()?;
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("send", None).await;
         self.send_message(to, &message).await
     }
 
@@ -801,7 +809,7 @@ impl SignalService {
                 "Online status goes to at most 64 friends.",
             ));
         }
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("send_presence", None).await;
         if recipients
             .iter()
             .any(|to| !lock(&self.settings).allowlist.contains(to))
@@ -876,7 +884,7 @@ impl SignalService {
     /// relays, with no history window. The client transport enforces admission.
     pub async fn start_presence(&self) -> Result<()> {
         let keys = self.signing_keys()?;
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("start_presence", None).await;
         if self.presence_complete() {
             return Ok(());
         }
@@ -911,7 +919,7 @@ impl SignalService {
     }
 
     pub async fn stop_presence(&self) {
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("stop_presence", None).await;
         self.stop_presence_locked().await;
     }
 
@@ -1271,7 +1279,20 @@ impl SignalService {
         // shortly after one relay answers (lookup) or accepts (publish).
         let settle = matches!(message, SignalMessage::Presence { .. })
             .then(|| presence_settle(self.config.timeout));
+        let started = Instant::now();
         let (selected, source) = self.inbox_relays(to, settle).await;
+        let inbox_relays_ms = diag::ms(started);
+        if enabled(Level::Debug) && (settle.is_none() || inbox_relays_ms >= 50) {
+            rec(
+                Level::Debug,
+                "signal.inbox.lookup",
+                diag::corr(message),
+                json!({
+                    "type": diag::type_name(message), "inbox_source": source,
+                    "inbox_relays_ms": inbox_relays_ms,
+                }),
+            );
+        }
         // Private write relays ride along; only a relay the recipient reads may end
         // the presence wait early (S8.1 wave 2, N1).
         let urls = if source == "private" {
@@ -1375,7 +1396,7 @@ impl SignalService {
             u64,
         ) -> std::result::Result<(SignalMessage, PublicKey, T), FlowError>,
     ) -> Result<(T, SendReport)> {
-        let result = self.send_flow_inner(action, build).await;
+        let result = self.send_flow_inner(action, invite_id, build).await;
         if let Err(error) = &result {
             rec(
                 Level::Warn,
@@ -1390,13 +1411,14 @@ impl SignalService {
     async fn send_flow_inner<T>(
         &self,
         action: &'static str,
+        invite_id: Option<&str>,
         build: impl FnOnce(
             &mut InviteBook,
             u64,
         ) -> std::result::Result<(SignalMessage, PublicKey, T), FlowError>,
     ) -> Result<(T, SendReport)> {
         self.signing_keys()?;
-        let _operation = self.operation.lock().await;
+        let (_operation, op_wait) = self.lock_operation(action, invite_id).await;
         let mut next = lock(&self.state).clone();
         let wall = (self.clock)();
         let floor = next.high_water_now;
@@ -1418,7 +1440,7 @@ impl SignalService {
             .send_and_commit(next, &to, message, wall.max(floor))
             .await?;
         if let Some(message) = sent {
-            self.log_flow_send(action, &message, &to, &report, wall);
+            self.log_flow_send(action, &message, &to, &report, wall, op_wait);
         }
         Ok((entry, report))
     }
@@ -1426,7 +1448,7 @@ impl SignalService {
     /// Local bookkeeping only; never sends a message or launches a game.
     pub async fn mark_joined(&self, invite_id: &str) -> Result<ReceivedInvite> {
         self.require_local_encryption()?;
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("mark_joined", Some(invite_id)).await;
         let mut next = lock(&self.state).clone();
         let now = unix_now().max(next.high_water_now);
         let entry = match next.invites.mark_joined(invite_id, now).map_err(flow_error) {
@@ -1465,12 +1487,13 @@ impl SignalService {
     /// replay ids or rewinds invite states already expired by the old floor.
     /// Refuse rather than queue behind an in-flight signaling transaction.
     pub fn reset_clock_floor(&self) -> Result<()> {
-        let _operation = self.operation.try_lock().map_err(|_| {
+        let mut operation = self.operation.try_lock().map_err(|_| {
             SocialError::new(
                 ErrorCode::SignalFlow,
                 "Signaling is busy. Try resetting its clock again when it finishes.",
             )
         })?;
+        *operation = Some("reset_clock_floor");
         let mut next = lock(&self.state).clone();
         let wall = (self.clock)();
         if next.high_water_now <= wall {
@@ -1500,8 +1523,8 @@ impl SignalService {
     #[doc(hidden)]
     pub async fn sync_inbox_at(&self, now: u64) -> Result<InboxReport> {
         self.signing_keys()?;
-        let _operation = self.operation.lock().await;
-        self.sync_inbox_locked(now, Gate::Player).await
+        let (_operation, op_wait) = self.lock_operation("sync_inbox_at", None).await;
+        self.sync_inbox_locked(now, Gate::Player, op_wait).await
     }
 
     /// Relay budget (2026-11-30): the inbox check for pollers. It scans the
@@ -1520,7 +1543,7 @@ impl SignalService {
     #[doc(hidden)]
     pub async fn check_inbox_at(&self, now: u64) -> Result<InboxReport> {
         self.signing_keys()?;
-        let _operation = self.operation.lock().await;
+        let (_operation, op_wait) = self.lock_operation("check_inbox_at", None).await;
         let urls = self.owner_urls(true);
         let (state, live) = {
             let live = lock(&self.live_inbox);
@@ -1546,6 +1569,7 @@ impl SignalService {
                     json!({
                         "reason": skip.reason(), "live": live, "wake": wake,
                         "purpose": diag::purpose().unwrap_or_else(|| "check".into()),
+                        "op_wait_ms": op_wait.ms, "prev_op": op_wait.previous,
                     }),
                 );
                 if skip == live::Skip::Offline {
@@ -1558,7 +1582,7 @@ impl SignalService {
             }
             Ok(scan) => {
                 lock(&state).wake = false;
-                match self.sync_inbox_locked(now, Gate::Background).await {
+                match self.sync_inbox_locked(now, Gate::Background, op_wait).await {
                     Ok(report) => {
                         lock(&self.inbox_schedule).wake_answered();
                         outcome = Some(Ok(report));
@@ -1834,7 +1858,12 @@ impl SignalService {
 
     /// The scan behind `sync_inbox` and `check_inbox`; the caller holds the
     /// operation lock.
-    async fn sync_inbox_locked(&self, now: u64, gate: Gate) -> Result<InboxReport> {
+    async fn sync_inbox_locked(
+        &self,
+        now: u64,
+        gate: Gate,
+        op_wait: LockWait,
+    ) -> Result<InboxReport> {
         let op = diag::op().unwrap_or_else(|| nosblox_diag::new_id("sync"));
         diag::with_op(op.clone(), async {
             let purpose = diag::purpose().unwrap_or_else(|| {
@@ -1850,6 +1879,8 @@ impl SignalService {
                 None,
                 json!({
                     "purpose": purpose,
+                    "op_wait_ms": op_wait.ms,
+                    "prev_op": op_wait.previous,
                     "window_start": unix(now.saturating_sub(WRAP_EXPIRATION_SECS)),
                     "relays": self.owner_urls(true).iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
                     "live": self.live_inbox_relays().iter().map(|u| diag::url(u)).collect::<Vec<_>>(),
@@ -2022,7 +2053,7 @@ impl SignalService {
     }
 
     pub async fn shutdown(&self) {
-        let _operation = self.operation.lock().await;
+        let (_operation, _) = self.lock_operation("shutdown", None).await;
         self.stop_presence_locked().await;
         self.close_live_inbox().await;
         *lock(&self.presence_memory) = None;
@@ -2088,11 +2119,14 @@ impl SignalService {
         to: &PublicKey,
         report: &SendReport,
         now: u64,
+        op_wait: LockWait,
     ) {
         let corr = diag::corr(message);
         let mut fields = diag::message_fields(message);
         fields.insert("to".into(), key(&to.to_hex()).into());
         fields.insert("direction".into(), "out".into());
+        fields.insert("op_wait_ms".into(), op_wait.ms.into());
+        fields.insert("prev_op".into(), json!(op_wait.previous));
         fields.insert(
             "relays".into(),
             json!({

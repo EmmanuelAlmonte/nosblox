@@ -1269,7 +1269,9 @@ impl Ports {
     }
 
     pub(crate) fn status_within(&self, package: &str, max_age: Duration) -> Result<String, String> {
+        let started = Instant::now();
         let game_dir = self.game_dir()?;
+        let game_dir_ms = started.elapsed().as_millis() as u64;
         let args = status_args(package, game_dir.as_deref())?;
         if self.fixture_cli_reads() {
             return self.shared_read(args.clone(), max_age, || {
@@ -1277,30 +1279,67 @@ impl Ports {
             });
         }
         let package = queries::load(&self.bridge.catalog, package).map_err(core_error)?;
-        let most_recent = self.shared_read(args, max_age, || {
-            let game_dir = match game_dir {
-                Some(path) => Some(path),
-                None => {
-                    let roots = self
-                        .bridge
-                        .steam
-                        .as_ref()
-                        .map_or_else(detect::default_steam_roots, |root| vec![root.clone()]);
-                    detect::content_source(&roots, "black-ops-2").map_err(core_error)?
-                }
-            };
-            let status = session::port_readiness(&package, &self.data, game_dir.as_deref())
-                .map_err(core_error)?;
-            queries::status_json(&self.data, &package, &status, &mut std::io::sink())
-                .map_err(core_error)
-        })?;
+        let mut readiness_ms = None;
+        let mut status_json_ms = None;
+        let mut source_ms = None;
+        let shared_started = Instant::now();
+        let (most_recent, source) =
+            share::shared().read_with_source(self.read_key(args), max_age, || {
+                let source_started = Instant::now();
+                let game_dir = match game_dir {
+                    Some(path) => Some(path),
+                    None => {
+                        let roots = self
+                            .bridge
+                            .steam
+                            .as_ref()
+                            .map_or_else(detect::default_steam_roots, |root| vec![root.clone()]);
+                        detect::content_source(&roots, "black-ops-2").map_err(core_error)?
+                    }
+                };
+                source_ms = Some(source_started.elapsed().as_millis() as u64);
+                let readiness_started = Instant::now();
+                let status = session::port_readiness(&package, &self.data, game_dir.as_deref())
+                    .map_err(core_error)?;
+                readiness_ms = Some(readiness_started.elapsed().as_millis() as u64);
+                let reports_started = Instant::now();
+                let view =
+                    queries::status_json(&self.data, &package, &status, &mut std::io::sink())
+                        .map_err(core_error);
+                status_json_ms = Some(reports_started.elapsed().as_millis() as u64);
+                view
+            });
+        let shared_read_ms = shared_started.elapsed().as_millis() as u64;
         let mut view =
-            serde_json::from_str::<serde_json::Value>(&most_recent).map_err(core_error)?;
-        view["session"] = serde_json::to_value(
-            session::session_presence(&package, &self.data).map_err(core_error)?,
-        )
-        .map_err(core_error)?;
-        serde_json::to_string(&view).map_err(core_error)
+            serde_json::from_str::<serde_json::Value>(&most_recent?).map_err(core_error)?;
+        let presence_started = Instant::now();
+        let presence = session::session_presence(&package, &self.data);
+        let presence_ms = presence_started.elapsed().as_millis() as u64;
+        view["session"] =
+            serde_json::to_value(presence.map_err(core_error)?).map_err(core_error)?;
+        let result = serde_json::to_string(&view).map_err(core_error);
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_millis(100)
+            && nosblox_diag::enabled(nosblox_diag::Level::Debug)
+        {
+            nosblox_diag::record(
+                nosblox_diag::Level::Debug,
+                "port.status.timing",
+                None,
+                self.op(),
+                nosblox_diag::fields!({
+                    "ms": elapsed.as_millis() as u64,
+                    "read_source": source.label(),
+                    "game_dir_ms": game_dir_ms,
+                    "source_ms": source_ms,
+                    "shared_read_ms": shared_read_ms,
+                    "readiness_ms": readiness_ms,
+                    "status_json_ms": status_json_ms,
+                    "presence_ms": presence_ms,
+                }),
+            );
+        }
+        result
     }
 
     pub(crate) fn session_facts(&self, package: &str) -> Result<SessionFacts, String> {
@@ -1331,9 +1370,13 @@ impl Ports {
         max_age: Duration,
         read: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
+        share::shared().read(self.read_key(args), max_age, read)
+    }
+
+    fn read_key(&self, args: Vec<OsString>) -> Vec<OsString> {
         let mut key = self.read_scope();
         key.extend(args);
-        share::shared().read(key, max_age, read)
+        key
     }
 
     /// The start of every shared read key of this CLI, catalog, Steam and data folder.

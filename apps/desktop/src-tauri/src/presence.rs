@@ -516,7 +516,7 @@ impl SocialHub {
                     break;
                 };
                 let batch = {
-                    let _mutation = hub.identity_mutation.lock().await;
+                    let (_mutation, _) = hub.lock_identity("start_presence_task", None).await;
                     match Box::pin(hub.signal_locked()).await {
                         Ok(signal) => hub.prepare_presence(signal).await,
                         Err(error) => Err(error),
@@ -556,7 +556,7 @@ impl SocialHub {
     /// The refresh is read under the hub lock and sent in the background: the
     /// port command that asked does not wait for every friend (S8.1 hub lock).
     pub(crate) async fn refresh_presence_now(self: &Arc<Self>) -> Result<(), String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("refresh_presence_now", None).await;
         let running = self.presence.lock().unwrap().task.is_some();
         if running {
             self.refresh_presence_in_background_locked().await;
@@ -876,7 +876,7 @@ impl SocialHub {
     }
 
     pub(crate) async fn presence_get(self: &Arc<Self>) -> Result<PresenceView, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("presence_get", None).await;
         let Some(identity) = self.loaded_identity_locked().await? else {
             return Ok(PresenceView::default());
         };
@@ -918,7 +918,7 @@ impl SocialHub {
         self: &Arc<Self>,
         appear_offline: bool,
     ) -> Result<PresenceSetResult, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("presence_set", None).await;
         let identity = self
             .loaded_identity_locked()
             .await?
@@ -962,7 +962,7 @@ impl SocialHub {
             Ok(None) => None,
             Err(error) => Some(error),
         };
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("finish_presence_set", None).await;
         saved?;
         Ok(PresenceSetResult {
             presence: self.presence_view(summary.kind).await?,

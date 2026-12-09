@@ -23,6 +23,23 @@ use std::{
 
 type Outcome = Result<String, String>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadSource {
+    Cached,
+    InFlight,
+    Loaded,
+}
+
+impl ReadSource {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Cached => "cached",
+            Self::InFlight => "in-flight",
+            Self::Loaded => "loaded",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Call {
     result: Mutex<Option<Outcome>>,
@@ -108,18 +125,27 @@ impl SharedReads {
         max_age: Duration,
         load: impl FnOnce() -> Outcome,
     ) -> Outcome {
+        self.read_with_source(key, max_age, load).0
+    }
+
+    pub(crate) fn read_with_source(
+        &self,
+        key: Vec<OsString>,
+        max_age: Duration,
+        load: impl FnOnce() -> Outcome,
+    ) -> (Outcome, ReadSource) {
         let call = {
             let mut state = self.lock();
             let entry = state.entries.entry(key.clone()).or_default();
             if let Some((at, value)) = &entry.value {
                 if at.elapsed() <= max_age {
-                    return Ok(value.clone());
+                    return (Ok(value.clone()), ReadSource::Cached);
                 }
             }
             if let Some(call) = &entry.inflight {
                 let call = Arc::clone(call);
                 drop(state);
-                return call.wait();
+                return (call.wait(), ReadSource::InFlight);
             }
             let call = Arc::new(Call::default());
             entry.inflight = Some(Arc::clone(&call));
@@ -134,7 +160,7 @@ impl SharedReads {
         let outcome = load();
         leader.outcome = Some(outcome.clone());
         drop(leader);
-        outcome
+        (outcome, ReadSource::Loaded)
     }
 
     /// Something changed for the reads whose key starts with `scope` (one CLI and data
@@ -166,9 +192,9 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let started = Barrier::new(2);
         let release = Barrier::new(2);
-        let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
+        let outcomes = std::thread::scope(|scope| {
             let leader = scope.spawn(|| {
-                reads.read(key("status"), Duration::ZERO, || {
+                reads.read_with_source(key("status"), Duration::ZERO, || {
                     calls.fetch_add(1, Ordering::SeqCst);
                     started.wait();
                     release.wait();
@@ -178,7 +204,7 @@ mod tests {
             started.wait();
             // The call is in flight: this reader waits for it instead of starting one.
             let follower = scope.spawn(|| {
-                reads.read(key("status"), Duration::ZERO, || {
+                reads.read_with_source(key("status"), Duration::ZERO, || {
                     calls.fetch_add(1, Ordering::SeqCst);
                     Ok("second".into())
                 })
@@ -195,12 +221,13 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             release.wait();
-            vec![leader.join().unwrap(), follower.join().unwrap()]
+            [leader.join().unwrap(), follower.join().unwrap()]
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             outcomes,
-            vec![Err("SESSION_STATE: unreadable".to_string()); 2]
+            [ReadSource::Loaded, ReadSource::InFlight]
+                .map(|source| (Err("SESSION_STATE: unreadable".to_string()), source))
         );
         // Errors are not kept: the next read asks again.
         assert_eq!(
@@ -224,7 +251,12 @@ mod tests {
             })
         };
         assert_eq!(read(Duration::from_secs(5)), Ok("call 1".into()));
-        assert_eq!(read(Duration::from_secs(5)), Ok("call 1".into()));
+        assert_eq!(
+            reads.read_with_source(key("status"), Duration::from_secs(5), || {
+                panic!("the fresh result should be cached")
+            }),
+            (Ok("call 1".into()), ReadSource::Cached)
+        );
         // Another command is another key.
         assert_eq!(
             reads.read(key("catalog"), Duration::from_secs(5), || Ok(

@@ -4,6 +4,7 @@ use crate::{
     ports::{self, JoinRequest, PortInstall, Ports, PORT_PACKAGE},
     social::SocialHub,
 };
+use nosblox_social::diag::LockWait;
 use nosblox_social::signal::{
     compat, new_id, Compat, HostedInvite, HostedInviteState, InstalledPackage, InviteBook, Join,
     ReceivedInvite, ReceivedInviteState, SessionDescriptor, SignalService, MAX_INVITE_TTL_SECS,
@@ -16,7 +17,7 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::{atomic::Ordering, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::ipc::{InvokeBody, InvokeResponseBody, IpcResponse};
 
@@ -530,6 +531,7 @@ impl SocialHub {
     }
 
     async fn invite_lists(&self, mut book: InviteBook) -> InviteLists {
+        let started = Instant::now();
         // Cached reads also honor wall-clock expiry, without an inbox sync or disk write.
         book.expire(nosblox_social::util::unix_now());
         let mut cache = LedgerCache::default();
@@ -547,6 +549,17 @@ impl SocialHub {
                 self.received_view_with(invite, &mut cache).await
             });
         }
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_millis(50) {
+            nosblox_diag::debug(
+                "invite.list",
+                None,
+                nosblox_diag::fields!({
+                    "invite_lists_ms": elapsed.as_millis() as u64,
+                    "port_facts": cache.port.is_some(),
+                }),
+            );
+        }
         InviteLists {
             hosted: book.hosted.into_iter().map(HostedView).collect(),
             received,
@@ -554,7 +567,7 @@ impl SocialHub {
     }
 
     pub(crate) async fn invites_get(self: &Arc<Self>) -> Result<InviteLists, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invites_get", None).await;
         Ok(self
             .invite_lists(self.signal_locked().await?.invites())
             .await)
@@ -567,10 +580,11 @@ impl SocialHub {
         if confirmed != Some(true) {
             return Err("SIGNAL_FLOW: Confirm the signaling clock reset first.".into());
         }
-        let _operation = self.identity_mutation.try_lock().map_err(|_| {
+        let mut operation = self.identity_mutation.try_lock().map_err(|_| {
             "SIGNAL_FLOW: Signaling is busy. Try resetting its clock again when it finishes."
                 .to_string()
         })?;
+        *operation = Some("signal_reset_clock_floor");
         self.signal_locked()
             .await?
             .reset_clock_floor()
@@ -621,7 +635,7 @@ impl SocialHub {
         self: &Arc<Self>,
         manual: bool,
     ) -> Result<(InviteSyncReport, Vec<String>), String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, lock_wait) = self.lock_identity("invites_sync_once", None).await;
         let kind = self.invite_identity_locked().await?;
         let signal = self.signal_locked().await?;
         // Watch identities cannot decrypt. Listing/sync still work without pretending
@@ -637,7 +651,7 @@ impl SocialHub {
             }
             .map_err(|e| e.to_string())?;
             // SD10: an accept that just arrived meets a running lobby host.
-            sent = self.send_port_sessions_with(&signal).await;
+            sent = self.send_port_sessions_with(&signal, lock_wait).await;
             Some(inbox)
         };
         Ok((
@@ -655,7 +669,7 @@ impl SocialHub {
         package_id: String,
         note: Option<String>,
     ) -> Result<SentInvite<HostedView>, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invite_send", None).await;
         self.writable_locked().await?;
         if friend.len() != 64
             || !friend
@@ -710,7 +724,7 @@ impl SocialHub {
         invite_id: String,
         accept: bool,
     ) -> Result<SentInvite<ReceivedView>, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invite_respond", None).await;
         self.writable_locked().await?;
         let (invite, delivery) = self
             .signal_locked()
@@ -729,7 +743,7 @@ impl SocialHub {
         invite_id: String,
         join: Join,
     ) -> Result<SentInvite<HostedView>, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invite_send_session", None).await;
         self.writable_locked().await?;
         let signal = self.signal_locked().await?;
         let book = signal.invites();
@@ -758,7 +772,7 @@ impl SocialHub {
         self: &Arc<Self>,
         invite_id: String,
     ) -> Result<SentInvite<HostedView>, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invite_revoke", None).await;
         self.writable_locked().await?;
         let (invite, delivery) = self
             .signal_locked()
@@ -776,7 +790,7 @@ impl SocialHub {
         self: &Arc<Self>,
         invite_id: String,
     ) -> Result<ReceivedView, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("invite_mark_joined", None).await;
         self.writable_locked().await?;
         let invite = self
             .signal_locked()
@@ -794,7 +808,7 @@ impl SocialHub {
     ) -> Result<ProbeResult, String> {
         // Hold the hub lock through the probe: unfollow, revoke sync, removal and
         // other probes cannot race admission or fan out concurrent scans.
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("connect_probe", None).await;
         let addr = permitted_probe(self.signal_locked().await?.invites(), &host, port)?;
         tauri::async_runtime::spawn_blocking(move || {
             ProbeResult(nosblox_connect::probe_tcp(addr, Duration::from_secs(3)))
@@ -809,18 +823,22 @@ impl SocialHub {
     /// invites whose join details went out; any failure leaves an invite accepted for
     /// the next try.
     pub(crate) async fn send_port_sessions(self: &Arc<Self>) -> Vec<String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, lock_wait) = self.lock_identity("send_port_sessions", None).await;
         if self.writable_locked().await.is_err() {
             return vec![];
         }
         match self.signal_locked().await {
-            Ok(signal) => self.send_port_sessions_with(&signal).await,
+            Ok(signal) => self.send_port_sessions_with(&signal, lock_wait).await,
             Err(_) => vec![],
         }
     }
 
     /// The caller holds identity_mutation and has a writable identity.
-    pub(crate) async fn send_port_sessions_with(&self, signal: &SignalService) -> Vec<String> {
+    async fn send_port_sessions_with(
+        &self,
+        signal: &SignalService,
+        lock_wait: LockWait,
+    ) -> Vec<String> {
         let mut book = signal.invites();
         book.expire(nosblox_social::util::unix_now());
         let due: Vec<HostedInvite> = book
@@ -836,7 +854,10 @@ impl SocialHub {
         // No lobby host (SESSION_NOT_RUNNING), its window in a friend's lobby (LOBBY_AWAY,
         // SD13: the invite stays accepted and gets its details once the window is back
         // home) or unreadable details: nothing is sent.
-        let join = match self.packages.port_lobby().await {
+        let started = Instant::now();
+        let lobby = self.packages.port_lobby().await;
+        let lobby_ms = started.elapsed().as_millis() as u64;
+        let join = match lobby {
             Ok(Some(join)) => join,
             other => {
                 let reason = match &other {
@@ -844,32 +865,40 @@ impl SocialHub {
                     Err(error) => crate::diag::code_of(error).to_owned(),
                 };
                 for entry in &due {
-                    details_waiting(entry, &reason);
+                    details_waiting(entry, &reason, lobby_ms, None);
                 }
                 return vec![];
             }
         };
         // Join details only for the version this PC runs now (as invite_send_session).
-        let Ok(Some(installed)) = self.packages.installed(PORT_PACKAGE).await else {
+        let started = Instant::now();
+        let installed = self.packages.installed(PORT_PACKAGE).await;
+        let installed_ms = started.elapsed().as_millis() as u64;
+        let Ok(Some(installed)) = installed else {
             for entry in &due {
-                details_waiting(entry, "INSTALL_REQUIRED");
+                details_waiting(entry, "INSTALL_REQUIRED", lobby_ms, Some(installed_ms));
             }
             return vec![];
         };
         let mut sent = vec![];
         for entry in due {
             if entry.package_version != installed.version {
-                details_waiting(&entry, "VERSION_MISMATCH");
+                details_waiting(&entry, "VERSION_MISMATCH", lobby_ms, Some(installed_ms));
                 continue;
             }
             let descriptor = match port_descriptor(&entry, join.clone()) {
                 Ok(descriptor) => descriptor,
                 Err(error) => {
-                    details_waiting(&entry, crate::diag::code_of(&error));
+                    details_waiting(
+                        &entry,
+                        crate::diag::code_of(&error),
+                        lobby_ms,
+                        Some(installed_ms),
+                    );
                     continue;
                 }
             };
-            details_generated(&entry, &descriptor);
+            details_generated(&entry, &descriptor, lock_wait, lobby_ms, installed_ms);
             let started = std::time::Instant::now();
             let result = signal.send_session(&entry.invite_id, descriptor).await;
             nosblox_diag::record(
@@ -902,7 +931,7 @@ impl SocialHub {
     /// fetched while no BO2Rust invite waits. Returns the invites whose join details
     /// were sent.
     pub(crate) async fn sync_port_invites(self: &Arc<Self>) -> Vec<String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, lock_wait) = self.lock_identity("sync_port_invites", None).await;
         if self.writable_locked().await.is_err() {
             return vec![];
         }
@@ -917,13 +946,13 @@ impl SocialHub {
         if waiting && signal.check_inbox_with("check", None).await.is_err() {
             return vec![];
         }
-        self.send_port_sessions_with(&signal).await
+        self.send_port_sessions_with(&signal, lock_wait).await
     }
 
     /// One look for the join details of the invites this player accepted (LX5). Only
     /// an accepted invite that has not expired waits; with none, nothing is fetched.
     pub(crate) async fn look_for_details(self: &Arc<Self>) -> DetailsLook {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("look_for_details", None).await;
         if self.writable_locked().await.is_err() {
             return DetailsLook::default();
         }
@@ -1003,7 +1032,7 @@ impl SocialHub {
     /// invite (none, or watch only). Names are the friend's as the Invites page shows
     /// them, cleaned for the game ([`crate::ingame::friend_name`]).
     pub(crate) async fn ingame_look(self: &Arc<Self>, check: bool) -> Option<IngameLook> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("ingame_look", None).await;
         self.writable_locked().await.ok()?;
         let signal = self.signal_locked().await.ok()?;
         let error = if check {
@@ -1039,7 +1068,7 @@ impl SocialHub {
 
     /// SD15: where one received invite stands for an in-game Join.
     pub(crate) async fn ingame_stage(self: &Arc<Self>, invite_id: &str) -> IngameNow {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("ingame_stage", Some(invite_id)).await;
         match self.signal_locked().await {
             Ok(signal) => ingame_now(
                 signal.invites(),
@@ -1062,7 +1091,7 @@ impl SocialHub {
     /// revoked and how many are still marked sent (no relay accepted their revoke, or
     /// the identity cannot sign now): SL2 rule 7 retries those.
     pub(crate) async fn revoke_port_sessions(self: &Arc<Self>) -> RevokedPorts {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, _) = self.lock_identity("revoke_port_sessions", None).await;
         if self.writable_locked().await.is_err() {
             return RevokedPorts::default();
         }
@@ -1090,13 +1119,19 @@ impl SocialHub {
         self: &Arc<Self>,
         invite_id: &str,
     ) -> Result<JoinRequest, String> {
-        let _operation = self.identity_mutation.lock().await;
+        let (_operation, lock_wait) = self
+            .lock_identity("port_join_request", Some(invite_id))
+            .await;
+        let started = Instant::now();
         self.writable_locked().await?;
         let signal = self.signal_locked().await?;
+        let signal_ready_ms = started.elapsed().as_millis() as u64;
         // LX5: a revoke can still be on the relay (an app just started, its saved list
         // still joinable): fetch it first, so Join never opens a lobby that is gone.
         // Without an answer the saved state stands, as before.
+        let started = Instant::now();
         let _ = signal.sync_inbox_with("before-join", None).await;
+        let before_join_ms = started.elapsed().as_millis() as u64;
         let target = port_join_target(
             signal.invites(),
             invite_id,
@@ -1108,12 +1143,18 @@ impl SocialHub {
                 nosblox_diag::warn(
                     "port.join",
                     Some(invite_id),
-                    nosblox_diag::fields!({"step": "target", "outcome": crate::diag::code_of(&error), "error": crate::diag::redact(&error)}),
+                    nosblox_diag::fields!({
+                        "step": "target", "outcome": crate::diag::code_of(&error), "error": crate::diag::redact(&error),
+                        "lock_wait_ms": lock_wait.ms, "prev_holder": lock_wait.previous,
+                        "signal_ready_ms": signal_ready_ms, "before_join_ms": before_join_ms,
+                    }),
                 );
                 return Err(error);
             }
         };
+        let started = Instant::now();
         let install = self.packages.port_install().await?;
+        let port_install_ms = started.elapsed().as_millis() as u64;
         let checked = port_check(&descriptor, install.as_ref()).ready();
         let (address, protocol, rev, prepared) = join_facts(&descriptor.join);
         nosblox_diag::record(
@@ -1134,6 +1175,11 @@ impl SocialHub {
                 "prepared": prepared,
                 "session": descriptor.session_id,
                 "local_rev": install.as_ref().map(|install| install.rev.clone()),
+                "lock_wait_ms": lock_wait.ms,
+                "prev_holder": lock_wait.previous,
+                "signal_ready_ms": signal_ready_ms,
+                "before_join_ms": before_join_ms,
+                "port_install_ms": port_install_ms,
             }),
         );
         checked?;
@@ -1289,7 +1335,13 @@ pub(crate) fn join_facts(
 }
 
 /// `details.generate` (host): the lobby descriptor built for one accepted invite.
-fn details_generated(entry: &HostedInvite, descriptor: &SessionDescriptor) {
+fn details_generated(
+    entry: &HostedInvite,
+    descriptor: &SessionDescriptor,
+    lock_wait: LockWait,
+    lobby_ms: u64,
+    installed_ms: u64,
+) {
     let (address, protocol, rev, prepared) = join_facts(&descriptor.join);
     nosblox_diag::info(
         "details.generate",
@@ -1302,12 +1354,16 @@ fn details_generated(entry: &HostedInvite, descriptor: &SessionDescriptor) {
             "prepared": prepared,
             "session": descriptor.session_id,
             "package_version": entry.package_version,
+            "lock_wait_ms": lock_wait.ms,
+            "prev_holder": lock_wait.previous,
+            "lobby_ms": lobby_ms,
+            "installed_ms": installed_ms,
         }),
     );
 }
 
 /// `details.generate` (debug) for an accepted invite whose details cannot go out yet.
-fn details_waiting(entry: &HostedInvite, reason: &str) {
+fn details_waiting(entry: &HostedInvite, reason: &str, lobby_ms: u64, installed_ms: Option<u64>) {
     nosblox_diag::debug(
         "details.generate",
         Some(&entry.invite_id),
@@ -1315,6 +1371,8 @@ fn details_waiting(entry: &HostedInvite, reason: &str) {
             "to": nosblox_diag::key(&entry.invitee.to_hex()),
             "outcome": "waiting",
             "reason": reason,
+            "lobby_ms": lobby_ms,
+            "installed_ms": installed_ms,
         }),
     );
 }

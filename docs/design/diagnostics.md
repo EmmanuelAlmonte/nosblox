@@ -63,8 +63,7 @@ passes `NOSBLOX_DIAG_OP` to the CLI it starts, which logs it as `op`.
 
 ## 4. Event catalogue (nosblox)
 
-Every event below is emitted by the code as of 2026-11-30, each listed once. Each
-entry gives the source (crate or app module), the level(s) in brackets, how it uses
+Each entry gives the source (crate or app module), the level(s) in brackets, how it uses
 `corr` and `op`, and its key fields. `op`: "caller" means the task-local op of
 `nosblox_social::diag::with_op` (set by the desktop's `diag::scoped` for a window
 action), "process" means the process default (`NOSBLOX_DIAG_OP` or a fresh `cli-…` in
@@ -162,6 +161,9 @@ outside the caller's task: `op` is the process default only.
 ### 4.3 Identity, signer, friends, presence (nosblox-social; `op`: caller)
 - `identity.loaded` [info; warn on error]: `key`, `kind` (`local`, `remote-signer`,
   `read-only`), `ok`, or `ok` false with `code` (`NO_IDENTITY`, …).
+- `identity.lock.wait` [debug] (desktop, waits of 50 ms or longer):
+  `operation`, `wait_ms`, `previous` (the last lock owner in queue order).
+  Several owners can contribute to one wait.
 - `signer.request` [info; warn on failure] (NIP-46 remote signer): `method`, `ok`,
   `relays`, `ms`; failure adds `code`, `error`, then a `relay.status` per signer relay.
 - `friends.sync` [info; warn on error]: `key`, `contacts` (count), `followers`,
@@ -191,15 +193,21 @@ outside the caller's task: `op` is the process default only.
   `accept`, `session`, `join`, `address`, `protocol`, `rev`, `prepared`,
   `has_reason`), `to`, `wrap`, `ms`, `accepted_by`, `rejected_by` (`url`, `error`),
   `inbox_source`; error: `code`, `error`.
+- `signal.inbox.lookup` [debug]: `type`, `inbox_source`, `inbox_relays_ms`
+  (relay selection before publish). Always recorded for invite traffic and when a
+  presence lookup takes 50 ms or longer.
+- `signal.operation.wait` [debug] (waits of 50 ms or longer): `operation`,
+  `wait_ms`, `previous` (last lock owner in queue order), `purpose` if set.
 - `signal.sync.start` [info]: `purpose` (`manual`, `check`, `live-wake`,
   `details-watch`, `before-join`, …), `window_start`, `relays`, `live`, `allowlist`.
+  `op_wait_ms` and `prev_op` describe the lock acquisition before the scan timer.
   `op`: the caller's, else a fresh `sync-…` shared by the whole scan.
 - `signal.sync.skip` [debug for `not-due`, else info]: a check that did not scan.
   `reason`: `not-due` (no wake, live subscription covers the relays, safety scan not
   due), `offline` (no read relay connected; the check answers `RELAY_UNREACHABLE`),
   `back-off` (every read relay is in rate-limit back-off), `wake-retry` (a failed
   scan for this wake is still pausing, 2 s doubling to 15 s), `wake-limit` (the wake
-  scan limit has no room). Also `live`, `wake`, `purpose`.
+  scan limit has no room). Also `live`, `wake`, `purpose`, `op_wait_ms`, `prev_op`.
 - `signal.sync.quiet` [info]: a background check whose scan was rate-limited and is
   answered from saved state: `code` (`RELAY_RATE_LIMITED`), `live`, `note`.
 - `signal.sync.event` [debug]: `corr` = invite ID. `wrap`, `outcome` (`accepted` or the
@@ -221,6 +229,7 @@ outside the caller's task: `op` is the process default only.
 ### 4.5 Invitations (nosblox-social; `corr` = invite ID; `op`: caller)
 Outgoing records (`direction` `out`) are written after the message was accepted and
 saved; incoming ones (`direction` `in`) once the flow change is saved.
+Successful outgoing records also include `op_wait_ms` and `prev_op`.
 - `invite.send` [info; warn on error]: message fields, `to`, `relays` (`accepted`,
   `rejected` count, `inbox_source`); error: `result` (code), `error`.
 - `invite.received` [info; warn when the flow or the pre-flow checks refused it]:
@@ -240,11 +249,18 @@ saved; incoming ones (`direction` `in`) once the flow change is saved.
   `error`.
 - `invite.book` [debug, after each change]: `hosted` and `received` counts by state,
   `pending_revocations`.
+- `invite.list` [debug] (desktop, 50 ms or longer): `invite_lists_ms` and
+  `port_facts` (whether the list looked up local port compatibility).
+- `invite.join_offer.timing` [debug] (desktop): `corr` = invite ID, op = given.
+  `details_ready_ms` and `to_action_ms` start at entry to the in-game Join handler.
+  `pause_ms` counts waits for details, `busy_wait_ms` times acquisition of the Join
+  guard, and `post_stage_ms` covers the last invite state check before joining.
 
 ### 4.6 Join details (`corr` = invite ID unless noted)
 - `details.generate` (host): from the desktop [info] `to`, `address`, `protocol`,
-  `rev`, `prepared` (16 hex), `session`, `package_version`; [debug] `outcome`
-  `waiting`, `reason` when the details cannot go out yet. From the lobby host's
+  `rev`, `prepared` (16 hex), `session`, `package_version`, `lock_wait_ms`,
+  `prev_holder`, `lobby_ms`, `installed_ms`; [debug] `outcome` `waiting`, `reason`,
+  `lobby_ms`, `installed_ms` (null if skipped). From the lobby host's
   session host (core) [info]: `address`, `protocol`, `rev`, `prepared`, `session`,
   `kind`, corr = the session's corr. Never the join code.
 - `details.send` (host): from nosblox-social [info; warn on error], as `invite.send`
@@ -275,9 +291,16 @@ session's corr (the invite ID it joins, else the session ID).
 - `port.join` (desktop, Join of an invite): [warn] `step` `target`, `outcome`, `error`
   when the invite is not joinable; then [info; warn if not ready] `step` `check`,
   `outcome` (`ready` or code), `address`, `protocol`, `rev`, `prepared`, `session`,
-  `local_rev`.
+  `local_rev`, `port_install_ms`. Both steps include `lock_wait_ms`, `prev_holder`,
+  `signal_ready_ms`, and `before_join_ms` (including the signaling lock wait).
 - `port.status` [debug, on change] (desktop): `corr` = session. `running`, `session`,
   `kind`, `address`, `window` (`own`, `remote`, `menu`), `join`, `rev`, `previous`.
+- `port.status.timing` [debug] (desktop, 100 ms or longer): `ms`, `game_dir_ms`,
+  `shared_read_ms`, `read_source` (`cached`, `in-flight`, `loaded`), `presence_ms`.
+  Fresh reads include `source_ms`, `readiness_ms`, and `status_json_ms`.
+- `port.watcher.timing` [debug] (desktop, sent details or 200 ms or longer after
+  sleep): `sleep_ms`, `session_facts_ms`, `before_sync_ms` (from the end of sleep),
+  `sync_port_invites_ms`. `corr` is the invite ID when details go out.
 - `cli.call` [info; warn on error; debug for polled commands and their expected
   `SESSION_NOT_RUNNING`/`LOBBY_AWAY`] (desktop): op = the op passed to the CLI. `cmd`,
   `args` (no secret values), `stdin_bytes`, `exit`, `ok`, `code`, `ms`, `stderr_head`

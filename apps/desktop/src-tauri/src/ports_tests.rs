@@ -3530,6 +3530,23 @@ async fn diag_files_never_hold_secrets_through_a_full_journey() {
             panic!("JSON line expected: {line}")
         };
         assert_eq!(record["host"], "diag-test", "{line}");
+        let timings: &[&str] = match record["ev"].as_str() {
+            Some("details.generate") if record["address"].is_string() => {
+                &["lock_wait_ms", "lobby_ms", "installed_ms"]
+            }
+            Some("port.join") if record["outcome"] == "ready" => &[
+                "lock_wait_ms",
+                "signal_ready_ms",
+                "before_join_ms",
+                "port_install_ms",
+            ],
+            Some("signal.sync.start") if record["purpose"] == "before-join" => &["op_wait_ms"],
+            Some("signal.inbox.lookup") => &["inbox_relays_ms"],
+            _ => &[],
+        };
+        for field in timings {
+            assert!(record[field].is_u64(), "{field} missing: {line}");
+        }
         events.insert(record["ev"].as_str().unwrap().to_owned());
     }
     // Positive controls: the journey wrote what the spec names, so the scan is not vacuous.
@@ -3542,6 +3559,7 @@ async fn diag_files_never_hold_secrets_through_a_full_journey() {
         "details.send",
         "details.received",
         "details.watch",
+        "signal.inbox.lookup",
         "ui.action",
         "ui.toast",
         "ui.state",

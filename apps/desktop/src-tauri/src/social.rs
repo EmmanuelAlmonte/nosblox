@@ -1,6 +1,7 @@
 //! Typed identity and friends commands with blocking identity disk I/O.
 use crate::presence::{public_friends, PresenceBatch, PresenceRuntime};
 use crate::signal::{CliPackages, PackageLookup};
+use nosblox_social::diag::{LockWait, OperationGuard};
 use nosblox_social::{
     remote::{self, AuthUrlSink},
     ErrorCode, IdentityStore, IdentitySummary, ProfileEdit, PublishReport, RelayEntry,
@@ -60,7 +61,7 @@ pub(crate) const INVITES_CHANGED: &str = "invites://changed";
 pub(crate) struct SocialHub {
     init: Result<Ready, String>,
     service: Mutex<Option<Arc<SocialService>>>,
-    pub(crate) identity_mutation: Mutex<()>,
+    pub(crate) identity_mutation: Mutex<Option<&'static str>>,
     pub(crate) signal: Mutex<Option<Arc<SignalService>>>,
     pub(crate) packages: Arc<dyn PackageLookup>,
     pub(crate) presence: StdMutex<PresenceRuntime>,
@@ -286,6 +287,20 @@ fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 impl SocialHub {
+    pub(crate) async fn lock_identity(
+        &self,
+        operation: &'static str,
+        corr: Option<&str>,
+    ) -> (OperationGuard<'_>, LockWait) {
+        nosblox_social::diag::lock_timed(
+            &self.identity_mutation,
+            "identity.lock.wait",
+            operation,
+            corr,
+        )
+        .await
+    }
+
     pub(crate) fn from_env() -> Arc<Self> {
         Self::from_config(config_from(
             |name| std::env::var_os(name),
@@ -314,7 +329,7 @@ impl SocialHub {
         Arc::new(Self {
             init,
             service: Mutex::new(None),
-            identity_mutation: Mutex::new(()),
+            identity_mutation: Mutex::new(None),
             signal: Mutex::new(None),
             packages: Arc::new(CliPackages),
             presence: StdMutex::new(PresenceRuntime::default()),
@@ -401,7 +416,7 @@ impl SocialHub {
                 zap_client,
             }),
             service: Mutex::new(None),
-            identity_mutation: Mutex::new(()),
+            identity_mutation: Mutex::new(None),
             signal: Mutex::new(None),
             packages,
             presence: StdMutex::new(PresenceRuntime::default()),
@@ -422,7 +437,7 @@ impl SocialHub {
         self: &Arc<Self>,
         identity: nosblox_social::LoadedIdentity,
     ) -> Result<(), String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("replace_loaded_identity", None).await;
         *self.ready()?.loaded.lock().unwrap() = Some(identity);
         self.stop_service().await;
         self.start_stored(true).await.map(|_| ())
@@ -525,7 +540,7 @@ impl SocialHub {
     pub(crate) async fn optional_service(
         self: &Arc<Self>,
     ) -> Result<Option<Arc<SocialService>>, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("optional_service", None).await;
         self.optional_service_locked().await
     }
 
@@ -785,7 +800,7 @@ impl SocialHub {
 
     async fn finish_social_presence(self: &Arc<Self>, batch: Option<PresenceBatch>) -> Vec<String> {
         let failed = self.deliver_offline(batch).await;
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("finish_social_presence", None).await;
         if let Some(service) = self.running_service().await {
             self.resume_presence_if_idle_locked(service.identity().kind)
                 .await;
@@ -854,7 +869,7 @@ impl SocialHub {
     }
 
     pub(crate) async fn shutdown(self: &Arc<Self>) {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("shutdown", None).await;
         let batch = self.stop_hub_presence_locked().await;
         let signal = self.signal.lock().await.take();
         let service = self.service.lock().await.take();
@@ -866,7 +881,7 @@ impl SocialHub {
         self: &Arc<Self>,
         job: impl FnOnce(&IdentityStore) -> nosblox_social::Result<IdentitySummary> + Send + 'static,
     ) -> Result<IdentitySummary, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("change_identity", None).await;
         let summary = self.store_job(job).await?;
         self.stop_service().await;
         self.start_stored(true).await?;
@@ -886,7 +901,7 @@ impl SocialHub {
         self: &Arc<Self>,
         uri: String,
     ) -> Result<IdentitySummary, String> {
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("identity_connect_remote", None).await;
         if self.store_job(IdentityStore::load).await?.is_some() {
             return Err(SocialError::new(
                 ErrorCode::IdentityExists,
@@ -936,7 +951,7 @@ impl SocialHub {
         if !confirmed {
             return Err("CONFIRMATION_REQUIRED: Confirm removal first.".into());
         }
-        let _mutation = self.identity_mutation.lock().await;
+        let (_mutation, _) = self.lock_identity("identity_remove", None).await;
         self.ready()?;
         self.stop_service().await;
         let state_file = self
@@ -977,7 +992,7 @@ impl SocialHub {
     }
 
     pub(crate) async fn social_sync(self: &Arc<Self>) -> Result<SyncReport, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("social_sync", None).await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -993,7 +1008,7 @@ impl SocialHub {
         target: String,
         petname: Option<String>,
     ) -> Result<PublishReport, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("social_follow", None).await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -1011,7 +1026,7 @@ impl SocialHub {
         self: &Arc<Self>,
         pubkey: String,
     ) -> Result<UnfollowReport, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("social_unfollow", None).await;
         let service = self.service_for_presence_settings_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -1031,7 +1046,7 @@ impl SocialHub {
         self: &Arc<Self>,
         edit: ProfileEdit,
     ) -> Result<PublishReport, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("social_profile_update", None).await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;
@@ -1051,7 +1066,7 @@ impl SocialHub {
         self: &Arc<Self>,
         relays: Vec<RelayEntry>,
     ) -> Result<PublishReport, String> {
-        let mutation = self.identity_mutation.lock().await;
+        let (mutation, _) = self.lock_identity("social_relays_set", None).await;
         let service = self.service_locked().await?;
         let previous = service.snapshot().await;
         self.before_social_change().await;

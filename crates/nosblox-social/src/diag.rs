@@ -18,6 +18,8 @@ use nostr_sdk::monitor::{Monitor, MonitorNotification};
 use serde_json::{Map, Value, json};
 use std::future::Future;
 use std::sync::Mutex;
+use std::time::Instant;
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard};
 use tokio::task::JoinHandle;
 
 pub(crate) use crate::transport::diag_wire::{ms, short, url};
@@ -84,6 +86,43 @@ pub(crate) fn rec(level: Level, event: &str, corr: Option<&str>, fields: Value) 
     if enabled(level) {
         nosblox_diag::record(level, event, corr, op().as_deref(), fields);
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct LockWait {
+    pub ms: u64,
+    /// Last owner in queue order. Other callers may also have held the lock during the wait.
+    pub previous: Option<&'static str>,
+}
+
+pub type OperationGuard<'a> = MutexGuard<'a, Option<&'static str>>;
+
+/// Time an existing serialization lock. The diagnostic label is stored under
+/// that same lock so it follows the order in which callers acquire it.
+pub async fn lock_timed<'a>(
+    mutex: &'a AsyncMutex<Option<&'static str>>,
+    event: &'static str,
+    operation: &'static str,
+    corr: Option<&str>,
+) -> (OperationGuard<'a>, LockWait) {
+    let started = Instant::now();
+    let mut guard = mutex.lock().await;
+    let wait = LockWait {
+        ms: ms(started),
+        previous: guard.replace(operation),
+    };
+    if wait.ms >= 50 && enabled(Level::Debug) {
+        rec(
+            Level::Debug,
+            event,
+            corr,
+            json!({
+                "operation": operation, "wait_ms": wait.ms,
+                "previous": wait.previous, "purpose": purpose(),
+            }),
+        );
+    }
+    (guard, wait)
 }
 
 /// Records kept until a state change is saved: invite events are written only
