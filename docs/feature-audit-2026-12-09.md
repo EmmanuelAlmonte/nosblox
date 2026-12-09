@@ -50,7 +50,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
 | Settings and Maintenance | Relay health | Present (fixture verified): Profile → Online status displays current presence-relay health and retains the last observed failure over recovery during the same visit. The retained summary holds only the count, fixed reasons and observation time; no polling or background history. |
-| Settings and Maintenance | Settings backup | Open: no portable preferences export. |
+| Settings and Maintenance | Settings backup | Partial (fixture verified): Profile → Appearance backup previews and explicitly copies a versioned theme and text-size backup, strictly validates pasted values, and applies only after review. Account, game and other settings are excluded; live cross-device acceptance remains open. |
 | Settings and Maintenance | Storage breakdown | Present: `components/StorageBreakdown.tsx` displays read-only totals for managed builds, archives and logs under Profile; runtime UI smoke not yet performed. |
 | Settings and Maintenance | Cache cleanup | Open: no unused-download deletion preview. |
 | Settings and Maintenance | Portable presets | Open: no exportable lobby/mod preset format and UI. |
