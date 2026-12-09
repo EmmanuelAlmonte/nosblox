@@ -4,7 +4,7 @@ Follow the parent `AGENTS.md` when present. Current user instructions take prece
 
 ## Workspace & Git Hygiene
 
-- Keep **one checkout and one build directory** per project per machine. Ask before creating clones, worktrees, or backup copies. Keep machine settings in ignored local config or environment variables.
+- Keep **one checkout and one build directory** per project per machine. Use Git branches; do not create additional worktrees, duplicate clones, or ZIP checkpoints. Keep machine settings in ignored local config or environment variables.
 - Preserve work. Inspect branches, stashes, and uncommitted changes before destructive Git operations.
 - Keep retail or extracted game files, game assets, credentials, wallet or lab data, logs, pre-images, generated output, and machine-specific paths out of Git. Use synthetic fixtures and temporary directories for tests. Clean up scratch files.
 - Keep dependencies minimal. Explain new crates in the commit message.
