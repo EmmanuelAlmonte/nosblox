@@ -1,5 +1,5 @@
-//! Controller SDP stays separately encrypted for this seat. Only its ciphertext
-//! goes into NIP-59; no seat key, ICE credential or game data enters this type.
+//! Controller SDP stays separately encrypted for this seat. The distinct
+//! authenticated NIP-59 seat grant carries short-lived admission secrets.
 
 #[path = "turn_broker.rs"]
 mod turn_broker;
@@ -64,13 +64,31 @@ struct Frame {
     sealed: String,
 }
 
-/// Volatile key for the verified BO2 controller pipe only. This type is never
-/// serializable, clonable or printable. Drop zeroizes the retained hex string.
-pub struct SeatKey(Zeroizing<String>);
+/// Canonical BO2 native wire code; no grouping or user-input normalization at
+/// this trust boundary. The volatile value is never printable or serializable.
+pub struct GameJoinCode(Zeroizing<String>);
 
-impl SeatKey {
+impl GameJoinCode {
+    pub fn parse(wire: &str) -> Option<Self> {
+        const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        (wire.len() == 20 && wire.bytes().all(|byte| CROCKFORD.contains(&byte)))
+            .then(|| Self(Zeroizing::new(wire.into())))
+    }
+}
+
+/// Single-use admission secrets for the verified controller pipe only.
+pub struct SeatGrant {
+    key: Zeroizing<String>,
+    game_join_code: GameJoinCode,
+}
+
+impl SeatGrant {
     pub fn with_controller_hex<T>(&self, write: impl FnOnce(&str) -> T) -> T {
-        write(&self.0)
+        write(&self.key)
+    }
+
+    pub fn with_game_join_code<T>(&self, write: impl FnOnce(&str) -> T) -> T {
+        write(&self.game_join_code.0)
     }
 }
 
@@ -85,6 +103,7 @@ struct Grant<'a> {
     expires_at: u64,
     guest_signer: &'a str,
     key: &'a str,
+    game_join_code: &'a str,
 }
 
 fn lower_hex(value: &str, len: usize) -> bool {
@@ -156,14 +175,15 @@ impl InternetRoute {
         self.accepted
     }
 
-    /// Issue a fresh seat key once, for the authenticated guest only. This
+    /// Issue a fresh seat grant once, for the authenticated guest only. This
     /// creates a private envelope; it cannot publish, persist or start a child.
     pub fn issue_seat_grant(
         &mut self,
         book: &InviteBook,
         host: &Keys,
+        game_join_code: &GameJoinCode,
         now: u64,
-    ) -> Result<(Event, SeatKey)> {
+    ) -> Result<(Event, SeatGrant)> {
         if self.granted
             || host.public_key() != self.seat.host
             || !self.allowed(book, self.seat.host, now)
@@ -173,22 +193,23 @@ impl InternetRoute {
         }
         // The same CSPRNG already used for invite IDs, but use the full fresh
         // secret here. It is never a Nostr identity and signs nothing.
-        let key = SeatKey(Zeroizing::new(SecretKey::generate().to_secret_hex()));
+        let grant = SeatGrant {
+            key: Zeroizing::new(SecretKey::generate().to_secret_hex()),
+            game_join_code: GameJoinCode(Zeroizing::new(game_join_code.0.to_string())),
+        };
         let guest_signer = self.seat.guest.to_hex();
-        let body = key
-            .with_controller_hex(|key| {
-                serde_json::to_string(&Grant {
-                    v: 1,
-                    invite_id: &self.seat.invite_id,
-                    package_id: &self.seat.package_id,
-                    session: &self.seat.session,
-                    slot: self.seat.slot,
-                    expires_at: self.seat.expires_at,
-                    guest_signer: &guest_signer,
-                    key,
-                })
-            })
-            .map_err(|_| invalid("The private seat grant could not be encoded."))?;
+        let body = serde_json::to_string(&Grant {
+            v: 2,
+            invite_id: &self.seat.invite_id,
+            package_id: &self.seat.package_id,
+            session: &self.seat.session,
+            slot: self.seat.slot,
+            expires_at: self.seat.expires_at,
+            guest_signer: &guest_signer,
+            key: &grant.key,
+            game_join_code: &grant.game_join_code.0,
+        })
+        .map_err(|_| invalid("The private seat grant could not be encoded."))?;
         if body.len() > MAX_SIGNAL_CONTENT_BYTES {
             return Err(invalid("The private seat grant exceeds 8 KiB."));
         }
@@ -198,7 +219,7 @@ impl InternetRoute {
             .finalize_unsigned(self.seat.host);
         let wrap = seal_stored(host, &self.seat.guest, rumor)?;
         self.granted = true;
-        Ok((wrap, key))
+        Ok((wrap, grant))
     }
 
     /// Authenticate a grant against the guest's pending assignment, accepted
@@ -209,7 +230,7 @@ impl InternetRoute {
         guest: &Keys,
         wrap: &Event,
         now: u64,
-    ) -> std::result::Result<SeatKey, Rejection> {
+    ) -> std::result::Result<SeatGrant, Rejection> {
         if guest.public_key() != self.seat.guest {
             return Err(Rejection::RecipientMismatch);
         }
@@ -241,7 +262,7 @@ impl InternetRoute {
         guest: &Keys,
         wrap: &Event,
         now: u64,
-    ) -> std::result::Result<(Self, SeatKey), Rejection> {
+    ) -> std::result::Result<(Self, SeatGrant), Rejection> {
         if invite.state != ReceivedInviteState::Accepted || invite.expires_at <= now {
             return Err(Rejection::SenderNotAllowed);
         }
@@ -352,7 +373,7 @@ fn receive_grant(
     expected_host: PublicKey,
     wrap: &Event,
     now: u64,
-) -> std::result::Result<(InternetSeat, SeatKey), Rejection> {
+) -> std::result::Result<(InternetSeat, SeatGrant), Rejection> {
     let (mut rumor, live_only) = open_rumor(guest, wrap, Kind::Custom(SEAT_GRANT_KIND))?;
     let contents = Zeroizing::new(std::mem::take(&mut rumor.content));
     if live_only {
@@ -375,7 +396,7 @@ fn receive_grant(
     {
         return Err(Rejection::TtlTooLong);
     }
-    if grant.v != 1
+    if grant.v != 2
         || !lower_hex(grant.invite_id, 32)
         || !lower_hex(grant.session, 32)
         || grant.slot > 7
@@ -394,6 +415,54 @@ fn receive_grant(
             host: expected_host,
             guest: guest.public_key(),
         },
-        SeatKey(Zeroizing::new(grant.key.into())),
+        SeatGrant {
+            key: Zeroizing::new(grant.key.into()),
+            game_join_code: GameJoinCode::parse(grant.game_join_code)
+                .ok_or(Rejection::InvalidMessage)?,
+        },
     ))
+}
+
+#[cfg(test)]
+mod grant_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_old_missing_and_malformed_codes_even_from_authenticated_host() {
+        let host = Keys::generate();
+        let guest = Keys::generate();
+        let now = Timestamp::now().as_secs();
+        for (version, code) in [
+            (1, None),
+            (1, Some("0123456789ABCDEFGHJK")),
+            (2, None),
+            (2, Some("0123456789ABCDEFGHJ")),
+            (2, Some("0123456789ABCDEFGHJKM")),
+            (2, Some("0123456789AbCDEFGHJK")),
+            (2, Some("0123456789ABCDEFGHJO")),
+            (2, Some("0123456789ABCDEFGHJU")),
+            (2, Some("01234-56789-ABCDE-FGHJK")),
+        ] {
+            let mut fixture = serde_json::json!({
+                "v":version, "inviteId":"10".repeat(16), "packageId":"fixture",
+                "session":"20".repeat(16), "slot":1, "expiresAt":now+60,
+                "guestSigner":guest.public_key().to_hex(), "key":"30".repeat(32)
+            });
+            if let Some(code) = code {
+                fixture["gameJoinCode"] = serde_json::json!(code);
+                if version == 2 {
+                    assert!(GameJoinCode::parse(code).is_none());
+                }
+            }
+            let rumor = EventBuilder::new(Kind::Custom(SEAT_GRANT_KIND), fixture.to_string())
+                .custom_created_at(Timestamp::from_secs(now))
+                .tag(Tag::public_key(guest.public_key()))
+                .finalize_unsigned(host.public_key());
+            let wrap = seal_stored(&host, &guest.public_key(), rumor).unwrap();
+            assert_eq!(
+                receive_grant(&guest, host.public_key(), &wrap, now).err(),
+                Some(Rejection::InvalidMessage)
+            );
+        }
+    }
 }
