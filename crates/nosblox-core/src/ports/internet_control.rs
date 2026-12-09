@@ -3,7 +3,12 @@
 //! and must close the owned child pipes on data errors, expiry or cancellation.
 
 use serde::{Deserialize, Serialize};
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    fs::File,
+    io::{self, BufRead, BufReader, Read, Write},
+    sync::mpsc,
+    time::Instant,
+};
 
 const SDP_BYTES: usize = 256 * 1024;
 const MAX_SEALED_HEX: usize = 2 * (SDP_BYTES + 28);
@@ -66,6 +71,104 @@ pub enum ControllerOutput {
     AuthorityReady,
     AuthorityInvalid,
     Frame(ControllerFrame),
+}
+
+/// Only these child ends may be passed to the existing supervisor's private
+/// stdio handoff. In particular, stdout must never point at the role log.
+#[cfg(any(unix, windows))]
+pub struct ControllerChildStdio {
+    stdin: File,
+    stdout: File,
+}
+
+#[cfg(any(unix, windows))]
+impl ControllerChildStdio {
+    /// Return parent write/read ends, plus the two child ends to pass exactly
+    /// once to the supervisor. Drop the child ends immediately after spawning.
+    pub fn anonymous() -> io::Result<(File, File, Self)> {
+        let (child_stdin, parent_stdin) = io::pipe()?;
+        let (parent_stdout, child_stdout) = io::pipe()?;
+        #[cfg(unix)]
+        let (parent_stdin, parent_stdout, stdin, stdout) = {
+            use std::os::fd::OwnedFd;
+            (
+                File::from(OwnedFd::from(parent_stdin)),
+                File::from(OwnedFd::from(parent_stdout)),
+                File::from(OwnedFd::from(child_stdin)),
+                File::from(OwnedFd::from(child_stdout)),
+            )
+        };
+        #[cfg(windows)]
+        let (parent_stdin, parent_stdout, stdin, stdout) = {
+            use std::os::windows::io::OwnedHandle;
+            (
+                File::from(OwnedHandle::from(parent_stdin)),
+                File::from(OwnedHandle::from(parent_stdout)),
+                File::from(OwnedHandle::from(child_stdin)),
+                File::from(OwnedHandle::from(child_stdout)),
+            )
+        };
+        Ok((parent_stdin, parent_stdout, Self { stdin, stdout }))
+    }
+
+    pub fn files<'a>(&'a self, stderr: &'a File) -> [&'a File; 3] {
+        [&self.stdin, &self.stdout, stderr]
+    }
+}
+
+/// Dedicated bounded reply queue. The process owner must close stdin and
+/// terminate/reap the child on timeout or cancellation so stdout can reach EOF.
+/// A single seat may be outstanding on this reader.
+pub struct ControllerReplies(mpsc::Receiver<io::Result<ControllerOutput>>);
+
+impl ControllerReplies {
+    pub fn watch(
+        stdout: File,
+        side: ControllerSide,
+        session: String,
+        slot: u8,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("bo2-controller-output".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                loop {
+                    match read_controller_output(&mut reader, side, &session, slot) {
+                        Ok(Some(ControllerOutput::OrdinaryOutput)) => {}
+                        Ok(Some(response)) => {
+                            if tx.send(Ok(response)).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            let _ = tx.send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Self(rx))
+    }
+
+    pub fn recv_until(&self, deadline: Instant) -> io::Result<Option<ControllerOutput>> {
+        let timeout = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The BO2 internet controller stopped answering.",
+            )
+        };
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return Err(timeout());
+        }
+        match self.0.recv_timeout(wait) {
+            Ok(result) => result.map(Some),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(timeout()),
+        }
+    }
 }
 
 fn hex(value: &str) -> bool {

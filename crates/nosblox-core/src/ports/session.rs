@@ -3829,6 +3829,68 @@ mod sys {
     }
 }
 
+#[cfg(all(test, unix))]
+mod private_internet_pipe_tests {
+    use super::*;
+    use crate::ports::internet_control::{
+        ControllerChildStdio, ControllerOutput, ControllerReplies, ControllerSide,
+    };
+    use std::{ffi::OsString, fs::File, io::Write};
+
+    #[test]
+    fn supervised_dummy_child_uses_owned_pipes_and_is_reaped_after_handshake_timeout() {
+        let job = sys::Job::create("fixture-internet-controller").unwrap();
+        let (mut stdin, stdout, child_ends) = ControllerChildStdio::anonymous().unwrap();
+        let stderr = File::options().write(true).open("/dev/null").unwrap();
+        let environment = sys::environment().unwrap();
+        let args = [
+            OsString::from("-c"),
+            OsString::from(
+                "IFS= read -r line || exit 2; printf '%s\n' 'untrusted child output' INTERNET_CONTROL_READY; IFS= read -r line",
+            ),
+        ];
+        let replies =
+            ControllerReplies::watch(stdout, ControllerSide::Authority, "aa".repeat(16), 0)
+                .unwrap();
+        let started = job
+            .start(
+                Path::new("/bin/sh"),
+                &args,
+                Path::new("/"),
+                &environment,
+                child_ends.files(&stderr),
+                false,
+            )
+            .unwrap();
+        drop(child_ends);
+        let mut child = started.resume().unwrap();
+        let result = (|| -> std::io::Result<()> {
+            stdin.write_all(b"synthetic startup\n")?;
+            let ready = replies.recv_until(Instant::now() + Duration::from_secs(3))?;
+            if !matches!(ready, Some(ControllerOutput::AuthorityReady)) {
+                return Err(std::io::Error::other(
+                    "dummy authority did not report READY",
+                ));
+            }
+            match replies.recv_until(Instant::now() + Duration::from_millis(30)) {
+                Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(()),
+                _ => Err(std::io::Error::other(
+                    "dummy authority wait did not time out",
+                )),
+            }
+        })();
+        child.kill();
+        drop(stdin);
+        let stop = Instant::now() + Duration::from_secs(3);
+        while child.exit_code().unwrap().is_none() && Instant::now() < stop {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(job.active().unwrap(), 0);
+        assert!(replies.recv_until(stop).unwrap().is_none());
+        result.unwrap();
+    }
+}
+
 #[cfg(any(windows, unix))]
 mod host {
     use super::*;
