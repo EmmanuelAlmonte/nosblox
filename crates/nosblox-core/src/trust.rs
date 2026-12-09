@@ -467,22 +467,34 @@ impl TrustStore {
     }
 
     fn has_approval(&self, artifact: &NativeArtifact) -> Result<bool> {
+        Ok(self.validated_approval_at(artifact)?.is_some())
+    }
+
+    /// The original local consent timestamp for one already identified file.
+    /// Uses the same revocation, metadata and exact hash/size checks as the approval gate.
+    pub(crate) fn approval_at(&self, artifact: &NativeArtifact) -> Result<Option<u64>> {
+        artifact.validate()?;
+        self.check_hashes(std::slice::from_ref(&artifact.sha256))?;
+        self.validated_approval_at(artifact)
+    }
+
+    fn validated_approval_at(&self, artifact: &NativeArtifact) -> Result<Option<u64>> {
         self.validate_roots()?;
         let Some(record) =
             read_optional::<Approval>(&self.approval_path(artifact), "INVALID_APPROVAL")?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         record.artifact.validate()?;
+        let approved_at = record
+            .approved_at
+            .strip_prefix("unix:")
+            .and_then(|value| value.parse::<u64>().ok());
         if record.schema_version != 1
             || !record.explicit_local_approval
             || record.approval_notice != APPROVAL_NOTICE
             || record.source_kind != source_kind(&record.artifact.source)?
-            || record
-                .approved_at
-                .strip_prefix("unix:")
-                .and_then(|value| value.parse::<u64>().ok())
-                .is_none()
+            || approved_at.is_none()
         {
             return Err(Error::new(
                 "INVALID_APPROVAL",
@@ -495,7 +507,7 @@ impl TrustStore {
                 "Approval differs from SHA-256 or byte size",
             ));
         }
-        Ok(true)
+        Ok(approved_at)
     }
 
     fn validate_roots(&self) -> Result<()> {

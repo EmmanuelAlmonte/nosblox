@@ -40,8 +40,12 @@ function readApproval(value: unknown): ReleaseApproval {
     const item = object(value);
     // A file to approve without a hash cannot be approved by hash: the whole plan is refused.
     if (typeof item.sha256 !== 'string' || !SHA256.test(item.sha256)) fail();
+    const approved = item.approved === true;
+    const approvedAt = approved && typeof item.size === 'number' && Number.isSafeInteger(item.size) && item.size > 0
+        && typeof item.approvedAt === 'number' && Number.isSafeInteger(item.approvedAt)
+        && item.approvedAt >= 0 && item.approvedAt <= 8_640_000_000_000 ? item.approvedAt : null;
     return { name: text(item.name, MAX_PATH), size: count(item.size), sha256: item.sha256, source: text(item.source, MAX_PATH), format: text(item.format, 32),
-        reasons: strings(item.reasons, 32), approved: item.approved === true, capabilities: strings(item.capabilities, 64) };
+        reasons: strings(item.reasons, 32), approved, approvedAt, capabilities: strings(item.capabilities, 64) };
 }
 function readRemoval(value: unknown): ReleaseRemoval | null {
     if (value === null || value === undefined) return null;

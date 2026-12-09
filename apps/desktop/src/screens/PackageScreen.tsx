@@ -11,7 +11,7 @@ import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from 
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
 import { PortFailureNotice, PortRemoveBody, PortSection, joinFailure, portReady, sessionLabel, sessionText, usePortSetup, type PortStepKey } from '../components/PortSetup';
 import type { PortFixStep } from '../components/portFailure';
-import { ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
+import { ReleaseApprovalHistory, ReleaseRemoveBody, ReleaseRemoveFixedBody, ReleaseSection, useReleaseSetup, type ReleaseStepId } from '../components/ReleaseSetup';
 import { releaseApproved } from '../api/release';
 import type { ItemFlow } from '../router';
 import { portTexts } from '../components/setup/setupTexts';
@@ -403,6 +403,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {error && <div className="notice error" role="alert"><p>{error}</p></div>}
       {releasePage && release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
       {releasePage && release.loadError && <div className="notice error" role="alert"><p>{release.loadError}</p></div>}
+      {releasePage && (release.plan || release.loadError) && <ReleaseApprovalHistory plan={release.loadError ? null : release.plan}/>}
       {updateOpen && <section className="notice update-fix" aria-labelledby="update-flow-title">
         <h2 id="update-flow-title">{itemTexts.updateFlow.title(pkg.version)}</h2>
         <p>{itemTexts.updateFlow.lead}</p>

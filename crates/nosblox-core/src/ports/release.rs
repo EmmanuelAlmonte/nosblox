@@ -1340,6 +1340,8 @@ pub struct ApprovalItem {
     pub format: String,
     pub reasons: Vec<String>,
     pub approved: bool,
+    /// Original local consent time (Unix seconds), matched to the exact hash and size.
+    pub approved_at: Option<u64>,
     /// Capability ids from the stored report (`network`, `process-start`, …).
     pub capabilities: Vec<String>,
 }
@@ -1600,10 +1602,10 @@ fn plan_inner(
                 .collect()
         })
         .unwrap_or_default();
+        let approved_at = trust.approval_at(&native)?;
         approvals.push(ApprovalItem {
-            approved: trust
-                .missing_approvals(std::slice::from_ref(&native))?
-                .is_empty(),
+            approved: approved_at.is_some(),
+            approved_at,
             name: native.name,
             size: native.size,
             sha256: native.sha256,
