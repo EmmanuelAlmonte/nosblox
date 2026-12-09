@@ -489,6 +489,10 @@ export interface PortApi {
     launchPort(id: string, confirmation: ActionConfirmation): Promise<PortLaunchResult>;
     /** Hosts a lobby on this PC's home-network address; accepted invites get join details automatically. */
     hostPort(id: string, confirmation: ActionConfirmation): Promise<PortHostResult>;
+    /** Native deployment capability only; examples and unsupported builds need not expose it. */
+    internetHostAvailable?(): Promise<boolean>;
+    /** Host for this accepted invitation. No credentials, addresses or config cross IPC. */
+    hostPortInternet?(inviteId: string, confirmed: boolean): Promise<void>;
     /**
      * Joins the host of a joinable BO2Rust invite. The join code never reaches this window. A
      * running game is not closed: its window moves into the friend's lobby and this PC's own

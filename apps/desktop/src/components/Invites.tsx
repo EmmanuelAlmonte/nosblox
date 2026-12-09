@@ -14,6 +14,19 @@ import './invites.css';
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
     ? 'Invites need a key on this PC for now.' : identity?.kind === 'read-only'
         ? "Watch-only: you can't receive or send invites with this identity." : identity ? '' : 'Add a Nostr identity in Settings to use invites.';
+function internetHostError(error: unknown): string {
+    const code = (typeof error === 'string' ? error : error instanceof Error ? error.message : '').split(':', 1)[0];
+    switch (code) {
+        case 'INTERNET_CONFIG':
+        case 'INTERNET_PLATFORM': return 'Internet hosting isn’t available on this PC.';
+        case 'INTERNET_INVITE': return 'This invite is no longer usable. Sync your invites or send a new one.';
+        case 'SESSION_RUNNING': return 'Stop the current BO2Rust session first.';
+        case 'CONTENT_MISSING':
+        case 'INTERNET_RUNTIME': return 'Finish approved BO2Rust setup before hosting.';
+        case 'INTERNET_SIGNAL': return 'Couldn’t connect the private Internet seat. Check that your friend is ready, then send a new invite.';
+        default: return 'Internet hosting couldn’t start.';
+    }
+}
 export const privateInviteNote = 'Friends receive invites only through a private relay you both use.';
 export function compatLabel(compat: Compat | null): string {
     switch (compat?.status) {
@@ -175,6 +188,22 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
     const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
+    const [internetAvailable, setInternetAvailable] = useState(false);
+    const [confirmInternet, setConfirmInternet] = useState<string | null>(null);
+    const [internetHostStatus, setInternetHostStatus] = useState<{ id: string; state: 'connecting' | 'started' | 'failed'; message: string } | null>(null);
+    const internetHostPending = useRef(false);
+    const clock = useMinuteClock();
+    const hasInternetCandidate = identity?.kind === 'local' && lists.hosted.some(
+        invite => invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > clock,
+    );
+    useEffect(() => {
+        let live = true;
+        setInternetAvailable(false);
+        if (hasInternetCandidate && api.hostPortInternet && api.internetHostAvailable) {
+            void api.internetHostAvailable().then(available => { if (live) setInternetAvailable(available === true); }, () => undefined);
+        }
+        return () => { live = false; };
+    }, [api, hasInternetCandidate, revision]);
     useEffect(() => {
         const request = ++session.current;
         let timer: ReturnType<typeof setInterval> | undefined;
@@ -183,6 +212,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
         setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
         setClockError(null); setConfirmReset(false); setResetError('');
+        setConfirmInternet(null); setInternetHostStatus(null);
         // A background poll's error is shown inline only: it repeats every few seconds.
         const fail = (e: unknown, manual: boolean) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
         const sync = async (manual = false, diagOp?: string) => {
@@ -247,7 +277,6 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         return () => { live = false; };
     }, [api, lists.received, lobbyCheck, sessionChanges]);
     const lobby = lobbyCheck ? joinedLobby(lists.received, portSession) : null;
-    const clock = useMinuteClock();
     // Every error this panel shows inline (background checks never toast) is a diagnostics record.
     useEffect(() => { inlineError('invites', error); }, [error]);
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));
@@ -296,6 +325,26 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     // The minute tick re-renders relative times; the render itself reads the current time.
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
+    const canHostInternet = (invite: HostedInvite) => canAct && internetAvailable
+        && invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > nowSec;
+    const confirmedInternetInvite = outgoing.current.find(invite => invite.inviteId === confirmInternet && canHostInternet(invite));
+    const hostInternet = async () => {
+        setConfirmInternet(null);
+        if (!confirmedInternetInvite || confirmedInternetInvite.expiresAt <= Math.floor(Date.now() / 1000)
+            || !api.hostPortInternet || internetHostPending.current || working.current) return;
+        const id = confirmedInternetInvite.inviteId;
+        const request = session.current;
+        internetHostPending.current = true;
+        setInternetHostStatus({ id, state: 'connecting', message: 'Waiting for your friend to connect…' });
+        try {
+            await api.hostPortInternet(id, true);
+            if (request === session.current) setInternetHostStatus({ id, state: 'started', message: 'Internet host started. Waiting for your friend to join in-game.' });
+        } catch (error) {
+            if (request === session.current) setInternetHostStatus({ id, state: 'failed', message: internetHostError(error) });
+        } finally {
+            internetHostPending.current = false;
+        }
+    };
     const stamp = (sentAt: number) => <time className="invite-time" dateTime={isoTime(sentAt)} title={exactTime(sentAt)}>{relativeTime(sentAt, nowSec)}</time>;
     const meta = (sentAt: number, deadline: number, status?: 'Pending' | 'Accepted') => {
         const soon = expiresSoon(deadline, nowSec);
@@ -347,10 +396,16 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const automatic = invite.packageId === PORT_ID;
                 return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
-                    {canAct && <div className="actions">{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
+                    {canAct && <div className="actions">{canHostInternet(invite) && <button className="small-btn" disabled={busy || internetHostStatus?.state === 'connecting' || (internetHostStatus?.id === invite.inviteId && internetHostStatus.state === 'started')} onClick={() => setConfirmInternet(invite.inviteId)}>Host over the internet</button>}{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
                 </li>;
             })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
-        </>}{error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
+        </>}
+        {internetHostStatus && <p className={internetHostStatus.state === 'failed' ? 'error-text' : 'hint'} role={internetHostStatus.state === 'failed' ? 'alert' : 'status'}>{internetHostStatus.message}</p>}
+        {confirmedInternetInvite && <Dialog title="Host over the internet?" onClose={() => setConfirmInternet(null)}>
+            <p>Start a private BO2Rust session for <bdi>{person(confirmedInternetInvite.invitee, confirmedInternetInvite.inviteeNpub)}</bdi>. They’ll need to join from their own device.</p>
+            <div className="actions"><button className="btn btn-play" disabled={busy} onClick={() => void hostInternet()}>Host over the internet</button><button className="btn" onClick={() => setConfirmInternet(null)}>Cancel</button></div>
+        </Dialog>}
+        {error && <><p className="error-text" role="alert">{error}</p><CopyMyKey message={error} npub={identity?.npub}/></>}
         {clockError !== null && canAct && <div className="clock-reset">
             {clockTimes && <p className="hint">{clockResetTexts.times(localTime(clockTimes.wall), localTime(clockTimes.floor))}</p>}
             <button className="small-btn" disabled={busy} onClick={() => { setResetError(''); setConfirmReset(true); }}>{clockResetTexts.action}</button>

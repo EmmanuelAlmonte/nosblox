@@ -467,6 +467,13 @@ export class TauriApi implements LauncherApi, DataCache {
         if (!confirmation?.confirmed) return Promise.reject(new Error('CONFIRMATION_REQUIRED: confirm hosting first.'));
         return this.portTasks.run(id, 'hosting', this.afterPort(id, () => this.invoke<PortHostResult>('port_host', withOp({ package: id, confirmed: true }, confirmation.diagOp))));
     }
+    internetHostAvailable(): Promise<boolean> {
+        return this.invoke<unknown>('port_internet_host_available').then(value => value === true, () => false);
+    }
+    hostPortInternet(inviteId: string, confirmed: boolean): Promise<void> {
+        if (confirmed !== true) return Promise.reject(new Error('CONFIRM_REQUIRED: confirm Internet hosting first.'));
+        return this.afterPort(PORT_ID, () => this.invoke<void>('port_host_internet', { inviteId, confirmed: true }))();
+    }
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
         if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');
