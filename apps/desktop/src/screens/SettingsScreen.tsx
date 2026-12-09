@@ -4,6 +4,7 @@ import '../components/social.css';
 import { features, mockMode } from '../features';
 import { ZapHistory } from '../components/ZapHistory';
 import { useState } from 'react';
+import { SupportActivityPanel } from '../components/SupportActivityPanel';
 import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
 import { messageOf, Status, useLoad, type Notify } from '../components/shared';
@@ -17,7 +18,7 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     notify: Notify;
 }) {
     // Profile (hub-redesign.md 6.1): identity, privacy, tips and look; relays under Advanced.
-    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><ThemeSettings/>{!mockMode && <StoragePanel/>}<DeveloperSettings/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
+    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><ThemeSettings/>{!mockMode && <StoragePanel/>}<DeveloperSettings/><SupportActivityPanel/>{mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
 }
 /** Light, dark or the Windows setting, kept on this device only. */
 export function ThemeSettings() {
