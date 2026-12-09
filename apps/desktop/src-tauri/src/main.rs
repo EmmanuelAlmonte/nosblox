@@ -15,6 +15,7 @@ mod spawn;
 mod storage;
 mod storage_command;
 mod terminate;
+mod text_scale;
 mod zap;
 use tauri::Manager;
 
@@ -75,6 +76,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            text_scale::text_scale_set,
             bridge::games_detect,
             bridge::catalog_list,
             bridge::catalog_show,
