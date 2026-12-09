@@ -51,7 +51,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
 | Settings and Maintenance | Relay health | Partial: `components/Invites.tsx` and `components/SocialSettings.tsx` report sync/relay issues; no unified recent-health view. |
 | Settings and Maintenance | Settings backup | Open: no portable preferences export. |
-| Settings and Maintenance | Storage breakdown | Open: no builds/archives/logs usage dashboard. |
+| Settings and Maintenance | Storage breakdown | Present: `components/StorageBreakdown.tsx` displays read-only totals for managed builds, archives and logs under Profile; runtime UI smoke not yet performed. |
 | Settings and Maintenance | Cache cleanup | Open: no unused-download deletion preview. |
 | Settings and Maintenance | Portable presets | Open: no exportable lobby/mod preset format and UI. |
 
