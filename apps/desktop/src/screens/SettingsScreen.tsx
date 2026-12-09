@@ -10,6 +10,9 @@ import { messageOf, Status, useLoad, type Notify } from '../components/shared';
 import { useDevMode } from '../devMode';
 import { themeChoices, themeNames, useTheme } from '../theme/theme';
 import { TextScaleSettings } from '../components/TextScaleSettings';
+import { AppearanceBackupPanel } from '../components/AppearanceBackupPanel';
+import type { AppearanceBackup } from '../theme/appearanceBackup';
+import { setTextScale } from '../theme/textScale';
 export function SettingsScreen({ api, revision, saved, notify }: {
     api: LauncherApi;
     revision: number;
@@ -23,7 +26,15 @@ export function SettingsScreen({ api, revision, saved, notify }: {
 export function ThemeSettings() {
     const [choice, setChoice] = useTheme();
     const [error, setError] = useState('');
-    return <><div className="panel settings-theme"><h2>Look</h2><fieldset className="theme-choice"><legend className="visually-hidden">Theme</legend>{themeChoices.map(value => <label className="check" key={value}><input type="radio" name="theme" value={value} checked={choice === value} onChange={() => setError(setChoice(value) ? '' : 'This device could not save the setting. It lasts until nosblox closes.')}/>{themeNames[value]}</label>)}</fieldset><p className="hint">Only this device.</p>{error && <p className="error-text" role="alert">{error}</p>}</div>{!mockMode && <TextScaleSettings/>}</>;
+    const [scaleRevision, setScaleRevision] = useState(0);
+    const restoreAppearance = async (backup: AppearanceBackup) => {
+        const scaleSaved = await setTextScale(backup.textScale);
+        const themeSaved = setChoice(backup.theme);
+        setError('');
+        setScaleRevision(n => n + 1);
+        return scaleSaved && themeSaved;
+    };
+    return <><div className="panel settings-theme"><h2>Look</h2><fieldset className="theme-choice"><legend className="visually-hidden">Theme</legend>{themeChoices.map(value => <label className="check" key={value}><input type="radio" name="theme" value={value} checked={choice === value} onChange={() => setError(setChoice(value) ? '' : 'This device could not save the setting. It lasts until nosblox closes.')}/>{themeNames[value]}</label>)}</fieldset><p className="hint">Only this device.</p>{error && <p className="error-text" role="alert">{error}</p>}</div>{!mockMode && <><TextScaleSettings key={scaleRevision}/><AppearanceBackupPanel theme={choice} apply={restoreAppearance}/></>}</>;
 }
 /** Per-device switch for test-only controls. Off by default. */
 export function DeveloperSettings() {
