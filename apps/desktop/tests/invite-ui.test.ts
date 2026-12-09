@@ -956,6 +956,20 @@ describe('invite times, order and history', () => {
         (accepts[1]!.props.onClick as () => void)(); await settle();
         expect(response).toHaveBeenCalledExactlyOnceWith('2'.repeat(32), true, expect.stringMatching(/^ui-/));
     });
+    it('shows pending, accepted and expired inbox statuses without expanding history', async () => {
+        const at = now();
+        await panel({ hosted: [], received: [
+            got('1', 120, at), got('2', 240, at, { state: 'accepted' }),
+            got('3', INVITE_TTL_SECS + 900, at), got('4', 60, at, { state: 'revoked' }),
+        ] });
+        const tree = mounted!.tree();
+        expect(text(tree)).toContain('Pending · 2 min ago');
+        expect(text(tree)).toContain('Accepted · 4 min ago');
+        const history = elements(tree).find(el => el.type === 'details')!;
+        expect(history.props.open).toBeUndefined();
+        expect(text(elements(history).find(el => el.type === 'summary'))).toBe('Earlier (2) · 1 expired');
+        expect(elements(tree).filter(el => el.type === 'button' && text(el) === 'Accept')).toHaveLength(1);
+    });
     it('says when a live invite expires soon', async () => {
         await panel({ received: [got('1', INVITE_TTL_SECS - 180, now())], hosted: [] });
         expect(text(mounted!.tree())).toContain('expires in 3 min');
