@@ -60,6 +60,7 @@ enum Deny {
 }
 
 struct Broker {
+    // Fixed configured HTTPS authority, never inferred from a request or proxy header.
     origin: String,
     turn: String,
     cohort: HashSet<PublicKey>,
@@ -223,6 +224,19 @@ fn valid_host(name: &str) -> bool {
         })
 }
 
+fn https_authority(host: &str, port: Option<&str>) -> io::Result<String> {
+    let Some(port) = port else {
+        return Ok(host.to_owned());
+    };
+    let number: u16 = port.parse().map_err(|_| fail())?;
+    // HTTPS default is implicit. Reject noncanonical spellings and privileged
+    // alternate ports rather than accepting multiple aliases for one audience.
+    if number < 1024 || number.to_string() != port {
+        return Err(fail());
+    }
+    Ok(format!("{host}:{number}"))
+}
+
 fn load() -> io::Result<(Broker, u16)> {
     let var = |name| env::var(name).map_err(|_| fail());
     let origin = var("NOSNET_BROKER_HOST")?;
@@ -252,6 +266,12 @@ fn load() -> io::Result<(Broker, u16)> {
     if !valid_origin || !valid_host(&relay) || port < 1024 {
         return Err(fail());
     }
+    let https_port = match env::var("NOSNET_BROKER_HTTPS_PORT") {
+        Ok(value) => Some(value),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => return Err(fail()),
+    };
+    let origin = https_authority(&origin, https_port.as_deref())?;
     let mut cohort = HashSet::new();
     let names = read_bounded_file(&var("NOSNET_BROKER_COHORT_FILE")?, 4096, false)?;
     for line in std::str::from_utf8(&names).map_err(|_| fail())?.lines() {
@@ -639,6 +659,52 @@ mod tests {
                 )
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn dedicated_https_authority_is_canonical_and_cannot_cross_audiences() {
+        let (member, outsider) = (Keys::generate(), Keys::generate());
+        let mut dedicated = fixture(&member, 900);
+        let default = fixture(&member, 900);
+        let host = "broker.example.test";
+        assert_eq!(https_authority(host, None).unwrap(), host);
+        dedicated.origin = https_authority(host, Some("8443")).unwrap();
+        assert_eq!(dedicated.origin, "broker.example.test:8443");
+        for bad in ["", "443", "0", "65536", "+8443", "08443", "8443 ", ":8443"] {
+            assert!(https_authority(host, Some(bad)).is_err());
+        }
+        let body = body(9, 1100);
+        let target = format!("https://{}{PATH}", dedicated.origin);
+        let old_target = format!("https://{}{PATH}", default.origin);
+        let signed = authorization(&member, &target, "POST", &body, 999);
+        let old = authorization(&member, &old_target, "POST", &body, 999);
+        let wrong = authorization(&outsider, &target, "POST", &body, 999);
+        let issue =
+            |broker: &Broker, host, auth| broker.issue("POST", PATH, host, auth, &body, 1000);
+        assert_eq!(issue(&dedicated, host, &signed).err(), Some(Deny::Bad));
+        assert_eq!(
+            issue(&dedicated, &dedicated.origin, &old).err(),
+            Some(Deny::Auth)
+        );
+        assert_eq!(
+            issue(&default, &default.origin, &signed).err(),
+            Some(Deny::Auth)
+        );
+        assert_eq!(
+            issue(&dedicated, &dedicated.origin, &wrong).err(),
+            Some(Deny::Forbidden)
+        );
+        assert_eq!(
+            issue(&dedicated, &dedicated.origin, &signed)
+                .unwrap()
+                .expires_at,
+            1100
+        );
+        assert_eq!(
+            issue(&dedicated, &dedicated.origin, &signed).err(),
+            Some(Deny::Used)
+        );
+        assert!(issue(&default, &default.origin, &old).is_ok());
     }
 
     #[test]
