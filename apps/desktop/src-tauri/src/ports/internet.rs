@@ -123,6 +123,7 @@ mod native {
     struct ControllerSettings {
         relay: String,
         endpoint: BrokerEndpoint,
+        relay_only: bool,
     }
 
     impl ControllerSettings {
@@ -137,13 +138,40 @@ mod native {
                 .map_err(|_| CONFIG_REQUIRED)?;
             let broker = get("NOSBLOX_INTERNET_BROKER_HOST").ok_or(CONFIG_REQUIRED)?;
             let turn = get("NOSBLOX_INTERNET_TURN_IP").ok_or(CONFIG_REQUIRED)?;
-            let endpoint = BrokerEndpoint::new(broker, turn).map_err(|_| CONFIG_REQUIRED)?;
-            Ok(Self { relay, endpoint })
+            let endpoint = match get("NOSBLOX_INTERNET_BROKER_PORT") {
+                None => BrokerEndpoint::new(broker, turn),
+                Some(raw) => {
+                    let port = raw
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|port| *port != 0 && port.to_string() == raw)
+                        .ok_or(CONFIG_REQUIRED)?;
+                    BrokerEndpoint::with_port(broker, turn, port)
+                }
+            }
+            .map_err(|_| CONFIG_REQUIRED)?;
+            let relay_only = match get("NOSBLOX_INTERNET_RELAY_ONLY").as_deref() {
+                None | Some("0") => false,
+                Some("1") => true,
+                Some(_) => return Err(CONFIG_REQUIRED.into()),
+            };
+            Ok(Self {
+                relay,
+                endpoint,
+                relay_only,
+            })
+        }
+
+        fn from_process() -> Result<Self, String> {
+            // A set but malformed value is not the same as an absent option.
+            Self::from_backend(|name| {
+                std::env::var_os(name).map(|value| value.into_string().unwrap_or_default())
+            })
         }
     }
 
     pub(super) fn configured() -> bool {
-        ControllerSettings::from_backend(|name| std::env::var(name).ok()).is_ok()
+        ControllerSettings::from_process().is_ok()
     }
 
     fn guest_current(invite: &ReceivedInvite, now: u64) -> bool {
@@ -259,7 +287,10 @@ mod native {
         .await
     }
 
-    fn short_lived_ice(credentials: TurnCredentials) -> Result<TrustedControllerIce, String> {
+    fn short_lived_ice(
+        credentials: TurnCredentials,
+        relay_only: bool,
+    ) -> Result<TrustedControllerIce, String> {
         credentials.with_controller(|urls, username, credential, expires_at| {
             Ok(TrustedControllerIce {
                 servers: vec![ControllerIceServer {
@@ -267,7 +298,7 @@ mod native {
                     username: username.into(),
                     credential: credential.into(),
                 }],
-                relay_only: false,
+                relay_only,
                 expires: monotonic(expires_at)?,
             })
         })
@@ -322,7 +353,7 @@ mod native {
         confirmed: bool,
     ) -> Result<(), String> {
         check_click(invite_id, confirmed)?;
-        let settings = ControllerSettings::from_backend(|name| std::env::var(name).ok())?;
+        let settings = ControllerSettings::from_process()?;
         let (host, signal, invite) = {
             let (_identity_guard, _) = hub.lock_identity("internet-host", None).await;
             let identity = hub
@@ -385,7 +416,7 @@ mod native {
             .await
             .map_err(|_| HANDSHAKE_FAILED)?;
 
-        let ice = short_lived_ice(credentials)?;
+        let ice = short_lived_ice(credentials, settings.relay_only)?;
         // The invited client validates and loads its local game before it can
         // produce an Offer. Wait only within the issued seat/credential lease.
         let offer_deadline = monotonic(expires)?.min(ice.expires);
@@ -480,7 +511,7 @@ mod native {
         confirmed: bool,
     ) -> Result<(), String> {
         check_click(invite_id, confirmed)?;
-        let settings = ControllerSettings::from_backend(|name| std::env::var(name).ok())?;
+        let settings = ControllerSettings::from_process()?;
         let (identity, signal, invite) = {
             let (_guard, _) = hub.lock_identity("internet-join", None).await;
             let identity = hub
@@ -536,6 +567,7 @@ mod native {
                 .request_internet_turn(&settings.relay, &route, &settings.endpoint)
                 .await
                 .map_err(|_| HANDSHAKE_FAILED)?,
+            settings.relay_only,
         )?;
         if !guest_live(&weak_hub, &signal, &invite, expires) {
             return Err(ACCEPTED_REQUIRED.into());
@@ -650,6 +682,46 @@ mod native {
             assert!(settings("wss://relay.example", "broker.example", "127.0.0.1").is_err());
             let valid = settings("wss://relay.example", "broker.example", "1.1.1.1").unwrap();
             assert_eq!(valid.relay, "wss://relay.example");
+        }
+
+        #[test]
+        fn backend_broker_port_is_optional_but_never_silently_normalized() {
+            let settings = |port: Option<&str>| {
+                ControllerSettings::from_backend(|name| match name {
+                    "NOSBLOX_INTERNET_SIGNAL_RELAY" => Some("wss://relay.example".into()),
+                    "NOSBLOX_INTERNET_BROKER_HOST" => Some("broker.example".into()),
+                    "NOSBLOX_INTERNET_TURN_IP" => Some("1.1.1.1".into()),
+                    "NOSBLOX_INTERNET_BROKER_PORT" => port.map(str::to_owned),
+                    _ => None,
+                })
+            };
+            for allowed in [None, Some("443"), Some("8443")] {
+                assert!(settings(allowed).is_ok());
+            }
+            for invalid in [
+                "", "0", "65536", " +8443", "+8443", "08443", "8443\r\n", "٨٤٤٣",
+            ] {
+                assert!(settings(Some(invalid)).is_err());
+            }
+        }
+
+        #[test]
+        fn turn_only_is_an_explicit_backend_opt_in() {
+            let settings = |mode: Option<&str>| {
+                ControllerSettings::from_backend(|name| match name {
+                    "NOSBLOX_INTERNET_SIGNAL_RELAY" => Some("wss://relay.example".into()),
+                    "NOSBLOX_INTERNET_BROKER_HOST" => Some("broker.example".into()),
+                    "NOSBLOX_INTERNET_TURN_IP" => Some("1.1.1.1".into()),
+                    "NOSBLOX_INTERNET_RELAY_ONLY" => mode.map(str::to_owned),
+                    _ => None,
+                })
+            };
+            assert!(!settings(None).unwrap().relay_only);
+            assert!(!settings(Some("0")).unwrap().relay_only);
+            assert!(settings(Some("1")).unwrap().relay_only);
+            for invalid in ["", "true", "false", " 1", "01", "2"] {
+                assert!(settings(Some(invalid)).is_err());
+            }
         }
 
         #[cfg(windows)]

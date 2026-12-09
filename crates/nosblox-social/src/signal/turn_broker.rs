@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
 const PATH: &str = "/v1/turn-credentials";
+const HTTPS_PORT: u16 = 443;
 const BUDGET: Duration = Duration::from_secs(6);
 const HEADER_LIMIT: usize = 8192;
 const BODY_LIMIT: usize = 2048;
@@ -32,6 +33,7 @@ fn unavailable() -> SocialError {
 /// Set only by the trusted local controller, never by an incoming invitation.
 pub struct BrokerEndpoint {
     host: String,
+    port: u16,
     relay: String,
 }
 
@@ -52,7 +54,12 @@ fn public_name(value: &str) -> bool {
 
 impl BrokerEndpoint {
     pub fn new(host: String, relay: String) -> Result<Self> {
-        if !public_name(&host) {
+        Self::with_port(host, relay, HTTPS_PORT)
+    }
+
+    /// Optional HTTPS ingress selected by the trusted local controller.
+    pub fn with_port(host: String, relay: String, port: u16) -> Result<Self> {
+        if !public_name(&host) || port == 0 {
             return Err(unavailable());
         }
         let relay_ip = relay.parse::<IpAddr>().map_err(|_| unavailable())?;
@@ -60,7 +67,25 @@ impl BrokerEndpoint {
         if !relay_ip.is_ipv4() {
             return Err(unavailable());
         }
-        Ok(Self { host, relay })
+        Ok(Self { host, port, relay })
+    }
+
+    fn tls_server_name(&self) -> Result<ServerName<'static>> {
+        ServerName::try_from(self.host.clone()).map_err(|_| unavailable())
+    }
+
+    fn request_head(&self, keys: &Keys, body: &[u8], now: u64) -> Result<Zeroizing<String>> {
+        let authority = if self.port == HTTPS_PORT {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        };
+        let signed = authorization(keys, &authority, body, now)?;
+        Ok(Zeroizing::new(format!(
+            "POST {PATH} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Nostr {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            signed.as_str(),
+            body.len()
+        )))
     }
 }
 
@@ -102,8 +127,8 @@ struct Reply {
     expires_at: u64,
 }
 
-fn authorization(keys: &Keys, host: &str, body: &[u8], now: u64) -> Result<Zeroizing<String>> {
-    let url = format!("https://{host}{PATH}");
+fn authorization(keys: &Keys, authority: &str, body: &[u8], now: u64) -> Result<Zeroizing<String>> {
+    let url = format!("https://{authority}{PATH}");
     let payload = format!("{:x}", Sha256::digest(body));
     let tags = [
         ["u", url.as_str()],
@@ -154,8 +179,8 @@ impl BrokerEndpoint {
             seat_expires_at: seat.expires_at,
         })
         .map_err(|_| unavailable())?;
-        let signed = authorization(keys, &self.host, &body, now)?;
-        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((&*self.host, 443))
+        let head = self.request_head(keys, &body, now)?;
+        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((&*self.host, self.port))
             .await
             .map_err(|_| unavailable())?
             .take(17)
@@ -174,17 +199,10 @@ impl BrokerEndpoint {
             webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect(),
         )
         .map_err(|_| unavailable())?;
-        let name = ServerName::try_from(self.host.clone()).map_err(|_| unavailable())?;
         let mut stream = tokio_rustls::TlsConnector::from(tls)
-            .connect(name, tcp)
+            .connect(self.tls_server_name()?, tcp)
             .await
             .map_err(|_| unavailable())?;
-        let head = Zeroizing::new(format!(
-            "POST {PATH} HTTP/1.1\r\nHost: {}\r\nAuthorization: Nostr {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            self.host,
-            signed.as_str(),
-            body.len()
-        ));
         stream
             .write_all(head.as_bytes())
             .await
@@ -303,24 +321,59 @@ mod tests {
     use nostr::event::Event;
 
     #[test]
-    fn signed_body_matches_broker_contract() {
+    fn signed_body_and_http_host_use_the_same_canonical_https_authority() {
         let keys = Keys::generate();
         let wire = br#"{"nonce":"0123456789abcdef0123456789abcdef"}"#;
-        let result = authorization(&keys, "turn.example.test", wire, 1_800_000_000).unwrap();
-        let signed: Event = serde_json::from_slice(&STANDARD.decode(&*result).unwrap()).unwrap();
-        assert!(signed.verify().is_ok());
-        assert_eq!(signed.pubkey, keys.public_key());
-        assert_eq!(signed.kind, Kind::Custom(27235));
-        assert_eq!(signed.created_at.as_secs(), 1_800_000_000);
-        assert!(signed.content.is_empty());
-        let value = serde_json::to_value(signed).unwrap();
-        assert_eq!(
-            value["tags"],
-            serde_json::json!([
-                ["u", "https://turn.example.test/v1/turn-credentials"],
-                ["method", "POST"],
-                ["payload", format!("{:x}", Sha256::digest(wire))]
-            ])
+        for (host, port, authority) in [
+            ("turn.example.test", None, "turn.example.test"),
+            ("turn.example.test", Some(443), "turn.example.test"),
+            ("turn.example.test", Some(8443), "turn.example.test:8443"),
+            ("1.1.1.1", Some(8443), "1.1.1.1:8443"),
+        ] {
+            let relay = "1.0.0.1".into();
+            let endpoint = match port {
+                None => BrokerEndpoint::new(host.into(), relay),
+                Some(port) => BrokerEndpoint::with_port(host.into(), relay, port),
+            }
+            .unwrap();
+            assert_eq!(endpoint.port, port.unwrap_or(443));
+            assert_eq!(endpoint.tls_server_name().unwrap().to_str(), host);
+            let head = endpoint.request_head(&keys, wire, 1_800_000_000).unwrap();
+            assert_eq!(
+                head.lines().nth(1),
+                Some(format!("Host: {authority}").as_str())
+            );
+            let signed = head
+                .lines()
+                .nth(2)
+                .unwrap()
+                .strip_prefix("Authorization: Nostr ")
+                .unwrap();
+            let signed: Event = serde_json::from_slice(&STANDARD.decode(signed).unwrap()).unwrap();
+            assert!(signed.verify().is_ok());
+            assert_eq!(signed.pubkey, keys.public_key());
+            assert_eq!(signed.kind, Kind::Custom(27235));
+            assert_eq!(signed.created_at.as_secs(), 1_800_000_000);
+            assert!(signed.content.is_empty());
+            assert_eq!(
+                serde_json::to_value(signed).unwrap()["tags"],
+                serde_json::json!([
+                    ["u", format!("https://{authority}/v1/turn-credentials")],
+                    ["method", "POST"],
+                    ["payload", format!("{:x}", Sha256::digest(wire))]
+                ])
+            );
+        }
+        assert!(
+            BrokerEndpoint::with_port("turn.example.test".into(), "1.1.1.1".into(), 0).is_err()
+        );
+        assert!(
+            BrokerEndpoint::with_port("turn.example.test:8443".into(), "1.1.1.1".into(), 8443)
+                .is_err()
+        );
+        assert!(
+            BrokerEndpoint::with_port("turn.example.test".into(), "127.0.0.1".into(), 8443)
+                .is_err()
         );
     }
 
