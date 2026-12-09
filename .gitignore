@@ -95,6 +95,10 @@
 !crates/nosblox-connect/src/*.rs
 !crates/nosblox-connect/tests/
 !crates/nosblox-connect/tests/*.rs
+!crates/nosnet-turn-broker/
+!crates/nosnet-turn-broker/Cargo.toml
+!crates/nosnet-turn-broker/src/
+!crates/nosnet-turn-broker/src/main.rs
 # Do not permit generated trees, archives, binaries, local configuration,
 # credentials, pre-images, runtime evidence, or game assets.
 !apps/

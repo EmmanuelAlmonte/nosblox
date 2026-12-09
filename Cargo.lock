@@ -1152,6 +1152,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nosnet-turn-broker"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "httparse",
+ "nostr",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "nostr"
 version = "0.45.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

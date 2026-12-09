@@ -1,0 +1,22 @@
+[package]
+name = "nosnet-turn-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "=0.22.1"
+httparse = "=1.10.1"
+nostr = { version = "=0.45.5", features = ["nip59"] }
+ring = "=0.17.14"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zeroize = "1"
+
+[dev-dependencies]
+nostr = { version = "=0.45.5", features = ["os-rng"] }
+
+[lints]
+workspace = true
