@@ -297,11 +297,17 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
     const stamp = (sentAt: number) => <time className="invite-time" dateTime={isoTime(sentAt)} title={exactTime(sentAt)}>{relativeTime(sentAt, nowSec)}</time>;
-    const meta = (sentAt: number, deadline: number) => { const soon = expiresSoon(deadline, nowSec); return <p className="hint invite-meta">{stamp(sentAt)}{soon && ` · ${soon}`}</p>; };
-    /** History (ended, expired, replaced) sits below the live invites, closed by default. */
-    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string) => entries.length > 0
-        && <details className="invite-earlier"><summary>Earlier ({entries.length})</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
+    const meta = (sentAt: number, deadline: number, status?: 'Pending' | 'Accepted') => {
+        const soon = expiresSoon(deadline, nowSec);
+        return <p className="hint invite-meta">{status && `${status} · `}{stamp(sentAt)}{soon && ` · ${soon}`}</p>;
+    };
+    /** History stays closed by default, but its summary still shows whether anything expired. */
+    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string) => {
+        if (!entries.length) return null;
+        const expired = entries.filter(entry => entry.label === 'Expired').length;
+        return <details className="invite-earlier"><summary>Earlier ({entries.length}){expired > 0 && ` · ${expired} expired`}</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
             <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
+    };
     return <section className="panel invites-panel" aria-label="Invites">
         <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { const op = diagAction('invites-sync', { page: 'together' }); void syncRef.current(true, op); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
         {loading ? <p role="status">Loading invites…</p> : <>
@@ -312,7 +318,8 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             {lists.received.length > 0 && <><h3>Received</h3>{incoming.current.length > 0 && <ul className="invite-list">{incoming.current.map(invite => {
                 const name = person(invite.host, invite.hostNpub); const pkg = title(invite.packageId);
                 const state = invite.state; const ready = invite.compat?.status === 'ready';
-                const when = meta(receivedSentAt(invite), receivedDeadline(invite));
+                const status = state.state === 'pending' ? 'Pending' : state.state === 'accepted' ? 'Accepted' : undefined;
+                const when = meta(receivedSentAt(invite), receivedDeadline(invite), status);
                 if (inThisLobby(invite, lobby)) return <li className="invite-item" key={invite.inviteId}>
                     <p><strong><bdi>{name}</bdi></strong> invited you to <bdi>{pkg}</bdi></p>{when}<p className="invite-ready" role="status">{inLobbyText}</p>
                 </li>;
