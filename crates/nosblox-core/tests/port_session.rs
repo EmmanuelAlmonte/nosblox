@@ -64,6 +64,30 @@ fn code(result: Result<impl std::fmt::Debug>) -> &'static str {
     result.unwrap_err().code
 }
 
+#[test]
+fn file_based_host_rejects_an_internet_marker_before_creating_state_or_starting_roles() {
+    let setup = Setup::ready_to_launch("private-controller-required");
+    let plan = plan(&setup, quick()).unwrap();
+    fs::create_dir_all(&plan.session_dir).unwrap();
+    let file = plan.session_dir.join("plan.json");
+    for role in 0..3 {
+        let mut marked = plan.clone();
+        let spec = match role {
+            0 => &mut marked.verify,
+            1 => &mut marked.server,
+            _ => &mut marked.clients[0],
+        };
+        spec.args.push("--internet-control=private-stdio-v1".into());
+        fs::write(&file, serde_json::to_vec(&marked).unwrap()).unwrap();
+        assert_eq!(
+            code(session::host_session(&setup.data, &plan.session_dir)),
+            "INTERNET_CONTROLLER_REQUIRED"
+        );
+        assert!(!plan.session_dir.join("state.json").exists());
+        assert!(!plan.session_dir.join("logs").exists());
+    }
+}
+
 fn roles(state: &SessionState) -> Vec<(&str, Option<u32>)> {
     state
         .processes

@@ -3841,9 +3841,7 @@ fn checked_windows_role_control(
     let flags = spec
         .args
         .iter()
-        .filter(|arg| {
-            arg.as_str() == "--internet-control" || arg.starts_with("--internet-control=")
-        })
+        .filter(|arg| is_private_control_flag(arg))
         .count();
     if !private_pipe && flags == 0 {
         return Ok(());
@@ -3877,6 +3875,32 @@ fn checked_windows_role_control(
         return Err(Error::new(
             "INTERNET_CONTROLLER_REQUIRED",
             "This internet role needs a verified BO2 runtime, approved recipe, and private controller.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, unix))]
+fn is_private_control_flag(arg: &str) -> bool {
+    arg == "--internet-control" || arg.starts_with("--internet-control=")
+}
+
+/// The file-based host entry cannot authenticate a seat or carry ICE secrets.
+/// Refuse the entire plan before ownership, verification, or any child starts,
+/// including if a marker was inserted into a probe or another non-network role.
+#[cfg(any(windows, unix))]
+fn require_ordinary_roles(plan: &SessionPlan) -> Result<()> {
+    let roles = [Some(&plan.verify), plan.probe.as_ref(), Some(&plan.server)]
+        .into_iter()
+        .flatten()
+        .chain(&plan.clients);
+    if roles
+        .flat_map(|role| &role.args)
+        .any(|arg| is_private_control_flag(arg))
+    {
+        return Err(Error::new(
+            "INTERNET_CONTROLLER_REQUIRED",
+            "An Internet session must be started by the authenticated in-memory controller.",
         ));
     }
     Ok(())
@@ -5305,6 +5329,7 @@ mod host {
 
     pub(super) fn host(data_dir: &Path, session_dir: &Path) -> Result<()> {
         let plan = load_plan(data_dir, session_dir)?;
+        require_ordinary_roles(&plan)?;
         if let Some(role) = plan.playtest {
             role.check_start(&plan)?;
         }
