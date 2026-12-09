@@ -1,0 +1,13 @@
+.home-pin-card { position: relative; min-width: 0; }
+.home-pin {
+  position: absolute;
+  inset-block-start: var(--space-3);
+  inset-inline-start: var(--space-3);
+  z-index: 2; /* Above the tile's transparent open button. */
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  background: var(--color-surface-1);
+  font-size: 20px;
+  line-height: 1;
+}
+.home-pin[aria-pressed="true"] { color: var(--color-accent-ink); background: var(--color-accent); }
