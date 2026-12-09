@@ -2384,6 +2384,7 @@ name = "nosblox-social"
 version = "0.1.0"
 dependencies = [
  "async-wsocket",
+ "base64 0.22.1",
  "bech32 0.12.0",
  "chacha20poly1305",
  "core-foundation",

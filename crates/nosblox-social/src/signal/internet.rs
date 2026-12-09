@@ -1,6 +1,10 @@
 //! Controller SDP stays separately encrypted for this seat. Only its ciphertext
 //! goes into NIP-59; no seat key, ICE credential or game data enters this type.
 
+#[path = "turn_broker.rs"]
+mod turn_broker;
+pub use turn_broker::{BrokerEndpoint, TurnCredentials};
+
 use super::envelope::{open_rumor, seal_stored};
 use super::message::invalid;
 use super::{
