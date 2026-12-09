@@ -1460,8 +1460,8 @@ mod tests {
             "e2761bd9edd7ed4c399d6176106b977803686e89"
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
-        // Keep the HUD resize pin and its provenance aligned.
-        assert_eq!(runtime.rev, "f443a9e8ab88746ebd1ef143594d020a846de08e");
+        // Keep the Windows runtime pin and its provenance aligned.
+        assert_eq!(runtime.rev, "b9f7e263aa83255993d14e3b5ef4d36fa1abd893");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
             && p.checked_on == "2026-12-09"));
