@@ -7,7 +7,7 @@ use std::{borrow::Cow, net::Ipv4Addr, path::Path, str::FromStr};
 pub const CAPTURED: &str = "playtest-captured.marker";
 pub const START_GATE: &str = "playtest-start.marker";
 const SCRIPT: &str = "playtest-frontend.json";
-const REV: &str = "b135b2fab0322575ee4f1292534410cbe1982e72";
+const REV: &str = "f443a9e8ab88746ebd1ef143594d020a846de08e";
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

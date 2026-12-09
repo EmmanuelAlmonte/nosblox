@@ -116,7 +116,16 @@
       "notices_path": "NOTICE",
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/b135b2fab0322575ee4f1292534410cbe1982e72",
       "checked_on": "2026-12-04",
-      "note": "20a2a0fc plus SL3 on local nosblox/invites. The lobby server writes t6-lobby-state/v1 and failed window admissions report errno and monotonic milliseconds. Launch arguments, prepared input and T6_PROTOCOL 44 are unchanged. Independent review and offline fixture evidence are recorded in docs/designs/nosblox-sl3.review.md in BO2Rust. Live acceptance and native-hash approval are pending."
+      "note": "20a2a0fc plus SL3 on local nosblox/invites. The lobby server writes t6-lobby-state/v1 and failed window admissions report errno and monotonic milliseconds. Launch arguments, prepared input and T6_PROTOCOL 44 are unchanged. Independent review and offline fixture evidence are recorded in docs/designs/nosblox-sl3.review.md in BO2Rust."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "f443a9e8ab88746ebd1ef143594d020a846de08e",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/f443a9e8ab88746ebd1ef143594d020a846de08e",
+      "checked_on": "2026-12-09",
+      "note": "Adds native HUD resize alignment to the SL3 and SD15 source. Launch arguments, prepared input and T6_PROTOCOL 44 are unchanged."
     }
   ],
   "status": {
@@ -165,7 +174,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "b135b2fab0322575ee4f1292534410cbe1982e72",
+      "rev": "f443a9e8ab88746ebd1ef143594d020a846de08e",
       "build": {
         "tool": "cargo",
         "args": [

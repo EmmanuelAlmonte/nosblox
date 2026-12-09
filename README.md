@@ -6,6 +6,9 @@ Unofficial fan project; not affiliated with Bethesda, Mojang, Microsoft, Valve, 
 
 The original game runs passthrough mods. Native Rust ports have separate content and process contracts. The launcher never owns simulation or gameplay traffic. BO2Rust is built and launched only as [docs/design/ports-m4.md](docs/design/ports-m4.md) specifies; every other port is manifest validation only.
 
+Run `bash scripts/install-git-hooks.sh` once in each checkout. The hooks check
+staged whitespace and reject pushes that reach the protected local commit.
+
 ## Implemented and checked on fixtures
 
 - Strict package schema/types; escaping paths, unknown operations and UNRESOLVED pins are refused. BO2Rust independently passes JSON Schema.

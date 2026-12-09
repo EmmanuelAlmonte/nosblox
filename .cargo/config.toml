@@ -1,2 +1,3 @@
 [build]
+# Both Cargo workspaces share the target directory at the repository root.
 target-dir = "target"

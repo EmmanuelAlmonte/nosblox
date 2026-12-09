@@ -15,7 +15,6 @@
 #
 # Settings (environment):
 #   NOSBLOX_SKIP_BUILD=1       do not build; start what the target folder holds
-#   NOSBLOX_TARGET_DIR         shared Cargo target folder (default: <repo>/target)
 #   NOSBLOX_APP_BUNDLE         the app bundle (default: ~/Applications/nosblox-dev.app)
 #   NOSBLOX_STEAM_ROOT         passed on to the app when set
 #   NOSBLOX_DATA_DIR           the app's data folder, when it is not the default
@@ -24,10 +23,11 @@ set -euo pipefail
 # Finder's Terminal session may not have Homebrew or rustup on its PATH.
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export CARGO_NET_OFFLINE=true
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 desktop_dir="$repo_dir/apps/desktop"
-target_dir="${NOSBLOX_TARGET_DIR:-$repo_dir/target}"
+target_dir="$repo_dir/target"
 cli="$target_dir/debug/nosblox"
 build="$target_dir/debug/nosblox-desktop"
 bundle="${NOSBLOX_APP_BUNDLE:-$HOME/Applications/nosblox-dev.app}"
@@ -69,10 +69,10 @@ stop_games
 # 2. Build, unless the caller already did.
 if [ "${NOSBLOX_SKIP_BUILD:-0}" != 1 ]; then
     cd "$repo_dir"
-    cargo build --locked --offline --target-dir "$target_dir" -p nosblox-cli
+    cargo build --locked --offline -p nosblox-cli
     cd "$desktop_dir"
     npm run build
-    cargo build --locked --offline --target-dir "$target_dir" \
+    cargo build --locked --offline \
         --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 fi
 if [ ! -x "$cli" ] || [ ! -x "$build" ]; then

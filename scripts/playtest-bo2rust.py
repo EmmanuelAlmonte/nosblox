@@ -14,7 +14,7 @@ import sys
 import time
 
 
-PIN = "b135b2fab0322575ee4f1292534410cbe1982e72"
+PIN = "f443a9e8ab88746ebd1ef143594d020a846de08e"
 
 
 def machine_action(action):

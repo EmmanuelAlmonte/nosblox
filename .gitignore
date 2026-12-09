@@ -1,6 +1,10 @@
 # Default deny. Allow only authored source and documentation.
 *
 !.gitignore
+!.gitattributes
+!.githooks/
+!.githooks/pre-commit
+!.githooks/pre-push
 !AGENTS.md
 !README.md
 !MODLOG.md
@@ -51,6 +55,7 @@
 !crates/nosblox-core/src/ports/playtest/host.json
 !crates/nosblox-core/src/ports/playtest/guest.json
 !scripts/playtest-bo2rust.py
+!scripts/install-git-hooks.sh
 !crates/nosblox-core/src/ports/session/
 !crates/nosblox-core/src/ports/session/*.rs
 !crates/nosblox-core/src/catalog/

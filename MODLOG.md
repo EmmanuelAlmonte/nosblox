@@ -751,3 +751,7 @@ match then verified all three clients against the shared roster and server.
 The verifier now reports spawn and rendering separately and allows 210
 seconds. The frame check rejects incomplete capture evidence. Both Windows
 firewall audits passed with zero rule changes.
+
+The match ended by time limit at 9:19:41 a.m. Eastern. PC 1 won with seven
+kills. All three clients logged their return to the shared lobby. This
+run used the earlier `b135b2fa` runtime and 30-point score limit.

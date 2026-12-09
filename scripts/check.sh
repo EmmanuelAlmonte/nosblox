@@ -17,6 +17,7 @@ set -uo pipefail
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export CARGO_NET_OFFLINE=true
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 
 tests=1
 for arg in "$@"; do
@@ -28,13 +29,11 @@ done
 
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 desktop_dir="$repo_dir/apps/desktop"
-target_dir="${CARGO_TARGET_DIR:-$repo_dir/target}"
 temp_parent="${TMPDIR:-${TEMP:-/tmp}}"
 python=(python3)
 if [ "${OS:-}" = Windows_NT ]; then
     # Load native Windows PowerShell modules even when launched from PowerShell 7.
     windows_powershell=(env -u PSModulePath powershell.exe -NoProfile -NonInteractive)
-    target_dir="$(cd "$repo_dir" && cygpath -am "$target_dir")" || exit 1
     temp_parent="$(cygpath -au "$temp_parent")" || exit 1
     if command -v py.exe >/dev/null 2>&1; then python=(py.exe -3); fi
     if [ -z "${LIB:-}" ] || [ -z "${VCToolsInstallDir:-}" ]; then
@@ -51,7 +50,6 @@ if [ "${OS:-}" = Windows_NT ]; then
     [ -f "$link_bin/link.exe" ] || { echo "check.sh: Visual C++ linker missing" >&2; exit 1; }
     export PATH="$link_bin:$PATH"
 else
-    case "$target_dir" in /*) ;; *) target_dir="$repo_dir/$target_dir" ;; esac
     if [ "$(uname -s)" = Darwin ]; then
         open_files="$(ulimit -Sn)"
         # The private-relay suite opens many simultaneous loopback connections.
@@ -60,7 +58,6 @@ else
         fi
     fi
 fi
-export CARGO_TARGET_DIR="$target_dir"
 TMPDIR="$(cd "$temp_parent" && pwd -P)" || exit 1
 export TMPDIR
 if [ "${OS:-}" = Windows_NT ]; then

@@ -1461,7 +1461,7 @@ mod tests {
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
         // Session lifecycle §7, approved in the 2026-12-04 consolidation.
-        assert_eq!(runtime.rev, "b135b2fab0322575ee4f1292534410cbe1982e72");
+        assert_eq!(runtime.rev, "f443a9e8ab88746ebd1ef143594d020a846de08e");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
             && p.checked_on == "2026-12-04"));

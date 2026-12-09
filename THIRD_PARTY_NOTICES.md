@@ -15,13 +15,13 @@ JetBrains Mono files bundled before were removed with their licence texts.
 
 Pinned direct npm packages: React and React DOM 19.2.4; @types/react and
 @types/react-dom 19.3.0; Vite 7.3.8; TypeScript 5.9.3; @tauri-apps/cli 2.12.1;
-ESLint and @eslint/js 9.39.2; typescript-eslint 8.71.1; Vitest 4.1.12. The desktop
+ESLint and @eslint/js 9.39.2; typescript-eslint 8.74.0; Vitest 4.1.12. The desktop
 crate uses Tauri 2.12.1 and tauri-build 2.7.1, with no plugins. Exact dependency
 versions/checksums are in the separate npm and desktop Cargo lockfiles.
 
 The [desktop licence inventory](apps/desktop/docs/third-party-licences.md) records
-154 installed npm packages and 246 packages in the resolved Windows Cargo graph,
-declared licences, and 221 distinct discovered root licence/NOTICE texts with
+155 installed npm packages and 246 packages in the resolved Windows Cargo graph,
+declared licences, and 222 distinct discovered root licence/NOTICE texts with
 copyright attribution. Includes dev/build dependencies. The all-platform locks
 contain additional uninstalled platform packages; inclusion is not a linked-runtime
 claim. No root Milestone 1 dependency or implementation has changed.

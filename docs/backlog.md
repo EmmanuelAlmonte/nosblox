@@ -26,8 +26,8 @@ record both host checks. Phase 3 adds an active L11 fixture, SD15 concurrent
 exchange checks, L15 join-details recovery, and portable check and trace tools.
 The [Phase 3 automated gates](../MODLOG.md#2026-12-05---phase-3-lifecycle-fixtures-and-two-machine-acceptance)
 passed on the 24 GB Mac and unelevated Windows PC 1 at `6ede324`. Emma restored
-the 8 GB Mac to the live pass. A1–A13 and SD15 remain open on the consolidation
-build.
+the 8 GB Mac to the live pass. Final acceptance requires the checks on a
+common candidate across all three machines.
 The first approved live startup found a regression in desktop Steam discovery.
 The direct core read now uses the same discovery as the CLI when no game
 folder is saved. A fixture covers both discovery and saved-folder precedence.
@@ -61,10 +61,15 @@ Vitest and its mocking package 4.1.12, and esbuild 0.28.2 were installed
 offline with install scripts disabled. The full Windows automated suite
 passed, including 1,582 frontend tests and both firewall audits.
 
-The two-week minimum still blocks cross-spawn 7.1.1 and minimatch 11.0.10.
-Recheck those fixes after December 12 and December 14, respectively.
-Socket reported no malware alerts for the 14 approved packages. Its
-potential vulnerability alert for es-module-lexer 2.3.2 remains unconfirmed.
+Emma waived the release-age minimum for these updates on 2026-12-09. The
+candidate lockfile selects cross-spawn 7.1.2, minimatch 11.0.10 for the
+TypeScript parser, and typescript-eslint 8.74.0. It overrides Vitest's
+es-module-lexer to 3.0.5, which removes the reported eval-based string
+decoding. Emma approved 19 archives totalling 5,517,215 bytes. All matched
+the approved sizes and lockfile SHA-512 digests. OSV returned no advisories
+for the Windows and Mac dependency sets. Socket returned no malware flags
+for the reviewed versions. PC 1 installed offline with install scripts
+disabled and passed type checking, lint and the lexer regression test.
 
 ## Criteria
 

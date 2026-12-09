@@ -1,7 +1,7 @@
 # Three-machine BO2Rust playtest
 
 Run this from the existing Nosblox checkout on Windows PC 1. It uses the
-approved BO2Rust `b135b2fa` builds, the signed Nosblox apps on both Macs, and
+approved BO2Rust `f443a9e8` builds, the signed Nosblox apps on both Macs, and
 the three existing identities on the private test relay.
 
 ## Acceptance test plan
@@ -43,9 +43,8 @@ when finished.
 
 ## Rebuild the launchers
 
-Build the CLI and opt-in debug desktop from each existing checkout, using its
-existing target folder and frontend assets. Set `CARGO_TARGET_DIR` to the
-machine wrapper's existing target folder for both builds.
+Build the CLI and opt-in debug desktop from each existing checkout. The
+repository Cargo configuration puts both builds in the root `target` folder.
 
 ```sh
 cargo build --locked --offline -p nosblox-cli

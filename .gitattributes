@@ -1,0 +1,2 @@
+.githooks/* text eol=lf
+scripts/install-git-hooks.sh text eol=lf
