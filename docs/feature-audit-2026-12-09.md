@@ -15,13 +15,13 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Friends and Invites | Invite inbox | Present: `components/Invites.tsx` groups received and sent invites, labels Pending/Accepted explicitly, and shows an expired count in the Earlier history. |
 | Friends and Invites | Quiet hours | Open: no scheduled invite notification policy. |
 | Launching and Troubleshooting | Startup timeline | Partial: diagnostics record launch steps; no player-visible elapsed-time sequence. |
-| Launching and Troubleshooting | Crash summary | Partial: `components/portFailure.ts` humanizes known port launch failures, not arbitrary previous crashes. |
+| Launching and Troubleshooting | Crash summary | Partial (fixture verified): the setup page summarizes confirmed launch failures without raw paths, commands or tokens. It does not capture or infer crashes after launch. |
 | Launching and Troubleshooting | Previous build | Partial: the package page can roll back supported installs; no general approved local build selector. |
 | Launching and Troubleshooting | Safe launch | Open: no one-launch override for launcher settings. |
-| Launching and Troubleshooting | Support export | Partial: traces and diagnostics exist; no end-user preview/redact/share workflow identified. |
+| Launching and Troubleshooting | Support export | Partial (fixture verified): Profile previews up to 24 allowlisted launcher activity entries for manual copying. Messages, paths, account details and addresses are omitted; game and system logs and manual redaction are still open. |
 | Game Library | Resume setup | Partial: `components/setup/SetupStepper.tsx` and `screens/PackageScreen.tsx` derive progress from current checks; no consistent checkpoint/resume flow across adapters. |
-| Game Library | Favorites shelf | Open: Home shelves are not user-pinned favorites. |
-| Game Library | Library filters | Partial: `screens/CatalogScreens.tsx` filters Discover, not the installed library by platform/setup. |
+| Game Library | Favorites shelf | Present (fixture verified): Home pins catalog games and mods by stable ID using on-device preferences. Cross-platform desktop click-through is open. |
+| Game Library | Library filters | Partial (fixture verified): My games filters installed and ready-to-set-up entries without hiding detected local games. Platform filtering is open. |
 | Game Library | Installation locations | Partial: setup/item views expose supported paths, not a unified game/mod location list. |
 | Game Library | Move an installation | Partial: BO2Rust can locate or change the source path, not relink and verify every moved installation. |
 | Mods and Updates | Update preview | Partial: `screens/UpdatesScreen.tsx` and setup plans show updates but not a complete file/settings delta. |
@@ -29,7 +29,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Mods and Updates | Conflict preview | Partial: setup checks can refuse unsafe overwrites; no cross-package overlap preview. |
 | Mods and Updates | Archive picker | Present: `components/ComponentSetup.tsx` offers file selection by required component. |
 | Mods and Updates | Uninstall preview | Partial: confirms uninstall/restore operations, not a complete categorized file list. |
-| Approvals and Safety | Approval history | Partial: exact-build evidence exists in `components/CapabilityReports.tsx`; no chronological approval history. |
+| Approvals and Safety | Approval history | Partial (fixture verified): the selected pinned release shows original local approval times for matching artifact hashes and sizes. A chronological cross-release history is open. |
 | Approvals and Safety | Capability details | Present: `components/CapabilityReports.tsx` shows named files, hashes and evidence. |
 | Approvals and Safety | Source links | Partial: component/setup paths expose official sources; no uniform official release and license pair per item. |
 | Approvals and Safety | Blocklist lookup | Partial: checks expose blocks; no standalone exact-build lookup. |
@@ -49,8 +49,8 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Accessibility | Screen reader announcements | Partial: `App.tsx` and `components/Invites.tsx` announce individual toasts and invite states; not comprehensive session-change narration. |
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
-| Settings and Maintenance | Relay health | Partial: `components/Invites.tsx` and `components/SocialSettings.tsx` report sync/relay issues; no unified recent-health view. |
-| Settings and Maintenance | Settings backup | Open: no portable preferences export. |
+| Settings and Maintenance | Relay health | Present (fixture verified): Profile shows current presence-relay status and retains the most recent observed failure after recovery during the same visit. Cross-platform desktop acceptance is open. |
+| Settings and Maintenance | Settings backup | Partial (fixture verified): Profile previews theme and text size for manual export and reviews a pasted versioned backup before applying it. Other settings and live cross-device acceptance are open. |
 | Settings and Maintenance | Storage breakdown | Present: `components/StorageBreakdown.tsx` displays read-only totals for managed builds, archives and logs under Profile; runtime UI smoke not yet performed. |
 | Settings and Maintenance | Cache cleanup | Open: no unused-download deletion preview. |
 | Settings and Maintenance | Portable presets | Open: no exportable lobby/mod preset format and UI. |

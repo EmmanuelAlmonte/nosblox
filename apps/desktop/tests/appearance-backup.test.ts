@@ -33,7 +33,7 @@ it('allows only the versioned theme and scale, ignoring no extra fields', () => 
     ]) expect(readAppearanceBackup(invalid)).toBeNull();
 });
 
-it('previews before copying or applying and applies only the reviewed backup', async () => {
+it('previews without writing to the clipboard and applies only the reviewed backup', async () => {
     vi.stubGlobal('localStorage', { getItem: vi.fn(() => '130') });
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
@@ -50,8 +50,6 @@ it('previews before copying or applying and applies only the reviewed backup', a
     const preview = render().find(el => el.type === 'textarea' && el.props.readOnly)?.props.value;
     expect(preview).toBe(formatAppearanceBackup('dark', 130));
     expect(writeText).not.toHaveBeenCalled();
-    click('Copy backup');
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(preview);
 
     const wanted = formatAppearanceBackup('light', 115);
     paste(wanted); click('Review backup');
