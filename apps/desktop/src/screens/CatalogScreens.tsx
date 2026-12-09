@@ -152,6 +152,9 @@ export function MyGames({ api, revision, open, updates }: ScreenProps & { update
 export function gameState(game: GamesData['games'][number]): { label: string; tone: TileTone } {
     return game.policy === 'mods-off' ? { label: 'Mods off', tone: 'warn' } : game.version === 'account' ? { label: 'Account', tone: 'plain' } : { label: 'Found', tone: 'plain' };
 }
+const librarySetupFilters = { all: 'All setup statuses', installed: 'Installed', setup: 'Ready to set up' } as const;
+type LibrarySetupFilter = keyof typeof librarySetupFilters;
+
 export function MyGamesContent({ load, retry, open, updates, port }: Pick<ScreenProps, 'open'> & {
     load: import('../components/shared').LoadState<GamesData>;
     retry: () => void;
@@ -160,13 +163,23 @@ export function MyGamesContent({ load, retry, open, updates, port }: Pick<Screen
     /** BO2Rust's state for its tile (usePortTile). */
     port?: PortTileStatus;
 }) {
+    const [setupFilter, setSetupFilter] = useState<LibrarySetupFilter>('all');
     const data = load.status === 'ready' ? load.data : null;
     // BO2Rust's heading follows its port-status, like its tile (isInstalled with `port`).
     const installed = data?.catalog.filter(pkg => isInstalled(pkg, port)) ?? [];
     const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg, port) && primaryAction(pkg).kind !== 'get-game') ?? [];
+    const noMatches = setupFilter === 'installed' ? !installed.length : setupFilter === 'setup' && !toSetUp.length;
     return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span>{updates && <button className="btn" onClick={updates}>{updateTexts.open}</button>}</div><Status state={load} retry={retry}/>{data && <>
-    <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul>}</section>
-    {toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul></section>}
+    <div className="discover-controls"><label className="discover-sort">Setup status
+        <select value={setupFilter} onChange={event => {
+            const value = event.currentTarget.value;
+            if (Object.hasOwn(librarySetupFilters, value)) setSetupFilter(value as LibrarySetupFilter);
+        }}>{Object.entries(librarySetupFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+    </label></div>
+    {noMatches && <div className="state-box"><p role="status">No library entries match this setup status.</p>
+        <button className="btn" onClick={() => setSetupFilter('all')}>Show all setup statuses</button></div>}
+    {!noMatches && setupFilter !== 'setup' && <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul>}</section>}
+    {setupFilter !== 'installed' && toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul></section>}
     <section className="shelf" aria-label="Games on this PC"><div className="shelf-head"><h2>Games on this PC</h2><span className="hint">Found in Steam and the Microsoft Store.</span></div>{data.games.length === 0 ? <div className="state-box">No games found.</div> : <ul className="shelf-row">{data.games.map(game => { const state = gameState(game); return <li key={game.id}><GameTile title={game.title} games={[game.id]} fallback={game.title.slice(0, 2).toUpperCase()} detail={`${game.source} · ${game.version}${game.note ? ` · ${game.note}` : ''}`} state={state.label} tone={state.tone}/></li>; })}</ul>}</section>
   </>}</section>;
 }
