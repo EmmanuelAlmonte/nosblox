@@ -109,18 +109,29 @@ export function ZapDialog({ api, request, onClose }: {
     }, []);
 
     const stateOf = (invoice: ZapInvoice): ZapReceiptState => states[invoice.zapId] ?? initialState(invoice);
-    // Asks only while a receipt can still arrive; every other state ends the polling.
+    // A slow status call must not overlap another call for the same invoice, even if the split's waiting list changes.
+    const checking = useRef(new Set<string>());
     const waiting = invoices.filter(invoice => stateOf(invoice) === 'waiting').map(invoice => invoice.zapId).join('|');
     useEffect(() => {
         if (!waiting) return;
         const ids = waiting.split('|');
-        const timer = setInterval(() => {
-            for (const zapId of ids)
-                void api.zap.status(zapId).then(state => { if (live.current) setStates(old => ({ ...old, [zapId]: state })); }, (e: unknown) => {
-                    // A session that ended has no watch left (3.8 writes it as ended). Any other failure keeps waiting.
-                    if (live.current && zapErrorCode(e) === 'ZAP_SESSION_EXPIRED') setStates(old => ({ ...old, [zapId]: 'watch-ended' }));
-                });
-        }, RECEIPT_POLL_MS);
+        const check = async (zapId: string) => {
+            if (checking.current.has(zapId)) return;
+            checking.current.add(zapId);
+            const finish = (state: ZapReceiptState) => {
+                if (!live.current || state === 'waiting') return;
+                setStates(old => old[zapId] && old[zapId] !== 'waiting' ? old : { ...old, [zapId]: state });
+            };
+            try {
+                finish(await api.zap.status(zapId));
+            } catch (e) {
+                // A session that ended has no watch left (3.8). Other failures keep waiting.
+                if (zapErrorCode(e) === 'ZAP_SESSION_EXPIRED') finish('watch-ended');
+            } finally {
+                checking.current.delete(zapId);
+            }
+        };
+        const timer = setInterval(() => { for (const zapId of ids) void check(zapId); }, RECEIPT_POLL_MS);
         return () => clearInterval(timer);
     }, [waiting]);
     const showing = invoices.length > 0;

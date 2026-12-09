@@ -442,6 +442,22 @@ describe('tip dialog: receipt and expiry', () => {
         vi.advanceTimersByTime(RECEIPT_POLL_MS * 5); await settle(); mounted!.render();
         expect(count(calls, 'status')).toBe(2);
     });
+    it('never overlaps a slow receipt status request or reverts a terminal state', async () => {
+        vi.useFakeTimers();
+        let finish: (state: ZapReceiptState) => void = () => {};
+        const status = vi.fn(() => new Promise<ZapReceiptState>(resolve => { finish = resolve; }));
+        await open(contact, fake({ status }));
+        await toInvoice('Public zap');
+        vi.advanceTimersByTime(RECEIPT_POLL_MS * 3);
+        expect(status).toHaveBeenCalledTimes(1);
+        finish('waiting'); await settle(); mounted!.render();
+        vi.advanceTimersByTime(RECEIPT_POLL_MS);
+        expect(status).toHaveBeenCalledTimes(2);
+        finish('receipt-seen'); await settle(); mounted!.render();
+        vi.advanceTimersByTime(RECEIPT_POLL_MS * 3);
+        expect(status).toHaveBeenCalledTimes(2);
+        expect(mounted!.html()).toContain(zapTexts.receipt['receipt-seen']);
+    });
     it('expects no receipt for a private tip and never asks for one', async () => {
         vi.useFakeTimers();
         const { api } = await open();
@@ -505,7 +521,7 @@ describe('tip dialog: a session that ended has no watch left', () => {
         const api = fake({ status: vi.fn(async () => { throw new Error('RELAY_UNREACHABLE: no relay answered'); }) });
         await open(contact, api);
         await toInvoice('Public zap');
-        vi.advanceTimersByTime(RECEIPT_POLL_MS * 3); await settle(); mounted!.render();
+        await vi.advanceTimersByTimeAsync(RECEIPT_POLL_MS * 3); mounted!.render();
         expect(api.zap.status).toHaveBeenCalledTimes(3);
         expect(mounted!.html()).toContain(zapTexts.receipt.waiting);
     });
