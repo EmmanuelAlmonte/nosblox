@@ -3025,7 +3025,7 @@ pub struct InternetAuthorityLaunch {
 }
 
 #[cfg(windows)]
-const INTERNET_AUTHORITY_PIN: &str = "168db48052a318878c16a9519fe29f5141133b1f";
+const INTERNET_AUTHORITY_PIN: &str = "84a91b596c26bf7b78d6b120f96dbe395e070743";
 
 /// Start from the approved built-in recipe, never from a caller-provided
 /// executable, arguments, disk plan or metadata-only CLI request.

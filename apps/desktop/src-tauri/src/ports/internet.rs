@@ -349,7 +349,9 @@ mod windows {
                     .await
                     .map_err(|_| HANDSHAKE_FAILED)?,
             )?;
-            let deadline = monotonic(expires)?.min(ice.expires);
+            let deadline = monotonic(expires)?
+                .min(ice.expires)
+                .min(Instant::now() + Duration::from_secs(120));
             let binding = PrivateSeatBinding {
                 session,
                 slot,

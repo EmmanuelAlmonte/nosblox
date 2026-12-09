@@ -1461,7 +1461,7 @@ mod tests {
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
         // Keep the Windows runtime pin and its provenance aligned.
-        assert_eq!(runtime.rev, "168db48052a318878c16a9519fe29f5141133b1f");
+        assert_eq!(runtime.rev, "84a91b596c26bf7b78d6b120f96dbe395e070743");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
             && p.checked_on == "2026-12-09"));

@@ -144,6 +144,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/168db48052a318878c16a9519fe29f5141133b1f",
       "checked_on": "2026-12-09",
       "note": "The Windows private Internet authority requires the explicit local host frontend address and refuses external TCP or WebSocket options before listening. Optimized protocol 52 outputs verified. The default legacy path is unchanged; this pin does not attest to a public match."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "84a91b596c26bf7b78d6b120f96dbe395e070743",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/84a91b596c26bf7b78d6b120f96dbe395e070743",
+      "checked_on": "2026-12-09",
+      "note": "Adds the private two-guest authority controller with independent slot revocation and expiry. The v1 guest controller, approved launch recipe, FX v3 assets and gameplay protocol 52 are unchanged. The two-guest fixture does not attest to public gameplay."
     }
   ],
   "status": {
@@ -192,7 +201,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "168db48052a318878c16a9519fe29f5141133b1f",
+      "rev": "84a91b596c26bf7b78d6b120f96dbe395e070743",
       "build": {
         "tool": "cargo",
         "args": [
