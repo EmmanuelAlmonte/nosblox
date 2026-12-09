@@ -26,7 +26,7 @@ const click = (caption: string) => {
 };
 afterEach(() => { hooks.values = []; resetDiag(); vi.unstubAllGlobals(); });
 
-it('copies only the reviewed, allowlisted in-memory snapshot; no raw record fields reach it', () => {
+it('shows only a reviewed, allowlisted snapshot and never writes to the clipboard', () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     setDiagSink(vi.fn());
@@ -45,8 +45,8 @@ it('copies only the reviewed, allowlisted in-memory snapshot; no raw record fiel
     expect(preview).toContain('Message shown [warn]');
     expect(preview).not.toMatch(/private|sample-secret|unique-|PRIVATE_UNKNOWN_FIELD|sensitive free text/);
     record('ui.state', { state: 'sensitive-new-state' });
-    click('Copy preview');
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(preview);
+    expect(render().find(el => el.type === 'textarea')?.props.value).toBe(preview);
+    expect(writeText).not.toHaveBeenCalled();
     expect(preview).not.toContain('State changed'); // The review cannot silently change before copy.
 });
 
