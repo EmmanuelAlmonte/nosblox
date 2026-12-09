@@ -56,7 +56,8 @@ export class MockSocialApi implements SocialApi, SignerApi {
         return { appearOffline: this.appearOffline, live: this.local, relays, settingsError: null,
             contacts: this.local ? this.snapshot.contacts.filter(contact => contact.followsMe).map(contact => {
                 const status = this.receivedPresence.get(contact.npub);
-                return status && status.expiresAt > now ? clone(status) : { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
+                if (!status) return { npub: contact.npub, state: 'unknown', packageId: null, packageTitle: null, sentAt: 0, expiresAt: 0 };
+                return status.expiresAt > now ? clone(status) : { ...status, state: 'unknown' };
             }) : [] };
     }
     async setPresence(appearOffline: boolean): Promise<PresenceSetResult> {
