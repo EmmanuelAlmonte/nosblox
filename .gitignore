@@ -1,6 +1,7 @@
 # Default deny. Allow only authored source and documentation.
 *
 !.gitignore
+!/combine-files.js
 !.gitattributes
 !.githooks/
 !.githooks/pre-commit
