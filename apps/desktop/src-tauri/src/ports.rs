@@ -15,6 +15,7 @@
 //! lives only in `port-invite` output, the stored `port-lobby` descriptor and the
 //! joiner's stdin request. None of them is returned to the window or copied into an
 //! error: every port IPC body is rebuilt from the members the desktop types name.
+pub(crate) mod internet;
 mod view;
 mod watcher;
 
