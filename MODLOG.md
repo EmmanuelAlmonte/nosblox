@@ -726,3 +726,12 @@ All three players stayed connected through the score limit and returned
 to the shared lobby. PC 1 won with 30 kills. The MacBook Pro scored one
 kill and the MacBook Air finished with zero. The server and both Mac
 clients agreed on the winner. A13 passed live on BO2Rust `b135b2fa`.
+
+### Consolidation preflight on 2026-12-09
+
+The 15-second probe timed out on each Mac during separate attempts while
+the build checks were running. The Air's launcher completed its probe after
+the caller timed out. The 60-second probe passed on PC 1 and both Macs.
+All three reported distinct private-relay identities and the approved
+BO2Rust `b135b2fa` runtime. Both Windows firewall checks recorded zero
+changes. This was preflight evidence. It did not start a match.

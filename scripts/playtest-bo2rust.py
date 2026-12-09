@@ -46,7 +46,9 @@ def machine_action(action):
             with temp.open("x", encoding="utf-8") as out:
                 json.dump(payload, out)
             os.link(temp, request)
-            deadline = time.monotonic() + (15 if operation == "probe" else 235)
+            # Checking the approved runtime on disk can outlast the usual
+            # short readiness probe when a machine is under build load.
+            deadline = time.monotonic() + (60 if operation == "probe" else 235)
             while time.monotonic() < deadline:
                 if result.is_file():
                     report = json.loads(result.read_text(encoding="utf-8"))
