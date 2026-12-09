@@ -16,10 +16,10 @@
       "state": "listed",
       "manifest": "manifests/bo2rust.json",
       "artifacts": [],
-      "source_rev": "f443a9e8ab88746ebd1ef143594d020a846de08e",
-      "pinned_by": "Emma approved SL3 as part of Phase 2",
-      "pinned_on": "2026-12-04",
-      "evidence": "Repin to BO2Rust f443a9e8 (native HUD resize alignment, 2026-12-09). Previous pin b135b2fa (SL3); before that 20a2a0fc (ae427ba1 + in-game invites, SD15; MODLOG.md 2026-12-01); before that ae427ba1 (e6daf321 + Free-for-All, protocol 44; MODLOG.md 2026-12-01); before that e6daf321 (a99fe320 + DIAG diagnostics lines, control trace field; MODLOG.md 2026-11-30); before that a99fe320 (7cbe7024 + lobby servers survive isolated slow batches; LX7, MODLOG.md 2026-11-30); before that 7cbe7024 (a0388aae + in-game lobby switching, bo2rust-client-control/v1; LX7, MODLOG.md 2026-11-30); before that a0388aae (5211c776 + a --lobby server seating up to 8; LX7, MODLOG.md 2026-11-30); earlier repin to 5211c776 in commit 4f7fde4 (docs/design/macos.md MP6, MODLOG.md 2026-10-26, docs/backlog.md MP6). A source build: no artifact hash is pinned."
+      "source_rev": "b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
+      "pinned_by": "Emma authorized the Windows BO2Rust release update",
+      "pinned_on": "2026-12-09",
+      "evidence": "Windows release b9f7e263 builds the private Internet controllers (protocol 52); production launcher integration and public match are not verified. Repin to BO2Rust f443a9e8 (native HUD resize alignment, 2026-12-09). Previous pin b135b2fa (SL3); before that 20a2a0fc (ae427ba1 + in-game invites, SD15; MODLOG.md 2026-12-01); before that ae427ba1 (e6daf321 + Free-for-All, protocol 44; MODLOG.md 2026-12-01); before that e6daf321 (a99fe320 + DIAG diagnostics lines, control trace field; MODLOG.md 2026-11-30); before that a99fe320 (7cbe7024 + lobby servers survive isolated slow batches; LX7, MODLOG.md 2026-11-30); before that 7cbe7024 (a0388aae + in-game lobby switching, bo2rust-client-control/v1; LX7, MODLOG.md 2026-11-30); before that a0388aae (5211c776 + a --lobby server seating up to 8; LX7, MODLOG.md 2026-11-30); earlier repin to 5211c776 in commit 4f7fde4 (docs/design/macos.md MP6, MODLOG.md 2026-10-26, docs/backlog.md MP6). A source build: no artifact hash is pinned."
     }
   ]
 }
