@@ -135,6 +135,15 @@
       "source_url": "https://github.com/MarniBands/BO2Rust/tree/b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
       "checked_on": "2026-12-09",
       "note": "Verified Windows optimized local BO2Rust source with the private Internet controller enabled (T6_PROTOCOL 52). The launcher must wire authenticated Internet private control separately; this pin is not a live public match or a change to default transport."
+    },
+    {
+      "source_repo": "https://github.com/MarniBands/BO2Rust.git",
+      "commit": "168db48052a318878c16a9519fe29f5141133b1f",
+      "licence_identifier": "NOASSERTION",
+      "notices_path": "NOTICE",
+      "source_url": "https://github.com/MarniBands/BO2Rust/tree/168db48052a318878c16a9519fe29f5141133b1f",
+      "checked_on": "2026-12-09",
+      "note": "The Windows private Internet authority requires the explicit local host frontend address and refuses external TCP or WebSocket options before listening. Optimized protocol 52 outputs verified. The default legacy path is unchanged; this pin does not attest to a public match."
     }
   ],
   "status": {
@@ -183,7 +192,7 @@
     "runtime": {
       "kind": "source",
       "git": "https://github.com/MarniBands/BO2Rust.git",
-      "rev": "b9f7e263aa83255993d14e3b5ef4d36fa1abd893",
+      "rev": "168db48052a318878c16a9519fe29f5141133b1f",
       "build": {
         "tool": "cargo",
         "args": [
