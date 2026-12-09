@@ -1038,13 +1038,24 @@ fn plan_checked(
     request: &SessionRequest,
     timeouts: Timeouts,
 ) -> Result<SessionPlan> {
+    plan_for_role(package, data_dir, game_dir, Some(request), timeouts)
+}
+
+/// No public recipe or disk input can select the private guest variant.
+fn plan_for_role(
+    package: &Package,
+    data_dir: &Path,
+    game_dir: Option<&Path>,
+    request: Option<&SessionRequest>,
+    timeouts: Timeouts,
+) -> Result<SessionPlan> {
     let kind = match request {
-        SessionRequest::Play => SessionKind::Play,
-        SessionRequest::LobbyHost { lan } => {
+        Some(SessionRequest::Play) => SessionKind::Play,
+        Some(SessionRequest::LobbyHost { lan }) => {
             join::lan_address(&lan.to_string())?;
             SessionKind::LobbyHost
         }
-        SessionRequest::Joiner { .. } => SessionKind::Joiner,
+        Some(SessionRequest::Joiner { .. }) | None => SessionKind::Joiner,
     };
     let port = port_of(package)?;
     super::release::admit_port_games(package, &catalog::Registry::bundled()?)?;
@@ -1072,7 +1083,7 @@ fn plan_checked(
         ));
     }
     let record = read_runtime(&layout, port)?;
-    if let SessionRequest::Joiner { request } = request
+    if let Some(SessionRequest::Joiner { request }) = request
         && request.rev() != record.rev
     {
         return Err(Error::new(
@@ -1094,7 +1105,7 @@ fn plan_checked(
     let folder = prepared::read_imported(&layout)?;
     let receipt = &folder.receipt;
     let digest = prepared::prepared_digest(receipt);
-    if let SessionRequest::Joiner { request } = request
+    if let Some(SessionRequest::Joiner { request }) = request
         && request.prepared() != digest
     {
         return Err(Error::new(
@@ -1291,7 +1302,7 @@ fn plan_checked(
         .join("sessions")
         .join(&session_id);
     let bind = match request {
-        SessionRequest::LobbyHost { lan } => Some(format!("{lan}:0")),
+        Some(SessionRequest::LobbyHost { lan }) => Some(format!("{lan}:0")),
         _ => None,
     };
     let mut roots = Roots {
@@ -1397,7 +1408,7 @@ fn plan_checked(
     let transform_sha256 = receipt.world_product_sha256("--transform")?;
     let connected_file = connected.map(|file| roots.session.join(&file.path));
     let lobby = match (request, &connected_file) {
-        (SessionRequest::LobbyHost { lan }, Some(connected)) => Some(LobbyPlan {
+        (Some(SessionRequest::LobbyHost { lan }), Some(connected)) => Some(LobbyPlan {
             bind: *lan,
             host_token_file: roots.session.join(secret::LOBBY_TOKEN_FILE),
             join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
@@ -1407,12 +1418,21 @@ fn plan_checked(
         _ => None,
     };
     let join = match (request, &connected_file) {
-        (SessionRequest::Joiner { request }, Some(connected)) => Some(JoinPlan {
+        (Some(SessionRequest::Joiner { request }), Some(connected)) => Some(JoinPlan {
             address: request.invite().address(),
             protocol: request.invite().protocol(),
             join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
             connected_file: connected.clone(),
             invite_id: request.invite_id().map(str::to_owned),
+        }),
+        // Private guest BO2 frontend contract: a syntactically valid local
+        // placeholder is required in the launch document but never dialed.
+        (None, Some(connected)) => Some(JoinPlan {
+            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
+            protocol: 52, // exact reviewed INTERNET_AUTHORITY_PIN protocol
+            join_code_file: roots.session.join(secret::JOIN_CODE_FILE),
+            connected_file: connected.clone(),
+            invite_id: None,
         }),
         _ => None,
     };
@@ -2529,17 +2549,21 @@ fn start_checked(
             return Err(error);
         }
     };
-    let private_authority = plan
-        .server
-        .args
-        .iter()
+    let private_internet = std::iter::once(&plan.server)
+        .chain(&plan.clients)
+        .flat_map(|role| &role.args)
         .any(|arg| is_private_control_flag(arg));
     let deadline = Instant::now()
         + Duration::from_millis(plan.verify_timeout_ms)
         + Duration::from_millis(plan.probe_timeout_ms)
         + Duration::from_millis(plan.ready_timeout_ms)
-        + if private_authority {
-            Duration::from_secs(30)
+        + if private_internet {
+            Duration::from_secs(45)
+                + if plan.kind == SessionKind::Joiner {
+                    Duration::from_millis(plan.ready_timeout_ms)
+                } else {
+                    Duration::ZERO
+                }
         } else {
             Duration::ZERO
         }
@@ -2586,7 +2610,7 @@ fn start_checked(
             ));
         }
         if Instant::now() >= deadline {
-            if private_authority {
+            if private_internet {
                 let _ = write_shutdown(plan);
             }
             return Err(Error::new(
@@ -2989,14 +3013,14 @@ pub fn host_session(data_dir: &Path, session_dir: &Path) -> Result<()> {
 #[cfg(windows)]
 pub struct InternetAuthorityLaunch {
     pub ice: super::internet_control::TrustedControllerIce,
-    pub offer: super::internet_control::AuthorityOffer,
-    pub seat_expires: Instant,
+    pub binding: super::internet_control::PrivateSeatBinding,
     /// Fast in-memory check of the original accepted invite, updated on
     /// revocation, cancellation or failed answer delivery. Do not do I/O here.
     pub seat_is_live: Box<dyn Fn() -> bool + Send>,
     pub join_code: String,
-    /// One-message queue dedicated to this accepted route. The Desktop owns
-    /// NIP-59 answer publication and must revoke the lease on delivery failure.
+    /// Accepts a matching authenticated Offer, after the authority begins
+    /// loading in parallel. Closed channels cancel this one-seat launch.
+    pub offer: std::sync::mpsc::Receiver<super::internet_control::ControllerFrame>,
     pub answer: std::sync::mpsc::SyncSender<super::internet_control::ControllerFrame>,
 }
 
@@ -3012,22 +3036,8 @@ pub fn start_internet_authority(
     timeouts: Timeouts,
     controller: InternetAuthorityLaunch,
 ) -> Result<LaunchReport> {
-    let package = Package::from_value(serde_json::from_str(include_str!(
-        "../../../../manifests/bo2rust.json"
-    ))?)?;
     controller.check()?;
-    if crate::supervisor::is_elevated()? {
-        return Err(Error::new(
-            "ELEVATED_LAUNCH",
-            "Internet hosting is not allowed in an elevated process.",
-        ));
-    }
-    if port_of(&package)?.runtime.rev != INTERNET_AUTHORITY_PIN {
-        return Err(Error::new(
-            "INTERNET_RUNTIME_PIN",
-            "The built-in BO2 runtime is not the reviewed Internet authority revision.",
-        ));
-    }
+    let package = internet_runtime_package()?;
     let mut plan = plan_checked(
         &package,
         data_dir,
@@ -3056,46 +3066,153 @@ pub fn start_internet_authority(
     plan.server
         .args
         .extend(["--internet-control".into(), "private-stdio-v1".into()]);
+    start_internet_role(data_dir, plan, ProvisionedInternet::Authority(controller))
+}
+
+/// In-process receipt of an authenticated v2 guest seat. The provider routes
+/// one opaque offer and answer and revokes the lease on signaling failure.
+#[cfg(windows)]
+pub struct InternetGuestLaunch {
+    pub ice: super::internet_control::TrustedControllerIce,
+    pub binding: super::internet_control::PrivateSeatBinding,
+    pub seat_is_live: Box<dyn Fn() -> bool + Send>,
+    pub join_code: String,
+    pub offer: std::sync::mpsc::SyncSender<super::internet_control::ControllerFrame>,
+    pub answer: std::sync::mpsc::Receiver<super::internet_control::ControllerFrame>,
+}
+
+#[cfg(windows)]
+impl InternetGuestLaunch {
+    fn check(&self) -> Result<()> {
+        check_internet_provision(
+            &self.binding,
+            &self.seat_is_live,
+            &self.ice,
+            &self.join_code,
+        )
+    }
+}
+
+#[cfg(windows)]
+enum ProvisionedInternet {
+    Authority(InternetAuthorityLaunch),
+    Guest(InternetGuestLaunch),
+}
+
+#[cfg(windows)]
+impl ProvisionedInternet {
+    fn check(&self) -> Result<()> {
+        match self {
+            Self::Authority(authority) => authority.check(),
+            Self::Guest(guest) => guest.check(),
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn start_internet_guest(
+    data_dir: &Path,
+    game_dir: Option<&Path>,
+    timeouts: Timeouts,
+    controller: InternetGuestLaunch,
+) -> Result<LaunchReport> {
+    controller.check()?;
+    let package = internet_runtime_package()?;
+    let mut plan = plan_for_role(&package, data_dir, game_dir, None, timeouts)?;
+    require_ordinary_roles(&plan)?;
+    let [client] = plan.clients.as_mut_slice() else {
+        return Err(internet_controller_failed());
+    };
+    client
+        .args
+        .extend(["--internet-control".into(), "private-stdio-v1".into()]);
+    checked_windows_role_control(&plan.package, client, client.role == "client-joiner", true)?;
+    start_internet_role(data_dir, plan, ProvisionedInternet::Guest(controller))
+}
+
+#[cfg(windows)]
+fn internet_runtime_package() -> Result<Package> {
+    if crate::supervisor::is_elevated()? {
+        return Err(Error::new(
+            "ELEVATED_LAUNCH",
+            "Internet sessions are not allowed in an elevated process.",
+        ));
+    }
+    let package = Package::from_value(serde_json::from_str(include_str!(
+        "../../../../manifests/bo2rust.json"
+    ))?)?;
+    if port_of(&package)?.runtime.rev != INTERNET_AUTHORITY_PIN {
+        return Err(Error::new(
+            "INTERNET_RUNTIME_PIN",
+            "The built-in BO2 runtime is not the reviewed Internet revision.",
+        ));
+    }
+    Ok(package)
+}
+
+#[cfg(windows)]
+fn start_internet_role(
+    data_dir: &Path,
+    plan: SessionPlan,
+    controller: ProvisionedInternet,
+) -> Result<LaunchReport> {
     let owned_plan = plan.clone();
     let data = data_dir.to_owned();
     start_session(&plan, data_dir, None, move |_| {
         let host = std::thread::Builder::new()
-            .name("bo2-internet-authority".into())
+            .name("bo2-internet-supervisor".into())
             .spawn(move || host::host_provisioned(&data, &owned_plan, controller))?;
         Ok(Box::new(move || {
             host.is_finished()
-                .then(|| "Internet authority stopped".into())
+                .then(|| "Internet session stopped".into())
         }))
+    })
+}
+
+#[cfg(windows)]
+fn credentialed_turn(ice: &super::internet_control::TrustedControllerIce) -> bool {
+    ice.servers.iter().any(|server| {
+        !server.username.is_empty()
+            && !server.credential.is_empty()
+            && server
+                .urls
+                .iter()
+                .any(|url| url.starts_with("turn:") || url.starts_with("turns:"))
     })
 }
 
 #[cfg(windows)]
 impl InternetAuthorityLaunch {
     fn check(&self) -> Result<()> {
-        let (session, slot) = self.offer.seat();
-        let now = Instant::now();
-        let lease = super::internet_control::ControllerLease {
-            session,
-            slot,
-            expires: self.seat_expires,
-            is_live: &self.seat_is_live,
-        };
-        if !super::internet_control::valid_authority_config(&self.ice, &lease, now)
-            || !secret::valid_join_code(&self.join_code)
-            || !self.offer.valid()
-            || !self.ice.servers.iter().any(|server| {
-                !server.username.is_empty()
-                    && !server.credential.is_empty()
-                    && server
-                        .urls
-                        .iter()
-                        .any(|url| url.starts_with("turn:") || url.starts_with("turns:"))
-            })
-        {
-            return Err(internet_controller_failed());
-        }
-        Ok(())
+        check_internet_provision(
+            &self.binding,
+            &self.seat_is_live,
+            &self.ice,
+            &self.join_code,
+        )
     }
+}
+
+#[cfg(windows)]
+fn check_internet_provision(
+    binding: &super::internet_control::PrivateSeatBinding,
+    is_live: &dyn Fn() -> bool,
+    ice: &super::internet_control::TrustedControllerIce,
+    code: &str,
+) -> Result<()> {
+    let lease = super::internet_control::ControllerLease {
+        session: binding.session.clone(),
+        slot: binding.slot,
+        expires: binding.deadline().ok_or_else(internet_controller_failed)?,
+        is_live,
+    };
+    if !secret::valid_join_code(code)
+        || !credentialed_turn(ice)
+        || !super::internet_control::valid_authority_config(ice, &lease, Instant::now())
+    {
+        return Err(internet_controller_failed());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -4112,14 +4229,17 @@ mod windows_private_role_tests {
         struct FixtureDir(PathBuf);
         impl Drop for FixtureDir {
             fn drop(&mut self) {
-                for dir in [self.0.join("timeout"), self.0.clone()] {
+                for dir in [self.0.join("guest"), self.0.join("timeout"), self.0.clone()] {
                     let logs = dir.join("logs");
                     for name in [
                         "server-lobby-host-1.stdout.log",
                         "server-lobby-host-1.stderr.log",
+                        "client-joiner-1.stdout.log",
+                        "client-joiner-1.stderr.log",
                     ] {
                         let _ = fs::remove_file(logs.join(name));
                     }
+                    let _ = fs::remove_file(dir.join("guest-answer.ok"));
                     let _ = fs::remove_dir(logs);
                     let _ = fs::remove_dir(dir);
                 }
@@ -4172,6 +4292,7 @@ $answer = @{ session = $offer.session; slot = $offer.slot; sealed = $offer.seale
                         body,
                         dir,
                         job_name.into(),
+                        false,
                         ends,
                     )
                     .map_err(|_| io::Error::other("Windows verified fixture role did not start"))?;
@@ -4234,6 +4355,85 @@ $answer = @{ session = $offer.session; slot = $offer.slot; sealed = $offer.seale
         .unwrap();
         assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
         assert!(sys::Job::open(&timeout_name).unwrap().is_none());
+
+        let guest_dir = cwd.0.join("guest");
+        fs::create_dir(&guest_dir).unwrap();
+        let guest_job = format!("nosblox-fixture-guest-{}", util::unique_id());
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$seat = [Console]::ReadLine() | ConvertFrom-Json
+if ($seat.key.Length -ne 64 -or $seat.guest_signer.Length -ne 64 -or -not $seat.ice[0].credential) { exit 7 }
+$frame = @{ session = $seat.session; slot = $seat.slot; sealed = ('bc' * 35) } | ConvertTo-Json -Compress
+[Console]::WriteLine('INTERNET_OFFER ' + $frame)
+$answer = [Console]::ReadLine() | ConvertFrom-Json
+if ($answer.session -ne $seat.session -or $answer.slot -ne $seat.slot -or $answer.sealed -ne ('ef' * 35)) { exit 8 }
+[IO.File]::WriteAllText((Join-Path $pwd 'guest-answer.ok'), 'accepted')
+[void][Console]::ReadLine()
+"#;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let session = "ab".repeat(16);
+        let (mut guest, offer) = OwnedInternetAuthority::start_guest(
+            TrustedControllerIce {
+                servers: vec![ControllerIceServer {
+                    urls: vec!["turn:127.0.0.1:9".into()],
+                    username: "fixture-user".into(),
+                    credential: "private-fixture".into(),
+                }],
+                relay_only: true,
+                expires: deadline,
+            },
+            crate::ports::internet_control::PrivateSeatBinding {
+                session: session.clone(),
+                slot: 1,
+                expires_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs()
+                    + 10,
+                guest_signer: "aa".repeat(32),
+                key: "cc".repeat(32),
+            },
+            ControllerLease {
+                session: session.clone(),
+                slot: 1,
+                expires: deadline,
+                is_live: &live,
+            },
+            deadline,
+            |ends| {
+                host::spawn_verified_role_fixture(
+                    process.clone(),
+                    script,
+                    &guest_dir,
+                    guest_job.clone(),
+                    true,
+                    ends,
+                )
+                .map(|cleanup| Box::new(cleanup) as Box<dyn FnOnce()>)
+                .map_err(io::Error::other)
+            },
+        )
+        .unwrap();
+        assert_eq!(offer.into_sealed(), "bc".repeat(35));
+        guest
+            .apply_guest_answer(
+                ControllerFrame::for_seat(session, 1, "ef".repeat(35)).unwrap(),
+                deadline,
+            )
+            .unwrap();
+        let marker = guest_dir.join("guest-answer.ok");
+        while !marker.is_file() && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        assert_eq!(fs::read_to_string(marker).unwrap(), "accepted");
+        guest.stop();
+        assert!(sys::Job::open(&guest_job).unwrap().is_none());
+        for extension in ["stdout", "stderr"] {
+            let log = guest_dir
+                .join("logs")
+                .join(format!("client-joiner-1.{extension}.log"));
+            assert_eq!(fs::metadata(log).unwrap().len(), 0);
+        }
     }
 }
 
@@ -4318,6 +4518,29 @@ IFS= read -r command"#;
         let timeout = start(silent, Duration::from_millis(80)).err().unwrap();
         assert_eq!(timeout.kind(), io::ErrorKind::TimedOut);
         assert_eq!(job.active().unwrap(), 0);
+    }
+}
+
+#[cfg(windows)]
+fn wait_controller_frame(
+    controller: &mut super::internet_control::OwnedInternetAuthority<'_>,
+    input: &std::sync::mpsc::Receiver<super::internet_control::ControllerFrame>,
+    deadline: Instant,
+) -> Result<super::internet_control::ControllerFrame> {
+    use std::sync::mpsc::RecvTimeoutError;
+    loop {
+        controller
+            .poll_lease()
+            .map_err(|_| internet_controller_failed())?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(internet_controller_failed());
+        }
+        match input.recv_timeout(POLL.min(remaining)) {
+            Ok(frame) => return Ok(frame),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err(internet_controller_failed()),
+        }
     }
 }
 
@@ -5070,7 +5293,7 @@ mod host {
         fn run(
             &mut self,
             data_dir: &Path,
-            #[cfg(windows)] controller: Option<InternetAuthorityLaunch>,
+            #[cfg(windows)] controller: Option<ProvisionedInternet>,
         ) -> Result<()> {
             #[cfg(windows)]
             if let Some(controller) = &controller {
@@ -5096,22 +5319,27 @@ mod host {
                 active::check_manifest(&layout, &host.plan.rev, &host.plan.outputs)?;
                 crate::ports::firewall::check_here(host.plan)?;
                 #[cfg(windows)]
-                if controller.is_some() {
+                if let Some(controller) = &controller {
                     let root = util::local_data_root()
                         .ok_or_else(internet_controller_failed)?
                         .canonicalize()?;
-                    let stable = crate::ports::firewall::stable_path(
-                        &root,
-                        "bo2rust",
-                        "release/t6-session.exe",
-                    );
-                    if !crate::ports::firewall::same_path(
-                        &host.plan.server.exe.canonicalize()?,
-                        &stable,
-                    ) {
+                    let (spec, path) = match controller {
+                        ProvisionedInternet::Authority(_) => {
+                            (&host.plan.server, "release/t6-session.exe")
+                        }
+                        ProvisionedInternet::Guest(_) => (
+                            host.plan
+                                .clients
+                                .first()
+                                .ok_or_else(internet_controller_failed)?,
+                            "release/t6-client.exe",
+                        ),
+                    };
+                    let stable = crate::ports::firewall::stable_path(&root, "bo2rust", path);
+                    if !crate::ports::firewall::same_path(&spec.exe.canonicalize()?, &stable) {
                         return Err(Error::new(
                             "FIREWALL_PATH",
-                            "The Internet authority must use the standard Windows launch path.",
+                            "The Internet role must use the standard Windows launch path.",
                         ));
                     }
                 }
@@ -5121,7 +5349,11 @@ mod host {
             self.environment = sys::environment()?;
             fs::create_dir_all(&self.plan.save_dir)?;
             if let Some(join) = &self.plan.join {
-                // Written by `start_joiner`; kept in memory for the code scan.
+                #[cfg(windows)]
+                if let Some(ProvisionedInternet::Guest(guest)) = &controller {
+                    secret::create_user_only(&join.join_code_file, guest.join_code.as_bytes())?;
+                }
+                // Ordinary sessions write it in `start_joiner`; retain for the code scan.
                 self.code = Some(secret::read_join_code(&join.join_code_file)?);
             }
             self.step("verify", Self::verify_prepared)?;
@@ -5131,7 +5363,12 @@ mod host {
             {
                 self.roles_verified = true;
                 if let Some(controller) = controller {
-                    return self.run_internet_authority(controller);
+                    return match controller {
+                        ProvisionedInternet::Authority(authority) => {
+                            self.run_internet_authority(authority)
+                        }
+                        ProvisionedInternet::Guest(guest) => self.run_internet_guest(guest),
+                    };
                 }
             }
             match self.plan.kind {
@@ -5210,7 +5447,7 @@ mod host {
         #[cfg(windows)]
         fn run_internet_authority(&mut self, controller: InternetAuthorityLaunch) -> Result<()> {
             use crate::ports::internet_control::{
-                ControllerLease, ControllerOutput, OwnedInternetAuthority,
+                AuthorityOffer, ControllerLease, ControllerOutput, OwnedInternetAuthority,
             };
 
             controller.check()?;
@@ -5224,8 +5461,8 @@ mod host {
             }
             let InternetAuthorityLaunch {
                 ice,
+                binding,
                 offer,
-                seat_expires,
                 seat_is_live,
                 join_code,
                 answer,
@@ -5239,19 +5476,18 @@ mod host {
             self.write_userinfo()?;
             let server = self.plan.server.clone();
             let job = Job::open(&self.plan.job_name)?.ok_or_else(internet_controller_failed)?;
-            let (session, slot) = offer.seat();
+            let seat_expires = binding
+                .deadline()
+                .ok_or_else(internet_controller_failed)?
+                .min(ice.expires);
             let startup_deadline =
                 Instant::now() + Duration::from_millis(self.plan.ready_timeout_ms);
             let mut authority = OwnedInternetAuthority::start(
                 ice,
                 ControllerLease {
-                    session,
-                    slot,
-                    expires: seat_expires.min(
-                        offer
-                            .monotonic_deadline()
-                            .ok_or_else(internet_controller_failed)?,
-                    ),
+                    session: binding.session.clone(),
+                    slot: binding.slot,
+                    expires: seat_expires,
                     is_live: &live,
                 },
                 Duration::from_millis(self.plan.ready_timeout_ms),
@@ -5284,9 +5520,18 @@ mod host {
             self.state.server = Some(ready.address.to_string());
             self.write_launch(ready.address, &ready.baseline)?;
             self.step("clients", Self::start_clients)?;
+            let frame = wait_controller_frame(&mut authority, &offer, seat_expires)?;
             let deadline = Instant::now() + Duration::from_secs(30);
             authority
-                .send_offer(offer, deadline)
+                .send_offer(
+                    AuthorityOffer {
+                        frame,
+                        expires_at: binding.expires_at,
+                        guest_signer: binding.guest_signer,
+                        key: binding.key,
+                    },
+                    deadline,
+                )
                 .map_err(|_| internet_controller_failed())?;
             let ControllerOutput::Frame(frame) = authority
                 .receive_until(deadline)
@@ -5333,7 +5578,106 @@ mod host {
             self.state.join = Some(JoinOutcome::Joining);
             self.state.phase = Phase::Ready;
             self.save();
-            self.supervise_joiner()
+            self.supervise_joiner(|| Ok(()))
+        }
+
+        #[cfg(windows)]
+        fn run_internet_guest(&mut self, controller: InternetGuestLaunch) -> Result<()> {
+            use crate::ports::internet_control::{ControllerLease, OwnedInternetAuthority};
+
+            controller.check()?;
+            let join = self
+                .plan
+                .join
+                .clone()
+                .ok_or_else(internet_controller_failed)?;
+            if self.plan.kind != SessionKind::Joiner
+                || join.address != SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1)
+            {
+                return Err(internet_controller_failed());
+            }
+            if self.step("probe", Self::probe)? != join.protocol {
+                return Err(Error::new(
+                    "DIFFERENT_BUILD",
+                    "The Internet guest protocol differs from the reviewed BO2 runtime.",
+                ));
+            }
+            let identity = self.step("identity", Self::build_identity)?;
+            self.write_userinfo()?;
+            self.write_launch(SocketAddr::V4(join.address), &identity.baseline)?;
+            let InternetGuestLaunch {
+                ice,
+                binding,
+                seat_is_live,
+                offer,
+                answer,
+                ..
+            } = controller;
+            let stop_file = self.plan.shutdown_file.clone();
+            let live = || seat_is_live() && !stop_file.exists();
+            let client = self
+                .plan
+                .clients
+                .first()
+                .cloned()
+                .ok_or_else(internet_controller_failed)?;
+            let job = Job::open(&self.plan.job_name)?.ok_or_else(internet_controller_failed)?;
+            let lease = ControllerLease {
+                session: binding.session.clone(),
+                slot: binding.slot,
+                expires: binding.deadline().ok_or_else(internet_controller_failed)?,
+                is_live: &live,
+            };
+            let startup_end = Instant::now() + Duration::from_millis(self.plan.ready_timeout_ms);
+            let (mut guest, outgoing) =
+                OwnedInternetAuthority::start_guest(ice, binding, lease, startup_end, |stdio| {
+                    if !live() {
+                        return Err(std::io::Error::other(
+                            "The private guest seat ended before launch.",
+                        ));
+                    }
+                    let index = self
+                        .spawn_with_private_stdio(&client, true, Some(stdio))
+                        .map_err(|_| std::io::Error::other("Private guest spawn failed."))?;
+                    self.clients.push(index);
+                    Ok(Box::new(move || {
+                        let _ = job.terminate();
+                    }))
+                })
+                .map_err(|_| internet_controller_failed())?;
+            offer
+                .try_send(outgoing)
+                .map_err(|_| internet_controller_failed())?;
+            // The native exchange starts at its frontend, not at process creation.
+            let deadline = Instant::now() + Duration::from_secs(40);
+            let incoming = wait_controller_frame(&mut guest, &answer, deadline)?;
+            guest
+                .apply_guest_answer(incoming, deadline)
+                .map_err(|_| internet_controller_failed())?;
+            loop {
+                guest
+                    .poll_lease()
+                    .map_err(|_| internet_controller_failed())?;
+                self.poll()?;
+                self.watch_join(false)?;
+                if self.tracker.is_admitted() {
+                    break;
+                }
+                if self.clients_exited() || Instant::now() >= deadline {
+                    return Err(internet_controller_failed());
+                }
+                std::thread::sleep(POLL);
+            }
+            // Success is the real BO2 Welcome marker, not ICE or offer delivery.
+            self.state.phase = Phase::Ready;
+            self.save();
+            self.supervise_joiner(|| {
+                if stop_file.exists() {
+                    Ok(())
+                } else {
+                    guest.poll_lease().map_err(|_| internet_controller_failed())
+                }
+            })
         }
 
         /// Records exits until the Job is empty. An unexpected server exit ends
@@ -5454,10 +5798,11 @@ mod host {
 
         /// Records the joiner window's outcome until the Job is empty. `stop` ends
         /// the Job at once (no stop file); this covers a stop process that died.
-        fn supervise_joiner(&mut self) -> Result<()> {
+        fn supervise_joiner(&mut self, mut check_lease: impl FnMut() -> Result<()>) -> Result<()> {
             let grace = Duration::from_millis(self.plan.stop_grace_ms);
             let mut stop_seen: Option<Instant> = None;
             loop {
+                check_lease()?;
                 if stop_seen.is_none() && self.plan.shutdown_file.exists() {
                     stop_seen = Some(Instant::now());
                     self.state.stop_requested = true;
@@ -5706,10 +6051,16 @@ mod host {
         script: &str,
         cwd: &Path,
         job_name: String,
+        guest: bool,
         pipe: crate::ports::internet_control::ControllerChildStdio,
     ) -> Result<impl FnOnce() + use<>> {
-        let spec = ProcessSpec {
-            role: "server-lobby-host".into(),
+        let mut spec = ProcessSpec {
+            role: if guest {
+                "client-joiner"
+            } else {
+                "server-lobby-host"
+            }
+            .into(),
             instance: 1,
             exe: executable,
             // The script never interprets these trailing, real authority-role flags.
@@ -5718,19 +6069,33 @@ mod host {
                 "-NonInteractive",
                 "-Command",
                 &format!("{script}\n#"),
-                "--lobby",
-                "--join-token-file",
                 "--internet-control",
                 "private-stdio-v1",
             ]
             .map(str::to_owned)
             .to_vec(),
         };
+        let flags: &[&str] = if guest {
+            &[
+                "--frontend",
+                "--join-only",
+                "--join-on-start",
+                "--join-code-file",
+            ]
+        } else {
+            &["--lobby", "--join-token-file"]
+        };
+        spec.args
+            .extend(flags.iter().map(|flag| (*flag).to_owned()));
         let plan = SessionPlan {
             schema: PLAN_SCHEMA.into(),
             package: "bo2rust".into(),
             rev: String::new(),
-            kind: SessionKind::LobbyHost,
+            kind: if guest {
+                SessionKind::Joiner
+            } else {
+                SessionKind::LobbyHost
+            },
             content_mode: String::new(),
             session_id: util::unique_id(),
             job_name,
@@ -5746,7 +6111,7 @@ mod host {
             verify: spec.clone(),
             probe: None,
             server: spec.clone(),
-            clients: vec![],
+            clients: if guest { vec![spec.clone()] } else { vec![] },
             playtest: None,
             lobby: None,
             join: None,
@@ -5774,7 +6139,7 @@ mod host {
         );
         host.environment = sys::environment()?;
         host.roles_verified = true;
-        let index = host.spawn_with_private_stdio(&spec, false, Some(pipe))?;
+        let index = host.spawn_with_private_stdio(&spec, guest, Some(pipe))?;
         let mut handle = host.processes.swap_remove(index).handle;
         let job = host.job;
         Ok(move || {
@@ -5792,7 +6157,7 @@ mod host {
     pub(super) fn host_provisioned(
         data_dir: &Path,
         plan: &SessionPlan,
-        controller: InternetAuthorityLaunch,
+        controller: ProvisionedInternet,
     ) -> Result<()> {
         controller.check()?;
         host_loaded(data_dir, plan, Some(controller))
@@ -5801,7 +6166,7 @@ mod host {
     fn host_loaded(
         data_dir: &Path,
         plan: &SessionPlan,
-        #[cfg(windows)] controller: Option<InternetAuthorityLaunch>,
+        #[cfg(windows)] controller: Option<ProvisionedInternet>,
     ) -> Result<()> {
         let session_dir = &plan.session_dir;
         if let Some(role) = plan.playtest {

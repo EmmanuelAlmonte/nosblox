@@ -1,4 +1,4 @@
-//! Explicit Windows host path. No endpoint, signing identity, offer or code is
+//! Explicit Windows Internet paths. No endpoint, signing identity, offer or code is
 //! accepted from the webview. The ordinary Play and Join commands stay separate.
 
 #[tauri::command]
@@ -25,27 +25,68 @@ pub(crate) async fn port_host_internet(
     }
 }
 
+/// Feature discovery only; does not initialize services or reveal configuration.
+#[tauri::command]
+pub(crate) fn port_internet_host_available() -> bool {
+    #[cfg(windows)]
+    {
+        windows::configured()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn port_join_internet(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, std::sync::Arc<crate::social::SocialHub>>,
+    runtime: tauri::State<'_, super::PortRuntime>,
+    invite_id: String,
+    confirmed: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _busy = super::Busy::take()?;
+        let _opening = super::Opening::new(runtime.inner());
+        windows::join(hub.inner(), &invite_id, confirmed).await?;
+        runtime.set_running(true);
+        super::spawn_watch(&app);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, hub, runtime, invite_id, confirmed);
+        Err("INTERNET_PLATFORM: Internet joining is not enabled on this platform.".into())
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::super::{off_runtime, status_view, Ports, PORT_PACKAGE};
     use crate::social::SocialHub;
     use nosblox_core::ports::{
         internet_control::{
-            AuthorityOffer, ControllerFrame, ControllerIceServer, TrustedControllerIce,
+            ControllerFrame, ControllerIceServer, PrivateSeatBinding, TrustedControllerIce,
         },
         secret,
-        session::{start_internet_authority, InternetAuthorityLaunch, Timeouts},
+        session::{
+            start_internet_authority, start_internet_guest, InternetAuthorityLaunch,
+            InternetGuestLaunch, Timeouts,
+        },
     };
     use nosblox_social::{
         signal::{
             BrokerEndpoint, GameJoinCode, HostedInvite, HostedInviteState, InternetRole,
-            InternetRoute, InternetSeat,
+            InternetRoute, InternetSeat, ReceivedInvite, ReceivedInviteState, TurnCredentials,
         },
         util::unix_now,
         SignalService,
     };
     use std::{
         fmt::Write,
+        path::PathBuf,
         sync::{
             atomic::{AtomicBool, Ordering},
             mpsc, Arc, Weak,
@@ -81,10 +122,35 @@ mod windows {
         }
     }
 
+    pub(super) fn configured() -> bool {
+        ControllerSettings::from_backend(|name| std::env::var(name).ok()).is_ok()
+    }
+
+    fn guest_current(invite: &ReceivedInvite, now: u64) -> bool {
+        invite.package_id == PORT_PACKAGE
+            && invite.state == ReceivedInviteState::Accepted
+            && now < invite.expires_at
+    }
+
     fn current(invite: &HostedInvite, now: u64) -> bool {
         invite.package_id == PORT_PACKAGE
             && invite.state == HostedInviteState::Accepted
             && now < invite.expires_at
+    }
+
+    fn live_service(hub: &Weak<SocialHub>, signal: &SignalService) -> bool {
+        let Some(hub) = hub.upgrade() else {
+            return false;
+        };
+        let current = if let Ok(installed) = hub.signal.try_lock() {
+            installed
+                .as_ref()
+                .is_some_and(|installed| std::ptr::eq(installed.as_ref(), signal))
+        } else {
+            // A short concurrent mutation is not itself an identity change.
+            true
+        };
+        current
     }
 
     fn lease_live(
@@ -93,24 +159,30 @@ mod windows {
         invite: &HostedInvite,
         expires: u64,
     ) -> bool {
-        let Some(hub) = hub.upgrade() else {
-            return false;
-        };
-        if let Ok(installed) = hub.signal.try_lock() {
-            if !installed
-                .as_ref()
-                .is_some_and(|installed| std::ptr::eq(installed.as_ref(), signal))
-            {
-                return false;
-            }
-        }
         let now = unix_now();
-        now < expires
+        live_service(hub, signal)
+            && now < expires
             && signal
                 .invites()
                 .hosted
                 .iter()
                 .any(|entry| entry == invite && current(entry, now))
+    }
+
+    fn guest_live(
+        hub: &Weak<SocialHub>,
+        signal: &SignalService,
+        invite: &ReceivedInvite,
+        expires: u64,
+    ) -> bool {
+        let now = unix_now();
+        live_service(hub, signal)
+            && now < expires
+            && signal
+                .invites()
+                .received
+                .iter()
+                .any(|entry| entry == invite && guest_current(entry, now))
     }
 
     /// Keep the native role only after the answer was actually acknowledged.
@@ -142,13 +214,9 @@ mod windows {
         Ok(Instant::now() + Duration::from_secs(remaining))
     }
 
-    pub(super) async fn host(
-        hub: &Arc<SocialHub>,
-        invite_id: &str,
-        confirmed: bool,
-    ) -> Result<(), String> {
+    fn check_click(invite_id: &str, confirmed: bool) -> Result<(), String> {
         if !confirmed {
-            return Err("CONFIRM_REQUIRED: Confirm Internet hosting for this invitation.".into());
+            return Err("CONFIRM_REQUIRED: Confirm Internet play for this invitation.".into());
         }
         if invite_id.len() != 32
             || !invite_id
@@ -157,28 +225,32 @@ mod windows {
         {
             return Err(ACCEPTED_REQUIRED.into());
         }
-        let settings = ControllerSettings::from_backend(|name| std::env::var(name).ok())?;
-        let (host, signal, invite) = {
-            let (_identity_guard, _) = hub.lock_identity("internet-host", None).await;
-            let identity = hub
-                .loaded_identity_locked()
-                .await?
-                .ok_or(ACCEPTED_REQUIRED)?;
-            if identity.keys().is_none() {
-                return Err(ACCEPTED_REQUIRED.into());
-            }
-            // Do not initialize a social service or open a new relay connection
-            // just because an untrusted window supplied an invitation string.
-            let signal = hub.signal.lock().await.clone().ok_or(ACCEPTED_REQUIRED)?;
-            let invite = signal
-                .invites()
-                .hosted
-                .into_iter()
-                .find(|invite| invite.invite_id == invite_id && current(invite, unix_now()))
-                .ok_or(ACCEPTED_REQUIRED)?;
-            (identity.public_key(), signal, invite)
-        };
+        Ok(())
+    }
 
+    async fn pause() -> Result<(), String> {
+        off_runtime(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        })
+        .await
+    }
+
+    fn short_lived_ice(credentials: TurnCredentials) -> Result<TrustedControllerIce, String> {
+        credentials.with_controller(|urls, username, credential, expires_at| {
+            Ok(TrustedControllerIce {
+                servers: vec![ControllerIceServer {
+                    urls: urls.to_vec(),
+                    username: username.into(),
+                    credential: credential.into(),
+                }],
+                relay_only: false,
+                expires: monotonic(expires_at)?,
+            })
+        })
+    }
+
+    async fn local_target() -> Result<(Ports, PathBuf), String> {
         let ports = Ports::locate()?;
         let local = ports.clone();
         let game_dir = off_runtime(move || {
@@ -216,6 +288,39 @@ mod windows {
                 .ok_or_else(|| "CONTENT_MISSING: Select your Black Ops II folder first.".into())
         })
         .await?;
+
+        Ok((ports, game_dir))
+    }
+
+    pub(super) async fn host(
+        hub: &Arc<SocialHub>,
+        invite_id: &str,
+        confirmed: bool,
+    ) -> Result<(), String> {
+        check_click(invite_id, confirmed)?;
+        let settings = ControllerSettings::from_backend(|name| std::env::var(name).ok())?;
+        let (host, signal, invite) = {
+            let (_identity_guard, _) = hub.lock_identity("internet-host", None).await;
+            let identity = hub
+                .loaded_identity_locked()
+                .await?
+                .ok_or(ACCEPTED_REQUIRED)?;
+            if identity.keys().is_none() {
+                return Err(ACCEPTED_REQUIRED.into());
+            }
+            // Do not initialize a social service or open a new relay connection
+            // just because an untrusted window supplied an invitation string.
+            let signal = hub.signal.lock().await.clone().ok_or(ACCEPTED_REQUIRED)?;
+            let invite = signal
+                .invites()
+                .hosted
+                .into_iter()
+                .find(|invite| invite.invite_id == invite_id && current(invite, unix_now()))
+                .ok_or(ACCEPTED_REQUIRED)?;
+            (identity.public_key(), signal, invite)
+        };
+
+        let (ports, game_dir) = local_target().await?;
 
         let now = unix_now();
         let expires = invite.expires_at.min(now.saturating_add(900));
@@ -256,58 +361,29 @@ mod windows {
             .await
             .map_err(|_| HANDSHAKE_FAILED)?;
 
-        let offer_deadline = Instant::now() + Duration::from_secs(75);
-        let sealed = loop {
-            if Instant::now() >= offer_deadline || !lease_live(&weak_hub, &signal, &invite, expires)
-            {
-                return Err(HANDSHAKE_FAILED.into());
-            }
-            if let Some(sealed) = signal
-                .fetch_internet_frame(&settings.relay, &mut route, InternetRole::Offer)
-                .await
-                .map_err(|_| HANDSHAKE_FAILED)?
-            {
-                break sealed;
-            }
-            // No background retry queue or durable signals. Yield to the app
-            // and retry the single authorized route for this short window.
-            off_runtime(|| {
-                std::thread::sleep(Duration::from_millis(500));
-                Ok(())
-            })
-            .await?;
-        };
-
+        let ice = short_lived_ice(credentials)?;
+        // The invited client validates and loads its local game before it can
+        // produce an Offer. Wait only within the issued seat/credential lease.
+        let offer_deadline = monotonic(expires)?.min(ice.expires);
         let seat = route.assignment();
-        let frame = ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
-            .map_err(|_| HANDSHAKE_FAILED)?;
-        let ice = credentials.with_controller(|urls, username, credential, expires_at| {
-            Ok::<_, String>(TrustedControllerIce {
-                servers: vec![ControllerIceServer {
-                    urls: urls.to_vec(),
-                    username: username.into(),
-                    credential: credential.into(),
-                }],
-                relay_only: false,
-                expires: monotonic(expires_at)?,
-            })
-        })?;
-        drop(credentials);
+        let binding = PrivateSeatBinding {
+            session: seat.session.clone(),
+            slot: seat.slot,
+            expires_at: expires,
+            guest_signer: seat.guest.to_hex(),
+            key: grant.with_controller_hex(str::to_owned),
+        };
         let mut pending = Pending(Arc::new(AtomicBool::new(true)), false);
         let permitted = Arc::clone(&pending.0);
         let original_signal = Arc::clone(&signal);
         let watched_hub = weak_hub.clone();
         let original_invite = invite.clone();
         let (answer, receive) = mpsc::sync_channel(1);
+        let (send_offer, offer) = mpsc::sync_channel(1);
         let controller = InternetAuthorityLaunch {
             ice,
-            offer: AuthorityOffer {
-                frame,
-                expires_at: expires,
-                guest_signer: seat.guest.to_hex(),
-                key: grant.with_controller_hex(str::to_owned),
-            },
-            seat_expires: monotonic(expires)?,
+            binding,
+            offer,
             seat_is_live: Box::new(move || {
                 permitted.load(Ordering::Acquire)
                     && lease_live(&watched_hub, &original_signal, &original_invite, expires)
@@ -316,7 +392,7 @@ mod windows {
             answer,
         };
         drop(grant);
-        off_runtime(move || {
+        let launched = tauri::async_runtime::spawn_blocking(move || {
             start_internet_authority(
                 &ports.data,
                 Some(&game_dir),
@@ -330,8 +406,33 @@ mod windows {
                     error.code
                 )
             })
-        })
-        .await?;
+        });
+        let sealed = loop {
+            if launched.inner().is_finished() {
+                launched.await.map_err(|_| HANDSHAKE_FAILED)??;
+                return Err(HANDSHAKE_FAILED.into());
+            }
+            if Instant::now() >= offer_deadline || !lease_live(&weak_hub, &signal, &invite, expires)
+            {
+                return Err(HANDSHAKE_FAILED.into());
+            }
+            if let Some(sealed) = signal
+                .fetch_internet_frame(&settings.relay, &mut route, InternetRole::Offer)
+                .await
+                .map_err(|_| HANDSHAKE_FAILED)?
+            {
+                break sealed;
+            }
+            // No background retry queue or durable signals. Yield to the app
+            // and retry the single authorized route for this short window.
+            pause().await?;
+        };
+
+        let seat = route.assignment();
+        let frame = ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
+            .map_err(|_| HANDSHAKE_FAILED)?;
+        send_offer.try_send(frame).map_err(|_| HANDSHAKE_FAILED)?;
+        launched.await.map_err(|_| HANDSHAKE_FAILED)??;
         if !lease_live(&weak_hub, &signal, &invite, expires) {
             return Err(ACCEPTED_REQUIRED.into());
         }
@@ -345,6 +446,162 @@ mod windows {
             )
             .await
             .map_err(|_| HANDSHAKE_FAILED)?;
+        pending.1 = true;
+        Ok(())
+    }
+
+    pub(super) async fn join(
+        hub: &Arc<SocialHub>,
+        invite_id: &str,
+        confirmed: bool,
+    ) -> Result<(), String> {
+        check_click(invite_id, confirmed)?;
+        let settings = ControllerSettings::from_backend(|name| std::env::var(name).ok())?;
+        let (identity, signal, invite) = {
+            let (_guard, _) = hub.lock_identity("internet-join", None).await;
+            let identity = hub
+                .loaded_identity_locked()
+                .await?
+                .ok_or(ACCEPTED_REQUIRED)?;
+            if identity.keys().is_none() {
+                return Err(ACCEPTED_REQUIRED.into());
+            }
+            let signal = hub.signal.lock().await.clone().ok_or(ACCEPTED_REQUIRED)?;
+            let invite = signal
+                .invites()
+                .received
+                .into_iter()
+                .find(|invite| invite.invite_id == invite_id && guest_current(invite, unix_now()))
+                .ok_or(ACCEPTED_REQUIRED)?;
+            (identity.public_key(), signal, invite)
+        };
+        let (ports, game_dir) = local_target().await?;
+        let weak_hub = Arc::downgrade(hub);
+        let grant_deadline = Instant::now() + Duration::from_secs(75);
+        let (mut route, grant) = loop {
+            if Instant::now() >= grant_deadline
+                || !guest_live(&weak_hub, &signal, &invite, invite.expires_at)
+            {
+                return Err(HANDSHAKE_FAILED.into());
+            }
+            if let Some(assigned) = signal
+                .fetch_seat_assignment(
+                    &settings.relay,
+                    invite.host,
+                    &invite.invite_id,
+                    &invite.package_id,
+                )
+                .await
+                .map_err(|_| HANDSHAKE_FAILED)?
+            {
+                break assigned;
+            }
+            pause().await?;
+        };
+        let seat = route.assignment();
+        if seat.guest != identity || seat.host != invite.host || seat.invite_id != invite.invite_id
+        {
+            return Err(ACCEPTED_REQUIRED.into());
+        }
+        let expires = seat.expires_at;
+        if !guest_live(&weak_hub, &signal, &invite, expires) {
+            return Err(ACCEPTED_REQUIRED.into());
+        }
+        let ice = short_lived_ice(
+            signal
+                .request_internet_turn(&settings.relay, &route, &settings.endpoint)
+                .await
+                .map_err(|_| HANDSHAKE_FAILED)?,
+        )?;
+        if !guest_live(&weak_hub, &signal, &invite, expires) {
+            return Err(ACCEPTED_REQUIRED.into());
+        }
+        let lease_end = monotonic(expires)?.min(ice.expires);
+        let binding = PrivateSeatBinding {
+            session: seat.session.clone(),
+            slot: seat.slot,
+            expires_at: expires,
+            guest_signer: seat.guest.to_hex(),
+            key: grant.with_controller_hex(str::to_owned),
+        };
+        let mut pending = Pending(Arc::new(AtomicBool::new(true)), false);
+        let permitted = Arc::clone(&pending.0);
+        let watched_hub = weak_hub.clone();
+        let original_signal = Arc::clone(&signal);
+        let original_invite = invite.clone();
+        let (offer, receive_offer) = mpsc::sync_channel(1);
+        let (send_answer, answer) = mpsc::sync_channel(1);
+        let controller = InternetGuestLaunch {
+            ice,
+            binding,
+            offer,
+            answer,
+            join_code: grant.with_game_join_code(str::to_owned),
+            seat_is_live: Box::new(move || {
+                permitted.load(Ordering::Acquire)
+                    && guest_live(&watched_hub, &original_signal, &original_invite, expires)
+            }),
+        };
+        drop(grant);
+        let launched = tauri::async_runtime::spawn_blocking(move || {
+            start_internet_guest(
+                &ports.data,
+                Some(&game_dir),
+                Timeouts::default(),
+                controller,
+            )
+            .map(|_| ())
+            .map_err(|error| {
+                format!(
+                    "{}: The approved BO2 Internet guest did not connect.",
+                    error.code
+                )
+            })
+        });
+        let outgoing = off_runtime(move || {
+            receive_offer
+                .recv_timeout(lease_end.saturating_duration_since(Instant::now()))
+                .map_err(|_| HANDSHAKE_FAILED.into())
+        })
+        .await?;
+        if !guest_live(&weak_hub, &signal, &invite, expires) {
+            return Err(ACCEPTED_REQUIRED.into());
+        }
+        signal
+            .publish_internet_frame(
+                &settings.relay,
+                &route,
+                InternetRole::Offer,
+                outgoing.into_sealed(),
+            )
+            .await
+            .map_err(|_| HANDSHAKE_FAILED)?;
+        let answer_deadline = lease_end.min(Instant::now() + Duration::from_secs(40));
+        let incoming = loop {
+            if launched.inner().is_finished() {
+                launched.await.map_err(|_| HANDSHAKE_FAILED)??;
+                return Err(HANDSHAKE_FAILED.into());
+            }
+            if Instant::now() >= answer_deadline
+                || !guest_live(&weak_hub, &signal, &invite, expires)
+            {
+                return Err(HANDSHAKE_FAILED.into());
+            }
+            if let Some(sealed) = signal
+                .fetch_internet_frame(&settings.relay, &mut route, InternetRole::Answer)
+                .await
+                .map_err(|_| HANDSHAKE_FAILED)?
+            {
+                let seat = route.assignment();
+                break ControllerFrame::for_seat(seat.session.clone(), seat.slot, sealed)
+                    .map_err(|_| HANDSHAKE_FAILED)?;
+            }
+            pause().await?;
+        };
+        send_answer
+            .try_send(incoming)
+            .map_err(|_| HANDSHAKE_FAILED)?;
+        launched.await.map_err(|_| HANDSHAKE_FAILED)??;
         pending.1 = true;
         Ok(())
     }

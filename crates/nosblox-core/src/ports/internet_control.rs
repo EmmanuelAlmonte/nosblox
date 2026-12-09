@@ -220,17 +220,8 @@ pub struct AuthorityOffer {
 
 #[cfg(windows)]
 impl AuthorityOffer {
-    pub(crate) fn seat(&self) -> (String, u8) {
-        (self.frame.session.clone(), self.frame.slot)
-    }
-
     pub(crate) fn monotonic_deadline(&self) -> Option<Instant> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        let remaining = Duration::from_secs(self.expires_at).checked_sub(now)?;
-        (!remaining.is_zero() && remaining <= Duration::from_secs(900))
-            .then(|| Instant::now() + remaining)
+        seat_deadline(self.expires_at)
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -241,6 +232,55 @@ impl AuthorityOffer {
             && self.key.len() == 64
             && hex(&self.key)
     }
+}
+
+#[cfg(windows)]
+fn seat_deadline(expires_at: u64) -> Option<Instant> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    let remaining = Duration::from_secs(expires_at).checked_sub(now)?;
+    (!remaining.is_zero() && remaining <= Duration::from_secs(900))
+        .then(|| Instant::now() + remaining)
+}
+
+/// The existing authenticated v2 grant, kept inside the trusted controller.
+#[cfg(windows)]
+pub struct PrivateSeatBinding {
+    pub session: String,
+    pub slot: u8,
+    pub expires_at: u64,
+    pub guest_signer: String,
+    pub key: String,
+}
+
+#[cfg(windows)]
+impl PrivateSeatBinding {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        if self.session.len() != 32
+            || !hex(&self.session)
+            || self.slot >= 8
+            || self.guest_signer.len() != 64
+            || !hex(&self.guest_signer)
+            || self.key.len() != 64
+            || !hex(&self.key)
+        {
+            return None;
+        }
+        seat_deadline(self.expires_at)
+    }
+}
+
+#[cfg(windows)]
+#[derive(Serialize)]
+struct GuestStart<'a> {
+    session: &'a str,
+    slot: u8,
+    expires_at: u64,
+    guest_signer: &'a str,
+    key: &'a str,
+    ice: Vec<PrivateIce<'a>>,
+    relay_only: bool,
 }
 
 #[cfg(windows)]
@@ -299,10 +339,15 @@ impl<'a> OwnedInternetAuthority<'a> {
         })
         .map_err(|_| invalid())?;
         body.push(b'\n');
+        self.write_private(body, deadline)
+    }
+
+    fn write_private(&mut self, body: Vec<u8>, deadline: Instant) -> io::Result<()> {
+        self.next_wait(deadline)?;
         let mut stdin = self.stdin.take().ok_or_else(invalid)?;
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::Builder::new()
-            .name("bo2-authority-offer".into())
+            .name("bo2-controller-input".into())
             .spawn(move || {
                 let result = stdin.write_all(&body).and_then(|_| stdin.flush());
                 let _ = tx.send(result.map(|()| stdin));
@@ -317,6 +362,74 @@ impl<'a> OwnedInternetAuthority<'a> {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn start_guest(
+        config: TrustedControllerIce,
+        binding: PrivateSeatBinding,
+        lease: ControllerLease<'a>,
+        deadline: Instant,
+        spawn: impl FnOnce(ControllerChildStdio) -> io::Result<Box<dyn FnOnce() + 'a>>,
+    ) -> io::Result<(Self, ControllerFrame)> {
+        if binding.session != lease.session
+            || binding.slot != lease.slot
+            || binding.deadline().is_none()
+            || !valid_authority_config(&config, &lease, Instant::now())
+        {
+            return Err(invalid());
+        }
+        let expires = config
+            .expires
+            .min(lease.expires)
+            .min(binding.deadline().ok_or_else(invalid)?);
+        let body = serde_json::to_vec(&GuestStart {
+            session: &binding.session,
+            slot: binding.slot,
+            expires_at: binding.expires_at,
+            guest_signer: &binding.guest_signer,
+            key: &binding.key,
+            ice: config
+                .servers
+                .iter()
+                .map(|server| PrivateIce {
+                    urls: &server.urls,
+                    username: &server.username,
+                    credential: &server.credential,
+                })
+                .collect(),
+            relay_only: config.relay_only,
+        })
+        .map_err(|_| invalid())?;
+        let mut owned =
+            Self::start_pipe(ControllerSide::Guest, lease, expires, body, deadline, spawn)?;
+        match owned.receive_until(deadline)? {
+            ControllerOutput::Frame(offer) => Ok((owned, offer)),
+            _ => Err(invalid()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn apply_guest_answer(
+        &mut self,
+        answer: ControllerFrame,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        let result = (|| {
+            if answer.session != self.lease.session
+                || answer.slot != self.lease.slot
+                || !answer.valid()
+            {
+                return Err(invalid());
+            }
+            let mut body = Vec::new();
+            answer.write_guest_answer(&mut body)?;
+            self.write_private(body, deadline)
+        })();
+        if result.is_err() {
+            self.stop();
+        }
+        result
     }
 
     /// Invoke the caller's already-verified authority-role spawn using the
@@ -335,7 +448,7 @@ impl<'a> OwnedInternetAuthority<'a> {
         }
         let startup_deadline = now + startup_timeout.min(Duration::from_secs(45));
         let expires = lease.expires.min(config.expires);
-        let mut body = serde_json::to_vec(&AuthorityStart {
+        let body = serde_json::to_vec(&AuthorityStart {
             session: &lease.session,
             ice: config
                 .servers
@@ -349,52 +462,44 @@ impl<'a> OwnedInternetAuthority<'a> {
             relay_only: config.relay_only,
         })
         .map_err(|_| invalid())?;
-        if body.len() > 4095 {
+        let mut owned = Self::start_pipe(
+            ControllerSide::Authority,
+            lease,
+            expires,
+            body,
+            startup_deadline,
+            spawn,
+        )?;
+        match owned.receive_until(startup_deadline)? {
+            ControllerOutput::AuthorityReady => Ok(owned),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn start_pipe(
+        side: ControllerSide,
+        lease: ControllerLease<'a>,
+        expires: Instant,
+        mut body: Vec<u8>,
+        deadline: Instant,
+        spawn: impl FnOnce(ControllerChildStdio) -> io::Result<Box<dyn FnOnce() + 'a>>,
+    ) -> io::Result<Self> {
+        if body.len() > 4095 || Instant::now() >= deadline.min(expires) || !(lease.is_live)() {
             return Err(invalid());
         }
         body.push(b'\n');
-        let (mut stdin, stdout, child_ends) = ControllerChildStdio::anonymous()?;
-        let replies = ControllerReplies::watch(
-            stdout,
-            ControllerSide::Authority,
-            lease.session.clone(),
-            lease.slot,
-        )?;
+        let (stdin, stdout, child_ends) = ControllerChildStdio::anonymous()?;
+        let replies = ControllerReplies::watch(stdout, side, lease.session.clone(), lease.slot)?;
         let cleanup = spawn(child_ends)?;
         let mut owned = Self {
-            stdin: None,
+            stdin: Some(stdin),
             replies,
             lease,
             expires,
             cleanup: Some(cleanup),
         };
-
-        // Writing startup can block when the child doesn't read. The process
-        // owner stays in control of the deadline and closes the child on error.
-        let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("bo2-authority-input".into())
-            .spawn(move || {
-                let written = stdin
-                    .write_all(&body)
-                    .and_then(|_| stdin.flush())
-                    .map(|()| stdin);
-                let _ = tx.send(written);
-            })?;
-        loop {
-            match rx.recv_timeout(owned.next_wait(startup_deadline)?) {
-                Ok(Ok(stdin)) => {
-                    owned.stdin = Some(stdin);
-                    break;
-                }
-                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => return Err(invalid()),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
-        match owned.receive_until(startup_deadline)? {
-            ControllerOutput::AuthorityReady => Ok(owned),
-            _ => Err(invalid()),
-        }
+        owned.write_private(body, deadline)?;
+        Ok(owned)
     }
 
     fn check_lease(&self) -> io::Result<()> {

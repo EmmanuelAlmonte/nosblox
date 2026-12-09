@@ -105,6 +105,8 @@ fn main() {
             ports::port_assets_import,
             ports::port_host,
             ports::internet::port_host_internet,
+            ports::internet::port_internet_host_available,
+            ports::internet::port_join_internet,
             ports::port_join,
             ports::port_switch,
             ports::port_remove,
