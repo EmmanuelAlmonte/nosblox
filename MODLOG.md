@@ -758,3 +758,26 @@ rule changes.
 The match ended by time limit at 9:19:41 a.m. Eastern. PC 1 won with seven
 kills. All three clients logged their return to the shared lobby. This
 run used the earlier `b135b2fa` runtime and 30-point score limit.
+
+### HUD pin verification on 2026-12-09
+
+On candidate `477fbef`, PC 1, the 24 GB MacBook Pro and the 8 GB MacBook Air
+each passed `scripts/check.sh`. The 19 reviewed npm archives matched their
+approved byte counts and lockfile SHA-512 digests. All three installed
+offline with install scripts disabled. The Air uses the repository's shared
+`target` directory. The Git hooks are active on all three machines. The
+temporary dependency review folder was removed.
+
+All three built and activated `f443a9e8` from the local source commit. Windows
+passed the pinned HUD resize regression and the active client hash stayed
+the same. The Mac launchers started signed candidate builds. Windows firewall
+audits reported zero changes. `1ec9e70` was absent from `main` ancestry.
+
+PC 1 hosted Raid Free-for-All with seats 1, 2 and 3. The host recorded
+`LOBBY_RULES time_limit_s=600 score_limit=5` and the match started at
+10:52:03 a.m. Eastern. All three logged `CLIENT_FRONTEND_MATCH_SPAWNED`.
+PC 1 and the Pro logged 30 presented frames. The Air had an awake display and
+a live display assertion, but its console was locked. Its frame marker was
+absent at the 110-second deadline. The runner now checks the lock state
+before launching. The real HUD resize, Mac-to-Mac joins and launcher
+close/reopen are still open on this candidate.

@@ -68,8 +68,18 @@ es-module-lexer to 3.0.5, which removes the reported eval-based string
 decoding. Emma approved 19 archives totalling 5,517,215 bytes. All matched
 the approved sizes and lockfile SHA-512 digests. OSV returned no advisories
 for the Windows and Mac dependency sets. Socket returned no malware flags
-for the reviewed versions. PC 1 installed offline with install scripts
-disabled and passed type checking, lint and the lexer regression test.
+for the reviewed versions. PC 1 and both Macs installed offline with install
+scripts disabled and passed the full check at `477fbef`, including the
+lexer regression test.
+
+### HUD pin acceptance
+
+All three machines activated BO2Rust `f443a9e8`. The Windows HUD resize
+fixture passed. In the five-point Free-for-All, all three clients joined and
+spawned. The Air's locked desktop prevented verification of its rendered
+frames within the handoff deadline. The real HUD resize, Mac-to-Mac joins,
+launcher close and reopen, and final release push remain open.
+[Candidate evidence](../MODLOG.md#hud-pin-verification-on-2026-12-09).
 
 ## Criteria
 

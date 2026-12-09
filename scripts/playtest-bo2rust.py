@@ -38,6 +38,17 @@ def machine_action(action):
     operation = action["op"]
     if operation == "probe" and sys.platform == "darwin":
         import ctypes
+        import plistlib
+        import subprocess
+
+        registry = plistlib.loads(subprocess.check_output([
+            "/usr/sbin/ioreg", "-a", "-n", "Root", "-d", "1",
+        ], timeout=5))
+        roots = registry if isinstance(registry, list) else [registry]
+        if any(session.get("CGSSessionScreenIsLocked")
+               for root in roots for session in root.get("IOConsoleUsers", [])
+               if session.get("kCGSSessionOnConsoleKey")):
+            raise RuntimeError("Unlock the macOS desktop before the live playtest")
 
         graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         graphics.CGMainDisplayID.restype = ctypes.c_uint32
