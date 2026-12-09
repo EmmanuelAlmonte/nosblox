@@ -1460,11 +1460,11 @@ mod tests {
             "e2761bd9edd7ed4c399d6176106b977803686e89"
         );
         let runtime = &port.port.as_ref().unwrap().runtime;
-        // Session lifecycle §7, approved in the 2026-12-04 consolidation.
+        // Keep the HUD resize pin and its provenance aligned.
         assert_eq!(runtime.rev, "f443a9e8ab88746ebd1ef143594d020a846de08e");
         assert!(port.provenance.iter().any(|p| p.commit == runtime.rev
             && p.source_repo == runtime.git
-            && p.checked_on == "2026-12-04"));
+            && p.checked_on == "2026-12-09"));
         // Earlier observations, including Emma's slice 1 pin (E2) and the JF0 pin, stay on record.
         for commit in [
             "9efac0eb75c7b02ce249cb9d2d39b895bab581a6",
