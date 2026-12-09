@@ -101,7 +101,7 @@ const report = (book: InviteLists): InviteSyncReport => ({ ...book, summary: { a
 function receivedBook(state: ReceivedInvite['state'], compat: Compat | null = null): InviteLists {
     const book = inviteFixtures(now()); book.hosted = []; book.received[0]!.state = state; book.received[0]!.compat = compat; return book;
 }
-async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false, internet?: Pick<LauncherApi, 'internetHostAvailable' | 'hostPortInternet' | 'joinPortInternet'>) {
+async function panel(book: InviteLists, identity: Identity | null = local, privateOnly = false, internet?: Pick<LauncherApi, 'internetHostAvailable' | 'internetJoinAvailable' | 'hostPortInternet' | 'joinPortInternet'>) {
     const api = Object.assign(new MockApi(0), internet);
     vi.spyOn(api, 'getIdentity').mockResolvedValue(identity);
     const social = (await api.getSocial())!; social.privateOnly = privateOnly;
@@ -179,7 +179,7 @@ describe('explicit Internet joining on an accepted received invite', () => {
     it('requires a current accepted BO2 invite and explicit consent, and reports joined only after native admission', async () => {
         let admitted!: () => void;
         const joinPortInternet = vi.fn(() => new Promise<void>(resolve => { admitted = resolve; }));
-        const { api } = await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => true });
+        const { api } = await panel(book(), local, false, { joinPortInternet, internetJoinAvailable: async () => true });
         const ordinary = vi.spyOn(api, 'joinPort');
         await settle(); mounted!.render();
         expect(actions()).toHaveLength(1);
@@ -197,11 +197,11 @@ describe('explicit Internet joining on an accepted received invite', () => {
     });
     it('fails closed when unavailable and never falls back when native joining fails', async () => {
         const joinPortInternet = vi.fn(async () => { throw new Error('INTERNET_SIGNAL: private-fixture'); });
-        await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => false });
+        await panel(book(), local, false, { joinPortInternet, internetJoinAvailable: async () => false });
         await settle(); mounted!.render();
         expect(actions()).toHaveLength(0);
         reset();
-        const { api } = await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => true });
+        const { api } = await panel(book(), local, false, { joinPortInternet, internetJoinAvailable: async () => true });
         const ordinary = vi.spyOn(api, 'joinPort');
         await settle(); mounted!.render(); mounted!.click(label); mounted!.render();
         (actions()[1]!.props.onClick as () => void)();

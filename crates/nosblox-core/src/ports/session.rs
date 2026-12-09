@@ -3024,7 +3024,7 @@ pub struct InternetAuthorityLaunch {
     pub answer: std::sync::mpsc::SyncSender<super::internet_control::ControllerFrame>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const INTERNET_AUTHORITY_PIN: &str = "168db48052a318878c16a9519fe29f5141133b1f";
 
 /// Start from the approved built-in recipe, never from a caller-provided
@@ -3071,7 +3071,7 @@ pub fn start_internet_authority(
 
 /// In-process receipt of an authenticated v2 guest seat. The provider routes
 /// one opaque offer and answer and revokes the lease on signaling failure.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub struct InternetGuestLaunch {
     pub ice: super::internet_control::TrustedControllerIce,
     pub binding: super::internet_control::PrivateSeatBinding,
@@ -3081,7 +3081,7 @@ pub struct InternetGuestLaunch {
     pub answer: std::sync::mpsc::Receiver<super::internet_control::ControllerFrame>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl InternetGuestLaunch {
     fn check(&self) -> Result<()> {
         check_internet_provision(
@@ -3093,23 +3093,25 @@ impl InternetGuestLaunch {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 enum ProvisionedInternet {
+    #[cfg(windows)]
     Authority(InternetAuthorityLaunch),
     Guest(InternetGuestLaunch),
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl ProvisionedInternet {
     fn check(&self) -> Result<()> {
         match self {
+            #[cfg(windows)]
             Self::Authority(authority) => authority.check(),
             Self::Guest(guest) => guest.check(),
         }
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn start_internet_guest(
     data_dir: &Path,
     game_dir: Option<&Path>,
@@ -3126,11 +3128,20 @@ pub fn start_internet_guest(
     client
         .args
         .extend(["--internet-control".into(), "private-stdio-v1".into()]);
-    checked_windows_role_control(&plan.package, client, client.role == "client-joiner", true)?;
+    checked_private_role_control(&plan.package, client, client.role == "client-joiner", true)?;
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = active::client_bundle(&package.id, port_of(&package)?)
+            .ok_or_else(internet_controller_failed)?;
+        let expected = util::safe_join(&active::root_of(&plan.runtime_dir)?, &bundle.executable)?;
+        if plan.clients.first().map(|role| &role.exe) != Some(&expected) {
+            return Err(internet_controller_failed());
+        }
+    }
     start_internet_role(data_dir, plan, ProvisionedInternet::Guest(controller))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn internet_runtime_package() -> Result<Package> {
     if crate::supervisor::is_elevated()? {
         return Err(Error::new(
@@ -3150,7 +3161,7 @@ fn internet_runtime_package() -> Result<Package> {
     Ok(package)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn start_internet_role(
     data_dir: &Path,
     plan: SessionPlan,
@@ -3169,7 +3180,7 @@ fn start_internet_role(
     })
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn credentialed_turn(ice: &super::internet_control::TrustedControllerIce) -> bool {
     ice.servers.iter().any(|server| {
         !server.username.is_empty()
@@ -3193,7 +3204,7 @@ impl InternetAuthorityLaunch {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn check_internet_provision(
     binding: &super::internet_control::PrivateSeatBinding,
     is_live: &dyn Fn() -> bool,
@@ -3215,7 +3226,7 @@ fn check_internet_provision(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn internet_controller_failed() -> Error {
     Error::new(
         "INTERNET_CONTROLLER_REQUIRED",
@@ -3943,6 +3954,19 @@ mod sys {
         pub(super) fn kill(&mut self) {
             self.0.borrow_mut().signal(libc::SIGKILL);
         }
+
+        #[cfg(target_os = "macos")]
+        pub(super) fn controller_cleanup(&self) -> Box<dyn FnOnce()> {
+            let member = Rc::clone(&self.0);
+            Box::new(move || {
+                let mut member = member.borrow_mut();
+                member.signal(libc::SIGKILL);
+                let end = Instant::now() + Duration::from_secs(3);
+                while member.poll().is_ok_and(|status| status.is_none()) && Instant::now() < end {
+                    std::thread::sleep(POLL);
+                }
+            })
+        }
     }
 
     pub(super) type Environment = Vec<(OsString, OsString)>;
@@ -4100,8 +4124,8 @@ mod sys {
 
 /// Transport arguments are already bound by the manifest and prepared recipe.
 /// Never inject this flag or attach its child stdout to a normal role log.
-#[cfg(windows)]
-fn checked_windows_role_control(
+#[cfg(any(windows, target_os = "macos"))]
+fn checked_private_role_control(
     package: &str,
     spec: &ProcessSpec,
     verified_planned_role: bool,
@@ -4116,6 +4140,7 @@ fn checked_windows_role_control(
         return Ok(());
     }
     let expected = match spec.role.as_str() {
+        #[cfg(windows)]
         "server-lobby-host" => Some(&["--lobby", "--join-token-file"][..]),
         "client-joiner" => Some(
             &[
@@ -4199,27 +4224,27 @@ mod windows_private_role_tests {
             .map(String::from)
             .to_vec(),
         };
-        assert!(checked_windows_role_control("bo2rust", &authority, false, false).is_ok());
-        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+        assert!(checked_private_role_control("bo2rust", &authority, false, false).is_ok());
+        assert!(checked_private_role_control("bo2rust", &authority, true, true).is_err());
         authority
             .args
             .extend(["--internet-control".into(), "private-stdio-v1".into()]);
-        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_ok());
+        assert!(checked_private_role_control("bo2rust", &authority, true, true).is_ok());
         for (package, checked, pipe) in [
             ("bo2rust", false, true),
             ("bo2rust", true, false),
             ("other", true, true),
         ] {
             let error =
-                checked_windows_role_control(package, &authority, checked, pipe).unwrap_err();
+                checked_private_role_control(package, &authority, checked, pipe).unwrap_err();
             assert_eq!(error.code, "INTERNET_CONTROLLER_REQUIRED");
         }
         authority
             .args
             .push("--internet-control=private-stdio-v1".into());
-        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+        assert!(checked_private_role_control("bo2rust", &authority, true, true).is_err());
         authority.role = "server-identity-only".into();
-        assert!(checked_windows_role_control("bo2rust", &authority, true, true).is_err());
+        assert!(checked_private_role_control("bo2rust", &authority, true, true).is_err());
     }
 
     #[test]
@@ -4446,6 +4471,34 @@ mod private_internet_pipe_tests {
     };
     use std::{cell::Cell, ffi::OsString, fs::File, io};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_private_pipe_accepts_only_verified_guest_role() {
+        let mut role = ProcessSpec {
+            role: "client-joiner".into(),
+            instance: 1,
+            exe: PathBuf::from("/fixture/BO2Rust.app/Contents/MacOS/t6-client"),
+            args: [
+                "--frontend",
+                "--join-only",
+                "--join-on-start",
+                "--join-code-file",
+                "--internet-control",
+                "private-stdio-v1",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        };
+        assert!(checked_private_role_control("bo2rust", &role, true, true).is_ok());
+        assert!(checked_private_role_control("bo2rust", &role, false, true).is_err());
+        assert!(checked_private_role_control("bo2rust", &role, true, false).is_err());
+        assert!(checked_private_role_control("other", &role, true, true).is_err());
+        role.role = "server-lobby-host".into();
+        role.args
+            .extend(["--lobby".into(), "--join-token-file".into()]);
+        assert!(checked_private_role_control("bo2rust", &role, true, true).is_err());
+    }
+
     #[test]
     fn verified_authority_handoff_closes_and_reaps_on_revocation_or_startup_timeout() {
         let job = sys::Job::create("fixture-internet-controller").unwrap();
@@ -4483,7 +4536,7 @@ IFS= read -r command"#;
                 },
                 timeout,
                 |child_ends: ControllerChildStdio| {
-                    let mut child = job
+                    let child = job
                         .start(
                             Path::new("/bin/sh"),
                             &args,
@@ -4494,7 +4547,11 @@ IFS= read -r command"#;
                         )
                         .and_then(|role| role.resume())
                         .map_err(|_| io::Error::other("Dummy authority could not start."))?;
+                    #[cfg(target_os = "macos")]
+                    return Ok(child.controller_cleanup());
+                    #[cfg(not(target_os = "macos"))]
                     Ok(Box::new(move || {
+                        let mut child = child;
                         child.kill();
                         let deadline = Instant::now() + Duration::from_secs(2);
                         while child.exit_code().unwrap().is_none() && Instant::now() < deadline {
@@ -4521,7 +4578,7 @@ IFS= read -r command"#;
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn wait_controller_frame(
     controller: &mut super::internet_control::OwnedInternetAuthority<'_>,
     input: &std::sync::mpsc::Receiver<super::internet_control::ControllerFrame>,
@@ -4583,7 +4640,7 @@ mod host {
         environment: Environment,
         terminated: bool,
         locks: Option<OutputLocks>,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         roles_verified: bool,
         /// The join code, in memory only (lobby host and joiner), for the code scan
         /// and to keep it out of the recorded failure arguments.
@@ -4628,7 +4685,7 @@ mod host {
                 environment: Environment::default(),
                 terminated: false,
                 locks: None,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 roles_verified: false,
                 code: None,
                 stdout_offset: 0,
@@ -4834,17 +4891,17 @@ mod host {
         /// Starts one process in the Job; returns its index in `processes`. A game
         /// `window` is the target of close requests.
         fn spawn(&mut self, spec: &ProcessSpec, window: bool) -> Result<usize> {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 self.spawn_with_private_stdio(spec, window, None)
             }
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "macos")))]
             {
                 self.spawn_role(spec, window)
             }
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         fn spawn_with_private_stdio(
             &mut self,
             spec: &ProcessSpec,
@@ -4853,6 +4910,7 @@ mod host {
         ) -> Result<usize> {
             let approved_role = self.roles_verified
                 && match spec.role.as_str() {
+                    #[cfg(windows)]
                     "server-lobby-host" => {
                         !window
                             && self.plan.kind == SessionKind::LobbyHost
@@ -4865,7 +4923,7 @@ mod host {
                     }
                     _ => false,
                 };
-            checked_windows_role_control(
+            checked_private_role_control(
                 &self.plan.package,
                 spec,
                 approved_role,
@@ -4878,7 +4936,9 @@ mod host {
             &mut self,
             spec: &ProcessSpec,
             window: bool,
-            #[cfg(windows)] control: Option<crate::ports::internet_control::ControllerChildStdio>,
+            #[cfg(any(windows, target_os = "macos"))] control: Option<
+                crate::ports::internet_control::ControllerChildStdio,
+            >,
         ) -> Result<usize> {
             if let Some(locks) = &self.locks {
                 locks.check()?;
@@ -4908,16 +4968,20 @@ mod host {
             }
             // Controller stdout is only an anonymous pipe. Both normal log files
             // stay empty for private traffic, including the controller's stderr.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let discarded;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let stdio = if let Some(control) = &control {
-                discarded = OpenOptions::new().write(true).open("NUL")?;
+                #[cfg(windows)]
+                let sink = "NUL";
+                #[cfg(target_os = "macos")]
+                let sink = "/dev/null";
+                discarded = OpenOptions::new().write(true).open(sink)?;
                 control.files(&discarded)
             } else {
                 [&stdin, &stdout, &stderr]
             };
-            #[cfg(unix)]
+            #[cfg(all(unix, not(target_os = "macos")))]
             let stdio = [&stdin, &stdout, &stderr];
             let started = self.job.start(
                 &spec.exe,
@@ -4927,7 +4991,7 @@ mod host {
                 stdio,
                 window,
             )?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             drop(control);
             // No arguments: the host put the shutdown token into them.
             super::super::diag::session(
@@ -5293,9 +5357,9 @@ mod host {
         fn run(
             &mut self,
             data_dir: &Path,
-            #[cfg(windows)] controller: Option<ProvisionedInternet>,
+            #[cfg(any(windows, target_os = "macos"))] controller: Option<ProvisionedInternet>,
         ) -> Result<()> {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             if let Some(controller) = &controller {
                 controller.check()?;
             }
@@ -5349,7 +5413,7 @@ mod host {
             self.environment = sys::environment()?;
             fs::create_dir_all(&self.plan.save_dir)?;
             if let Some(join) = &self.plan.join {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let Some(ProvisionedInternet::Guest(guest)) = &controller {
                     secret::create_user_only(&join.join_code_file, guest.join_code.as_bytes())?;
                 }
@@ -5359,11 +5423,12 @@ mod host {
             self.step("verify", Self::verify_prepared)?;
             // Verify read the folder; it must still be the planned one.
             check_prepared_unchanged(self.plan)?;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 self.roles_verified = true;
                 if let Some(controller) = controller {
                     return match controller {
+                        #[cfg(windows)]
                         ProvisionedInternet::Authority(authority) => {
                             self.run_internet_authority(authority)
                         }
@@ -5581,7 +5646,7 @@ mod host {
             self.supervise_joiner(|| Ok(()))
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         fn run_internet_guest(&mut self, controller: InternetGuestLaunch) -> Result<()> {
             use crate::ports::internet_control::{ControllerLease, OwnedInternetAuthority};
 
@@ -5621,6 +5686,7 @@ mod host {
                 .first()
                 .cloned()
                 .ok_or_else(internet_controller_failed)?;
+            #[cfg(windows)]
             let job = Job::open(&self.plan.job_name)?.ok_or_else(internet_controller_failed)?;
             let lease = ControllerLease {
                 session: binding.session.clone(),
@@ -5640,9 +5706,12 @@ mod host {
                         .spawn_with_private_stdio(&client, true, Some(stdio))
                         .map_err(|_| std::io::Error::other("Private guest spawn failed."))?;
                     self.clients.push(index);
-                    Ok(Box::new(move || {
+                    #[cfg(windows)]
+                    return Ok(Box::new(move || {
                         let _ = job.terminate();
-                    }))
+                    }));
+                    #[cfg(target_os = "macos")]
+                    Ok(self.processes[index].handle.controller_cleanup())
                 })
                 .map_err(|_| internet_controller_failed())?;
             offer
@@ -6040,7 +6109,7 @@ mod host {
         host_loaded(
             data_dir,
             &plan,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             None,
         )
     }
@@ -6153,7 +6222,7 @@ mod host {
         })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn host_provisioned(
         data_dir: &Path,
         plan: &SessionPlan,
@@ -6166,7 +6235,7 @@ mod host {
     fn host_loaded(
         data_dir: &Path,
         plan: &SessionPlan,
-        #[cfg(windows)] controller: Option<ProvisionedInternet>,
+        #[cfg(any(windows, target_os = "macos"))] controller: Option<ProvisionedInternet>,
     ) -> Result<()> {
         let session_dir = &plan.session_dir;
         if let Some(role) = plan.playtest {
@@ -6212,7 +6281,7 @@ mod host {
         let mut host = Host::new(plan, state, job, view);
         let result = host.run(
             data_dir,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             controller,
         );
         if let Err(error) = &result {

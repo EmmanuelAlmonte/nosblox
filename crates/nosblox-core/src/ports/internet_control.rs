@@ -234,7 +234,7 @@ impl AuthorityOffer {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn seat_deadline(expires_at: u64) -> Option<Instant> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -245,7 +245,7 @@ fn seat_deadline(expires_at: u64) -> Option<Instant> {
 }
 
 /// The existing authenticated v2 grant, kept inside the trusted controller.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub struct PrivateSeatBinding {
     pub session: String,
     pub slot: u8,
@@ -254,7 +254,7 @@ pub struct PrivateSeatBinding {
     pub key: String,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl PrivateSeatBinding {
     pub(crate) fn deadline(&self) -> Option<Instant> {
         if self.session.len() != 32
@@ -271,7 +271,7 @@ impl PrivateSeatBinding {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Serialize)]
 struct GuestStart<'a> {
     session: &'a str,
@@ -364,7 +364,7 @@ impl<'a> OwnedInternetAuthority<'a> {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn start_guest(
         config: TrustedControllerIce,
         binding: PrivateSeatBinding,
@@ -409,7 +409,7 @@ impl<'a> OwnedInternetAuthority<'a> {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn apply_guest_answer(
         &mut self,
         answer: ControllerFrame,

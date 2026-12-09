@@ -13,7 +13,7 @@ pub(crate) async fn port_host_internet(
     {
         let _busy = super::Busy::take()?;
         let _opening = super::Opening::new(runtime.inner());
-        windows::host(hub.inner(), &invite_id, confirmed).await?;
+        native::host(hub.inner(), &invite_id, confirmed).await?;
         runtime.set_running(true);
         super::spawn_watch(&app);
         Ok(())
@@ -30,9 +30,22 @@ pub(crate) async fn port_host_internet(
 pub(crate) fn port_internet_host_available() -> bool {
     #[cfg(windows)]
     {
-        windows::configured()
+        native::configured()
     }
     #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Guest capability is separate: macOS has no Internet authority path.
+#[tauri::command]
+pub(crate) fn port_internet_join_available() -> bool {
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        native::configured()
+    }
+    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
         false
     }
@@ -46,55 +59,62 @@ pub(crate) async fn port_join_internet(
     invite_id: String,
     confirmed: bool,
 ) -> Result<(), String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
     {
         let _busy = super::Busy::take()?;
         let _opening = super::Opening::new(runtime.inner());
-        windows::join(hub.inner(), &invite_id, confirmed).await?;
+        native::join(hub.inner(), &invite_id, confirmed).await?;
         runtime.set_running(true);
         super::spawn_watch(&app);
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
         let _ = (app, hub, runtime, invite_id, confirmed);
         Err("INTERNET_PLATFORM: Internet joining is not enabled on this platform.".into())
     }
 }
 
-#[cfg(windows)]
-mod windows {
-    use super::super::{off_runtime, status_view, Ports, PORT_PACKAGE};
+#[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+mod native {
+    use super::super::{PORT_PACKAGE, Ports, off_runtime, status_view};
     use crate::social::SocialHub;
     use nosblox_core::ports::{
         internet_control::{
             ControllerFrame, ControllerIceServer, PrivateSeatBinding, TrustedControllerIce,
         },
-        secret,
-        session::{
-            start_internet_authority, start_internet_guest, InternetAuthorityLaunch,
-            InternetGuestLaunch, Timeouts,
-        },
+        session::{InternetGuestLaunch, Timeouts, start_internet_guest},
     };
     use nosblox_social::{
+        SignalService,
         signal::{
-            BrokerEndpoint, GameJoinCode, HostedInvite, HostedInviteState, InternetRole,
-            InternetRoute, InternetSeat, ReceivedInvite, ReceivedInviteState, TurnCredentials,
+            BrokerEndpoint, InternetRole, ReceivedInvite, ReceivedInviteState, TurnCredentials,
         },
         util::unix_now,
-        SignalService,
     };
     use std::{
-        fmt::Write,
         path::PathBuf,
         sync::{
+            Arc, Weak,
             atomic::{AtomicBool, Ordering},
-            mpsc, Arc, Weak,
+            mpsc,
         },
         time::{Duration, Instant},
     };
 
-    const CONFIG_REQUIRED: &str = "INTERNET_CONFIG: Configure a trusted TURN broker and a shared private WSS relay before using Internet hosting.";
+    #[cfg(windows)]
+    use nosblox_core::ports::{
+        secret,
+        session::{InternetAuthorityLaunch, start_internet_authority},
+    };
+    #[cfg(windows)]
+    use nosblox_social::signal::{
+        GameJoinCode, HostedInvite, HostedInviteState, InternetRoute, InternetSeat,
+    };
+    #[cfg(windows)]
+    use std::fmt::Write;
+
+    const CONFIG_REQUIRED: &str = "INTERNET_CONFIG: Configure a trusted TURN broker and a shared private WSS relay before using Internet play.";
     const ACCEPTED_REQUIRED: &str =
         "INTERNET_INVITE: Select a current accepted BO2Rust invitation.";
     const HANDSHAKE_FAILED: &str =
@@ -132,6 +152,7 @@ mod windows {
             && now < invite.expires_at
     }
 
+    #[cfg(windows)]
     fn current(invite: &HostedInvite, now: u64) -> bool {
         invite.package_id == PORT_PACKAGE
             && invite.state == HostedInviteState::Accepted
@@ -153,6 +174,7 @@ mod windows {
         current
     }
 
+    #[cfg(windows)]
     fn lease_live(
         hub: &Weak<SocialHub>,
         signal: &SignalService,
@@ -196,6 +218,7 @@ mod windows {
         }
     }
 
+    #[cfg(windows)]
     fn session_id() -> Result<String, String> {
         let mut random = [0u8; 16];
         secret::random_bytes(&mut random).map_err(|_| HANDSHAKE_FAILED)?;
@@ -292,6 +315,7 @@ mod windows {
         Ok((ports, game_dir))
     }
 
+    #[cfg(windows)]
     pub(super) async fn host(
         hub: &Arc<SocialHub>,
         invite_id: &str,
@@ -628,6 +652,7 @@ mod windows {
             assert_eq!(valid.relay, "wss://relay.example");
         }
 
+        #[cfg(windows)]
         #[test]
         fn only_the_current_accepted_bo2_invitation_qualifies() {
             let mut invite = HostedInvite {

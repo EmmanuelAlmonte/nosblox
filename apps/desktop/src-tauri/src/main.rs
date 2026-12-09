@@ -106,6 +106,7 @@ fn main() {
             ports::port_host,
             ports::internet::port_host_internet,
             ports::internet::port_internet_host_available,
+            ports::internet::port_internet_join_available,
             ports::internet::port_join_internet,
             ports::port_join,
             ports::port_switch,

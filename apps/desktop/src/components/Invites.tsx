@@ -190,25 +190,28 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
     const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
-    const [internetAvailable, setInternetAvailable] = useState(false);
+    const [internetHostAvailable, setInternetHostAvailable] = useState(false);
+    const [internetJoinAvailable, setInternetJoinAvailable] = useState(false);
     const [confirmInternet, setConfirmInternet] = useState<{ id: string; role: 'host' | 'join' } | null>(null);
     const [internetStatus, setInternetStatus] = useState<{ id: string; role: 'host' | 'join'; state: 'connecting' | 'started' | 'failed'; message: string } | null>(null);
     const internetPending = useRef(false);
     const clock = useMinuteClock();
-    const hasInternetCandidate = identity?.kind === 'local' && (
-        (api.hostPortInternet && lists.hosted.some(invite =>
-            invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > clock))
-        || (api.joinPortInternet && lists.received.some(invite =>
-            invite.packageId === PORT_ID && invite.state.state === 'accepted' && receivedDeadline(invite) > clock))
-    );
+    const hasInternetHostCandidate = identity?.kind === 'local' && Boolean(api.hostPortInternet) &&
+        lists.hosted.some(invite => invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > clock);
+    const hasInternetJoinCandidate = identity?.kind === 'local' && Boolean(api.joinPortInternet) &&
+        lists.received.some(invite => invite.packageId === PORT_ID && invite.state.state === 'accepted' && receivedDeadline(invite) > clock);
     useEffect(() => {
         let live = true;
-        setInternetAvailable(false);
-        if (hasInternetCandidate && api.internetHostAvailable) {
-            void api.internetHostAvailable().then(available => { if (live) setInternetAvailable(available === true); }, () => undefined);
+        setInternetHostAvailable(false);
+        setInternetJoinAvailable(false);
+        if (hasInternetHostCandidate && api.internetHostAvailable) {
+            void api.internetHostAvailable().then(available => { if (live) setInternetHostAvailable(available === true); }, () => undefined);
+        }
+        if (hasInternetJoinCandidate && api.internetJoinAvailable) {
+            void api.internetJoinAvailable().then(available => { if (live) setInternetJoinAvailable(available === true); }, () => undefined);
         }
         return () => { live = false; };
-    }, [api, hasInternetCandidate, revision]);
+    }, [api, hasInternetHostCandidate, hasInternetJoinCandidate, revision]);
     useEffect(() => {
         const request = ++session.current;
         let timer: ReturnType<typeof setInterval> | undefined;
@@ -330,9 +333,9 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     // The minute tick re-renders relative times; the render itself reads the current time.
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
-    const canHostInternet = (invite: HostedInvite) => canAct && internetAvailable && Boolean(api.hostPortInternet)
+    const canHostInternet = (invite: HostedInvite) => canAct && internetHostAvailable && Boolean(api.hostPortInternet)
         && invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > nowSec;
-    const canJoinInternet = (invite: ReceivedInvite) => canAct && internetAvailable && Boolean(api.joinPortInternet)
+    const canJoinInternet = (invite: ReceivedInvite) => canAct && internetJoinAvailable && Boolean(api.joinPortInternet)
         && invite.packageId === PORT_ID && invite.state.state === 'accepted' && receivedDeadline(invite) > nowSec;
     const hostInvite = confirmInternet?.role === 'host' ? outgoing.current.find(invite => invite.inviteId === confirmInternet.id && canHostInternet(invite)) : undefined;
     const joinInvite = confirmInternet?.role === 'join' ? incoming.current.find(invite => invite.inviteId === confirmInternet.id && canJoinInternet(invite)) : undefined;
