@@ -373,6 +373,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const primaryBusy = busy || planning || port.phase !== null;
     const primaryDisabled = primary?.kind === 'blocked' || primary?.kind === 'ready' || primary?.kind === 'playing' || primary?.kind === 'checking';
     const canFocusPlay = primary?.kind === 'play' && !primaryBusy;
+    const canFocusSetupPlay = canFocusPlay && !playing;
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
     // LX5, SD13: while a confirmed join moves the window, the page must not read "In your lobby".
     const portProgress = !portPage ? '' : port.phase === 'joining' ? portTexts.joining
@@ -399,9 +400,12 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             case 'play': return <div className="setup-play"><p>{state === 'recovered' ? itemTexts.status.recovered : stepTexts.play.ready}</p>
                 {extras.beforePlay && <><h3>{stepTexts.play.before}</h3><ul className="list">{extras.beforePlay.map(line => <li key={line}>{line}</li>)}</ul></>}
                 <div className="actions">{primary?.kind === 'play' || primary?.kind === 'playing'
-                    ? <button className={`btn btn-play ${playing ? 'is-playing' : ''}`} disabled={busy || playing} onClick={launch}>{playing ? itemTexts.primary.playing : busy ? itemTexts.primary.working : itemTexts.primary.play}</button>
+                    ? <button className={`btn btn-play ${playing ? 'is-playing' : ''}`} disabled={busy || playing}
+                        aria-keyshortcuts={canFocusSetupPlay ? playShortcut : undefined} data-play-shortcut={canFocusSetupPlay ? '' : undefined}
+                        onClick={launch}>{playing ? itemTexts.primary.playing : busy ? itemTexts.primary.working : itemTexts.primary.play}</button>
                     : primary?.kind === 'blocked' ? <p className="warn-text">{primary.reason}</p>
                         : primary?.kind === 'setup' && <button className="btn" onClick={() => setSelected(null)}>{stepTexts.titles.review}</button>}</div>
+                {canFocusSetupPlay && <p className="hint">{onMac() ? 'Option+4' : playShortcut} focuses Play.</p>}
             </div>;
         }
     };

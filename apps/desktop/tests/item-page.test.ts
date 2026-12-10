@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pendingDiag, resetDiag } from '../src/diag';
 import { PackageScreen, itemPrimary } from '../src/screens/PackageScreen';
+import { focusPackagePlay } from '../src/playShortcut';
 import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { SetupStepper, currentStep } from '../src/components/setup/SetupStepper';
 import { canDownloadFirst, consentView, installConfirmation } from '../src/components/setup/consent';
@@ -361,12 +362,23 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         consent.onAgree(installConfirmation(consent.plan));
         await settle(); mounted!.render(); await settle(); mounted!.render();
         expect(mounted!.find<{ current: string }>(SetupStepper)?.current).toBe('play');
+        const playButton = elements(mounted!.tree()).find(el => el.type === 'button' && text(el) === 'Play');
+        expect(playButton?.props).toMatchObject({ 'aria-keyshortcuts': 'Alt+4', 'data-play-shortcut': '', disabled: false });
+        const ownerDocument = { activeElement: null as unknown };
+        const button = { ownerDocument, matches: () => playButton?.props.disabled, closest: () => null,
+            getClientRects: () => [{}], focus: () => { ownerDocument.activeElement = button; }, click: playButton?.props.onClick };
+        const stage = { querySelector: (selector: string) => selector === 'button[data-play-shortcut]' && playButton?.props['data-play-shortcut'] === '' ? button : null };
+        vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible' }));
+        expect(focusPackagePlay(stage as unknown as HTMLElement)).toBe(true);
+        expect(ownerDocument.activeElement).toBe(button);
+        expect(launch).not.toHaveBeenCalled();
         const timeline = (message: string) => {
             const html = renderToStaticMarkup(mounted!.tree());
             expect(html.match(/aria-label="Launch timeline"/g)).toHaveLength(1);
             expect(html).toContain(message);
         };
         mounted!.click('Play'); mounted!.render();
+        expect(elements(mounted!.tree()).some(el => el.props['data-play-shortcut'] !== undefined)).toBe(false);
         timeline('Waiting for the launcher: in progress');
         start(); await settle(); mounted!.render();
         timeline('Running the launch and session command: in progress');
