@@ -7,6 +7,34 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[test]
+fn ordinary_launch_keeps_the_managed_passthrough_gate() {
+    assert_eq!(
+        confirmed_args("launch", "skycraft".into(), true).unwrap(),
+        ["launch", "skycraft", "--yes", "--json"].map(OsString::from),
+    );
+    for id in [
+        "bo2rust",
+        "openttd",
+        "unknown",
+        "",
+        "SkyCraft",
+        "--yes",
+        "skycraft --yes",
+        "x/skycraft",
+    ] {
+        assert!(
+            confirmed_args("launch", id.into(), true)
+                .unwrap_err()
+                .starts_with("UNSUPPORTED_PACKAGE:"),
+            "{id:?}",
+        );
+    }
+    assert!(confirmed_args("launch", "skycraft".into(), false)
+        .unwrap_err()
+        .starts_with("CONFIRMATION_REQUIRED:"),);
+}
+
 /// Parses JSON text into Tauri's own serde_json value, named by inference as the
 /// bridge does, so the desktop crate needs no direct serde_json dependency.
 macro_rules! json_value {

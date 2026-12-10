@@ -281,9 +281,8 @@ fn refuse_elevated() -> Result<(), String> {
 }
 
 pub(crate) fn package_args(command: &str, package: String) -> Result<Vec<OsString>, String> {
-    if package != "skycraft" {
-        return Err("UNSUPPORTED_PACKAGE: Milestone 1 executes only skycraft".into());
-    }
+    nosblox_core::deploy::require_managed_passthrough_package(&package)
+        .map_err(|error| format!("{}: Milestone 1 executes only skycraft", error.code))?;
     Ok(vec![command.into(), package.into()])
 }
 async fn execute(args: Vec<OsString>, progress: Option<Channel>) -> Result<Response, String> {

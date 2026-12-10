@@ -9,6 +9,19 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// The closed set with an implemented managed passthrough adapter. A catalog
+/// listing alone cannot select this path. This is not installation or launch
+/// authorization; callers still apply consent, receipts, and integrity checks.
+pub fn require_managed_passthrough_package(id: &str) -> Result<()> {
+    if id != "skycraft" {
+        return Err(Error::new(
+            "UNSUPPORTED_PACKAGE",
+            "Milestone 1 executes only skycraft; ports validate only",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct Change {
     pub path: String,

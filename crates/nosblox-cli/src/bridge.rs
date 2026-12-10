@@ -47,7 +47,7 @@ pub(crate) fn preview(
     path: Option<&Path>,
     full: bool,
 ) -> Result<(Value, Plan)> {
-    require_skycraft(id)?;
+    deploy::require_managed_passthrough_package(id)?;
     let raw: Value = util::read_json(&catalog.join("manifests/skycraft.json"))?;
     // Unresolved pins can be displayed, but never produce an installable digest.
     let validation = Package::from_value(raw.clone());

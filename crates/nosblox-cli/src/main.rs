@@ -505,7 +505,7 @@ fn run(cli: Cli) -> Result<()> {
             return print_json(match package.as_deref() {
                 Some(ports::PORT_PACKAGE) => read(ports::PORT_PACKAGE)?,
                 Some(id) => {
-                    require_skycraft(id)?;
+                    deploy::require_managed_passthrough_package(id)?;
                     read("skycraft")?
                 }
                 None => json!([read("skycraft")?, read(ports::PORT_PACKAGE)?]),
@@ -801,7 +801,7 @@ fn run(cli: Cli) -> Result<()> {
                     "--host, --lan-address, --join-stdin and --player-name apply only to launch bo2rust",
                 ));
             }
-            require_skycraft(&package)?;
+            deploy::require_managed_passthrough_package(&package)?;
             if game_dir.is_some() {
                 return Err(Error::new(
                     "UNSUPPORTED_OPTION",
@@ -930,7 +930,7 @@ fn run(cli: Cli) -> Result<()> {
                     "A port has no game-folder deployment to restore; use `nosblox remove bo2rust`",
                 ));
             }
-            require_skycraft(&package)?;
+            deploy::require_managed_passthrough_package(&package)?;
             let ledger = engine.load(&package)?;
             if !json {
                 println!(
@@ -1025,7 +1025,7 @@ fn run(cli: Cli) -> Result<()> {
             package,
             confirm_closed,
         } => {
-            require_skycraft(&package)?;
+            deploy::require_managed_passthrough_package(&package)?;
             let _lock = engine.lock()?;
             let ledger = engine.load(&package)?;
             engine.require_installation_authority(&ledger)?;
@@ -1652,15 +1652,6 @@ fn prepare_port(catalog: &Path, data: &Path, id: &str, source: &Path, rebuild: b
         json!({"package":record.package,"rev":record.rev,"runtimeDir":runtime_dir,"outputs":record.outputs,"approved":true,"active":active,"reports":view.reports_json(),"diffs":view.diffs_json(),"evidence":reports::prepared_evidence(&view)}),
     )
 }
-fn require_skycraft(id: &str) -> Result<()> {
-    if id != "skycraft" {
-        return Err(Error::new(
-            "UNSUPPORTED_PACKAGE",
-            "Milestone 1 executes only skycraft; ports validate only",
-        ));
-    }
-    Ok(())
-}
 fn games(roots: &[PathBuf]) -> Result<()> {
     let roots = if roots.is_empty() {
         detect::default_steam_roots()
@@ -2055,7 +2046,7 @@ fn prepare(
     approve_download: bool,
     display: bool,
 ) -> Result<(Plan, Vec<Change>)> {
-    require_skycraft(id)?;
+    deploy::require_managed_passthrough_package(id)?;
     let package = resolved_package(catalog)?;
     let root = select_game(path, engine.steam_roots())?;
     let cache = Cache::new(&engine.data_dir)?;
@@ -2777,8 +2768,16 @@ mod tests {
     }
     #[test]
     fn no_execution_for_ports_or_unknown_packages() {
-        assert!(require_skycraft("bo2rust").is_err());
-        assert!(require_skycraft("other").is_err());
+        assert!(deploy::require_managed_passthrough_package("skycraft").is_ok());
+        for unsupported in ["bo2rust", "openttd", "other", "SkyCraft", "", "--yes"] {
+            assert_eq!(
+                deploy::require_managed_passthrough_package(unsupported)
+                    .unwrap_err()
+                    .code,
+                "UNSUPPORTED_PACKAGE",
+                "{unsupported:?}",
+            );
+        }
     }
     #[test]
     fn confirmation_digest_binds_stable_intent_and_excludes_random_names() {
