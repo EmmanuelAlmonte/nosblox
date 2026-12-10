@@ -250,6 +250,51 @@ describe('your name and friends\' names', () => {
 
 
 describe('favorite friends', () => {
+    it.each(['queued pins', 'account switch'])('keeps current local favorite preferences through %s', async scenario => {
+        const first = 'd'.repeat(64), second = 'e'.repeat(64);
+        const ann = contact('a'.repeat(64), { name: 'Ann' });
+        const bea = contact('b'.repeat(64), { name: 'Bea' });
+        const rows = snapshotOf([ann, bea]);
+        const key = (owner: string) => `nosblox.friend-favorites.${owner}`;
+        const data = new Map([[key(second), JSON.stringify([bea.pubkey])]]);
+        const storage = {
+            getItem: vi.fn((name: string) => data.get(name) ?? null),
+            setItem: vi.fn((name: string, value: string) => { data.set(name, value); }),
+            removeItem: vi.fn((name: string) => { data.delete(name); }),
+        };
+        vi.stubGlobal('localStorage', storage);
+        let owner = first, revision = 0;
+        const api = new MockApi(0);
+        vi.spyOn(api, 'getIdentity').mockImplementation(async () => ({ ...local, pubkey: owner }));
+        vi.spyOn(api, 'getSocial').mockImplementation(async () => ({ ...rows, owner }));
+        const sync = vi.spyOn(api, 'syncSocial').mockImplementation(async () => ({ snapshot: { ...rows, owner }, answered: [], failed: [] }));
+        const follow = vi.spyOn(api, 'follow');
+        mounted = mount(() => React.createElement(SocialFriends, { api, revision, settings: () => {}, changed: () => {} }));
+        const settleView = async () => { await settle(); mounted!.render(); await settle(); mounted!.render(); };
+        const button = (name: string) => elements(mounted!.tree()).find(el => el.props['aria-label'] === `Pin ${name} as a favorite`)!;
+        await settleView();
+        const firstAnn = button('Ann').props.onClick as () => void;
+        if (scenario === 'queued pins') {
+            const firstBea = button('Bea').props.onClick as () => void;
+            firstAnn(); firstBea(); mounted.render();
+            expect(data.get(key(first))).toBe(JSON.stringify([ann.pubkey, bea.pubkey]));
+            expect(button('Ann').props['aria-pressed']).toBe(true);
+            expect(button('Bea').props['aria-pressed']).toBe(true);
+        } else {
+            owner = second; revision++; mounted.render(); await settleView();
+            expect(button('Bea').props['aria-pressed']).toBe(true);
+            firstAnn(); mounted.render();
+            expect(storage.setItem).not.toHaveBeenCalled();
+            expect(button('Ann').props['aria-pressed']).toBe(false);
+            owner = first; revision++; mounted.render(); await settleView();
+            firstAnn(); mounted.render();
+            expect(storage.setItem).not.toHaveBeenCalled();
+            expect(button('Bea').props['aria-pressed']).toBe(false);
+        }
+        expect(data.get(key(second))).toBe(JSON.stringify([bea.pubkey]));
+        expect(follow).not.toHaveBeenCalled();
+        expect(sync).toHaveBeenCalledTimes(scenario === 'queued pins' ? 1 : 3);
+    });
     it('pins mutual friends locally, keeps alphabetical order within groups, and isolates identities', async () => {
         const owner = 'd'.repeat(64), other = 'e'.repeat(64);
         const ann = contact('a'.repeat(64), { name: 'Ann' });

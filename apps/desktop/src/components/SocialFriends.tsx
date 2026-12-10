@@ -57,6 +57,8 @@ const SEARCH_THRESHOLD = 8;
 /** The profile's display-name limit (nosblox-social MAX_NAME_CHARS). Games show at most 24 plain characters of it (ports-m4.md SD12). */
 const MAX_OWN_NAME = 64;
 
+type FavoriteView = { scope: { owner: string }; keys: ReadonlySet<string>; error: boolean };
+
 export function SocialFriends({ api, revision, settings, changed, tip }: {
     api: SocialApi; revision: number; settings: () => void; changed: () => void;
     /** Opens the tip dialog for one friend. A watch-only identity can still tip: the private tip needs no signature. */
@@ -73,27 +75,36 @@ export function SocialFriends({ api, revision, settings, changed, tip }: {
     const [removing, setRemoving] = useState<Contact | null>(null);
     const [adding, setAdding] = useState(false);
     const [query, setQuery] = useState('');
+    const targetInput = useRef<HTMLInputElement | null>(null);
     const favoritesOwner = snapshot?.owner === identity?.pubkey && isFriendKey(identity?.pubkey) ? identity.pubkey : null;
-    const [favoriteState, setFavoriteState] = useState<{ owner: string | null; keys: ReadonlySet<string>; error: boolean }>({
-        owner: null, keys: new Set(), error: false,
-    });
+    const [favoriteState, setFavoriteState] = useState<FavoriteView | null>(null);
+    const currentFavorites = useRef<FavoriteView | null>(null);
     useEffect(() => {
-        setFavoriteState({ owner: favoritesOwner, keys: readFriendFavorites(favoritesOwner), error: false });
+        const next = favoritesOwner ? {
+            scope: { owner: favoritesOwner }, keys: readFriendFavorites(favoritesOwner), error: false,
+        } : null;
+        currentFavorites.current = next;
+        setFavoriteState(next);
+        return () => { currentFavorites.current = null; };
     }, [favoritesOwner]);
-    const loadedFavorites = favoriteState.owner === favoritesOwner ? favoriteState : null;
+    const loadedFavorites = favoriteState?.scope.owner === favoritesOwner ? favoriteState : null;
     const toggleFavorite = (friend: Contact) => {
-        if (!favoritesOwner || !loadedFavorites || !friend.followsMe || !isFriendKey(friend.pubkey)) return;
-        const keys = new Set(loadedFavorites.keys);
+        const current = currentFavorites.current;
+        // Discard callbacks from an earlier identity view, even on return to
+        // that same identity. Queued clicks within this view use the latest save.
+        if (!current || current.scope !== loadedFavorites?.scope || !friend.followsMe || !isFriendKey(friend.pubkey)) return;
+        const keys = new Set(current.keys);
         if (!keys.delete(friend.pubkey)) keys.add(friend.pubkey);
-        const saved = writeFriendFavorites(favoritesOwner, keys);
-        setFavoriteState({ owner: favoritesOwner, keys: saved ? keys : loadedFavorites.keys, error: !saved });
+        const saved = writeFriendFavorites(current.scope.owner, keys);
+        const next = { scope: current.scope, keys: saved ? keys : current.keys, error: !saved };
+        currentFavorites.current = next;
+        setFavoriteState(next);
     };
     const [presence, setPresence] = useState<ContactPresence[]>([]);
     const [presenceError, setPresenceError] = useState('');
     const [offlineWarnings, setOfflineWarnings] = useState<{ pubkey: string; name: string }[]>([]);
     const [ownName, setOwnName] = useState('');
     const status = useAppearOffline(api, identity, revision);
-    const targetInput = useRef<HTMLInputElement | null>(null);
     const [, setClock] = useState(0);
     useEffect(() => { const timer = setInterval(() => setClock(n => n + 1), 60_000); return () => clearInterval(timer); }, []);
     useEffect(() => {
