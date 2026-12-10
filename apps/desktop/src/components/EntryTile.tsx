@@ -6,6 +6,7 @@ import { Cover, Thumbnail } from './Cover';
 import { Badge } from './shared';
 import { gameLookup } from '../api/fixtures';
 import { CheckChips } from './checks/CheckBadges';
+import { TileText } from './TileText';
 import { deriveCheckFacts } from './checks/checkFacts';
 // One shelf tile (hub redesign HX4): cover, name, state in plain words. The whole tile opens the
 // game page; the one primary button of a screen stays on its hero or item page.
@@ -46,8 +47,7 @@ export function EntryTile({ pkg, open, port }: { pkg: LauncherPackage; open: (id
             : <div className="tile-art-fallback"><Thumbnail games={pkg.games} fallback={pkg.kind === 'port' ? 'RS' : 'SK'}/></div>}
         <button type="button" className="tile-open" aria-label={`Open ${pkg.displayTitle}, ${state.label}`} onClick={() => open(pkg.id)}/>
         <div className="tile-body">
-            <h3 className="tile-title">{pkg.displayTitle}</h3>
-            <p className="tile-sub">{pkg.kind === 'port' ? 'Rebuilt classic' : 'Mod'} · {pkg.author}</p>
+            <TileText title={pkg.displayTitle} detail={`${pkg.kind === 'port' ? 'Rebuilt classic' : 'Mod'} · ${pkg.author}`}/>
             <span className="tile-state"><Badge kind={state.tone}>{state.label}</Badge></span>
             <CheckChips facts={deriveCheckFacts({ pkg })} limit={3}/>
         </div>

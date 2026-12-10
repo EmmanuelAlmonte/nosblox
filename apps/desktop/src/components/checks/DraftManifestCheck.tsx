@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { TileText } from '../TileText';
 
 const limit = 64 * 1024;
 const findings = {
@@ -12,24 +13,58 @@ const findings = {
     'manifest-fields': 'Some package fields are missing or do not meet the manifest requirements.',
 } as const;
 
-export async function checkDraft(text: string): Promise<string[]> {
-    if (new TextEncoder().encode(text).length > limit) return [findings['too-large']];
+type Preview = { name: string; version: string; summary: string | null };
+type DraftResult = { messages: string[]; preview: Preview | null };
+const messages = (...lines: string[]): DraftResult => ({ messages: lines, preview: null });
+const unavailable = () => messages('Draft check unavailable.');
+
+function readPreview(value: unknown): Preview | null {
+    if (!value || typeof value !== 'object') return null;
+    const { name, version, summary } = value as Record<string, unknown>;
+    const text = (part: unknown, max: number): part is string =>
+        typeof part === 'string' && part.length > 0 && [...part].length <= max;
+    return text(name, 120) && text(version, 64) && (summary === null || text(summary, 280))
+        ? { name, version, summary } : null;
+}
+
+export async function checkDraft(text: string): Promise<DraftResult> {
+    if (new TextEncoder().encode(text).length > limit) return messages(findings['too-large']);
     try {
         const result = await window.__TAURI__?.core?.invoke<unknown>('draft_manifest_check', { text });
-        if (!Array.isArray(result) || !result.every(code => typeof code === 'string' && Object.hasOwn(findings, code))) {
-            return ['Draft check unavailable.'];
+        if (!result || typeof result !== 'object') return unavailable();
+        const { findings: codes, preview } = result as Record<string, unknown>;
+        if (!Array.isArray(codes) || !codes.every(code => typeof code === 'string' && Object.hasOwn(findings, code))) {
+            return unavailable();
         }
-        return result.length > 0 ? result.map(code => findings[code as keyof typeof findings])
-            : ['Draft matches the package manifest rules. Nothing was approved or verified outside the pasted text.'];
+        if (codes.length > 0) return messages(...codes.map(code => findings[code as keyof typeof findings]));
+        const card = readPreview(preview);
+        if (preview !== null && !card) return unavailable();
+        return {
+            messages: [
+                'Draft matches the package manifest rules. Nothing was approved or verified outside the pasted text.',
+                ...(preview === null ? ['No suitable name and version for a catalog preview.'] : []),
+            ],
+            preview: card,
+        };
     } catch {
-        return ['Draft check unavailable.'];
+        return unavailable();
     }
+}
+
+export function DraftCatalogPreview({ preview }: { preview: Preview }) {
+    return <article className="tile draft-catalog-preview" aria-label="Draft preview">
+        <div className="tile-body">
+            <span className="eyebrow">Draft preview</span>
+            <TileText title={preview.name} detail={`Version ${preview.version}`}/>
+            {preview.summary && <p>{preview.summary}</p>}
+        </div>
+    </article>;
 }
 
 export function DraftManifestCheck() {
     const id = useId();
     const [text, setText] = useState('');
-    const [result, setResult] = useState<string[]>([]);
+    const [result, setResult] = useState<DraftResult | null>(null);
     const [busy, setBusy] = useState(false);
     const oversized = new TextEncoder().encode(text).length > limit;
     return <details className="how-check">
@@ -39,11 +74,11 @@ export function DraftManifestCheck() {
         <textarea id={id} className="draft-manifest-input" aria-describedby={`${id}-hint`}
             value={text} rows={6} spellCheck={false} readOnly={busy} onChange={event => {
                 setText(event.currentTarget.value);
-                setResult([]);
+                setResult(null);
             }}/>
         <button type="button" className="checks-how" disabled={busy || oversized || !text.trim()} onClick={async () => {
             setBusy(true);
-            setResult([]);
+            setResult(null);
             try {
                 setResult(await checkDraft(text));
             } finally {
@@ -51,7 +86,8 @@ export function DraftManifestCheck() {
             }
         }}>Check draft</button>
         <div role="status">
-            {oversized ? findings['too-large'] : busy ? 'Checking draft…' : result.map(message => <p key={message}>{message}</p>)}
+            {oversized ? findings['too-large'] : busy ? 'Checking draft…' : result?.messages.map(message => <p key={message}>{message}</p>)}
         </div>
+        {result?.preview && <DraftCatalogPreview preview={result.preview}/>}
     </details>;
 }
