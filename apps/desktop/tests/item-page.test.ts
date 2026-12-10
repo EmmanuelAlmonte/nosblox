@@ -223,6 +223,43 @@ describe('item page: opening it starts nothing', () => {
 });
 
 describe('Play (D10): an unchanged approved hash launches with one click, through the launch call', () => {
+    it.each(['before', 'after'])('ignores a delayed Home Play check that resolves %s a newer explicit launch failure', async order => {
+        const api = new MockApi(0);
+        api.setScenario('installed', 'normal');
+        const ready = { ...await api.getPackage('skycraft'), ...installedApproved };
+        let fresh!: (value: LauncherPackage) => void;
+        const heldFresh = new Promise<LauncherPackage>(resolve => { fresh = resolve; });
+        const read = vi.spyOn(api, 'getPackage').mockResolvedValue(ready)
+            .mockResolvedValueOnce(ready).mockReturnValueOnce(heldFresh);
+        let fail!: () => void;
+        const heldRun = new Promise<void>(resolve => { fail = resolve; });
+        const launch = vi.spyOn(api, 'launch').mockImplementationOnce(async function* () {
+            yield { state: 'starting', message: 'Command started', percent: 0, launchCommandStarted: true };
+            await heldRun;
+            throw new Error('LAUNCH_FAILED: fixture failure');
+        }).mockImplementation(async function* () {
+            yield { state: 'installed', message: 'Session ended', percent: 100 };
+        });
+        mounted = mount(() => React.createElement(PackageScreen, {
+            api, id: 'skycraft', revision: 0, autoPlay: true, back: vi.fn(), invite: vi.fn(), tip: vi.fn(), refresh: vi.fn(), notify: vi.fn(),
+        }));
+        await settle(); mounted.render(); await settle(); mounted.render();
+        expect(read).toHaveBeenCalledTimes(2);
+        const obsoleteClick = mounted.button('Play')!.props.onClick as () => void;
+        mounted.click('Play');
+        if (order === 'before') { fresh(ready); await settle(); mounted.render(); }
+        expect(launch).toHaveBeenCalledTimes(1);
+        if (order === 'before') { obsoleteClick(); expect(launch).toHaveBeenCalledTimes(1); }
+        fail(); await settle(); mounted.render();
+        if (order === 'after') { fresh(ready); await settle(); mounted.render(); }
+        expect(launch).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true });
+        expect(renderToStaticMarkup(mounted.tree())).toContain('Launch did not complete');
+        mounted.click('Play'); await settle(); mounted.render();
+        expect(launch).toHaveBeenCalledTimes(2);
+        const html = renderToStaticMarkup(mounted.tree());
+        expect(html).toContain('Launch command finished');
+        expect(html).not.toContain('Launch did not complete');
+    });
     it('calls launch with the confirmation and opens no dialog', async () => {
         const { launch } = await screen(installedApproved);
         expect(mounted!.button('Set up')).toBeUndefined();

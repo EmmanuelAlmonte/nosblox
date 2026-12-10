@@ -168,6 +168,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     // BO2Rust's steps, checks and Play come from port-status; every other package has an install plan.
     const port = usePortSetup(api, id, notify, portPage);
     const played = useRef(false);
+    const managedPlay = useRef({ started: false, pending: false });
     const mounted = useRef(true);
     const updateFix = useRef<HTMLElement>(null);
     const blockedReasonId = useId();
@@ -254,7 +255,13 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const openPortStep = (step: PortFixStep) => { openSetup(); setPortSelected(step); };
     const closeSetup = () => { planRequest.current++; setPlanning(false); setSetupOpen(false); setSelected(null); setPlan(null); };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
-    const launch = () => { setError(''); void run(() => api.launch(id, { confirmed: true }), 'launch'); };
+    const launch = () => {
+        const play = managedPlay.current;
+        if (!mounted.current || play.pending) return;
+        play.started = true;
+        play.pending = true;
+        void run(() => api.launch(id, { confirmed: true }), 'launch').finally(() => { play.pending = false; });
+    };
     /** The one consent click: one install call with exactly the confirmations of the plan on screen. */
     const agree = (confirmation: InstallConfirmation) => {
         setSelected('install');
@@ -337,11 +344,13 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     };
     useEffect(() => {
         // From the Home hero: Play launches at once (D10), Set up opens the stepper. BO2Rust never starts on open.
-        if (!autoPlay || played.current || portPage || releasePage || !loaded) return;
+        if (!autoPlay || played.current || managedPlay.current.started || portPage || releasePage || !loaded) return;
         played.current = true;
         // Decide from a fresh read, not from data remembered from an earlier visit.
         void api.getPackage(id).then(fresh => {
-            if (!mounted.current) return;
+            // The item page may have accepted its own Play while this Home
+            // read was pending, even if that launch has already finished.
+            if (!mounted.current || managedPlay.current.started) return;
             const next = itemPrimary(fresh, { blocked: checksBlock(deriveCheckFacts({ pkg: fresh })), canRepair, mock: mockMode });
             if (next.kind === 'play') launch();
             else if (next.kind === 'setup') openSetup();
