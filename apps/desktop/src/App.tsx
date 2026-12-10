@@ -10,6 +10,7 @@ import { KeepOpen } from './components/KeepOpen';
 import { InviteDialog } from './components/Friends';
 import { TipDialog } from './components/TipDialog';
 import { ZapDialog, type ZapRequest } from './components/ZapDialog';
+import { safeLaunchActive } from './theme/safeLaunch';
 import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { nav as diagNav, toast as diagToast } from './diag';
@@ -163,6 +164,7 @@ export function App({ api, scenarios, initial }: {
     return <SignerApprovalProvider api={api}><div className="app"><a className="skip-link" href="#stage">Skip to content</a>
     <NavRail page={page} section={railSection(route)} navigate={navigate} summary={summary} mockLabel={mockMode ? 'Mock data' : ''} openScenarios={mockMode && import.meta.env.DEV ? () => setModal('dev') : undefined}/>
     <div className="shell-main">
+    {safeLaunchActive() && <p className="safe-launch-banner" role="status">Safe launch: System theme and 100% text size. The next normal launch uses your saved appearance.</p>}
     <LabBanner api={api}/>
     <SignerApprovalBanner/>
     <RepairBanner api={api} revision={revision} changed={refresh} notify={notify}/>

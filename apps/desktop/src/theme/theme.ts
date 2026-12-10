@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { safeLaunchActive } from './safeLaunch';
 // Theme choice (hub redesign HX3): System follows prefers-color-scheme (dark when the system
 // says nothing), Dark and Light set data-theme on the root element. Kept in browser storage,
 // which can be missing or throw; then the choice reads as System and lasts until nosblox closes.
@@ -8,6 +9,7 @@ export type ThemeChoice = typeof themeChoices[number];
 export const themeNames: Record<ThemeChoice, string> = { system: 'System', dark: 'Dark', light: 'Light' };
 
 export function readTheme(): ThemeChoice {
+    if (safeLaunchActive()) return 'system';
     try {
         const value = globalThis.localStorage?.getItem(THEME_KEY);
         return value === 'dark' || value === 'light' ? value : 'system';
@@ -16,6 +18,7 @@ export function readTheme(): ThemeChoice {
 }
 /** Saves the choice; returns false when this device cannot keep it. */
 export function writeTheme(choice: ThemeChoice): boolean {
+    if (safeLaunchActive()) return false;
     try {
         if (choice === 'system') globalThis.localStorage.removeItem(THEME_KEY);
         else globalThis.localStorage.setItem(THEME_KEY, choice);
@@ -32,5 +35,8 @@ export function applyTheme(choice: ThemeChoice, root: { dataset?: DOMStringMap }
 }
 export function useTheme(): [ThemeChoice, (choice: ThemeChoice) => boolean] {
     const [choice, setChoice] = useState(readTheme);
-    return [choice, next => { setChoice(next); applyTheme(next); return writeTheme(next); }];
+    return [choice, next => {
+        if (safeLaunchActive()) return false;
+        setChoice(next); applyTheme(next); return writeTheme(next);
+    }];
 }

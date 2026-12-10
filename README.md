@@ -48,6 +48,16 @@ Observed executable: **1.7.104.0**, Steam build hint **24914197**, SHA-256 **846
 
 Fixture tooling: Rust/Cargo **1.99.0**, Windows x64 MSVC; zip **8.6.0**, sevenz-rust2 **0.23.0**, windows **0.58.0**. Sources/rationale are in [the dependency ADR](docs/adr/0005-dependencies.md). The core also compiles for the installed wasm32 target; native launch requires Windows. Short-lived descendant exit codes can be unavailable; whole-Job accounting gates completion. Explorer's Prism/Minecraft processes are outside the Job and are never claimed or killed by name.
 
+## Desktop safe launch (appearance only)
+
+Close the desktop launcher. Then, from the existing NosBlox checkout in PowerShell, start a build that supports this option:
+
+```powershell
+.\target\release\nosblox-desktop.exe --safe-launch
+```
+
+This uses the System theme and 100% text size for this desktop process, including if the window reloads. It does not change stored appearance, other settings, or game behavior. Close the launcher and start it without the flag to use your saved appearance again.
+
 ## CLI
 
 Build with the existing toolchain:

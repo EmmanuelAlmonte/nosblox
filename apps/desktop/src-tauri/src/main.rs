@@ -10,6 +10,7 @@ mod lifecycle;
 mod playtest;
 mod ports;
 mod presence;
+mod safe_launch;
 mod signal;
 mod social;
 mod spawn;
@@ -34,6 +35,12 @@ fn main() {
     let exiting = std::sync::atomic::AtomicBool::new(false);
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let builder = tauri::Builder::default();
+    let safe_appearance = safe_launch::requested(std::env::args_os());
+    let builder = if safe_appearance {
+        builder.append_invoke_initialization_script(safe_launch::BOOT_MARKER)
+    } else {
+        builder
+    };
     // The Windows folder picker (ports.rs `pick_folder_windows`); no page permission.
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_dialog::init());
@@ -48,7 +55,16 @@ fn main() {
     builder
         .manage(social::SocialHub::from_env())
         .manage(ports::PortRuntime::default())
-        .setup(|app| {
+        .setup(move |app| {
+            if safe_appearance {
+                // New windows use default zoom; make it explicit for this process.
+                let window = app
+                    .get_webview_window(lifecycle::MAIN_WINDOW)
+                    .ok_or_else(|| {
+                        std::io::Error::other("Safe launch needs the main launcher window")
+                    })?;
+                window.set_zoom(1.0)?;
+            }
             app.state::<std::sync::Arc<social::SocialHub>>()
                 .set_app(app.handle().clone());
             // SL4 rule 2: a look whose session facts changed tells every page at once.

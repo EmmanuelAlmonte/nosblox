@@ -16,6 +16,7 @@ import { TextScaleSettings } from '../components/TextScaleSettings';
 import { AppearanceBackupPanel } from '../components/AppearanceBackupPanel';
 import type { AppearanceBackup } from '../theme/appearanceBackup';
 import { setTextScale } from '../theme/textScale';
+import { safeLaunchActive } from '../theme/safeLaunch';
 export function SettingsScreen({ api, revision, saved, notify }: {
     api: LauncherApi;
     revision: number;
@@ -23,7 +24,7 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     notify: Notify;
 }) {
     // Profile (hub-redesign.md 6.1): identity, privacy, tips and look; relays under Advanced.
-    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/><ThemeSettings/>{!mockMode && <StoragePanel/>}<DeveloperSettings/><SupportActivityPanel/>
+    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/>{!safeLaunchActive() && <ThemeSettings/>}{!mockMode && <StoragePanel/>}<DeveloperSettings/><SupportActivityPanel/>
         {!mockMode && <InternetPlaytestPanel read={onWindows() && api.recentInternetJoinTimings ? () => api.recentInternetJoinTimings!() : undefined}/>}
         {mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
 }

@@ -1,3 +1,5 @@
+import { safeLaunchActive } from './safeLaunch';
+
 // A per-device preference. Native zoom lets the webview reflow the entire interface
 // at the new logical viewport width instead of enlarging text inside fixed boxes.
 export const textScales = [100, 115, 130] as const;
@@ -7,6 +9,7 @@ let sessionScale: TextScale | undefined;
 let startupRestore: Promise<void> | undefined;
 
 export function readTextScale(): TextScale {
+    if (safeLaunchActive()) return 100;
     if (sessionScale !== undefined) return sessionScale;
     try {
         const stored = globalThis.localStorage.getItem(TEXT_SCALE_KEY);
@@ -23,6 +26,7 @@ async function applyTextScale(scale: TextScale): Promise<void> {
 }
 
 export async function setTextScale(scale: TextScale): Promise<boolean> {
+    if (safeLaunchActive()) return false;
     // A slow startup request must not apply its old zoom after the player's choice.
     if (startupRestore) await startupRestore;
     await applyTextScale(scale);
