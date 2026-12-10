@@ -14,19 +14,24 @@ const codes = new Set([
     'RELAY_AUTH_REFUSED', 'KEYCHAIN_UNAVAILABLE', 'PROTECT_FAILED',
 ]);
 const limit = 24;
-const recent: string[] = [];
+export interface SupportActivityRow { readonly line: string }
+const recent: SupportActivityRow[] = [];
 
 export function rememberSupportEvent(event: string, level: unknown, code: unknown): void {
     if (!Object.hasOwn(labels, event)) return;
     const minute = new Date(Date.now()).toISOString().slice(0, 16) + 'Z';
     const levelNote = typeof level === 'string' && levels.has(level) ? ` [${level}]` : '';
     const codeNote = typeof code === 'string' && codes.has(code) ? ` · ${code}` : '';
-    recent.push(`${minute} · ${labels[event as keyof typeof labels]}${levelNote}${codeNote}`);
+    recent.push({ line: `${minute} · ${labels[event as keyof typeof labels]}${levelNote}${codeNote}` });
     if (recent.length > limit) recent.shift();
 }
 
-export function supportActivityPreview(): string {
-    return recent.length ? ['NosBlox launcher activity', ...recent].join('\n') : '';
+export function captureSupportActivity(): readonly SupportActivityRow[] {
+    return recent.slice();
+}
+
+export function supportActivityPreview(rows: readonly SupportActivityRow[] = captureSupportActivity()): string {
+    return rows.length ? ['NosBlox launcher activity', ...rows.map(row => row.line)].join('\n') : '';
 }
 
 export function resetSupportActivity(): void { recent.length = 0; }
