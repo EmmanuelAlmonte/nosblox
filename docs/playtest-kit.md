@@ -1,5 +1,26 @@
 # nosblox playtest kit: BO2Rust on Mac and Windows
 
+## Current one-device launcher acceptance (not yet run)
+
+Use the normal native launcher on Windows PC 1 or the 24 GB Mac, not the browser
+mock. Record the candidate commit, app build, platform and pass/fail for each check.
+No game installation or launch is needed for this baseline.
+
+1. Open the launcher normally and confirm Home renders even with no games installed.
+   Navigate to Discover, My Games and Profile, then return Home. Check that the app
+   stays responsive and that an empty or unavailable catalog has a clear status.
+2. Open a catalog entry through Details, not Play. Verify its setup status and that
+   a missing prerequisite has a clear next step. Where Set up is offered, open it
+   without approving or downloading anything. Verify keyboard focus on Back and
+   that closing setup returns to its origin when available.
+3. In Profile, check that local settings and Support preview open without launching
+   a game or sending a report. Close and reopen the launcher normally.
+
+Record actual results separately from fixtures. A one-device pass does not verify
+Internet play. That check requires Windows PC 1 and the 24 GB Mac on separate
+Internet connections; see [session lifecycle](design/session-lifecycle.md#2-acceptance-list-definition-of-done-emma-2026-11-30).
+The November kit below is historical context, not current relay or firewall setup.
+
 Version of 2026-11-28, rewritten the same day so BO2Rust is the main game (Emma: "Yes, rewrite it"). For Emma. These are the checks only you can do.
 
 The goal: launch BO2Rust through nosblox and play a real match between the Mac and PC 1, invited over Nostr.
