@@ -6,6 +6,7 @@ import { features, mockMode } from '../features';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { inviteIdentityNote } from '../components/Invites';
 import { LobbyInvites } from '../components/LobbyInvites';
+import { LobbyActivity } from '../components/LobbyActivity';
 import { LaunchTimeline, advanceLaunchTimeline, type LaunchAttempt } from '../components/LaunchTimeline';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
@@ -476,6 +477,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {portPage && port.loadError && <div className="notice error" role="alert"><p>{port.loadError}</p></div>}
       {portPage && !port.problem && portJoinFailed && port.view && <PortFailureNotice text={sessionText(port.view.status.session)} failure={joinFailure(port.view.status.session)} onFix={openPortStep}/>}
       {portPage && features.invites && <LobbyInvites api={api} notify={notify} session={port.view?.status.session ?? null}/>}
+      {portPage && <LobbyActivity session={port.observedSession} identity={identity.status === 'ready' ? identity.data?.pubkey ?? null : null}/>}
       {portPage && port.view && portReady(port.view) && !port.view.status.session.running && <div className="panel port-play-info">
         <ul className="list">{portTexts.playLines.map(line => <li key={line}>{line}</li>)}{!onMac() && <li>{portTexts.firewallLine}</li>}{port.devMode && <li>{portTexts.testLine}</li>}</ul>
         {port.devMode && <div className="actions"><button className="btn" disabled={port.phase !== null || blocked} onClick={port.actions.test}>{port.phase === 'starting' ? portTexts.starting : portTexts.test}</button></div>}

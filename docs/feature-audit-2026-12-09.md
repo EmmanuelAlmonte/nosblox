@@ -7,7 +7,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Playing Together | Lobby presets | Open: host settings are not saved as reusable presets. |
 | Playing Together | Rematch button | Open: no action that reapplies the last match settings. |
 | Playing Together | Invite the last group | Open: the invite picker does not reassemble the previous group. |
-| Playing Together | Lobby activity | Partial: `components/Invites.tsx` displays current lobby and invite state, not join/leave/return history. |
+| Playing Together | Lobby activity | Partial: the open BO2Rust host page shows recent observed seat occupancy changes from its current lobby. It resets after a status gap, view, session or identity change; seats do not identify people or prove returns. No saved history or guest view. |
 | Playing Together | Match history | Open: no local, game-reported results list in the launcher. |
 | Friends and Invites | Favorite friends | Present: `components/SocialFriends.tsx` can pin mutual friends above the unpinned list. Pins are local to the signed-in profile and device, never published to relays. Tested in the desktop suite; live cross-platform UI acceptance is open. |
 | Friends and Invites | Presence freshness | Present: `components/PresenceStatus.tsx` displays each friend’s existing published-status timestamp without additional polling. Validated in UI/API and memory fixtures; live timing has not been measured. |

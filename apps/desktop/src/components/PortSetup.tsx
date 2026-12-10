@@ -634,7 +634,8 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         home: () => { const op = act('back-to-my-lobby'); start('switching', () => api.switchPort(id, 'home', op)); },
         remove: removeSaves => { const op = act('remove'); start('removing', () => api.removePort(id, { confirmed: true, removeSaves, diagOp: op })); },
     };
-    return { view, checking, loadError, phase, problem, failure, notice, devMode, retry, actions };
+    const observedSession = fresh.current && !checking && !loadError ? view?.status.session ?? null : null;
+    return { view, observedSession, checking, loadError, phase, problem, failure, notice, devMode, retry, actions };
 }
 
 /** The port's setup section: a loading or error box until port-status answers, then the stepper. */
