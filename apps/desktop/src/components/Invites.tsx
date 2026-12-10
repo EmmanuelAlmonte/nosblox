@@ -369,6 +369,10 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     // The minute tick re-renders relative times; the render itself reads the current time.
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     const incoming = arrangeReceived(lists.received, nowSec); const outgoing = arrangeHosted(lists.hosted, nowSec);
+    // A completed command does not make its invite current after it expires or is revoked.
+    const visibleInternetStatus = internetStatus && (internetStatus.state === 'failed'
+        || (internetStatus.role === 'join' ? incoming.current : outgoing.current)
+            .some(invite => invite.inviteId === internetStatus.id)) ? internetStatus : null;
     const canHostInternet = (invite: HostedInvite) => canAct && internetAvailable && Boolean(api.hostPortInternet)
         && invite.packageId === PORT_ID && invite.state === 'accepted' && invite.expiresAt > nowSec;
     const canJoinInternet = (invite: ReceivedInvite) => canAct && internetAvailable && Boolean(api.joinPortInternet)
@@ -486,7 +490,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 </li>;
             })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId), invite => invite.expiresAt)}</>}
         </>}
-        {internetStatus && <p className={internetStatus.state === 'failed' ? 'error-text' : 'hint'} role={internetStatus.state === 'failed' ? 'alert' : 'status'}>{internetStatus.message}</p>}
+        {visibleInternetStatus && <p className={visibleInternetStatus.state === 'failed' ? 'error-text' : 'hint'} role={visibleInternetStatus.state === 'failed' ? 'alert' : 'status'}>{visibleInternetStatus.message}</p>}
         {hostInvite && <Dialog title="Host over the internet?" onClose={() => setConfirmInternet(null)}>
             <p>Start a private BO2Rust session for <bdi>{person(hostInvite.invitee, hostInvite.inviteeNpub)}</bdi>. They’ll need to join from their own device.</p>
             {additionalGuests.length > 0 && <label>Second guest (optional)

@@ -235,6 +235,25 @@ describe('explicit Internet joining on an accepted received invite', () => {
         expect(mounted!.html()).not.toContain('private-fixture');
         expect(mounted!.html()).not.toContain('Joined your friend');
     });
+    it('does not show a late Internet admission as current after its invite expires', async () => {
+        let admit!: () => void;
+        const joinPortInternet = vi.fn(() => new Promise<void>(resolve => { admit = resolve; }));
+        const at = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+        try {
+            await panel(book(), local, false, { joinPortInternet, internetHostAvailable: async () => true });
+            await settle(); mounted!.render();
+            mounted!.click(label); mounted!.render(); (actions()[1]!.props.onClick as () => void)();
+            await settle(); mounted!.render();
+            expect(mounted!.html()).toContain('Connecting to your friend');
+            clock.mockReturnValue(at + 301_000);
+            mounted!.render();
+            expect(mounted!.html()).not.toContain('Connecting to your friend');
+            admit(); await settle(); mounted!.render();
+            expect(actions()).toHaveLength(0);
+            expect(mounted!.html()).not.toContain('Joined your friend');
+        } finally { clock.mockRestore(); }
+    });
 });
 
 describe('received invite states', () => {
