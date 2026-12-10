@@ -989,6 +989,66 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         expect(getInvites.mock.calls.length).toBe(calls + 1);
         expect(text(mounted.tree())).not.toContain('Waiting for');
     });
+    it.each(['newer sync', 'newer event', 'event started during an older sync', 'identity reload'])('keeps the current invite book when reads overlap (%s)', async source => {
+        const waiting = receivedBook({ state: 'accepted' });
+        const joinable = receivedBook({ state: 'joinable', descriptor: descriptor(), sessionExpiresAt: now() + 3600 }, { status: 'ready' });
+        const api = new MockApi(0);
+        const identity = vi.spyOn(api, 'getIdentity').mockResolvedValue(local);
+        const getInvites = vi.spyOn(api, 'getInvites').mockResolvedValue(waiting);
+        const sync = vi.spyOn(api, 'syncInvites').mockResolvedValue(report(waiting));
+        let changed = () => {};
+        (api as LauncherApi).onInvitesChanged = listener => { changed = listener; return () => {}; };
+        let revision = 0;
+        mounted = mount(() => React.createElement(Invites, { api, revision, open: vi.fn(), notify: vi.fn() }));
+        await settle(); mounted.render();
+        expect(text(mounted.tree())).toContain('Waiting for');
+
+        let resolveOld!: (book: InviteLists) => void;
+        const old = new Promise<InviteLists>(resolve => { resolveOld = resolve; });
+        if (source === 'event started during an older sync') {
+            sync.mockImplementationOnce(async () => report(await old));
+            mounted.click('Sync');
+            let resolveNew!: (book: InviteLists) => void;
+            getInvites.mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve; }));
+            changed();
+            resolveOld(waiting);
+            await settle(); mounted.render();
+            expect(text(mounted.tree())).toContain('Waiting for');
+            resolveNew(joinable);
+            await settle(); mounted.render();
+            expect(mounted.button('Open SkyCraft')).toBeDefined();
+            return;
+        }
+        getInvites.mockImplementationOnce(() => old);
+        changed();
+        if (source === 'identity reload') {
+            const empty: InviteLists = { hosted: [], received: [] };
+            identity.mockResolvedValue({ ...local, pubkey: 'a'.repeat(64) });
+            getInvites.mockResolvedValue(empty);
+            sync.mockResolvedValue(report(empty));
+            revision++;
+            mounted.render(); await settle(); mounted.render();
+            resolveOld(joinable);
+            await settle(); mounted.render();
+            expect(text(mounted.tree())).toContain('No invites yet.');
+            expect(mounted.button('Open SkyCraft')).toBeUndefined();
+            return;
+        }
+        if (source === 'newer sync') {
+            sync.mockResolvedValue(report(joinable));
+            mounted.click('Sync');
+        } else {
+            getInvites.mockResolvedValue(joinable);
+            changed();
+        }
+        await settle(); mounted.render();
+        expect(mounted.button('Open SkyCraft')).toBeDefined();
+
+        resolveOld(waiting);
+        await settle(); mounted.render();
+        expect(mounted.button('Open SkyCraft')).toBeDefined();
+        expect(text(mounted.tree())).not.toContain('Waiting for');
+    });
     it('while a confirmed join closes the own lobby, the controls say joining, not "In your lobby"', async () => {
         const api = new MockApi(0); api.setPortScenario('ready');
         await api.hostPort(PORT_ID, { confirmed: true });

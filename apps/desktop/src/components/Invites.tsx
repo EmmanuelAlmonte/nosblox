@@ -199,6 +199,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [portSession, setPortSession] = useState<PortSession | null>(null);
     const session = useRef(0);
     const bookRevision = useRef(0);
+    const snapshotReads = useRef({ issued: 0, applied: 0 });
     const working = useRef(false);
     /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
     const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
@@ -240,16 +241,19 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
             // A poll keeps the shown error until it succeeds, so the alert does not flicker.
             working.current = true; setBusy(true); if (manual) setError('');
             const version = bookRevision.current;
+            const read = ++snapshotReads.current.issued;
             try {
                 const report = await (diagOp ? api.syncInvites(manual, diagOp) : api.syncInvites(manual));
                 if (current()) {
                     // A dialog can send while a poll is in flight. Its newer state wins.
-                    if (version === bookRevision.current) {
+                    const bookCurrent = version === bookRevision.current && read > snapshotReads.current.applied;
+                    if (bookCurrent) {
+                        snapshotReads.current.applied = read;
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
                     const missing = syncIncomplete(report.summary);
-                    if (missing || report.summary.truncated || version !== bookRevision.current || !report.summary.answered.length) {
+                    if (missing || report.summary.truncated || !bookCurrent || !report.summary.answered.length) {
                         arrivalBaseline.current = null; setArrivals(0);
                     } else if (!mockMode && localIdentity && arrivalSettings.current.enabled && (report.summary.relays.length || !arrivalBaseline.current)) {
                         const now = new Date();
@@ -282,8 +286,9 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 void api.listCatalog().then(catalog => {
                     if (current()) setTitles(Object.fromEntries(catalog.map(pkg => [pkg.id, pkg.title])));
                 }, () => undefined);
+                const read = ++snapshotReads.current.issued;
                 const cached = await api.getInvites();
-                if (current()) setLists(cached);
+                if (current()) { snapshotReads.current.applied = read; setLists(cached); }
             } catch (e) { fail(e, true); } // Once per opening, about the saved invites on this PC.
             finally { if (current()) { setLoading(false); working.current = false; setBusy(false); } }
             if (current() && localIdentity) await sync();
@@ -293,8 +298,13 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     // LX5: join details the backend fetched by itself, or sent as host, show at once.
     useEffect(() => api.onInvitesChanged?.(() => {
         const request = session.current; const version = bookRevision.current;
+        const read = ++snapshotReads.current.issued;
         void api.getInvites().then(next => {
-            if (request === session.current && version === bookRevision.current && !working.current) setLists(next);
+            // A slow older read must not rewind join details after another event or a sync.
+            if (request === session.current && version === bookRevision.current && read > snapshotReads.current.applied && !working.current) {
+                snapshotReads.current.applied = read;
+                setLists(next);
+            }
         }, () => undefined);
     }), [api]);
     // SL4: match the current session view against the current invite book at render time.
