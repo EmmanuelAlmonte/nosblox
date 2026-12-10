@@ -459,3 +459,35 @@ Files expected to change:
 
 Work mode: standard, except SL1 rule 6 and anything that touches signing or start scripts,
 which is checked against section 3 by a second reader. Iteration budget: section 9 rule 3.
+
+## 14. Local match observations for history and invite snooze (unimplemented)
+
+BO2Rust source reviews `d776ad5`, `715f2a1` and `b9fef744` provide bounded in-process
+phase and terminal Free-for-All/Team Deathmatch outcomes. They do not expose those facts
+to nosblox. The existing `t6-client/connected-v1` marker confirms admission only; it
+does not bind PID, launch nonce, exact plan or lease. The reserved Internet pipes have
+other duties and are not a common observation channel for host and guest.
+
+Add a separate owner-only local status channel, scoped to the exact supervised child.
+Give only the supervised child the publishing endpoint and nosblox the read endpoint;
+same-user access alone does not establish the publisher. The supervisor binds the channel to
+the child handle/PID, a fresh launch nonce, the approved plan and the active lease. Accept
+only bounded, ordered observations for that binding and connection generation. On
+reconnect, child exit or loss of lease, clear the current phase and invalidate old
+observations. Expose typed phase and confirmed outcome only, not raw IDs, paths or
+transport data. Do not infer match results from a process exit, parse logs or game
+protocol traffic, or change the active game session.
+
+History can retain a confirmed terminal outcome once per match; unknown or unsupported
+outcomes create no entry. Snooze applies only to incoming invite alerts during a known
+current match and ends on verified match end, return to lobby, or loss of current
+observation. The inbox and invite delivery are unchanged.
+
+Fixture gate before any live run:
+
+| Case | Expected |
+|---|---|
+| Replay or wrong child, launch, plan, lease or connection | Ignore stale, duplicate and out-of-order data; do not restore a cleared state. |
+| Host and guest, match to lobby and rematch | Each observes its own local phase; one supported terminal result per match, and no stale snooze on return. |
+| Reconnect, exit, lease loss or denied access | Clear current phase and snooze; keep already confirmed history, but do not synthesize a result. |
+| Permission scope | Unrelated processes cannot publish or read the channel; the launcher cannot publish, and its UI receives no raw binding data. |
