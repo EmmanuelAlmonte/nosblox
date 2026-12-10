@@ -11,6 +11,19 @@ const usage = {
 };
 
 describe('storage breakdown', () => {
+    it('never rounds incomplete lower bounds upward, including immediately below a unit boundary', () => {
+        const display = (value: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value);
+        const partial = (bytes: number) => ({ bytes, partial: true });
+        const html = renderToStaticMarkup(createElement(StorageRows, {
+            usage: { builds: partial(1600), archives: partial(1024 ** 2 - 1), logs: partial(3) },
+        }));
+        expect(html).toContain(`<dt>Builds</dt><dd>At least ${display(1.5)} KiB</dd>`);
+        expect(html).toContain(`<dt>Archives</dt><dd>At least ${display(1023.9)} KiB</dd>`);
+        expect(html).toContain('<dt>Logs</dt><dd>At least 3 B</dd>');
+        expect(formatStorage(1600)).toBe(`${display(1.6)} KiB`);
+        expect(formatStorage(1024 ** 2, true)).toBe('1 MiB');
+        expect(formatStorage(2 ** 53, true)).toBe(`${display(7.9)} PiB`);
+    });
     it('displays only aggregate sizes and distinguishes incomplete totals', () => {
         const result = readStorage({
             ...usage,

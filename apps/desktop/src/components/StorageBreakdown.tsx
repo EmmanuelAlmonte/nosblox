@@ -6,7 +6,7 @@ export function StorageRows({ usage }: { usage: StorageBreakdown }) {
     return <dl aria-live="polite">{(Object.keys(storageLabels) as (keyof StorageBreakdown)[]).map(category =>
         <div className="settings-row" key={category}>
             <dt>{storageLabels[category]}</dt>
-            <dd>{usage[category].partial ? 'At least ' : ''}{formatStorage(usage[category].bytes)}</dd>
+            <dd>{usage[category].partial ? 'At least ' : ''}{formatStorage(usage[category].bytes, usage[category].partial)}</dd>
         </div>
     )}</dl>;
 }

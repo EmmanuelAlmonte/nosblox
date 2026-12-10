@@ -27,13 +27,19 @@ export async function getStorageBreakdown(): Promise<StorageBreakdown> {
     }
 }
 
-export function formatStorage(bytes: number): string {
+export function formatStorage(bytes: number, lowerBound = false): string {
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
-    let size = bytes;
+    // The native u64 can round in transit above JS's safe integer range.
+    // Step conservatively below that approximation before choosing the unit.
+    const counted = lowerBound && !Number.isSafeInteger(bytes) ? bytes - bytes * Number.EPSILON : bytes;
+    let size = counted;
     let index = 0;
     while (size >= 1024 && index < units.length - 1) {
         size /= 1024;
         index++;
     }
+    // Divide exact integers before formatting: an "at least" amount must
+    // never round up to the next tenth, even right below a unit boundary.
+    if (lowerBound) size = Number(BigInt(counted) * 10n / (1024n ** BigInt(index))) / 10;
     return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(size)} ${units[index]}`;
 }
