@@ -6,6 +6,7 @@ import { features, mockMode } from '../features';
 import { inviteErrorMessage } from '../api/socialErrors';
 import { inviteIdentityNote } from '../components/Invites';
 import { LobbyInvites } from '../components/LobbyInvites';
+import { LaunchTimeline, advanceLaunchTimeline, type LaunchAttempt } from '../components/LaunchTimeline';
 import { Cover } from '../components/Cover';
 import { Dialog, messageOf, Status, useLoad, type Notify, type ToastTone } from '../components/shared';
 import { ComponentRows, ComponentSetupExtras, useComponentSetup } from '../components/ComponentSetup';
@@ -119,6 +120,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const [planning, setPlanning] = useState(false);
     const [planError, setPlanError] = useState('');
     const [progress, setProgress] = useState<ProgressStep | null>(null);
+    const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [removeOpen, setRemoveOpen] = useState(false);
@@ -175,16 +177,27 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         setBusy(true);
         setError('');
         setVerification('');
+        let attempt: LaunchAttempt | null = operation === 'launch' && !mockMode
+            ? { requestedAt: performance.now() } : null;
+        setLaunchAttempt(attempt);
+        const advance = (phase: 'command' | 'finished' | 'failed') => {
+            if (!attempt || !mounted.current) return;
+            attempt = advanceLaunchTimeline(attempt, phase, performance.now());
+            setLaunchAttempt(attempt);
+        };
         try {
             let last: ProgressStep | null = null;
             for await (const step of open()) {
                 last = step;
+                if (step.launchCommandStarted) advance('command');
                 if (mounted.current) setProgress(step);
             }
+            advance(last?.state === 'installed' ? 'finished' : 'failed');
             away({ last });
             return last;
         }
         catch (e) {
+            advance('failed');
             away({ error: messageOf(e) });
             if (mounted.current) {
                 setError(messageOf(e));
@@ -396,7 +409,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}
           {features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}
           {releasePage && <div className="status-line" role="status">{release.notice}</div>}
-          {!portPage && !releasePage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
+          {launchAttempt && !portPage && !releasePage && <LaunchTimeline attempt={launchAttempt}/>}
+          {!launchAttempt && !portPage && !releasePage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
           {portPage && <div className="status-line" role="status">{portProgress || port.notice}</div>}
         </div>
       </div>

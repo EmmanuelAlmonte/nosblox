@@ -106,6 +106,7 @@ describe('real Tauri IPC: progress and errors', () => {
         const steps = await collect(api.install('skycraft', confirmed));
         expect(steps.map(s => [s.state, s.percent])).toEqual([['installing', 0], ['installed', 100]]);
         expect(steps[0]?.message).toContain('roll back');
+        expect(steps.every(s => s.launchCommandStarted === undefined)).toBe(true);
     });
     it('uses the actual ledger state from the result', async () => {
         const { api } = setup(() => ({ package: 'skycraft', state: 'restored' }));
@@ -113,12 +114,15 @@ describe('real Tauri IPC: progress and errors', () => {
         expect((await collect(api.uninstall('skycraft', { removeExternalState: false, confirmed: true }))).map(s => s.state)).toEqual(['restoring', 'restored']);
         const launch = await collect(api.launch('skycraft', { confirmed: true }));
         expect(launch.map(s => s.state)).toEqual(['starting', 'installed']);
+        expect(launch.map(s => s.launchCommandStarted)).toEqual([true, undefined]);
         expect(launch.at(-1)?.message).toContain('Session ended');
     });
     it('completes from the result even when the channel sends nothing', async () => {
         const invoke = vi.fn(async () => ({ state: 'deployed' }));
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel } } });
         expect((await collect(new TauriApi().install('skycraft', confirmed))).map(s => s.state)).toEqual(['installed']);
+        const launch = await collect(new TauriApi().launch('skycraft', { confirmed: true }));
+        expect(launch.map(s => [s.state, s.launchCommandStarted])).toEqual([['installed', undefined]]);
     });
     it('surfaces the CLI code and message verbatim after the start step', async () => {
         const { api } = setup(() => { throw 'PLAN_CHANGED: The installation plan changed or is incomplete. (CLI exit 1)'; });

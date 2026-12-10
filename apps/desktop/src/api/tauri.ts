@@ -407,7 +407,10 @@ export class TauriApi implements LauncherApi, DataCache {
         channel.onmessage = event => {
             if (event?.event === 'start' && !started && !complete) {
                 started = true;
-                queue.push({ state: start, message: messages[command]?.start ?? `${command}: started.`, percent: 0 });
+                queue.push({
+                    state: start, message: messages[command]?.start ?? `${command}: started.`, percent: 0,
+                    ...(command === 'launch' ? { launchCommandStarted: true } : {}),
+                });
                 notify();
             }
         };

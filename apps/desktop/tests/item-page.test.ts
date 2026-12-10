@@ -142,6 +142,36 @@ describe('Play (D10): an unchanged approved hash launches with one click, throug
         expect(launch).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true });
         expect(dialogs()).toHaveLength(0);
     });
+    it('tracks only confirmed native milestones in the launch UI and clears the result on retry', async () => {
+        const api = new MockApi(0);
+        api.setScenario('installed', 'normal');
+        let confirmBridge: () => void = () => {};
+        let confirmResult: () => void = () => {};
+        const bridge = new Promise<void>(resolve => { confirmBridge = resolve; });
+        const result = new Promise<void>(resolve => { confirmResult = resolve; });
+        vi.spyOn(api, 'launch').mockImplementationOnce(async function* () {
+            await bridge;
+            yield { state: 'starting', message: 'Command started', percent: 0, launchCommandStarted: true };
+            await result;
+            throw new Error('LAUNCH_FAILED: fixture failure');
+        }).mockImplementationOnce(async function* () {
+            yield { state: 'installed', message: 'Session ended', percent: 100 };
+        });
+        await screen(installedApproved, { api });
+        const html = () => renderToStaticMarkup(mounted!.tree());
+        mounted!.click('Play'); mounted!.render();
+        expect(html()).toContain('Waiting for the launcher: in progress');
+        expect(html()).not.toContain('<progress');
+        confirmBridge(); await settle(); mounted!.render();
+        expect(html()).toContain('Running the launch and session command: in progress');
+        confirmResult(); await settle(); mounted!.render();
+        expect(html()).toContain('Launch did not complete');
+        expect(html()).toContain('LAUNCH_FAILED: fixture failure');
+        mounted!.click('Play'); await settle(); mounted!.render();
+        expect(html()).toContain('Launch command finished');
+        expect(html()).not.toContain('Running the launch and session command');
+        expect(html()).not.toContain('Launch did not complete');
+    });
     it('a new or changed hash goes to the consent screen, never to launch', async () => {
         const { launch, plan } = await screen({ ...installedApproved, trustApprovalPending: true });
         expect(mounted!.button('Play')).toBeUndefined();

@@ -190,6 +190,8 @@ export interface ProgressStep {
     state: DeploymentState;
     message: string;
     percent: number;
+    /** The native bridge located its CLI and is about to run the launch command. */
+    launchCommandStarted?: true;
 }
 export interface Friend {
     id: string;
