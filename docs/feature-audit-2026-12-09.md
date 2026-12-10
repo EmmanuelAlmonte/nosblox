@@ -39,12 +39,12 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Tools for Creators | Compatibility table | Partial: package Details shows declared game-version requirements from managed and native-port manifests, distinguishing no pinned version from a tested compatibility claim. No creator-wide matrix or release validation. |
 | Tools for Creators | Release checklist | Partial: manifest/release validators exist, not a creator checklist UI. |
 | Tools for Creators | Tip recipient preview | Partial: player tip UI identifies recipients; no pre-release creator view. |
-| Playtesting | Playtest templates | Partial: `docs/playtest-kit.md` and title kits are reusable docs, not a launcher workflow. |
+| Playtesting | Playtest templates | Present (fixture verified): Profile → Internet playtest offers a reusable blank Markdown checklist for Windows and the 24 GB Mac, with separate one-device launcher smoke checks. It does not run tests or claim gameplay results. Native Mac runtime is not verified. |
 | Playtesting | Machine comparison | Partial: playtest reports record environment facts, not an in-app side-by-side comparison. |
 | Playtesting | Join timing report | Partial: Profile compares up to eight successful BO2Rust Internet Join dispatch-to-native-confirmation durations in this launcher window. No saved history, other join paths, or invitation-send-to-lobby comparison. |
 | Playtesting | Evidence attachments | Partial: playtest docs record evidence links manually; no attachments interface in the launcher. |
 | Playtesting | Result export | Partial: Profile previews a short Markdown report for measured successful BO2Rust Internet joins from the current Windows launcher, for review and manual copy. No upload, raw diagnostics, game results or full playtest export. |
-| Accessibility | Keyboard shortcuts | Present: `App.tsx` and `components/NavRail.tsx` add Alt/Option+1/2/3 for games/Friends/Invites, with focus destinations in `screens/PlayTogetherScreen.tsx`. |
+| Accessibility | Keyboard shortcuts | Present: Alt/Option+1/2/3 reach games, Friends and Invites. On a playable package page, Alt/Option+4 focuses its available Play button without starting the game. Native keyboard acceptance is open. |
 | Accessibility | Text scaling | Present: Profile offers a per-device text scale through `components/TextScaleSettings.tsx`. A Mac WKWebView fixture confirmed the 130% layout controls fit at the checked width; Windows and broad visual acceptance remain open. |
 | Accessibility | Screen reader announcements | Partial: existing toasts and invite states are announced; Friends’ lobbies now also announces an observed transition from waiting to ready once per invite in the open view. Native assistive technology and comprehensive session-change narration are not verified. |
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |

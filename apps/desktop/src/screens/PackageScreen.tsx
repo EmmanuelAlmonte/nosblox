@@ -18,6 +18,7 @@ import type { ItemFlow } from '../router';
 import { portTexts } from '../components/setup/setupTexts';
 import { hasPortPage, plainPath } from '../api/ports';
 import { onMac } from '../platform';
+import { playShortcut } from '../playShortcut';
 import { PackageCapabilities } from '../components/CapabilityReports';
 import { reportTexts } from '../api/reports';
 import { untrustedText } from '../api/socialMapping';
@@ -369,6 +370,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     });
     const primaryBusy = busy || planning || port.phase !== null;
     const primaryDisabled = primary?.kind === 'blocked' || primary?.kind === 'ready' || primary?.kind === 'playing' || primary?.kind === 'checking';
+    const canFocusPlay = primary?.kind === 'play' && !primaryBusy;
     const portJoinFailed = portPage && !!port.view && !port.view.status.session.running && port.view.status.session.kind === 'join' && port.view.status.session.join?.state === 'failed';
     // LX5, SD13: while a confirmed join moves the window, the page must not read "In your lobby".
     const portProgress = !portPage ? '' : port.phase === 'joining' ? portTexts.joining
@@ -431,6 +433,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
                 disabled={primaryDisabled || (primaryBusy && primary.kind !== 'stop')}
                 aria-busy={primary.kind === 'checking' || undefined}
+                aria-keyshortcuts={canFocusPlay ? playShortcut : undefined}
+                data-play-shortcut={canFocusPlay ? '' : undefined}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
                 onClick={onPrimary}>{primaryDisabled ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : canResumeSetup ? itemTexts.primary.resumeSetup : primaryLabel(primary)}</button>}
             {portAway && <button className="btn btn-play" disabled={port.phase !== null} onClick={port.actions.home}>{port.phase === 'switching' ? portTexts.goingHome : portTexts.home}</button>}
@@ -440,6 +444,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {canRemovePort && <button className="btn btn-danger" disabled={port.phase !== null} onClick={openPortRemove}>{itemTexts.secondary.remove}</button>}
             {canRemoveRelease && <button className="btn btn-danger" disabled={release.phase !== null} onClick={() => setReleaseRemoveOpen(true)}>{itemTexts.secondary.remove}</button>}
           </div>
+          {canFocusPlay && <p className="hint">{onMac() ? 'Option+4' : playShortcut} focuses Play.</p>}
           {(primary?.kind === 'blocked' || primary?.kind === 'ready') && <p className="package-blocked-reason" id={blockedReasonId}>{primary.reason}</p>}
           {canResumeSetup && <p className="hint">{itemTexts.primary.resumeSetupHint}</p>}
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}

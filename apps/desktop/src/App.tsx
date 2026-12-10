@@ -17,6 +17,7 @@ import { Create, Discover, MyGames } from './screens/CatalogScreens';
 import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { focusPackagePlay } from './playShortcut';
 import { backTarget, goBack, goTo, openPackage, openPage, pageFromName, pageNames, railSection, startRoute, type Page, type Route } from './router';
 export type { Page } from './router';
 const HowChecksScreen = lazy(() => import('./screens/HowChecksScreen').then(module => ({ default: module.HowChecksScreen })));
@@ -132,7 +133,11 @@ export function App({ api, scenarios, initial }: {
         const shortcut = (event: KeyboardEvent) => {
             if (!event.defaultPrevented && !event.repeat && !event.isComposing && event.altKey &&
                 !event.ctrlKey && !event.shiftKey && !event.metaKey && !document.querySelector('dialog[open]') &&
-                !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])'))) {
+                !(event.target instanceof Element && event.target.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"], [contenteditable]:not([contenteditable="false"])'))) {
+                if (event.code === 'Digit4' && focusPackagePlay(stage.current)) {
+                    event.preventDefault();
+                    return;
+                }
                 const section = event.code === 'Digit2' && features.friends ? 'shortcut-friends'
                     : event.code === 'Digit3' && features.friends && features.invites ? 'shortcut-invites'
                     : event.code === 'Digit1' ? 'stage' : null;
