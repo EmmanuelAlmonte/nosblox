@@ -143,34 +143,33 @@ export function jumpBackIn(catalog: LauncherPackage[], port?: PortTileStatus): L
     return installed.find(pkg => portKnown(pkg, port)?.session.running) ?? sortPackages(installed.filter(pkg => pkg.lastPlayedAt), 'played')[0] ?? installed[0] ?? catalog.find(pkg => pkg.featured) ?? catalog[0];
 }
 type GamesData = { catalog: LauncherPackage[]; games: Awaited<ReturnType<LauncherApi['detectGames']>> };
-export function MyGames({ api, revision, open, updates }: ScreenProps & { updates?: () => void }) {
+type LibraryFilterControls = {
+    setupFilter: LibrarySetupFilter;
+    setSetupFilter: (value: LibrarySetupFilter) => void;
+    platformFilter: LibraryPlatformFilter;
+    setPlatformFilter: (value: LibraryPlatformFilter) => void;
+};
+export function MyGames({ api, revision, open, updates, ...filters }: ScreenProps & { updates?: () => void } & LibraryFilterControls) {
     const [load, retry] = useLoad(async () => { const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]); return { catalog, games }; }, revision, { api, memo: 'library' });
     // Read on its own, so a slow or failed port-status never holds up or fails the screen.
     const port = usePortTile(api, revision, load.status === 'ready' ? load.data.catalog : null);
-    const [setupFilter, setSetupFilter] = useState<LibrarySetupFilter>('all');
-    const [platformFilter, setPlatformFilter] = useState<LibraryPlatformFilter>('all');
-    return <MyGamesContent load={load} retry={retry} open={open} updates={updates} port={port}
-        setupFilter={setupFilter} setSetupFilter={setSetupFilter} platformFilter={platformFilter} setPlatformFilter={setPlatformFilter}/>;
+    return <MyGamesContent load={load} retry={retry} open={open} updates={updates} port={port} {...filters}/>;
 }
 export function gameState(game: GamesData['games'][number]): { label: string; tone: TileTone } {
     return game.policy === 'mods-off' ? { label: 'Mods off', tone: 'warn' } : game.version === 'account' ? { label: 'Account', tone: 'plain' } : { label: 'Found', tone: 'plain' };
 }
 const librarySetupFilters = { all: 'All setup statuses', installed: 'Installed', setup: 'Ready to set up' } as const;
-type LibrarySetupFilter = keyof typeof librarySetupFilters;
+export type LibrarySetupFilter = keyof typeof librarySetupFilters;
 const libraryPlatformFilters = { all: 'All platforms', windows: 'Windows', macos: 'macOS', unknown: 'Platform not listed' } as const;
-type LibraryPlatformFilter = keyof typeof libraryPlatformFilters;
+export type LibraryPlatformFilter = keyof typeof libraryPlatformFilters;
 
-export function MyGamesContent({ load, retry, open, updates, port, setupFilter = 'all', setSetupFilter, platformFilter = 'all', setPlatformFilter }: Pick<ScreenProps, 'open'> & {
+export function MyGamesContent({ load, retry, open, updates, port, setupFilter = 'all', setSetupFilter, platformFilter = 'all', setPlatformFilter }: Pick<ScreenProps, 'open'> & Partial<LibraryFilterControls> & {
     load: import('../components/shared').LoadState<GamesData>;
     retry: () => void;
     /** Opens the Updates view (HX14). */
     updates?: () => void;
     /** BO2Rust's state for its tile (usePortTile). */
     port?: PortTileStatus;
-    setupFilter?: LibrarySetupFilter;
-    setSetupFilter?: (value: LibrarySetupFilter) => void;
-    platformFilter?: LibraryPlatformFilter;
-    setPlatformFilter?: (value: LibraryPlatformFilter) => void;
 }) {
     const data = load.status === 'ready' ? load.data : null;
     const packages = data?.catalog ?? [];

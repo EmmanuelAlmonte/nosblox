@@ -14,7 +14,7 @@ import { safeLaunchActive } from './theme/safeLaunch';
 import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { nav as diagNav, toast as diagToast } from './diag';
-import { Create, Discover, MyGames } from './screens/CatalogScreens';
+import { Create, Discover, MyGames, type LibraryPlatformFilter, type LibrarySetupFilter } from './screens/CatalogScreens';
 import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
@@ -94,6 +94,9 @@ export function App({ api, scenarios, initial }: {
     const [revision, setRevision] = useState(0);
     const [settingsRevision, setSettingsRevision] = useState(0);
     const [socialRevision, setSocialRevision] = useState(0);
+    // My Games unmounts on Details; keep its filters for Back in this window only.
+    const [librarySetup, setLibrarySetup] = useState<LibrarySetupFilter>('all');
+    const [libraryPlatform, setLibraryPlatform] = useState<LibraryPlatformFilter>('all');
     // `zap` is the tip paid from the player's own wallet. It opens only from a click on a Tip action:
     // no shortcut and no review parameter produces it.
     const [modal, setModal] = useState<'tip' | 'invite' | 'dev' | 'zap' | null>(initial?.modal ?? null);
@@ -178,7 +181,8 @@ export function App({ api, scenarios, initial }: {
     <KeepOpen api={api}/>
     <main id="stage" ref={stage} tabIndex={-1}><ErrorBoundary key={`${page}-${packageId}`} scope="screen"><Suspense fallback={<p role="status">Loading screen…</p>}>
       {page === 'home' && <Home api={api} revision={revision} open={open} online={summary.online} together={() => navigate('together')} discover={() => navigate('discover')}/>}
-      {page === 'games' && <MyGames api={api} revision={revision} open={open} updates={() => move(old => openPage(old, 'updates'))}/>}
+      {page === 'games' && <MyGames api={api} revision={revision} open={open} updates={() => move(old => openPage(old, 'updates'))}
+        setupFilter={librarySetup} setSetupFilter={setLibrarySetup} platformFilter={libraryPlatform} setPlatformFilter={setLibraryPlatform}/>}
       {page === 'updates' && <UpdatesScreen api={api} revision={revision} open={(id, next) => move(old => openPackage(old, id, false, next))} back={back} backLabel={pageNames[backTarget(route)]}/>}
       {page === 'discover' && <Discover api={api} revision={revision} open={open} howChecks={() => move(old => openPage(old, 'how-checks'))}/>}
       {page === 'together' && features.friends && <PlayTogether api={api} revision={revision + settingsRevision} inviteRevision={revision + settingsRevision + socialRevision} open={id => open(id)} notify={notify} settings={() => navigate('profile')} changed={() => setSocialRevision(n => n + 1)} tip={openZap}/>}

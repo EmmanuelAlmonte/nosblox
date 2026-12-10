@@ -83,7 +83,10 @@ describe('screens pass the port status to the BO2Rust tile', () => {
     it('My games reads the shared port status: Checking… until it arrives, then its state', () => {
         const api = new MockApi(0);
         remember(api, 'library', { catalog: [bo2], games: [] });
-        const render = () => renderToStaticMarkup(React.createElement(MyGames, { api, revision: 0, open: noop }));
+        const render = () => renderToStaticMarkup(React.createElement(MyGames, {
+            api, revision: 0, open: noop,
+            setupFilter: 'all', setSetupFilter: noop, platformFilter: 'all', setPlatformFilter: noop,
+        }));
         expect(render()).toContain('aria-label="Open Black Ops II · Rust port, Checking…"');
         remember(api, 'port-tile', inFriendsLobby());
         expect(render()).toContain('aria-label="Open Black Ops II · Rust port, Playing"');
