@@ -273,17 +273,20 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
      */
     const downloadFirst = async (reviewed: InstallPlan) => {
         if (!api.downloadFirst || !reviewed.digest || downloading) return;
+        const request = planRequest.current;
+        const current = () => mounted.current && planRequest.current === request;
         setDownloading(true);
         setDownloadError('');
         try {
             await api.downloadFirst(id, { confirmed: true, expectPlan: reviewed.digest, approveDownload: true });
+            if (!current()) return;
             const fresh = await api.planInstall(id);
-            if (!mounted.current) return;
+            if (!current()) return;
             // A consent screen the player closed meanwhile stays closed.
             setPlan(current => current === reviewed ? fresh : current);
             if (fresh.downloadApprovalRequired) setDownloadError(reportTexts.downloadNotDone);
         }
-        catch (e) { if (mounted.current) setDownloadError(messageOf(e)); }
+        catch (e) { if (current()) setDownloadError(messageOf(e)); }
         finally { if (mounted.current) setDownloading(false); }
     };
     const remove = () => {
@@ -394,7 +397,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             case 'review': return planError ? <div className="notice error" role="alert"><p>{planError}</p><button className="btn" onClick={() => void loadPlan()}>{stepTexts.install.tryAgain}</button></div>
                 : !plan ? <div className="state-box" role="status"><span className="loading-dot"/>{itemTexts.primary.planning}</div>
                     : <ConsentScreen plan={plan} mock={mockMode} pending={downloading} busy={busy} facts={facts} onHowChecks={howChecks}
-                        onAgree={agree} onGoBack={() => { setPlan(null); setSelected(null); }} onNotNow={closeSetup}
+                        onAgree={agree} onGoBack={() => { planRequest.current++; setPlan(null); setSelected(null); setDownloadError(''); }} onNotNow={closeSetup}
                         download={api.downloadFirst ? { start: () => void downloadFirst(plan), busy: downloading, error: downloadError } : undefined}/>;
             case 'install': return <div className="setup-install"><progress max="100" value={progress?.percent ?? 0} aria-label={itemTexts.progressLabel}/><p className="status-line" role="status">{progress?.message ?? stepTexts.install.running}</p></div>;
             case 'play': return <div className="setup-play"><p>{state === 'recovered' ? itemTexts.status.recovered : stepTexts.play.ready}</p>

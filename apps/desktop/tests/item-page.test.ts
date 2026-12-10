@@ -23,7 +23,7 @@ import { MockApi } from '../src/api/mock';
 import { PORT_ID } from '../src/api/ports';
 import { DEV_MODE_KEY } from '../src/devMode';
 import { catalogFixtures } from '../src/api/fixtures';
-import type { InstallPlan, LauncherPackage } from '../src/api/types';
+import type { DownloadResult, InstallPlan, LauncherPackage } from '../src/api/types';
 import packageScreenSource from '../src/screens/PackageScreen.tsx?raw';
 import consentSource from '../src/components/setup/ConsentScreen.tsx?raw';
 
@@ -160,6 +160,43 @@ describe('item page: opening it starts nothing', () => {
         expect(mounted!.find<{ plan: InstallPlan }>(ConsentScreen)?.plan.digest).toBe(fresh.digest);
         finishOld(realPlan()); await settle(); mounted!.render();
         expect(mounted!.find<{ plan: InstallPlan }>(ConsentScreen)?.plan.digest).toBe(fresh.digest);
+        expect(install).not.toHaveBeenCalled();
+    });
+    it.each(['failed', 'finished', 'failed in current review'])('keeps download feedback tied to its reviewed plan (%s)', async outcome => {
+        let finish!: (result: DownloadResult) => void;
+        let fail!: (error: Error) => void;
+        const downloadFirst = vi.fn(() => new Promise<DownloadResult>((resolve, reject) => { finish = resolve; fail = reject; }));
+        const api = Object.assign(new MockApi(0), { downloadFirst });
+        const pkg = await api.getPackage('skycraft');
+        const components = pkg.components.map(component => ({ ...component, verified: true, cached: true }));
+        const old = realPlan({ capabilityReports: {} });
+        const fresh = realPlan({ digest: '2'.repeat(64), downloadApprovalRequired: false });
+        const read = vi.spyOn(api, 'planInstall').mockResolvedValueOnce(old).mockResolvedValueOnce(fresh).mockResolvedValue(old);
+        const { install } = await screen({ state: 'fresh', gamePresent: true, components }, { api });
+        const consent = () => mounted!.find<Parameters<typeof ConsentScreen>[0]>(ConsentScreen)!;
+        mounted!.click(itemTexts.primary.resumeSetup); await settle(); mounted!.render(); await settle(); mounted!.render();
+        consent().download!.start();
+        expect(downloadFirst).toHaveBeenCalledExactlyOnceWith('skycraft', { confirmed: true, expectPlan: old.digest, approveDownload: true });
+
+        if (outcome === 'failed in current review') {
+            fail(new Error('PLAN_CHANGED: refresh the downloads'));
+            await settle(); mounted!.render();
+            expect(consent().plan.digest).toBe(old.digest);
+            expect(consent().download).toMatchObject({ busy: false, error: 'PLAN_CHANGED: refresh the downloads' });
+            expect(read).toHaveBeenCalledOnce();
+            expect(install).not.toHaveBeenCalled();
+            return;
+        }
+
+        mounted!.render(); mounted!.click(stepTexts.back(pkg.title)); mounted!.render();
+        mounted!.click(itemTexts.primary.resumeSetup); await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(consent().plan.digest).toBe(fresh.digest);
+        if (outcome === 'finished') finish({ package: 'skycraft', state: 'cached', cached: [] });
+        else fail(new Error('PLAN_CHANGED: an earlier download was refused'));
+        await settle(); mounted!.render();
+        expect(consent().plan.digest).toBe(fresh.digest);
+        expect(consent().download).toMatchObject({ busy: false, error: '' });
+        expect(read).toHaveBeenCalledTimes(2);
         expect(install).not.toHaveBeenCalled();
     });
 });
