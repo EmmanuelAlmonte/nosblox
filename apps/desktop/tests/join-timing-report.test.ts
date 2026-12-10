@@ -38,6 +38,10 @@ it('formats only actual numeric durations and identifies the date and measured s
     expect(report).toContain('| 1 | 0.13 s |');
     expect(report).toContain('| 2 | 2.10 s |');
     expect(report).toContain('native lobby confirmation');
+    expect(report).toContain('Latest successful join took 1975 ms longer than the previous one.');
+    expect(joinTimingMarkdown([1500, 1000], date)).toContain('500 ms less than the previous one.');
+    expect(joinTimingMarkdown([500, 500], date)).toContain('took the same time as the previous one.');
+    expect(joinTimingMarkdown([500, -1], date)).not.toContain('previous one');
     expect(report).toContain('Not measured here:');
     expect(report).not.toMatch(/\/private|NaN|Infinity|\bnsec\b/);
 });
@@ -64,4 +68,7 @@ it('previews the explicitly read snapshot and never copies it automatically', ()
     expect(writeText).not.toHaveBeenCalled();
     click('Refresh join times');
     expect(preview()).toBeUndefined();
+    read.mockReturnValue([750, 500, NaN]);
+    click('Refresh join times');
+    expect(render().some(el => el.props.children === 'Latest successful join took 250 ms less than the previous one.')).toBe(true);
 });

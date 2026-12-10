@@ -1,9 +1,21 @@
 import { useState } from 'react';
 
+const recentTimings = (timings: readonly number[]) => timings.filter(ms => Number.isSafeInteger(ms) && ms >= 0).slice(-8);
+
+function latestJoinComparison(measured: readonly number[]): string | null {
+    const latest = measured.at(-1);
+    const previous = measured.at(-2);
+    if (latest === undefined || previous === undefined) return null;
+    const difference = latest - previous;
+    return difference === 0 ? 'Latest successful join took the same time as the previous one.'
+        : `Latest successful join took ${Math.abs(difference)} ms ${difference > 0 ? 'longer' : 'less'} than the previous one.`;
+}
+
 /** A local playtest note from measured durations, not from diagnostics or invitation metadata. */
 export function joinTimingMarkdown(timings: readonly number[], date = new Date()): string {
-    const measured = timings.filter(ms => Number.isSafeInteger(ms) && ms >= 0).slice(-8);
+    const measured = recentTimings(timings);
     if (!measured.length) return '';
+    const comparison = latestJoinComparison(measured);
     return [
         '# BO2Rust Internet Join playtest',
         '',
@@ -15,6 +27,7 @@ export function joinTimingMarkdown(timings: readonly number[], date = new Date()
         '| --- | ---: |',
         ...measured.map((ms, index) => `| ${index + 1} | ${(ms / 1000).toFixed(2)} s |`),
         '',
+        ...(comparison ? [comparison, ''] : []),
         'Not measured here: invitation send time, network latency, failed joins, gameplay, or match results.',
     ].join('\n');
 }
@@ -56,16 +69,18 @@ export function InternetPlaytestPanel({ read }: { read?: () => readonly number[]
 export function JoinTimingReport({ read }: { read: () => readonly number[] }) {
     const [timings, setTimings] = useState<readonly number[] | null>(null);
     const [preview, setPreview] = useState('');
+    const comparison = timings && latestJoinComparison(timings);
     return <section aria-label="Internet join timing">
         <h3>Internet join timing</h3>
         <p>Time from dispatching Internet Join to getting lobby confirmation back. Includes local setup and signaling; it is not network latency or time since the invitation was sent.</p>
         <p className="hint">Successful BO2Rust joins only. Up to eight runs from this open launcher, oldest first. Nothing is written or sent.</p>
-        <button type="button" className="btn" onClick={() => { setTimings(read()); setPreview(''); }}>{timings === null ? 'Show recent join times' : 'Refresh join times'}</button>
+        <button type="button" className="btn" onClick={() => { setTimings(recentTimings(read())); setPreview(''); }}>{timings === null ? 'Show recent join times' : 'Refresh join times'}</button>
         {timings?.length === 0 && <p role="status">No successful Internet joins recorded in this launcher.</p>}
         {timings && timings.length > 0 && <>
             <ol aria-label="Successful join durations">
                 {timings.map((ms, index) => <li key={index}>{(ms / 1000).toFixed(2)} seconds</li>)}
             </ol>
+            {comparison && <p>{comparison}</p>}
             <button type="button" className="btn" onClick={() => setPreview(joinTimingMarkdown(timings))}>Preview Markdown playtest report</button>
         </>}
         {preview && <>
