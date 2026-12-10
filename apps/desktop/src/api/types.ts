@@ -346,6 +346,8 @@ export interface UpdateItem {
     /** Files of the listed pin whose hashes differ from what is installed. */
     changedFiles: number;
     revocationReason: string | null;
+    /** An exact installed hash or matched release explicitly named by the native Updates report. */
+    revocationScope?: { kind: 'hash'; sha256: string } | { kind: 'release' };
     steps: UpdateStep[];
     /** What is installed is a pinned release set-up (`installed.source` is `pinned-release`). */
     release: boolean;

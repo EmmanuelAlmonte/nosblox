@@ -43,6 +43,7 @@ describe('readUpdates', () => {
         expect(update.steps.map(step => step.command)).toEqual(['uninstall', 'plan', 'install']);
         expect(item('update-pending-review').pendingVersions).toEqual(['15.1']);
         expect(item('installed-pin-revoked').revocationReason).toBe('Example reason: the archive was replaced upstream.');
+        expect(item('installed-pin-revoked').revocationScope).toEqual({ kind: 'release' });
         // A port's rev stands in for a missing version.
         expect(item('up-to-date')).toMatchObject({ installedVersion: 'd60deaa7', listedVersion: '0.4.0' });
         expect(item('installed-pin-unknown')).toMatchObject({ title: null, listedVersion: null, steps: [] });
@@ -51,6 +52,27 @@ describe('readUpdates', () => {
         const value = updatesFixture() as { items: Record<string, unknown>[] };
         value.items[1]!.status = 'up-to-date-and-more';
         expect(readUpdates(value).items[1]!.status).toBe('installed-pin-unknown');
+    });
+    it('attributes a revoked file only to a canonical hash recorded for the same installed row', () => {
+        const value = updatesFixture() as { items: Record<string, unknown>[] };
+        const revoked = value.items.find(row => row.status === 'installed-pin-revoked')!;
+        const hash = '5e'.repeat(32);
+        const read = () => readUpdates(value).items.find(row => row.entry === revoked.entry)!;
+        const html = () => renderToStaticMarkup(React.createElement(UpdateRow, { item: read(), openable: true, open: () => {} }));
+        revoked.revocation = { sha256: hash, reason: 'A recorded archive was withdrawn.' };
+        expect(read().revocationScope).toEqual({ kind: 'hash', sha256: hash });
+        expect(html()).toContain(`<code>${hash}</code>`);
+        expect(html()).toContain('A recorded archive was withdrawn.');
+        for (const wrong of ['6a'.repeat(32), hash.toUpperCase(), 'bogus']) {
+            revoked.revocation = { sha256: wrong, reason: 'An unbound reason.' };
+            expect(read().revocationScope).toBeUndefined();
+            expect(html()).not.toContain(updateTexts.revokedHash);
+            expect(html()).not.toContain(updateTexts.revokedRelease);
+        }
+        revoked.revocation = { sha256: hash, reason: 'Stale revocation metadata.' };
+        revoked.status = 'up-to-date';
+        expect(html()).not.toContain('Stale revocation metadata.');
+        expect(html()).not.toContain(updateTexts.revokedHash);
     });
     it('keeps steps in their order and escapes control and direction characters from the JSON', () => {
         const value = updatesFixture() as { items: Record<string, unknown>[] };

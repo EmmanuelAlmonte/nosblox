@@ -46,11 +46,13 @@ export function UpdateRow({ item, openable, open }: { item: UpdateItem; openable
         <div className="update-head"><h2><bdi>{name}</bdi></h2><Badge kind={updateBadgeKind[item.status]}>{status.label}</Badge></div>
         <p>{status.description}</p>
         {item.revocationReason && <p className="warn-text"><bdi>{updateTexts.revokedReason(item.revocationReason)}</bdi></p>}
+        {item.revocationScope?.kind === 'release' && <p className="hint">{updateTexts.revokedRelease}</p>}
         {item.status === 'installed-pin-unknown' && item.message && <p className="hint"><bdi>{item.message}</bdi></p>}
         <dl className="update-versions">
             <div><dt>{updateTexts.installed}</dt><dd><bdi>{item.installedVersion ?? updateTexts.none}</bdi></dd></div>
             <div><dt>{updateTexts.listed}</dt><dd><bdi>{item.listedVersion ?? updateTexts.none}</bdi></dd></div>
             {item.pendingVersions.length > 0 && <div><dt>{updateTexts.notReviewed}</dt><dd><bdi>{item.pendingVersions.join(', ')}</bdi></dd></div>}
+            {item.revocationScope?.kind === 'hash' && <div><dt>{updateTexts.revokedHash}</dt><dd><code>{item.revocationScope.sha256}</code></dd></div>}
         </dl>
         {item.status === 'update-available' && item.changedFiles > 0 && <p className="hint">{updateTexts.changedFiles(item.changedFiles)}</p>}
         {item.interrupted && <p className="warn-text">{updateTexts.interrupted}</p>}

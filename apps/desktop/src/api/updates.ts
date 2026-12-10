@@ -30,6 +30,12 @@ function readItem(value: unknown): UpdateItem | null {
     const installed = object(item.installed);
     const current = item.current_pin === null ? {} : object(item.current_pin);
     const revocation = item.revocation === null ? {} : object(item.revocation);
+    const revoked = item.status === 'installed-pin-revoked' && Object.keys(revocation).length > 0;
+    const sha256 = revocation.sha256;
+    const revocationScope: UpdateItem['revocationScope'] = !revoked ? undefined
+        : typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) && array(installed.sha256).includes(sha256)
+            ? { kind: 'hash', sha256 }
+            : sha256 === null && installed.pin_state === 'revoked' ? { kind: 'release' } : undefined;
     return {
         entry,
         title: text(item.title, 64),
@@ -41,7 +47,8 @@ function readItem(value: unknown): UpdateItem | null {
         listedVersion: text(current.version, 64),
         pendingVersions: array(item.pending_updates).map(pending => text(object(pending).version, 64)).filter((version): version is string => version !== null),
         changedFiles: array(item.changed_artifacts).length,
-        revocationReason: Object.keys(revocation).length > 0 ? text(revocation.reason) ?? updateTexts.noReason : null,
+        revocationReason: revoked ? text(revocation.reason) ?? updateTexts.noReason : null,
+        ...(revocationScope ? { revocationScope } : {}),
         steps: array(item.steps).slice(0, MAX_STEPS).map(readStep).sort((a, b) => a.order - b.order),
         release: installed.source === 'pinned-release',
     };
@@ -74,6 +81,8 @@ export const updateTexts = {
     noReason: 'no reason recorded',
     changedFiles: (count: number) => count === 1 ? '1 file changes' : `${count} files change`,
     revokedReason: (reason: string) => `Reason: ${reason}`,
+    revokedHash: 'Revoked file SHA-256',
+    revokedRelease: 'This revocation applies to the installed version.',
     stepsTitle: 'Steps',
     interrupted: 'A change was interrupted. Repair it first.',
     openEntry: (title: string) => `Open ${title}`,
