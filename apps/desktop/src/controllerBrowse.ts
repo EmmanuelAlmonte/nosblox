@@ -1,10 +1,20 @@
 const sampleMs = 100;
-const targets = '.nav-rail .nav-list button.nav-item, #stage button.tile-open';
+const railTarget = '.nav-rail .nav-list button.nav-item';
+const detailsTarget = '#stage button.tile-open';
+const targets = `${railTarget}, ${detailsTarget}`;
 const editable = 'form, input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="dialog"]';
 const directions = [12, 13, 14, 15]; // Up, down, left, right in the standard mapping.
+const browseButtons = [0, ...directions]; // A (south) and the D-pad.
+const allowedRail = ['home', 'games', 'discover'] as const;
+type BrowsePage = (typeof allowedRail)[number];
+export type BrowseRoute = { kind: 'rail'; page: BrowsePage } | { kind: 'details'; id: string };
 
-/** D-pad browse focus only. No click, key synthesis, game input or persistence. */
-export function controllerBrowse(host: Window): () => void {
+export function isBrowsePage(page: string | null): page is BrowsePage {
+    return allowedRail.some(allowed => allowed === page);
+}
+
+/** D-pad focus and an explicit browse-only A route; never press a DOM control. */
+export function controllerBrowse(host: Window, browse: (intent: BrowseRoute) => void): () => void {
     if (typeof host.navigator?.getGamepads !== 'function') return () => {};
     const doc = host.document;
     const indexes = new Set<number>();
@@ -29,14 +39,15 @@ export function controllerBrowse(host: Window): () => void {
         neutral = false;
         clearMark();
     };
+    const blocked = () => !!doc.querySelector('dialog[open], [aria-modal="true"]') || !!doc.activeElement?.closest(editable);
+    const visible = (button: HTMLButtonElement) => button.isConnected &&
+        !button.matches(':disabled, [aria-disabled="true"]') &&
+        !button.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        !!button.getClientRects().length && host.getComputedStyle(button).visibility === 'visible';
     const move = (delta: -1 | 1) => {
+        if (blocked()) return;
         const active = doc.activeElement;
-        if (doc.querySelector('dialog[open], [aria-modal="true"]') || active?.closest(editable)) return;
-        const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>(targets)).filter(button =>
-            !button.matches(':disabled, [aria-disabled="true"]') &&
-            !button.closest('[hidden], [inert], [aria-hidden="true"]') &&
-            !!button.getClientRects().length && host.getComputedStyle(button).visibility === 'visible'
-        );
+        const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>(targets)).filter(visible);
         const index = buttons.findIndex(button => button === active);
         if (index < 0 && active && active !== doc.body && active !== doc.documentElement && active.id !== 'stage') return;
         const next = index >= 0 ? buttons[index + delta] : buttons.find(button => button.hasAttribute('aria-current')) ?? buttons[0];
@@ -48,6 +59,16 @@ export function controllerBrowse(host: Window): () => void {
             next.setAttribute('data-controller-focus', '');
         }
     };
+    const openFocused = () => {
+        if (!marked || marked !== doc.activeElement || blocked() || !visible(marked)) return;
+        const page = marked.getAttribute('data-controller-rail');
+        const id = marked.getAttribute('data-controller-details');
+        const route: BrowseRoute | null = marked.matches(railTarget) && isBrowsePage(page) ? { kind: 'rail', page }
+            : marked.matches(detailsTarget) && id && /^[a-z0-9-]{1,80}$/.test(id) ? { kind: 'details', id } : null;
+        if (!route) return;
+        clearMark();
+        browse(route);
+    };
     const tick = () => {
         if (!foreground()) { stop(); return; }
         const live = pads();
@@ -56,11 +77,13 @@ export function controllerBrowse(host: Window): () => void {
         const index = indexes.values().next().value;
         if (index === undefined) { stop(); return; }
         if (index !== previous) neutral = false;
-        const pressed = directions.filter(i => live[index]?.buttons[i]?.pressed);
+        const pressed = browseButtons.filter(i => live[index]?.buttons[i]?.pressed);
         if (pressed.length === 0) { neutral = true; return; }
         if (!neutral) return;
         neutral = false;
-        if (pressed.length === 1) move(pressed[0] === 12 || pressed[0] === 14 ? -1 : 1);
+        if (pressed.length !== 1) return;
+        if (pressed[0] === 0) openFocused();
+        else move(pressed[0] === 12 || pressed[0] === 14 ? -1 : 1);
     };
     const sync = () => {
         if (!foreground()) { stop(); return; }

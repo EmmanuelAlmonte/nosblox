@@ -45,7 +45,7 @@ export function EntryTile({ pkg, open, port }: { pkg: LauncherPackage; open: (id
     return <article className="tile">
         {pkg.games.length > 0 && pkg.games.every(game => Object.hasOwn(gameLookup, game)) ? <Cover games={pkg.games} port={pkg.kind === 'port'}/>
             : <div className="tile-art-fallback"><Thumbnail games={pkg.games} fallback={pkg.kind === 'port' ? 'RS' : 'SK'}/></div>}
-        <button type="button" className="tile-open" aria-label={`Open ${pkg.displayTitle}, ${state.label}`} onClick={() => open(pkg.id)}/>
+        <button type="button" className="tile-open" data-controller-details={pkg.id} aria-label={`Open ${pkg.displayTitle}, ${state.label}`} onClick={() => open(pkg.id)}/>
         <div className="tile-body">
             <TileText title={pkg.displayTitle} detail={`${pkg.kind === 'port' ? 'Rebuilt classic' : 'Mod'} · ${pkg.author}`}/>
             <span className="tile-state"><Badge kind={state.tone}>{state.label}</Badge></span>

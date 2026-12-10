@@ -50,7 +50,7 @@ Fixture tooling: Rust/Cargo **1.99.0**, Windows x64 MSVC; zip **8.6.0**, sevenz-
 
 ## Desktop controls
 
-On supported desktop webviews, the D-pad of a standard controller moves browse focus between the navigation rail and catalog cards. Use the keyboard or mouse to open them; the controller never clicks a launcher control.
+On supported desktop webviews, the D-pad of a standard controller moves focus between the navigation rail and catalog cards. A opens Home, My games, Discover, or the focused game's Details after using the D-pad. It never starts a game, joins a lobby, or operates other controls.
 
 ### Safe launch (appearance only)
 

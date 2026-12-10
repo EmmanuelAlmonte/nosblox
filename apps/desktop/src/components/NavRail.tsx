@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { features, mockMode } from '../features';
 import { navPages, pageNames, type NavPage, type Page } from '../router';
 import { onlineLabel, type SocialSummary } from './railSocial';
+import { isBrowsePage } from '../controllerBrowse';
 import './shell.css';
 // The left rail (hub redesign HX4, direction A). At narrow widths shell.css turns it into a top bar.
 
@@ -37,7 +38,7 @@ export function NavRail({ page, section, navigate, summary, openScenarios, mockL
             const invites = item === 'together' && summary.invites > 0 ? summary.invites : 0;
             const shortcut = item === 'games' ? 'Alt+1' : item === 'together' ? (features.invites ? 'Alt+2 Alt+3' : 'Alt+2') : undefined;
             const shortcutHint = item === 'games' ? 'Play: Alt/Option+1' : item === 'together' ? ('Friends: Alt/Option+2' + (features.invites ? ' · Invites: Alt/Option+3' : '')) : undefined;
-            return <li key={item}><button type="button" className="nav-item" aria-current={current} aria-keyshortcuts={shortcut} title={shortcutHint} onClick={() => navigate(item)}>
+            return <li key={item}><button type="button" className="nav-item" data-controller-rail={isBrowsePage(item) ? item : undefined} aria-current={current} aria-keyshortcuts={shortcut} title={shortcutHint} onClick={() => navigate(item)}>
                 {icons[item]}<span className="nav-label">{pageNames[item]}</span>
                 {invites > 0 && <span className="nav-count"><span aria-hidden="true">{invites}</span><span className="visually-hidden">, {invites} {invites === 1 ? 'invite' : 'invites'} waiting</span></span>}
             </button></li>;

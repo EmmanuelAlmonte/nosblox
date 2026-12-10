@@ -17,13 +17,22 @@ function fixture({ supported = true, present = false, front = true } = {}) {
         querySelectorAll: (): object[] => [rail, hidden, disabled, card],
     });
     const target = (kind: 'current' | 'hidden' | 'disabled' | 'card') => {
+        const data = new Map<string, string>();
+        if (kind === 'current') data.set('data-controller-rail', 'home');
+        if (kind === 'card') data.set('data-controller-details', 'demo-package');
         const button = {
+            data,
+            isConnected: true,
+            disabled: kind === 'disabled',
+            hidden: kind === 'hidden',
             click: vi.fn(),
             focus: vi.fn(() => { doc.activeElement = button; }),
-            getClientRects: () => kind === 'hidden' ? [] : [{}],
-            matches: () => kind === 'disabled',
+            getClientRects: (): object[] => button.hidden ? [] : [{}],
+            matches: (selector: string): boolean => selector.includes(':disabled') ? button.disabled
+                : kind === 'card' ? selector === '#stage button.tile-open' : selector === '.nav-rail .nav-list button.nav-item',
             closest: () => null,
             hasAttribute: () => kind === 'current',
+            getAttribute: (name: string) => data.get(name) ?? null,
             setAttribute: vi.fn(),
             removeAttribute: vi.fn(),
         };
@@ -43,9 +52,10 @@ function fixture({ supported = true, present = false, front = true } = {}) {
         getComputedStyle: () => ({ visibility: 'visible' }),
     });
     const event = (name: string) => host.dispatchEvent(Object.assign(new Event(name), { gamepad: gamepad() }));
-    const destroy = controllerBrowse(host as unknown as Window);
+    const browse = vi.fn();
+    const destroy = controllerBrowse(host as unknown as Window, browse);
     return {
-        doc, rail, hidden, disabled, card, getGamepads, destroy, home, editor,
+        doc, rail, hidden, disabled, card, getGamepads, destroy, home, editor, browse,
         button: (value: number | null) => { direction = value; vi.advanceTimersByTime(100); },
         advanceFocus: (value: boolean) => { focused = value; event(value ? 'focus' : 'blur'); },
         hide: (value: boolean) => { doc.visibilityState = value ? 'hidden' : 'visible'; doc.dispatchEvent(new Event('visibilitychange')); },
@@ -71,6 +81,65 @@ it('does not poll when unsupported, absent, or connected with an unknown mapping
     expect(dormant.getGamepads).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
     dormant.destroy();
+});
+
+it('A only opens a safe route on current controller-owned focus, never a button action', () => {
+    vi.useFakeTimers();
+    const f = fixture({ present: true });
+    const press = (button: number) => { f.button(null); f.button(button); };
+    press(0);
+    expect(f.browse).not.toHaveBeenCalled();
+    f.doc.activeElement = f.rail; // Focus reached by some other input does not authorize A.
+    press(0);
+    expect(f.browse).not.toHaveBeenCalled();
+    f.doc.activeElement = f.home;
+    press(13);
+    f.button(0); // Switching directly from D-pad to A without neutral isn't a fresh press.
+    expect(f.browse).not.toHaveBeenCalled();
+    f.rail.data.set('data-controller-rail', 'profile');
+    press(0);
+    expect(f.browse).not.toHaveBeenCalled();
+    f.rail.data.set('data-controller-rail', 'discover');
+    press(0); f.button(0);
+    expect(f.browse.mock.calls).toEqual([[{ kind: 'rail', page: 'discover' }]]);
+
+    press(13);
+    expect(f.card.focus).toHaveBeenCalledTimes(1);
+    f.card.disabled = true;
+    press(0);
+    f.card.disabled = false;
+    f.card.hidden = true;
+    press(0);
+    f.card.hidden = false;
+    f.modal(true);
+    press(0);
+    f.modal(false);
+    f.button(0);
+    f.doc.activeElement = f.editor;
+    press(0);
+    f.doc.dispatchEvent(new Event('focusout'));
+    f.doc.activeElement = f.card;
+    press(0);
+    expect(f.browse).toHaveBeenCalledTimes(1);
+    f.doc.activeElement = f.rail;
+    press(13);
+    f.card.data.set('data-controller-details', '../outside');
+    press(0);
+    expect(f.browse).toHaveBeenCalledTimes(1);
+    f.card.data.set('data-controller-details', 'demo-package');
+    press(0); f.button(0);
+    expect(f.browse.mock.calls).toEqual([[{ kind: 'rail', page: 'discover' }], [{ kind: 'details', id: 'demo-package' }]]);
+    f.doc.activeElement = f.rail;
+    press(13);
+    f.hide(true);
+    press(0);
+    f.hide(false);
+    f.button(0);
+    f.disconnect();
+    press(0);
+    expect(f.browse).toHaveBeenCalledTimes(2);
+    for (const item of [f.rail, f.hidden, f.disabled, f.card]) expect(item.click).not.toHaveBeenCalled();
+    f.destroy();
 });
 
 it('moves only browse focus from a preconnected standard pad, then suspends and cleans up', () => {

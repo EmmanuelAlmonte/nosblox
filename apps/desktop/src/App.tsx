@@ -89,7 +89,6 @@ export function App({ api, scenarios, initial }: {
     scenarios: ScenarioControl;
     initial?: InitialReview;
 }) {
-    useEffect(() => { if (!mockMode && typeof window !== 'undefined') return controllerBrowse(window); }, []);
     const [route, setRoute] = useState<Route>(() => startRoute(initialPage(initial?.page), initial?.packageId ?? 'skycraft'));
     const { page, packageId, autoPlay, flow } = route;
     const [revision, setRevision] = useState(0);
@@ -120,6 +119,12 @@ export function App({ api, scenarios, initial }: {
     const back = () => move(goBack);
     const openZap = (request: ZapRequest) => { setZapRequest(request); setModal('zap'); };
     const open = (id: string, play = false) => move(old => openPackage(old, id, play));
+    useEffect(() => {
+        if (!mockMode && typeof window !== 'undefined') return controllerBrowse(window, intent => {
+            if (intent.kind === 'rail') navigate(intent.page);
+            else open(intent.id, false);
+        });
+    }, []);
     const summary = useSocialSummary(api, revision + settingsRevision + socialRevision, page === 'together');
     useEffect(() => {
         const target = focusShortcut && page === 'together' && document.getElementById(focusShortcut.id);
