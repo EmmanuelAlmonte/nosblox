@@ -1239,6 +1239,20 @@ impl Ports {
     ) -> Result<String, String> {
         port_package(package)?;
         let path = port_folder(raw)?;
+        self.save_admitted_folder(package, kind, path)
+    }
+
+    fn relink_game_folder(&self, package: &str, raw: &str) -> Result<String, String> {
+        port_package(package)?;
+        let path = port_folder(raw)?;
+        let contract = queries::load(&self.bridge.catalog, package).map_err(core_error)?;
+        if !matches!(session::verify_content_folder(&contract, &path), Ok(true)) {
+            return Err("RELINK_UNVERIFIED: The required game files were not found in that folder. Your previous folder was not changed.".into());
+        }
+        self.save_admitted_folder(package, "gameDir", path)
+    }
+
+    fn save_admitted_folder(&self, package: &str, kind: &str, path: PathBuf) -> Result<String, String> {
         let _lock = SETTINGS_LOCK.lock().map_err(|_| io_error())?;
         // An unreadable settings file is replaced rather than blocking the fix.
         let mut folders = self.saved().unwrap_or_default();
@@ -2307,6 +2321,7 @@ pub(crate) async fn port_folder_set(
     kind: String,
     path: String,
     diag_op: Option<String>,
+    verify_relink: Option<bool>,
 ) -> Result<Response, String> {
     blocking(move || {
         setup_step(
@@ -2315,7 +2330,11 @@ pub(crate) async fn port_folder_set(
                 if kind == "source" { "source" } else { "game" }
             ),
             diag_op.as_deref(),
-            |ports| ports.set_folder(&package, &kind, &path),
+            |ports| match (verify_relink, kind.as_str()) {
+                (Some(true), "gameDir") => ports.relink_game_folder(&package, &path),
+                (Some(true), _) => Err("UNKNOWN_FOLDER: Only the game folder can be relinked".into()),
+                _ => ports.set_folder(&package, &kind, &path),
+            },
         )
     })
     .await

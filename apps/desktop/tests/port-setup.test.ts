@@ -236,10 +236,10 @@ describe('BO2Rust: Play first, test behind Developer mode', () => {
 });
 
 describe('BO2Rust page rules', () => {
-    it('game files found: names the folder in use and offers Change folder', () => {
+    it('game files found: names the folder in use and offers verified relinking', () => {
         const page = render({ status: cliStatus(), folders }, { selected: 'files' });
         expect(page).toContain('Using your Black Ops II files in <code>D:\\Games\\Black Ops II</code>');
-        expect(button(page, 'Change folder')).toEqual({ disabled: false });
+        expect(button(page, 'Relink moved folder')).toEqual({ disabled: false });
         expect(page).not.toContain('Choose folder…');
     });
     it('offers the system folder picker only when the host has one', () => {
@@ -519,6 +519,7 @@ describe('TauriApi: BO2Rust commands', () => {
         expect(await api.getPortStatus('bo2rust')).toEqual(cliStatus());
         expect(await api.getPortFolders('bo2rust')).toEqual(folders);
         await api.setPortFolder('bo2rust', 'gameDir', '  D:\\Games\\Black Ops II  ');
+        await api.setPortFolder('bo2rust', 'gameDir', 'E:\\Moved', undefined, true);
         expect(await api.pickPortFolder('bo2rust', 'gameDir')).toBe('/Users/you/Games/BO2');
         await expect(api.preparePort('bo2rust', { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
         await expect(api.launchPort('bo2rust', { confirmed: false })).rejects.toThrow('CONFIRMATION_REQUIRED');
@@ -537,6 +538,7 @@ describe('TauriApi: BO2Rust commands', () => {
             ['port_status', { package: 'bo2rust' }],
             ['port_folders_get', { package: 'bo2rust' }],
             ['port_folder_set', { package: 'bo2rust', kind: 'gameDir', path: 'D:\\Games\\Black Ops II' }],
+            ['port_folder_set', { package: 'bo2rust', kind: 'gameDir', path: 'E:\\Moved', verifyRelink: true }],
             ['port_folder_pick', { package: 'bo2rust', kind: 'gameDir' }],
             ['port_prepare', { package: 'bo2rust', confirmed: true, approveNative: false }],
             ['port_prepare', { package: 'bo2rust', confirmed: true, approveNative: true, approved: [['release/t6-session.exe', 1234567, 'a'.repeat(64)], ['release/t6-client.exe', 7654321, 'b'.repeat(64)]] }],

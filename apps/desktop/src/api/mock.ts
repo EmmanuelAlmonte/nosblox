@@ -150,9 +150,10 @@ export class MockApi extends MockSocialApi implements LauncherApi, ScenarioContr
     }
     async getPortFolders(id: string): Promise<PortFolders> { await this.read(); this.checkPort(id); return copy(this.portFolders); }
     /** Mock mode reads no folder; it only requires an absolute drive path without "..", like the host's first check. */
-    async setPortFolder(id: string, kind: PortFolderKind, path: string, _diagOp?: string): Promise<PortFolders> {
+    async setPortFolder(id: string, kind: PortFolderKind, path: string, _diagOp?: string, verifyRelink?: boolean): Promise<PortFolders> {
         await this.read();
         this.checkPort(id);
+        if (verifyRelink) throw new Error('RELINK_UNAVAILABLE: Folder checks require the desktop app.');
         const folder = typeof path === 'string' ? path.trim() : '';
         if (!/^[a-z]:[\\/]/i.test(folder) || /(^|[\\/])\.\.([\\/]|$)/.test(folder))
             throw new Error('PATH_REQUIRED: use the full path of the folder on this PC, starting with a drive letter such as C:\\');

@@ -502,7 +502,7 @@ export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
     getPortFolders(id: string): Promise<PortFolders>;
     /** Saves an absolute, existing local folder; the host refuses anything else. */
-    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string): Promise<PortFolders>;
+    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string, verifyRelink?: boolean): Promise<PortFolders>;
     /** Opens the system folder picker (macOS and Windows); null when the player cancels. Saves nothing. */
     pickPortFolder?(id: string, kind: PortFolderKind): Promise<string | null>;
     /**

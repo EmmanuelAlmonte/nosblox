@@ -160,10 +160,11 @@ export function sessionText(session: PortSession): string {
  * (macOS), and the typed field stays as the fallback. A picked folder is saved at once; the host
  * admits it, and port-status then says which files are missing, if any.
  */
-export function FolderField({ label, kind, initial, save, pick }: {
+export function FolderField({ label, kind, initial, save, pick, relink = false }: {
     label: string; kind: PortFolderKind; initial: string;
     save: (kind: PortFolderKind, path: string) => Promise<void>;
     pick?: (kind: PortFolderKind) => Promise<string | null>;
+    relink?: boolean;
 }) {
     const [value, setValue] = useState(initial);
     const [saving, setSaving] = useState(false);
@@ -184,13 +185,13 @@ export function FolderField({ label, kind, initial, save, pick }: {
         catch (e) { setError(portError(e).text); return; }
         if (picked === null) return;
         setValue(picked);
-        await submit(picked);
+        if (!relink) await submit(picked);
     };
     return <form className="port-folder" onSubmit={event => { event.preventDefault(); void submit(value); }}>
         <label className="field" htmlFor={id}>{label}</label>
         {pick && <div className="actions"><button className="btn btn-play" type="button" disabled={saving} onClick={() => void choose()}>Choose folder…</button></div>}
-        <div className="port-folder-row"><input id={id} value={value} placeholder={pathPlaceholder()} spellCheck={false} onChange={e => setValue(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{saving ? 'Saving…' : 'Save'}</button></div>
-        {pick && <p className="hint">Or type the folder and press Save.</p>}
+        <div className="port-folder-row"><input id={id} value={value} placeholder={pathPlaceholder()} spellCheck={false} onChange={e => setValue(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{relink ? (saving ? 'Checking…' : 'Check and relink') : (saving ? 'Saving…' : 'Save')}</button></div>
+        {relink ? <p className="hint">Checks for the minimum required game files before changing the folder. It doesn’t move files or verify file contents.</p> : pick && <p className="hint">Or type the folder and press Save.</p>}
         {error && <p className="error-text" role="alert">{error}</p>}
     </form>;
 }
@@ -216,7 +217,7 @@ export function portSetupSteps(view: PortView): SetupStep<PortStepKey>[] {
 }
 
 export interface PortActions {
-    saveFolder: (kind: PortFolderKind, path: string) => Promise<void>;
+    saveFolder: (kind: PortFolderKind, path: string, verifyRelink?: boolean) => Promise<void>;
     /** The system folder picker (macOS); absent where the host has none. */
     pickFolder?: (kind: PortFolderKind) => Promise<string | null>;
     /** Build confirms the pinned source build and its new outputs. */
@@ -272,16 +273,21 @@ export function PortPlayControls({ view, phase, devMode, blocked = false, play, 
  * The game files step: the folder in use (found by detection or chosen before) with Change, or
  * Locate when none is found. The check is port-status's: it names each missing file.
  */
-function GameFilesStep({ view, actions }: { view: PortView; actions: Pick<PortActions, 'saveFolder' | 'pickFolder'> }) {
+function GameFilesStep({ view, actions, repair }: { view: PortView; actions: Pick<PortActions, 'saveFolder' | 'pickFolder'>; repair: boolean }) {
     const { status, folders } = view;
     const found = status.content.gameDir !== null && status.content.missing.length === 0;
     const [changing, setChanging] = useState(false);
-    const field = <FolderField label="Black Ops II folder" kind="gameDir" initial={folders.gameDir ?? status.content.gameDir ?? ''} pick={actions.pickFolder}
+    const canRelink = !repair && (found || (folders.gameDir !== null && status.content.gameDir === null));
+    const relink = <FolderField key="relink" label="New Black Ops II folder" kind="gameDir" initial="" pick={actions.pickFolder} relink
+        save={async (kind, path) => { await actions.saveFolder(kind, path, true); setChanging(false); }}/>;
+    const change = changing ? relink : <div className="actions"><button className="btn" onClick={() => setChanging(true)}>Relink moved folder</button></div>;
+    const field = <FolderField key="setup" label="Black Ops II folder" kind="gameDir" initial={folders.gameDir ?? status.content.gameDir ?? ''} pick={actions.pickFolder}
         save={async (kind, path) => { await actions.saveFolder(kind, path); setChanging(false); }}/>;
     if (found) return <div className="req-text">
         <p>Using your Black Ops II files in <code>{plainPath(status.content.gameDir ?? '')}</code></p>
-        {changing ? field : <div className="actions"><button className="btn" onClick={() => setChanging(true)}>Change folder</button></div>}
+        {canRelink ? change : changing ? field : <div className="actions"><button className="btn" onClick={() => setChanging(true)}>Change folder</button></div>}
     </div>;
+    if (canRelink) return <div className="req-text"><p>The previously saved Black Ops II folder is no longer available.</p>{change}</div>;
     return <div className="req-text">
         {status.content.gameDir === null
             ? <><p>nosblox did not find Black Ops II on this PC. Locate your game files: the folder that holds <code>zone</code>.</p>
@@ -305,7 +311,7 @@ export function PortStepBody({ step, view, phase, devMode, facts, onHowChecks, a
     const busy = phase !== null;
     const done = Object.fromEntries(portSteps(view).map(item => [item.id, item.done])) as Record<PortStepId, boolean>;
     switch (step) {
-        case 'files': return <GameFilesStep view={view} actions={actions}/>;
+        case 'files': return <GameFilesStep view={view} actions={actions} repair={redo}/>;
         case 'built': return <div className="req-text">
             {phase === 'building' ? <p role="status">Building… This can take many minutes. You can keep using nosblox.</p>
                 : done.built && !(redo && folders.source !== null) ? <p>BO2Rust <code>{status.runtime.rev.slice(0, 8)}</code> is built.</p>
@@ -617,7 +623,7 @@ export function usePortSetup(api: LauncherApi, id: string, notify: Notify, enabl
         });
     };
     const actions: PortActions = {
-        saveFolder: async (kind, path) => { const op = act(`save-folder-${kind}`); await api.setPortFolder(id, kind, path, op); setProblem(null); setFailure(null); refresh(); },
+        saveFolder: async (kind, path, verifyRelink) => { const op = act(`save-folder-${kind}`); await api.setPortFolder(id, kind, path, op, verifyRelink); setProblem(null); setFailure(null); refresh(); },
         ...(api.pickPortFolder && hasFolderPicker() ? { pickFolder: (kind: PortFolderKind) => { act(`pick-folder-${kind}`); return api.pickPortFolder!(id, kind); } } : {}),
         build: () => { const op = act('build'); start('building', () => api.preparePort(id, { confirmed: true, diagOp: op })); },
         approve: outputs => { const op = act('approve'); start('approving', () => api.preparePort(id, { confirmed: true, approve: outputs, diagOp: op })); },

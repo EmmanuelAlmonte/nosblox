@@ -39,7 +39,7 @@ mod status;
 mod view;
 pub use status::{
     ContentStatus, HostStatus, PortStatus, RuntimeStatus, SessionPresence, port_readiness,
-    port_status, session_presence,
+    port_status, session_presence, verify_content_folder,
 };
 pub use view::{Lobby, LobbyPhase, LobbyPlayer};
 pub(crate) use view::{observed_connection, wait_for_observation};

@@ -3255,6 +3255,29 @@ fn direct_port_status_finds_steam_content_without_a_saved_folder() {
         chosen.canonicalize().unwrap()
     );
     assert_eq!(status["content"]["missing"].as_array().unwrap().len(), 2);
+
+    let moved = root.join("moved");
+    let zone = moved.join("zone").join("all");
+    fs::create_dir_all(&zone).unwrap();
+    ports
+        .set_folder(PORT_PACKAGE, "gameDir", game.to_str().unwrap())
+        .unwrap();
+    let prior = fs::read(ports.settings_path()).unwrap();
+    let rejected = ports
+        .relink_game_folder(PORT_PACKAGE, moved.to_str().unwrap())
+        .unwrap_err();
+    assert!(rejected.starts_with("RELINK_UNVERIFIED:"));
+    assert_eq!(fs::read(ports.settings_path()).unwrap(), prior);
+
+    fs::write(zone.join("common_mp.ff"), b"common").unwrap();
+    fs::write(zone.join("mp_raid.ff"), b"raid").unwrap();
+    ports
+        .relink_game_folder(PORT_PACKAGE, moved.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        ports.saved().unwrap().game_dir.as_deref(),
+        Some(moved.as_path())
+    );
 }
 
 #[test]

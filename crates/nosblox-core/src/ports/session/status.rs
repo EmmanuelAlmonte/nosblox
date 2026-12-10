@@ -85,21 +85,16 @@ pub fn port_readiness(
         .as_ref()
         .ok_or_else(|| Error::new("PORT_NOT_EXECUTABLE", "Not a port"))?;
     let layout = Layout::new(data_dir, &package.id)?;
-    let verify = port
-        .content_modes
-        .iter()
-        .find(|mode| mode.id == CONTENT_MODE)
-        .map(|mode| mode.verify_files.clone())
-        .unwrap_or_default();
+    let verify = content_markers(port);
     let content = match game_dir {
         None => ContentStatus {
             game_dir: None,
-            missing: verify,
+            missing: verify.to_vec(),
         },
         Some(dir) => {
             let missing = checked_game_dir(Some(dir))
-                .and_then(|root| content_missing(&root, &verify))
-                .unwrap_or(verify);
+                .and_then(|root| content_missing(&root, verify))
+                .unwrap_or_else(|_| verify.to_vec());
             ContentStatus {
                 game_dir: Some(dir.to_owned()),
                 missing,
@@ -138,6 +133,23 @@ pub fn port_readiness(
         prepared: prepared::status(&layout),
         session: SessionPresence::default(),
     })
+}
+
+fn content_markers(port: &Port) -> &[String] {
+    port.content_modes
+        .iter()
+        .find(|mode| mode.id == CONTENT_MODE)
+        .map_or(&[], |mode| mode.verify_files.as_slice())
+}
+
+/// Check only the declared minimum content files, not their bytes or runtime state.
+pub fn verify_content_folder(package: &Package, dir: &Path) -> Result<bool> {
+    let port = package
+        .port
+        .as_ref()
+        .ok_or_else(|| Error::new("PORT_NOT_EXECUTABLE", "Not a port"))?;
+    let verify = content_markers(port);
+    Ok(!verify.is_empty() && content_missing(&checked_game_dir(Some(dir))?, verify)?.is_empty())
 }
 
 /// Read the status owned by the session host without scanning runtime outputs.

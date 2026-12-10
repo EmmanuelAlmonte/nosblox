@@ -485,8 +485,8 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     getPortStatus(id: string): Promise<PortStatus> { return this.readPort('port_status', id, `port_status:${id}`); }
     getPortFolders(id: string): Promise<PortFolders> { return this.readPort('port_folders_get', id, `port_folders:${id}`); }
-    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string): Promise<PortFolders> {
-        return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', withOp({ package: id, kind, path: typeof path === 'string' ? path.trim() : '' }, diagOp)))();
+    setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string, verifyRelink?: boolean): Promise<PortFolders> {
+        return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', withOp({ package: id, kind, path: typeof path === 'string' ? path.trim() : '', ...(verifyRelink ? { verifyRelink: true } : {}) }, diagOp)))();
     }
     pickPortFolder(id: string, kind: PortFolderKind): Promise<string | null> {
         return this.invoke<{ path: string | null }>('port_folder_pick', { package: id, kind }).then(picked => picked.path);
