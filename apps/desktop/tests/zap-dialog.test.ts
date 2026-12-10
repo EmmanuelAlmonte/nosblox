@@ -469,6 +469,8 @@ describe('tip dialog: receipt and expiry', () => {
         vi.advanceTimersByTime(RECEIPT_POLL_MS); await settle(); mounted!.render();
         expect(count(calls, 'status')).toBe(2);
         expect(mounted!.html()).toContain('Receipt seen: reported by the recipient’s Lightning provider.');
+        expect(mounted!.button('Copy invoice')).toBeUndefined();
+        expect(mounted!.button('Open in wallet')).toBeUndefined();
         vi.advanceTimersByTime(RECEIPT_POLL_MS * 5); await settle(); mounted!.render();
         expect(count(calls, 'status')).toBe(2);
     });
@@ -487,6 +489,29 @@ describe('tip dialog: receipt and expiry', () => {
         vi.advanceTimersByTime(RECEIPT_POLL_MS * 3);
         expect(status).toHaveBeenCalledTimes(2);
         expect(mounted!.html()).toContain(zapTexts.receipt['receipt-seen']);
+    });
+    it('replaces the local expiry notice with a late provider-reported receipt without showing the invoice again', async () => {
+        vi.useFakeTimers();
+        let finish!: (state: ZapReceiptState) => void;
+        const status = vi.fn(() => new Promise<ZapReceiptState>(resolve => { finish = resolve; }));
+        await open(contact, fake({ invoice: { expiresAt: Math.floor(Date.now() / 1000) + 4 }, status }));
+        await toInvoice('Public zap');
+        vi.advanceTimersByTime(EXPIRY_TICK_MS); await settle(); mounted!.render();
+        expect(status).toHaveBeenCalledTimes(1);
+        expect(mounted!.html()).toContain(zapTexts.invoice.expired);
+        expect(mounted!.html()).toContain(zapTexts.receipt.waiting);
+        finish('receipt-seen'); await settle(); mounted!.render();
+        let html = mounted!.html();
+        expect(html).toContain(zapTexts.receipt['receipt-seen']);
+        expect(html).not.toContain(zapTexts.invoice.expired);
+        expect(html).not.toContain('lnbc5u1examplenotreal');
+        expect(mounted!.button('Copy invoice')).toBeUndefined();
+        expect(mounted!.button('Open in wallet')).toBeUndefined();
+        vi.advanceTimersByTime(RECEIPT_POLL_MS * 4); await settle(); mounted!.render();
+        html = mounted!.html();
+        expect(html).toContain(zapTexts.receipt['receipt-seen']);
+        expect(html).not.toContain(zapTexts.invoice.expired);
+        expect(status).toHaveBeenCalledTimes(1);
     });
     it('expects no receipt for a private tip and never asks for one', async () => {
         vi.useFakeTimers();

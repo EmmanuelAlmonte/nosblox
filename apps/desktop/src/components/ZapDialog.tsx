@@ -260,7 +260,9 @@ export function ZapDialog({ api, request, onClose }: {
             {current.example && <h3>{zapTexts.example}</h3>}
             {count > 1 && <h3>{zapTexts.invoice.heading(String(invoices.length), String(count))}</h3>}
             <p><b><bdi>{recipientName(recipients[invoices.length - 1]!)}</bdi> · {sats(current.amountSat)} sats</b></p>
-            {expired ? <p className="notice">{zapTexts.invoice.expired}</p> : <>
+            {/* Expiry only controls invoice availability. A reported receipt is
+                the final display state, not a claim that the wallet settled it. */}
+            {currentState === 'receipt-seen' ? null : expired ? <p className="notice">{zapTexts.invoice.expired}</p> : <>
                 <div className="qr-wrap zap-pay">
                     {current.qr ? <QrCode matrix={current.qr} label={current.example ? zapTexts.example : zapTexts.invoice.qrLabel} example={current.example === true}/> : <p className="notice">{lab ? zapTexts.lab.noQr : zapTexts.invoice.noQr}</p>}
                     <div><p>{lab ? zapTexts.lab.invoice : zapTexts.invoice.how}</p>
