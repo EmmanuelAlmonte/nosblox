@@ -157,8 +157,8 @@ export function sessionText(session: PortSession): string {
 
 /**
  * A folder the player chooses: "Choose folder…" opens the system picker where the host has one
- * (macOS), and the typed field stays as the fallback. A picked folder is saved at once; the host
- * admits it, and port-status then says which files are missing, if any.
+ * and the typed field stays as the fallback. A picked setup folder is saved at once. Relink waits
+ * for a separate confirmation of the current candidate.
  */
 export function FolderField({ label, kind, initial, save, pick, relink = false }: {
     label: string; kind: PortFolderKind; initial: string;
@@ -170,27 +170,53 @@ export function FolderField({ label, kind, initial, save, pick, relink = false }
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const id = useId();
+    const current = useRef({ value: initial, open: true, saving: false, revision: 0 });
+    useEffect(() => {
+        if (!relink) return;
+        const state = current.current;
+        state.open = true;
+        return () => { state.open = false; state.revision++; };
+    }, [relink]);
+    const update = (path: string) => {
+        if (relink) {
+            const state = current.current;
+            if (!state.open || state.saving) return;
+            state.value = path;
+            state.revision++;
+        }
+        setValue(path);
+    };
     const submit = async (path: string) => {
+        const state = current.current;
+        if (relink) {
+            if (!state.open || state.saving || state.value !== path || !path.trim()) return;
+            state.saving = true;
+            state.revision++;
+        }
         setSaving(true);
         setError('');
         try { await save(kind, path.trim()); }
-        catch (e) { setError(portError(e).text); }
-        finally { setSaving(false); }
+        catch (e) { if (!relink || state.open) setError(portError(e).text); }
+        finally { state.saving = false; if (!relink || state.open) setSaving(false); }
     };
     const choose = async () => {
         if (!pick) return;
+        const state = current.current;
+        if (relink && (!state.open || state.saving)) return;
+        const revision = ++state.revision;
+        const stillCurrent = () => !relink || (state.open && state.revision === revision);
         setError('');
         let picked: string | null;
         try { picked = await pick(kind); }
-        catch (e) { setError(portError(e).text); return; }
-        if (picked === null) return;
-        setValue(picked);
+        catch (e) { if (stillCurrent()) setError(portError(e).text); return; }
+        if (!stillCurrent() || picked === null) return;
+        update(picked);
         if (!relink) await submit(picked);
     };
     return <form className="port-folder" onSubmit={event => { event.preventDefault(); void submit(value); }}>
         <label className="field" htmlFor={id}>{label}</label>
         {pick && <div className="actions"><button className="btn btn-play" type="button" disabled={saving} onClick={() => void choose()}>Choose folder…</button></div>}
-        <div className="port-folder-row"><input id={id} value={value} placeholder={pathPlaceholder()} spellCheck={false} onChange={e => setValue(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{relink ? (saving ? 'Checking…' : 'Check and relink') : (saving ? 'Saving…' : 'Save')}</button></div>
+        <div className="port-folder-row"><input id={id} value={value} placeholder={pathPlaceholder()} spellCheck={false} disabled={relink && saving} onChange={e => update(e.target.value)}/><button className="btn" type="submit" disabled={saving || !value.trim()}>{relink ? (saving ? 'Checking…' : 'Check and relink') : (saving ? 'Saving…' : 'Save')}</button></div>
         {relink ? <p className="hint">Checks for the minimum required game files before changing the folder. It doesn’t move files or verify file contents.</p> : pick && <p className="hint">Or type the folder and press Save.</p>}
         {error && <p className="error-text" role="alert">{error}</p>}
     </form>;

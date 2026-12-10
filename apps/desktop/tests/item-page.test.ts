@@ -17,7 +17,7 @@ import { canDownloadFirst, consentView, installConfirmation } from '../src/compo
 import { installSteps } from '../src/components/setup/steps';
 import { consentTexts, itemTexts, stepTexts } from '../src/components/setup/setupTexts';
 import { packageExtraTexts } from '../src/components/setup/packageConfig';
-import { PortFailureNotice, PortSection } from '../src/components/PortSetup';
+import { FolderField, PortFailureNotice, PortSection } from '../src/components/PortSetup';
 import { Dialog } from '../src/components/shared';
 import { checkStrings, deriveCheckFacts } from '../src/components/checks/checkFacts';
 import { MockApi } from '../src/api/mock';
@@ -548,6 +548,33 @@ describe('the stepper', () => {
 });
 
 describe('BO2Rust on the item page', () => {
+    it('keeps explicit relink on the currently entered folder when an older picker or submit arrives', async () => {
+        let pickResult!: (value: string | null) => void;
+        const pick = vi.fn(() => new Promise<string | null>(resolve => { pickResult = resolve; }));
+        const save = vi.fn(async () => {});
+        mounted = mount(() => React.createElement(FolderField, {
+            label: 'New game folder', kind: 'gameDir', initial: '', save, pick, relink: true,
+        }));
+        const type = (value: string) => (mounted!.find<{ onChange: (event: unknown) => void }>('input')!.onChange)({ target: { value } });
+        const submit = () => mounted!.find<{ onSubmit: (event: unknown) => void }>('form')!.onSubmit;
+        type('C:/old candidate'); mounted.render();
+        const obsolete = submit();
+        mounted.click('Choose folder…');
+        type('C:/new candidate'); mounted.render();
+        pickResult('C:/late picker value');
+        await settle(); mounted.render();
+        expect(mounted.find<{ value: string }>('input')?.value).toBe('C:/new candidate');
+        expect(save).not.toHaveBeenCalled();
+        obsolete({ preventDefault() {} });
+        expect(save).not.toHaveBeenCalled();
+        submit()({ preventDefault() {} });
+        await settle(); mounted.render();
+        expect(save).toHaveBeenCalledExactlyOnceWith('gameDir', 'C:/new candidate');
+        const detached = submit();
+        mounted.unmount();
+        detached({ preventDefault() {} });
+        expect(save).toHaveBeenCalledTimes(1);
+    });
     async function port(scenario: Parameters<MockApi['setPortScenario']>[0]) {
         const api = new MockApi(0);
         api.setPortScenario(scenario);
