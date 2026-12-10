@@ -40,6 +40,12 @@ export function useComponentSetup({ api, components, enabled, resetKey }: { api:
     const [checking, setChecking] = useState(false);
     const [manualPath, setManualPath] = useState('');
     const [manualError, setManualError] = useState('');
+    const [manualArchiveMatch, setManualArchiveMatch] = useState<string | null>(null);
+    const archiveView = useRef(0);
+    useEffect(() => {
+        setManualArchiveMatch(null);
+        return () => { archiveView.current++; };
+    }, [enabled, resetKey]);
     if (key !== resetKey) {
         setKey(resetKey);
         setUpdates({});
@@ -147,12 +153,17 @@ export function useComponentSetup({ api, components, enabled, resetKey }: { api:
     const checkManual = async () => {
         const path = manualPath.trim();
         if (!path || checking) return;
+        const view = archiveView.current;
+        setManualArchiveMatch(null);
         setChecking(true);
         setManualError('');
         try {
             const component = await api.importComponentFile(path);
             if (!mounted.current) return;
             applyComponent(component);
+            if (view === archiveView.current && component.verified && component.cached === true && latest.current.merged.some(required => required.id === component.id)) {
+                setManualArchiveMatch(component.id);
+            }
             setManualPath('');
             setAnnouncement(`${shortName(component)} file checked.`);
         }
@@ -164,7 +175,7 @@ export function useComponentSetup({ api, components, enabled, resetKey }: { api:
         }
     };
     return {
-        components: merged, missing, found, diagnoses, searched, watch, watchError, enabled, announcement, opened, pageErrors, hover, dropErrors, checking, manualPath, manualError,
+        components: merged, missing, found, diagnoses, searched, watch, watchError, enabled, announcement, opened, pageErrors, hover, dropErrors, checking, manualPath, manualError, manualArchiveMatch,
         restart: () => setRound(n => n + 1), get, checkManual, setManualPath,
     };
 }
@@ -216,7 +227,7 @@ export function ComponentRows({ setup, disabled }: { setup: Pick<ComponentSetup,
 }
 
 /** Drop hint, watch status, other files found, where nosblox looks, the manual path box and the live status. */
-export function ComponentSetupExtras({ setup }: { setup: Omit<ComponentSetup, 'get'> }) {
+export function ComponentSetupExtras({ setup }: { setup: Omit<ComponentSetup, 'get' | 'manualArchiveMatch'> }) {
     const missing = setup.missing.length > 0;
     const others = setup.diagnoses.filter(d => d.component === null || !setup.components.some(c => c.id === d.component));
     return <div className="setup-extras">

@@ -11,6 +11,7 @@ import { pendingDiag, resetDiag } from '../src/diag';
 import { PackageScreen, itemPrimary } from '../src/screens/PackageScreen';
 import { focusPackagePlay } from '../src/playShortcut';
 import { ConsentScreen } from '../src/components/setup/ConsentScreen';
+import { ComponentSetupExtras } from '../src/components/ComponentSetup';
 import { SetupStepper, currentStep } from '../src/components/setup/SetupStepper';
 import { canDownloadFirst, consentView, installConfirmation } from '../src/components/setup/consent';
 import { installSteps } from '../src/components/setup/steps';
@@ -143,6 +144,26 @@ describe('item page: opening it starts nothing', () => {
         expect(plan).not.toHaveBeenCalled();
         expect(install).not.toHaveBeenCalled();
         expect(launch).not.toHaveBeenCalled();
+    });
+    it('keeps the exact manually verified component visible when Files advances to Review', async () => {
+        const api = new MockApi(0);
+        const pkg = await api.getPackage('skycraft');
+        const target = pkg.components.at(-1)!;
+        const components = pkg.components.map(component => ({ ...component, verified: component.id !== target.id, cached: component.id !== target.id }));
+        vi.spyOn(api, 'scanComponents').mockResolvedValue({ components: [], diagnoses: [], searched: [] });
+        vi.spyOn(api, 'planInstall').mockResolvedValue(realPlan());
+        const imported = vi.spyOn(api, 'importComponentFile').mockResolvedValue({ ...target, verified: true, cached: true });
+        const { install } = await screen({ state: 'fresh', gamePresent: true, components }, { api });
+        mounted!.click(itemTexts.primary.resumeSetup); mounted!.render();
+        const files = () => mounted!.find<Parameters<typeof ComponentSetupExtras>[0]>(ComponentSetupExtras)!.setup;
+        const localPath = 'C:\\Fixture\\selected-archive.7z';
+        files().setManualPath(localPath); mounted!.render();
+        await files().checkManual(); await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(mounted!.find<{ current: string }>(SetupStepper)?.current).toBe('review');
+        expect(text(mounted!.tree())).toContain(`Archive verified for ${target.name ?? target.title}.`);
+        expect(text(mounted!.tree())).not.toContain(localPath);
+        expect(imported).toHaveBeenCalledExactlyOnceWith(localPath);
+        expect(install).not.toHaveBeenCalled();
     });
     it('resumes with a new plan and ignores the older request from a closed review', async () => {
         const api = new MockApi(0);

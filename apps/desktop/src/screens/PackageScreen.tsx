@@ -300,6 +300,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     };
     const steps = pkg && !portPage && !releasePage ? installSteps({ ...pkg, state: state ?? pkg.state }) : [];
     const step = currentStep(steps, selected);
+    const checkedArchive = step?.id === 'review' && setupOpen
+        ? pkg?.components.find(component => component.id === setup.manualArchiveMatch && component.verified && component.cached) : undefined;
     // The consent step reads the plan when the player reaches it; opening the page reads nothing.
     useEffect(() => {
         if (setupOpen && step?.id === 'review' && !plan && !planning && !planError && !busy) void loadPlan();
@@ -426,7 +428,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
         {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} onOpenStep={setPortSelected} facts={facts} onHowChecks={howChecks}/>
             : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
-            : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}{launchTimeline}</SetupStepper>}
+            : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>
+                {checkedArchive && <p className="status-line" role="status">Archive verified for {checkedArchive.name ?? checkedArchive.title}.</p>}
+                {stepBody(step.id)}{launchTimeline}</SetupStepper>}
     </>}
     {pkg && !setupOpen && <>
       <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port' && !pkg.release} lazy={false}/></div>
