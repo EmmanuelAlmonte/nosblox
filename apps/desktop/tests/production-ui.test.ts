@@ -33,6 +33,39 @@ afterEach(() => {
 const app = (App: Awaited<ReturnType<typeof modules>>['App'], page: string, modal: 'tip' | 'invite' | null = null) => renderToStaticMarkup(React.createElement(App, {
     api, scenarios: { setScenario: noop }, initial: { page: page as never, packageId: 'skycraft', scenario: 'fresh', review: 'normal', modal },
 }));
+it('renders the native launcher surfaces with no installed games or packages', async () => {
+    const { App, HomeContent, DiscoverContent, MyGamesContent } = await modules(true);
+    const { TauriApi } = await import('../src/api/tauri');
+    const { primaryAction } = await import('../src/api/policy');
+    const responses: Record<string, unknown> = {
+        catalog_list: [{ id: 'skycraft', version: '0.1.2', repo: 'https://github.com/chasmlol/SkyCraft', artifacts: [], passthrough: {} }],
+        games_detect: { games: [], minecraft_java: { registered: false } },
+        components_list: { components: [] },
+        status: [],
+    };
+    const invoke = vi.fn(async (command: string) => {
+        if (!Object.hasOwn(responses, command)) throw new Error('Unexpected fixture command');
+        return responses[command];
+    });
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+    const native = new TauriApi();
+    const [catalog, games] = await Promise.all([native.listCatalog(), native.detectGames()]);
+    expect(games).toEqual([]);
+    expect(catalog).toHaveLength(1);
+    expect(primaryAction(catalog[0]!)).toMatchObject({ kind: 'get-game' });
+    const common = { open: noop, retry: noop };
+    const load = { status: 'ready' as const, data: catalog };
+    const home = renderToStaticMarkup(React.createElement(HomeContent, { ...common, load, online: null, together: noop, discover: noop }));
+    const discover = renderToStaticMarkup(React.createElement(DiscoverContent, { ...common, load }));
+    const inventory = renderToStaticMarkup(React.createElement(MyGamesContent, { ...common, load: { status: 'ready', data: { catalog, games } } }));
+    expect(home).toContain('class="home"');
+    expect(home).not.toContain('btn-play');
+    expect(discover).toContain('SkyCraft');
+    expect(inventory).toContain('No games found.');
+    expect(inventory).toContain('Nothing installed yet.');
+    expect(app(App, 'profile')).toContain('Profile</h1>');
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(Object.keys(responses).sort());
+});
 // verification-and-tips.md 3.10: the tip paid from the player's own wallet is on in the desktop
 // app, and it does not turn the mock payment preview (NWC, phone, caps, routing) on with it.
 describe('zap tips leave the mock payment preview off in the desktop app', () => {
