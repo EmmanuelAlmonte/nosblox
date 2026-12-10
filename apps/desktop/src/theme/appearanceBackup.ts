@@ -13,6 +13,9 @@ export function readAppearanceBackup(text: string): AppearanceBackup | null {
         const value: unknown = JSON.parse(text);
         if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
         if (Object.keys(value).sort().join(',') !== 'textScale,theme,version') return null;
+        // The allowed document is flat. JSON.parse collapses duplicate keys;
+        // count real member separators (not colons inside a quoted string).
+        if (text.match(/"(?:\\[\s\S]|[^"\\])*"|:/g)?.filter(token => token === ':').length !== 3) return null;
         const { version, theme, textScale } = value as Record<string, unknown>;
         const appearance = themeChoices.find(choice => choice === theme);
         const size = textScales.find(choice => choice === textScale);

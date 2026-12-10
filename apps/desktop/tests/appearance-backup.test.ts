@@ -11,6 +11,11 @@ vi.mock('react', async importOriginal => ({
         if (!(slot in hooks.values)) hooks.values[slot] = initial;
         return [hooks.values[slot], (next: T) => { hooks.values[slot] = next; }];
     },
+    useRef: <T,>(initial: T) => {
+        const slot = hooks.cursor++;
+        if (!(slot in hooks.values)) hooks.values[slot] = { current: initial };
+        return hooks.values[slot];
+    },
 }));
 function elements(node: unknown): ReactElement<Record<string, unknown>>[] {
     if (Array.isArray(node)) return node.flatMap(elements);
@@ -31,6 +36,10 @@ it('allows only the versioned theme and scale, ignoring no extra fields', () => 
         safe + ' '.repeat(512),
         'not JSON',
     ]) expect(readAppearanceBackup(invalid)).toBeNull();
+});
+
+it('rejects even escaped duplicate backup keys instead of selecting a conflicting value', () => {
+    expect(readAppearanceBackup(String.raw`{"version":1,"theme":"dark","th\u0065me":"light","textScale":115}`)).toBeNull();
 });
 
 it('previews without writing to the clipboard and applies only the reviewed backup', async () => {
@@ -62,4 +71,31 @@ it('previews without writing to the clipboard and applies only the reviewed back
     await Promise.resolve();
     expect(apply).toHaveBeenCalledExactlyOnceWith({ version: 1, theme: 'light', textScale: 115 });
     expect(button('Apply appearance backup')).toBeUndefined();
+});
+
+it('cannot apply an outdated review after a new paste or start two restores from one review', async () => {
+    let done!: (saved: boolean) => void;
+    const apply = vi.fn(() => new Promise<boolean>(resolve => { done = resolve; }));
+    const render = () => { hooks.cursor = 0; return elements(AppearanceBackupPanel({ theme: 'dark', apply })); };
+    const button = (name: string) => render().find(el => el.type === 'button' && el.props.children === name)!.props.onClick as () => void;
+    const paste = (value: string) => {
+        const handler = render().find(el => el.type === 'textarea' && !el.props.readOnly)!.props.onChange as (event: unknown) => void;
+        handler({ target: { value } });
+    };
+    paste(formatAppearanceBackup('light', 115));
+    button('Review backup')();
+    const stale = button('Apply appearance backup');
+    paste(formatAppearanceBackup('dark', 130));
+    stale();
+    expect(apply).not.toHaveBeenCalled();
+    button('Review backup')();
+    const applyCurrent = button('Apply appearance backup');
+    vi.stubGlobal('window', { __TAURI__: {}, __NOSBLOX_SAFE_LAUNCH__: true });
+    applyCurrent();
+    expect(apply).not.toHaveBeenCalled();
+    vi.stubGlobal('window', {});
+    applyCurrent(); applyCurrent();
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ version: 1, theme: 'dark', textScale: 130 });
+    done(true);
+    await Promise.resolve();
 });
