@@ -198,6 +198,36 @@ describe('tip dialog: nothing reaches a provider before Continue', () => {
 });
 
 describe('tip dialog: amount, mode and review', () => {
+    it('keeps the confirmation tied to the submitted mode and comment when a review response is delayed', async () => {
+        let finish!: (result: Awaited<ReturnType<TipApi['review']>>) => void;
+        const review = vi.fn(() => new Promise<Awaited<ReturnType<TipApi['review']>>>(resolve => { finish = resolve; }));
+        const api = fake({ review });
+        await open(contact, api);
+        await step('Continue');
+        mounted!.click('Private tip');
+        mounted!.comment('Submitted comment');
+        mounted!.render();
+        const queuedModeEdit = mounted!.button('Public zap')!.props.onClick as () => void;
+        mounted!.click('Review tip');
+        mounted!.render();
+        expect(mounted!.html().match(/<fieldset disabled="">/g)).toHaveLength(2);
+        expect(mounted!.html()).toContain('<textarea maxLength="280" rows="2" disabled=""');
+        // Exercise already queued callbacks as well as the displayed busy guard.
+        queuedModeEdit();
+        mounted!.comment('New draft comment');
+        finish({ shares: [{ recipientIndex: 0, amountSat: 500 }] });
+        await settle(); mounted!.render();
+        expect(api.zap.review).toHaveBeenCalledExactlyOnceWith({
+            sessionId: 'fake-session', totalSat: 500, comment: 'Submitted comment', mode: 'private',
+        });
+        expect(mounted!.html()).toContain('Recorded as: Private tip');
+        expect(mounted!.html()).toContain('Submitted comment');
+        expect(mounted!.html()).not.toContain('New draft comment');
+        expect(mounted!.html()).toContain(zapTexts.disclosure.private);
+        expect(api.zap.prepare).not.toHaveBeenCalled();
+        await step('Confirm and get invoice');
+        expect(api.zap.prepare).toHaveBeenCalledExactlyOnceWith('fake-session', 0);
+    });
     it('chooses no mode for the player and reviews only with a mode and a valid amount', async () => {
         const { api } = await open();
         await step('Continue');

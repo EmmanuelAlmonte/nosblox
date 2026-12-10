@@ -67,7 +67,8 @@ export function ZapDialog({ api, request, onClose }: {
     const [amount, setAmount] = useState('500');
     const [comment, setComment] = useState('');
     const [mode, setMode] = useState<ZapMode | null>(null);
-    const [shares, setShares] = useState<ZapShare[] | null>(null);
+    const [checked, setChecked] = useState<{ shares: ZapShare[]; mode: ZapMode; comment: string } | null>(null);
+    const shares = checked?.shares ?? null;
     const [invoices, setInvoices] = useState<ZapInvoice[]>([]);
     /** Set by the first invoice request, whatever its result: the backend fixes the review from then on (3.9). */
     const [prepareTried, setPrepareTried] = useState(false);
@@ -161,9 +162,10 @@ export function ZapDialog({ api, request, onClose }: {
     });
     const review = () => run(async () => {
         if (!session || !mode) return;
-        const result = await api.zap.review({ sessionId: session.sessionId, totalSat: Number(amount), comment, mode });
+        const submitted = { sessionId: session.sessionId, totalSat: Number(amount), comment, mode };
+        const result = await api.zap.review(submitted);
         if (result.shares.length !== session.recipients.length) throw new Error('share count changed');
-        if (live.current) setShares(result.shares);
+        if (live.current) setChecked({ shares: result.shares, mode: submitted.mode, comment: submitted.comment });
     });
     /** One invoice for the next recipient in order. A later failure stops the split where it is. */
     const prepare = async () => {
@@ -222,35 +224,35 @@ export function ZapDialog({ api, request, onClose }: {
 
         {session && resolved && !shares && <>
             <ZapRecipients recipients={recipients} ranges={ranges}/>
-            <fieldset><legend>{count > 1 ? 'Total in sats, split by weight' : 'Amount in sats'}</legend>
+            <fieldset disabled={busy}><legend>{count > 1 ? 'Total in sats, split by weight' : 'Amount in sats'}</legend>
                 <div className="amounts">{[100, 500, 1000, 5000].map(n => <button key={n} aria-pressed={amount === String(n)} onClick={() => setAmount(String(n))}>{sats(n)}</button>)}</div>
                 <label className="field">Custom amount<input inputMode="numeric" value={amount} onChange={e => setAmount(e.target.value)} aria-invalid={!!validation} aria-describedby="zap-amount-error"/></label>
                 <span id="zap-amount-error" className="error-text">{validation}</span>
             </fieldset>
-            <label className="field">Comment <span className="hint">Optional · {limit} characters</span><textarea value={comment} maxLength={MAX_COMMENT} rows={2} disabled={limit === 0} aria-invalid={commentTooLong} onChange={e => setComment(e.target.value)}/></label>
+            <label className="field">Comment <span className="hint">Optional · {limit} characters</span><textarea value={comment} maxLength={MAX_COMMENT} rows={2} disabled={busy || limit === 0} aria-invalid={commentTooLong} onChange={e => setComment(e.target.value)}/></label>
             {mode === 'private' && limit === 0 && <p className="hint">{zapTexts.commentOff}</p>}
             {mode === 'private' && limit > 0 && limit < MAX_COMMENT && <p className="hint">{zapTexts.commentLimit(String(limit))}</p>}
             {commentTooLong && <p className="error-text">{zapTexts.errors.ZAP_COMMENT_TOO_LONG}</p>}
-            <fieldset><legend>How it is recorded</legend>
+            <fieldset disabled={busy}><legend>How it is recorded</legend>
                 <div className="seg">{modeOrder.map(m => <button key={m} disabled={!resolved.modes.includes(m)} aria-pressed={mode === m} onClick={() => chooseMode(m)}>{zapTexts.modes[m].label}<span>{zapTexts.modes[m].hint}</span></button>)}</div>
             </fieldset>
             {resolved.modes.length < modeOrder.length && <p className="hint">{zapTexts.modeOff}</p>}
             <div className="actions"><button className="btn btn-zap-solid" disabled={busy || !!validation || commentTooLong || !mode} onClick={() => void review()}>{busy ? 'Checking…' : 'Review tip'}</button><button className="btn" onClick={onClose}>Cancel</button></div>
         </>}
 
-        {session && resolved && shares && mode && !current && <>
+        {session && resolved && checked && !current && <>
             <h3>Check this tip</h3>
-            <ZapRecipients recipients={recipients} ranges={ranges} shares={shares}/>
+            <ZapRecipients recipients={recipients} ranges={ranges} shares={checked.shares}/>
             <div className="confirm-box">
-                <div>Total: <b>{sats(shares.reduce((sum, share) => sum + share.amountSat, 0))} sats</b>{count > 1 && ` to ${count} recipients, one invoice each`}</div>
-                <div>Recorded as: {zapTexts.modes[mode].label}</div>
-                <div>Comment: {comment ? <bdi>{comment}</bdi> : 'No comment'}</div>
-                <Disclosure mode={mode} recipients={recipients} shares={shares}/>
+                <div>Total: <b>{sats(checked.shares.reduce((sum, share) => sum + share.amountSat, 0))} sats</b>{count > 1 && ` to ${count} recipients, one invoice each`}</div>
+                <div>Recorded as: {zapTexts.modes[checked.mode].label}</div>
+                <div>Comment: {checked.comment ? <bdi>{checked.comment}</bdi> : 'No comment'}</div>
+                <Disclosure mode={checked.mode} recipients={recipients} shares={checked.shares}/>
                 {callbacks.map(domain => <ProviderSentence key={domain} domain={domain}/>)}
             </div>
             <div className="actions"><button className="btn btn-zap-solid" disabled={busy} onClick={() => void prepare()}>{busy ? 'Getting the invoice…' : 'Confirm and get invoice'}</button>
                 {/* Back changes the review, which the backend refuses after the first invoice request. Confirm asks again. */}
-                {prepareTried ? <button className="btn" onClick={onClose}>Cancel</button> : <button className="btn" disabled={busy} onClick={() => { setShares(null); setError(''); }}>Back</button>}
+                {prepareTried ? <button className="btn" onClick={onClose}>Cancel</button> : <button className="btn" disabled={busy} onClick={() => { setChecked(null); setError(''); }}>Back</button>}
             </div>
         </>}
 
