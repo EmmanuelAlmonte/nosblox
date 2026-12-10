@@ -10,6 +10,7 @@ import type { LauncherApi } from '../src/api/types';
 /** BO2Rust's setup section on its item page, as the page draws it. */
 function PortSetup({ api, id }: { api: LauncherApi; id: string; notify: () => void }) { return React.createElement(PortSection, { port: usePortSetup(api, id, () => {}, true) }); }
 import { Discover } from '../src/screens/CatalogScreens';
+import { Home } from '../src/screens/HomeScreen';
 import type { ProgressStep } from '../src/api/types';
 
 const approvalsDigest = '9'.repeat(64);
@@ -203,5 +204,29 @@ describe('screens: revisits render cached data at once', () => {
         const revisit = renderToStaticMarkup(React.createElement(Discover, { api, revision: 0, open: () => {} }));
         expect(revisit).not.toContain('Loading…');
         expect(revisit).toContain('SkyCraft');
+    });
+    it('a late pre-action catalog read cannot erase verified Home and Discover data', async () => {
+        let state = 'restored';
+        const table = replies(() => state);
+        table.install = () => { state = 'deployed'; return { state: 'deployed' }; };
+        const { api } = host(table);
+        const stale = await api.listCatalog();
+        const generation = api.dataGeneration();
+        let finishOld!: () => void;
+        const oldCompletion = new Promise<void>(resolve => { finishOld = resolve; })
+            .then(() => remember(api, 'catalog', stale, generation));
+        await drain(api.install('skycraft', { confirmed: true, expectPlan: digest, expectApprovals: approvalsDigest, approveDownload: false, approveNative: false }));
+        const current = await api.listCatalog();
+        expect(current[0]?.state).toBe('installed');
+        remember(api, 'catalog', current, api.dataGeneration());
+        finishOld(); await oldCompletion;
+
+        const open = () => {};
+        const home = renderToStaticMarkup(React.createElement(Home, { api, revision: 1, open, online: null, together: open, discover: open }));
+        const discover = renderToStaticMarkup(React.createElement(Discover, { api, revision: 1, open }));
+        expect(home).toContain('Jump back in');
+        expect(discover).toContain('SkyCraft');
+        expect(recall(api, 'catalog')).toEqual(current);
+        expect(home + discover).not.toContain('Loading…');
     });
 });

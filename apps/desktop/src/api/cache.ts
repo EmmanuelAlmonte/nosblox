@@ -79,6 +79,7 @@ const memory = new WeakMap<object, Map<string, { generation: number; data: unkno
 const generationOf = (api: object): number => dataCache(api)?.dataGeneration() ?? 0;
 /** `generation` is the API's data generation when the load started, so data that predates a mutation is never recalled. */
 export function remember(api: object, key: string, data: unknown, generation = generationOf(api)): void {
+    if (generation !== generationOf(api)) return;
     let store = memory.get(api);
     if (!store) { store = new Map(); memory.set(api, store); }
     store.set(key, { generation, data });
