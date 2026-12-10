@@ -22,7 +22,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Game Library | Resume setup | Partial: `components/setup/SetupStepper.tsx` and `screens/PackageScreen.tsx` derive progress from current checks; no consistent checkpoint/resume flow across adapters. |
 | Game Library | Favorites shelf | Present (fixture verified): Home pins catalog games and mods by stable ID using on-device preferences. Cross-platform desktop click-through is open. |
 | Game Library | Library filters | Partial (fixture verified): My games filters installed and ready-to-set-up entries without hiding detected local games. Platform filtering is open. |
-| Game Library | Installation locations | Partial: setup/item views expose supported paths, not a unified game/mod location list. |
+| Game Library | Installation locations | Partial: My games shows detected game folders and managed package deployment roots in one read-only section. Store registrations and entries without a known folder are labeled explicitly. Native port runtime and pinned-release folders are not in this list. |
 | Game Library | Move an installation | Partial: BO2Rust can locate or change the source path, not relink and verify every moved installation. |
 | Mods and Updates | Update preview | Partial: `screens/UpdatesScreen.tsx` and setup plans show updates but not a complete file/settings delta. |
 | Mods and Updates | Mod profiles | Open: no named mod sets or switcher. |

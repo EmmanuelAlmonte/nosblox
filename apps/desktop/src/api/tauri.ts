@@ -274,13 +274,16 @@ export class TauriApi implements LauncherApi, DataCache {
             // RV3: also for an interrupted ledger, whose repair needs the game folder; a removed package has no game to miss.
             ...(status && status.state !== 'restored' && status.game_missing ? { gameMissing: true } : {}),
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
+            ...(status?.state === 'deployed' && !status.game_missing && status.game_root ? { installLocation: status.game_root } : {}),
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],
         };
     }
     async detectGames(): Promise<Game[]> {
         const report = await this.read<CliGames>('games_detect');
-        const games: Game[] = report.games.map(g => ({ id: g.game_id === 'skyrim-se' ? 'skyrim' : g.game_id, title: names[g.game_id] ?? g.game_id, version: g.fingerprint?.file_version ?? 'Unknown', source: g.store === 'steam' ? 'Steam' : g.store, policy: g.policy.offline_modding_allowed && !g.policy.online_anti_cheat ? 'allowed' : 'mods-off', note: `${g.ownership_evidence} · ${g.path}` }));
+        const games: Game[] = report.games.map(g => ({ id: g.game_id === 'skyrim-se' ? 'skyrim' : g.game_id, title: names[g.game_id] ?? g.game_id, version: g.fingerprint?.file_version ?? 'Unknown', source: g.store === 'steam' ? 'Steam' : g.store, policy: g.policy.offline_modding_allowed && !g.policy.online_anti_cheat ? 'allowed' : 'mods-off', note: g.ownership_evidence,
+            ...(g.path ? { installLocation: g.path } : {}),
+        }));
         if (report.minecraft_java.registered) games.push({ id: 'minecraft', title: 'Minecraft Java', version: 'Not checked', source: 'Microsoft Store', policy: 'allowed', note: report.minecraft_java.note ?? 'Store registration is informational only.' });
         return games;
     }

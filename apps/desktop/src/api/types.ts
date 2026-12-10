@@ -113,6 +113,8 @@ export interface LauncherPackage {
     gameMissing?: boolean;
     /** Real API only: measured executable file version of the detected game. */
     gameVersion?: string;
+    /** Recorded deployment root for a current, non-missing managed installation. */
+    installLocation?: string;
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */
     launchCommand?: string;
     /** Real API only: files that were already installed (kept, not owned) and changed after install; launch refuses until they match again. */
@@ -141,6 +143,8 @@ export interface Game {
     source: string;
     policy: 'allowed' | 'mods-off';
     note: string;
+    /** Folder reported by local game detection, never inferred from a store registration. */
+    installLocation?: string;
 }
 export interface InstallPlan {
     packageId: string;

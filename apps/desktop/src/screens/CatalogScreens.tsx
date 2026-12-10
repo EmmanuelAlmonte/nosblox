@@ -171,6 +171,7 @@ export function MyGamesContent({ load, retry, open, updates, port, setupFilter =
     // BO2Rust's heading follows its port-status, like its tile (isInstalled with `port`).
     const installed = data?.catalog.filter(pkg => isInstalled(pkg, port)) ?? [];
     const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg, port) && primaryAction(pkg).kind !== 'get-game') ?? [];
+    const installedForLocations = setupFilter === 'setup' ? [] : installed;
     const noMatches = setupFilter === 'installed' ? !installed.length : setupFilter === 'setup' && !toSetUp.length;
     return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span>{updates && <button className="btn" onClick={updates}>{updateTexts.open}</button>}</div><Status state={load} retry={retry}/>{data && <>
     <div className="discover-controls"><label className="discover-sort">Setup status
@@ -182,6 +183,16 @@ export function MyGamesContent({ load, retry, open, updates, port, setupFilter =
     {noMatches && <div className="state-box"><p role="status">No library entries match this setup status.</p>
         <button className="btn" onClick={() => setSetupFilter?.('all')}>Show all setup statuses</button></div>}
     {!noMatches && setupFilter !== 'setup' && <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul>}</section>}
+    {(data.games.length > 0 || installedForLocations.length > 0) && <details className="panel install-locations">
+        <summary>Installation locations</summary>
+        <p className="hint">Detected game folders and recorded package folders on this device.</p>
+        <dl>
+            {data.games.map(game => <div key={`game:${game.id}`}><dt>{game.title} <span className="hint">(game)</span></dt>
+                <dd>{game.installLocation ? <code>{game.installLocation}</code> : 'Folder not reported'}</dd></div>)}
+            {installedForLocations.map(pkg => <div key={`package:${pkg.id}`}><dt>{pkg.displayTitle} <span className="hint">(package)</span></dt>
+                <dd>{pkg.installLocation ? <code>{pkg.installLocation}</code> : 'Folder not reported'}</dd></div>)}
+        </dl>
+    </details>}
     {setupFilter !== 'installed' && toSetUp.length > 0 && <section className="shelf" aria-label="Ready to set up"><div className="shelf-head"><h2>Ready to set up</h2><span className="hint">You have the game these need.</span></div><ul className="shelf-row">{toSetUp.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul></section>}
     <section className="shelf" aria-label="Games on this PC"><div className="shelf-head"><h2>Games on this PC</h2><span className="hint">Found in Steam and the Microsoft Store.</span></div>{data.games.length === 0 ? <div className="state-box">No games found.</div> : <ul className="shelf-row">{data.games.map(game => { const state = gameState(game); return <li key={game.id}><GameTile title={game.title} games={[game.id]} fallback={game.title.slice(0, 2).toUpperCase()} detail={`${game.source} · ${game.version}${game.note ? ` · ${game.note}` : ''}`} state={state.label} tone={state.tone}/></li>; })}</ul>}</section>
   </>}</section>;

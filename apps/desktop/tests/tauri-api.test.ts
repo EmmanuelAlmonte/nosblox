@@ -7,6 +7,7 @@ import { primaryAction } from '../src/api/policy';
 import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { consentView } from '../src/components/setup/consent';
 import type { InstallPlan, ProgressStep } from '../src/api/types';
+import { MyGamesContent } from '../src/screens/CatalogScreens';
 
 const approvalsDigest = '9'.repeat(64);
 type Event = { event: 'start' | 'finished' | 'failed' };
@@ -202,6 +203,24 @@ describe('real Tauri IPC: honest package mapping', () => {
         const games = await setup(host([], [skyrim, { ...skyrim, game_id: 'deadlock', policy: { offline_modding_allowed: false, online_anti_cheat: true } }])).api.detectGames();
         expect(games.map(g => [g.id, g.title, g.source, g.policy])).toEqual([['skyrim', 'Skyrim Special Edition', 'Steam', 'allowed'], ['deadlock', 'Deadlock', 'Steam', 'mods-off'], ['minecraft', 'Minecraft Java', 'Microsoft Store', 'allowed']]);
         expect(games[0]?.note).toContain('not proof');
+    });
+    it('shows detected and recorded installation folders in My games without extra reads', async () => {
+        const { api, invoke } = setup(host([{ ...deployed, game_root: 'D:\\Recorded & verified' }]));
+        const [catalog, games] = await Promise.all([api.listCatalog(), api.detectGames()]);
+        const html = renderToStaticMarkup(React.createElement(MyGamesContent, {
+            load: { status: 'ready', data: { catalog, games } }, open: () => {}, retry: () => {},
+        }));
+        const locations = html.slice(html.indexOf('<summary>Installation locations</summary>'), html.indexOf('</details>'));
+        expect(locations).toContain('<code>C:\\Fixture</code>');
+        expect(locations).toContain('<code>D:\\Recorded &amp; verified</code>');
+        expect(locations).toMatch(/Minecraft Java.*Folder not reported/);
+        expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(['catalog_list', 'components_list', 'games_detect', 'status']);
+    });
+    it('does not report removed or missing recorded installation roots', async () => {
+        for (const status of [{ ...deployed, state: 'restored' }, { ...deployed, game_missing: true }]) {
+            const { api } = setup(host([status]));
+            expect((await api.listCatalog())[0]?.installLocation).toBeUndefined();
+        }
     });
     it('reads empty cached friends and refuses unsupported payment and settings actions', async () => {
         const { api, invoke } = setup(() => null);

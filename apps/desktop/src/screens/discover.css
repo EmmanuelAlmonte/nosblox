@@ -69,3 +69,5 @@
   .discover-controls .filters { flex:1 1 auto; }
   .discover-search { flex:1 1 190px; }
 }
+.install-locations dt { font-weight: 600; }
+.install-locations dd { margin: 0 0 0.65rem; overflow-wrap: anywhere; }
