@@ -1,7 +1,7 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { TileText } from '../TileText';
+import { draftLimit, draftMetadata, type DraftMetadata } from './draftMetadata';
 
-const limit = 64 * 1024;
 const findings = {
     'too-large': 'Paste no more than 64 KiB of JSON.',
     'json-object': 'Enter one valid JSON object.',
@@ -28,7 +28,7 @@ function readPreview(value: unknown): Preview | null {
 }
 
 export async function checkDraft(text: string): Promise<DraftResult> {
-    if (new TextEncoder().encode(text).length > limit) return messages(findings['too-large']);
+    if (new TextEncoder().encode(text).length > draftLimit) return messages(findings['too-large']);
     try {
         const result = await window.__TAURI__?.core?.invoke<unknown>('draft_manifest_check', { text });
         if (!result || typeof result !== 'object') return unavailable();
@@ -65,29 +65,76 @@ export function DraftManifestCheck() {
     const id = useId();
     const [text, setText] = useState('');
     const [result, setResult] = useState<DraftResult | null>(null);
+    const [edits, setEdits] = useState<DraftMetadata | null>(null);
+    const [editNote, setEditNote] = useState('');
     const [busy, setBusy] = useState(false);
-    const oversized = new TextEncoder().encode(text).length > limit;
+    const generation = useRef(0);
+    const oversized = new TextEncoder().encode(text).length > draftLimit;
     return <details className="how-check">
         <summary>Draft manifest check</summary>
         <p id={`${id}-hint`}>Paste a package manifest to check its JSON and required metadata locally. Nothing is saved, downloaded, installed, or published.</p>
         <label htmlFor={id}>Package manifest JSON (up to 64 KiB)</label>
         <textarea id={id} className="draft-manifest-input" aria-describedby={`${id}-hint`}
-            value={text} rows={6} spellCheck={false} readOnly={busy} onChange={event => {
+            value={text} rows={6} spellCheck={false} onChange={event => {
+                generation.current++;
                 setText(event.currentTarget.value);
                 setResult(null);
+                setEdits(null);
+                setEditNote('');
+                setBusy(false);
             }}/>
         <button type="button" className="checks-how" disabled={busy || oversized || !text.trim()} onClick={async () => {
+            const current = ++generation.current;
             setBusy(true);
             setResult(null);
+            setEdits(null);
+            setEditNote('');
             try {
-                setResult(await checkDraft(text));
+                const checked = await checkDraft(text);
+                if (generation.current !== current) return;
+                setResult(checked);
+                const fields = checked.preview?.summary ? draftMetadata(text) : null;
+                if (fields && fields.original.title.trim() === checked.preview?.name
+                    && fields.original.summary.trim() === checked.preview?.summary) setEdits(fields.original);
             } finally {
-                setBusy(false);
+                if (generation.current === current) setBusy(false);
             }
         }}>Check draft</button>
         <div role="status">
             {oversized ? findings['too-large'] : busy ? 'Checking draft…' : result?.messages.map(message => <p key={message}>{message}</p>)}
         </div>
         {result?.preview && <DraftCatalogPreview preview={result.preview}/>}
+        {edits && <fieldset disabled={busy}>
+            <legend>Edit catalog text</legend>
+            <label htmlFor={`${id}-title`}>Display name</label>
+            <input id={`${id}-title`} className="draft-manifest-input" value={edits.title} maxLength={120}
+                onChange={event => { setEditNote(''); setEdits({ ...edits, title: event.currentTarget.value }); }}/>
+            <label htmlFor={`${id}-summary`}>Summary</label>
+            <textarea id={`${id}-summary`} className="draft-manifest-input" value={edits.summary} maxLength={280}
+                onChange={event => { setEditNote(''); setEdits({ ...edits, summary: event.currentTarget.value }); }}/>
+            <button type="button" className="checks-how" onClick={async () => {
+                const fields = draftMetadata(text);
+                if (!fields) return;
+                const next = fields.replace(edits);
+                if (next === text) { setEditNote('No changes to apply.'); return; }
+                const current = ++generation.current;
+                setBusy(true);
+                setEditNote('');
+                try {
+                    const checked = await checkDraft(next);
+                    if (generation.current !== current) return;
+                    if (checked.preview?.name !== edits.title.trim() || checked.preview?.summary !== edits.summary.trim()) {
+                        setEditNote('Not applied. Enter a valid display name and short summary. The draft text is unchanged.');
+                        return;
+                    }
+                    setText(next);
+                    setResult(checked);
+                    setEditNote('Applied to the draft text above. Nothing was saved.');
+                } finally {
+                    if (generation.current === current) setBusy(false);
+                }
+            }}>Check and apply to draft text</button>
+            <p role="status">{editNote}</p>
+        </fieldset>}
     </details>;
 }
