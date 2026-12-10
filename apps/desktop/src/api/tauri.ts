@@ -484,6 +484,11 @@ export class TauriApi implements LauncherApi, DataCache {
         }), true);
     }
     getPortStatus(id: string): Promise<PortStatus> { return this.readPort('port_status', id, `port_status:${id}`); }
+    async verifyBuiltRuntime(id: string, revision: string): Promise<number> {
+        const files = await this.invoke<unknown>('port_verify_built_runtime', { package: id, revision });
+        if (typeof files !== 'number' || !Number.isSafeInteger(files) || files <= 0) throw new Error('No verified build files reported.');
+        return files;
+    }
     getPortFolders(id: string): Promise<PortFolders> { return this.readPort('port_folders_get', id, `port_folders:${id}`); }
     setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string, verifyRelink?: boolean): Promise<PortFolders> {
         return this.afterPort(id, () => this.invoke<PortFolders>('port_folder_set', withOp({ package: id, kind, path: typeof path === 'string' ? path.trim() : '', ...(verifyRelink ? { verifyRelink: true } : {}) }, diagOp)))();

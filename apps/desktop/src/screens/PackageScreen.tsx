@@ -154,6 +154,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const [repairOpen, setRepairOpen] = useState(false);
     const [rollback, setRollback] = useState(false);
     const [verification, setVerification] = useState('');
+    const [checkingRuntime, setCheckingRuntime] = useState(false);
     const [downloading, setDownloading] = useState(false);
     const [downloadError, setDownloadError] = useState('');
     const [portRemoveOpen, setPortRemoveOpen] = useState(false);
@@ -521,6 +522,14 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         {pkg.launchCommand && <><h3>{itemTexts.details.command}</h3><code>{pkg.launchCommand}</code><p className="hint">{itemTexts.details.commandNote}</p></>}
         {pkg.port && !portPage && <><h3>Owned content</h3><p>{pkg.port.ownedContent}</p><h3>Port build status</h3><p>{pkg.port.build}</p><h3>Save location</h3><code>{pkg.port.saveLocation}</code><h3>Host · server</h3><p>{pkg.port.host}</p><h3>Join · client</h3><p>{pkg.port.join}</p></>}
         {api.verify && ['installed', 'restored', 'recovered'].includes(pkg.state) && <button className="btn" disabled={busy} onClick={() => { setError(''); void api.verify!(id).then(setVerification).catch(e => setError(messageOf(e))); }}>{itemTexts.details.checkFiles}</button>}
+        {portPage && !!port.view?.status.runtime.outputs.length && api.verifyBuiltRuntime && <>
+          <p className="hint">Check this build’s recorded runtime files by size and SHA-256. It doesn’t check the game data or change approvals.</p>
+          <button className="btn" disabled={checkingRuntime || port.phase !== null || portRunning} onClick={() => {
+              setError(''); setVerification(''); setCheckingRuntime(true);
+              void api.verifyBuiltRuntime!(id, port.view!.status.runtime.rev).then(files => setVerification(`Verified ${files} recorded runtime files.`))
+                  .catch(e => setError(messageOf(e))).finally(() => setCheckingRuntime(false));
+          }}>{checkingRuntime ? 'Checking runtime files…' : 'Check built runtime files'}</button>
+        </>}
       </div></details>
     </>}
     {repairOpen && api.repair && <Dialog title={itemTexts.repair.title(pkg?.title ?? id)} onClose={() => setRepairOpen(false)}><p>{itemTexts.repair.body}</p><label className="check"><input type="checkbox" checked={rollback} onChange={e => setRollback(e.target.checked)}/>{itemTexts.repair.rollback}</label><div className="actions"><button className="btn" onClick={() => { setRepairOpen(false); void run(() => api.repair!(id, rollback, true), 'repair'); }}>{itemTexts.repair.confirm}</button><button className="btn" onClick={() => setRepairOpen(false)}>{itemTexts.repair.cancel}</button></div></Dialog>}

@@ -414,6 +414,21 @@ fn status_reports_content_runtime_prepared_folder_and_session_without_writing() 
 
 // --- readiness rules (unit level) ----------------------------------------
 
+#[test]
+fn verify_built_runtime_checks_only_the_recorded_outputs() {
+    let setup = Setup::new("verify-built-runtime");
+    assert!(session::verify_built_runtime(&setup.package, &setup.data).is_err());
+    assert!(!setup.data.join("ports").exists());
+    setup.build();
+    let dir = setup.runtime_dir();
+    let receipt = fs::read(dir.join("runtime.json")).unwrap();
+    fs::write(dir.join("unrelated.txt"), b"outside the build record").unwrap();
+    assert_eq!(session::verify_built_runtime(&setup.package, &setup.data).unwrap(), 3);
+    fs::write(dir.join(port_fixture::OUTPUTS[0]), b"changed bytes").unwrap();
+    assert_eq!(code(session::verify_built_runtime(&setup.package, &setup.data)), "RUNTIME_CHANGED");
+    assert_eq!(fs::read(dir.join("runtime.json")).unwrap(), receipt);
+}
+
 fn expectation() -> ReadinessExpectation {
     ReadinessExpectation {
         address: AddressRule::Loopback,

@@ -2200,6 +2200,21 @@ pub(crate) async fn port_status(
 pub(crate) async fn port_folders_get(package: String) -> Result<Response, String> {
     blocking(move || Ports::locate()?.folders(&package)).await
 }
+
+#[tauri::command]
+pub(crate) async fn port_verify_built_runtime(package: String, revision: String) -> Result<usize, String> {
+    off_runtime(move || {
+        let package = port_package(&package)?;
+        let ports = Ports::locate()?;
+        let selected = queries::load(&ports.bridge.catalog, package).map_err(core_error)?;
+        if !selected.port.as_ref().is_some_and(|port| port.runtime.rev == revision) {
+            return Err("RUNTIME_CHANGED".into());
+        }
+        session::verify_built_runtime(&selected, &ports.data).map_err(core_error)
+    })
+    .await
+    .map_err(|_| "RUNTIME_UNVERIFIED: The built runtime files could not be verified against their recorded hashes.".into())
+}
 /// The prompt of the folder picker for one saved folder kind (fixed text only).
 pub(crate) fn pick_prompt(kind: &str) -> Result<&'static str, String> {
     match kind {

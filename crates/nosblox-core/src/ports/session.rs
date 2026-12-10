@@ -343,6 +343,18 @@ pub(crate) fn verify_outputs(layout: &Layout, record: &RuntimeRecord) -> Result<
     Ok(dir)
 }
 
+/// Read-only recheck of exactly the selected manifest's recorded build outputs.
+pub fn verify_built_runtime(package: &Package, data_dir: &Path) -> Result<usize> {
+    let port = package
+        .port
+        .as_ref()
+        .ok_or_else(|| Error::new("PORT_NOT_EXECUTABLE", "Not a port"))?;
+    let layout = Layout::new(data_dir, &package.id)?;
+    let record = read_runtime(&layout, port)?;
+    verify_outputs(&layout, &record)?;
+    Ok(record.outputs.len())
+}
+
 /// Approval evidence for one build output; approvals match on size and SHA-256.
 pub fn output_artifact(port: &Port, output: &RuntimeOutput) -> NativeArtifact {
     NativeArtifact {

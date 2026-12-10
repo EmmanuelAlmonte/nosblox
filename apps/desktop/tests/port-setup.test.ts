@@ -459,6 +459,14 @@ describe('TauriApi: BO2Rust commands', () => {
         vi.stubGlobal('window', { __TAURI__: { core: { invoke, Channel: class {} } } });
         return { api: new TauriApi(), invoke };
     }
+    it('checks built runtime integrity with only the selected package id and revision', async () => {
+        const { api, invoke } = host({ port_verify_built_runtime: 3 });
+        const revision = cliStatus().runtime.rev;
+        await expect(api.verifyBuiltRuntime(PORT_ID, revision)).resolves.toBe(3);
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('port_verify_built_runtime', { package: PORT_ID, revision });
+        invoke.mockResolvedValueOnce({ files: 3 });
+        await expect(api.verifyBuiltRuntime(PORT_ID, revision)).rejects.toThrow('No verified build files reported.');
+    });
     it('SD13: a join waits for a Play still opening, then moves its window; nothing is stopped', async () => {
         const cliJoin = { package: 'bo2rust', sessionId: 's-2', op: 'join', state: 'admitted', server: '192.168.1.30:4567', inviteId: '4'.repeat(32) };
         const cliHost = { package: 'bo2rust', sessionId: 's-2', address: '192.168.1.20:52144' };

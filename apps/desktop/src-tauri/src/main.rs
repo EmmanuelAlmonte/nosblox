@@ -97,6 +97,7 @@ fn main() {
             bridge::repair,
             bridge::verify,
             ports::port_status,
+            ports::port_verify_built_runtime,
             ports::port_folders_get,
             ports::port_folder_set,
             ports::port_folder_pick,

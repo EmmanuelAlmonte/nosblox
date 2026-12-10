@@ -500,6 +500,7 @@ export interface ReleaseApi {
 export interface PortTask { kind: PortTaskKind; running: boolean; error: string | null; done: Promise<void>; }
 export interface PortApi {
     getPortStatus(id: string): Promise<PortStatus>;
+    verifyBuiltRuntime?(id: string, revision: string): Promise<number>;
     getPortFolders(id: string): Promise<PortFolders>;
     /** Saves an absolute, existing local folder; the host refuses anything else. */
     setPortFolder(id: string, kind: PortFolderKind, path: string, diagOp?: string, verifyRelink?: boolean): Promise<PortFolders>;
