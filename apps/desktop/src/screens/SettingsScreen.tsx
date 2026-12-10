@@ -1,11 +1,8 @@
 import { SocialSettings } from '../components/SocialSettings';
-import { StoragePanel } from '../components/StorageBreakdown';
 import '../components/social.css';
 import { features, mockMode } from '../features';
 import { ZapHistory } from '../components/ZapHistory';
-import { useState } from 'react';
-import { SupportActivityPanel } from '../components/SupportActivityPanel';
-import { InternetPlaytestPanel } from '../components/JoinTimingReport';
+import { lazy, Suspense, useState } from 'react';
 import { onWindows } from '../platform';
 import { methodNames } from '../api/policy';
 import type { LauncherApi, PaymentMethod, Settings } from '../api/types';
@@ -17,6 +14,7 @@ import { AppearanceBackupPanel } from '../components/AppearanceBackupPanel';
 import type { AppearanceBackup } from '../theme/appearanceBackup';
 import { setTextScale } from '../theme/textScale';
 import { safeLaunchActive } from '../theme/safeLaunch';
+const ProfileTools = lazy(() => import('./ProfileTools'));
 export function SettingsScreen({ api, revision, saved, notify }: {
     api: LauncherApi;
     revision: number;
@@ -24,8 +22,10 @@ export function SettingsScreen({ api, revision, saved, notify }: {
     notify: Notify;
 }) {
     // Profile (hub-redesign.md 6.1): identity, privacy, tips and look; relays under Advanced.
-    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/>{!safeLaunchActive() && <ThemeSettings/>}{!mockMode && <StoragePanel/>}<DeveloperSettings/><SupportActivityPanel/>
-        {!mockMode && <InternetPlaytestPanel read={onWindows() && api.recentInternetJoinTimings ? () => api.recentInternetJoinTimings!() : undefined}/>}
+    return <section className="profile"><div className="page-head"><h1 className="display">Profile</h1></div><SocialSettings api={api} revision={revision} saved={saved}/>{!safeLaunchActive() && <ThemeSettings/>}<DeveloperSettings/>
+        <Suspense fallback={<p role="status">Loading Profile tools…</p>}>
+            <ProfileTools readJoinTimings={!mockMode && onWindows() && api.recentInternetJoinTimings ? () => api.recentInternetJoinTimings!() : undefined}/>
+        </Suspense>
         {mockMode && <MockSettingsScreen api={api} revision={revision} saved={saved} notify={notify}/>}{features.zapTips && <ZapHistory api={api} revision={revision}/>}</section>;
 }
 /** Light, dark or the Windows setting, kept on this device only. */
