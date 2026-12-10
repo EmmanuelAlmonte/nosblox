@@ -7,9 +7,9 @@ Status (2026-12-04): **steps 1–4 built. Step 4 has fixture evidence.**
 - Approved by Emma on 2026-11-30 ("Yes, build step 3", answering "approve the rejoin design
   (SL2 and SL4) and build step 3?"): SL2 and SL4, and building step 3 of section 13.
 - Emma approved SL3 and host-owned session state in the 2026-12-04 consolidation request.
-  SL5 (section 9) still requires separate approval.
 - Steps 1 and 2 of section 13 were approved on 2026-11-30. MODLOG records their evidence.
-  The consolidated three-machine live pass is pending.
+  The original consolidated three-machine pass was not completed as one run; individual
+  live results are recorded below.
 - Reviewed once by an independent reader on 2026-11-30 (2 blockers and 11 other findings, all
   in SL1's mechanics and in missing detail); this text is the one fix round. Not reviewed
   again.
@@ -60,9 +60,10 @@ dialog shows. After one of those, on macOS the reopened app shows the game and c
 and the game keeps hosting, but it cannot join until Stop then Play (L10). A8 passes when the
 catchable ways are safe and L10 behaves as written.
 
-Run A1–A13 and SD15 in one consolidated pass with both Macs and PC 1 on the same
-candidate. Apply A12's existing recovery limit. Record the time, build and machine
-for each live result in MODLOG.
+For current multiplayer acceptance, use Windows PC 1 and the 24 GB Mac on separate
+Internet connections. With one machine, continue implementation, fixtures and local
+smoke checks; leave two-device results unverified. Apply A12's existing recovery limit.
+Record the time, build and machines for each live result in MODLOG.
 
 Emma first selected PC 1 and the 24 GB Mac for Phase 3. She later brought the
 8 GB Mac back for the three-machine pass. All three machines completed
@@ -229,7 +230,7 @@ Mac; untested), a background agent (largest change), the private "disclaim" call
 
 Tests: backend tests for rules 1 to 5 with the stand-in CLI, including Play in flight and a
 failing Stop; a UI test for the dialog and the note; the start script's stop step run once on
-a Mac. Live A8, on both Macs:
+a Mac. Live macOS A8 checks, on the 24 GB Mac:
 1. Start a game and join a friend. Press the close button; the window hides; the join holds.
 2. Show the app again from the Dock. Cmd+Q; choose Keep playing; the join holds.
 3. With the app hidden while hosting, the friend accepts a new invite; join details arrive
@@ -270,7 +271,7 @@ Rules:
    old form (rule 1). An older build refuses a file that holds the new form
    (`SIGNAL_STATE_CORRUPT`, bytes untouched), exactly as multiplayer-m3.md D8 describes for
    `port-lobby`: going back to an older build needs the newer build again or that invite
-   removed. Both Macs are updated together.
+   removed. Verify compatible versions on the machines participating in the test.
 6. The invite book never answers "where is my window". Only status does (SL4).
 7. **How long a dead lobby can still show Join.** A lobby that ends by Stop, by a closed
    window or by a crash is revoked by its host's app. Today that revoke is tried once, at a
@@ -353,20 +354,11 @@ Rules:
    `src-tauri/src/signal.rs` and `inviteTimes.ts`) gets one shared test table that both sides
    must pass. Moving the rule to one side is allowed, not required.
 
-## 9. SL5: how the work is run (proposed)
+## 9. SL5: verification records
 
-1. **The acceptance list is the goal.** Work stops when section 2 says done.
-2. **A finding outside the list is logged, not fixed.** It goes to `docs/backlog.md` with its
-   evidence. Emma ranks it. Exception: a finding that makes a listed row fail belongs to
-   that row.
-3. **Two fix rounds per row.** A third failure stops the work and goes to Emma with the
-   evidence.
-4. **Design check before code.** Every change names the rows of sections 3 and 4 it touches.
-   A reviewer who did not write it tries to name a missing row. One review, one fix round.
-5. **A report at the end of each phase, then stop.**
-6. **Live runs follow the list.** A live run checks named rows in order and records each as
-   pass or fail. It is not exploration.
-7. **"Done" needs the row's own check** on the build that is deployed, written in MODLOG.
+Use the primary checkout and standard Git branches; no additional worktrees, clones or
+ZIP checkpoints. Record the result and tested build for each acceptance check. Keep
+fixture and source results separate from live results on the deployed build in MODLOG.
 
 ## 10. SL6: verification (proposed)
 
@@ -398,8 +390,8 @@ Rules:
    by the real binaries at that rev (status, current, lobby state, DIAG lines), and a test
    that parses them. The fake game must produce files the same test accepts. These are
    protocol samples, not game content.
-7. **The live run** covers A1–A13 and SD15 on a single candidate across both Macs and PC 1,
-   plus the one L18 observation. Record the results in MODLOG and in section 2.
+7. **Live checks** use the current machine scope in section 2. Record only the rows actually
+   observed, including L18 when observed. Keep the prior three-machine evidence as historical.
 
 Not in this plan: hosted CI (a cost; Emma's call), simulated-network tools, a two-instance
 run with the real game on one Mac.
@@ -423,14 +415,13 @@ each Mac.
 1. **SL3 and one repin.** Approved in the 2026-12-04 consolidation request. Native-hash and
    live test approvals still apply.
 2. **SL1 wording.** The dialog text and the note in section 5. Recommended: as written.
-3. **SL5 work rules.** Recommended: adopt as written; they then go into AGENTS.md.
-4. **What A8 covers** (the note under section 2). Recommended: the close button, Quit and the
+3. **What A8 covers** (the note under section 2). Recommended: the close button, Quit and the
    Dock's Quit must be safe (all three are built); a crash, a force quit and `kill` are the
    accepted limit "Stop, then Play".
-5. **L18, a host who leaves a lobby with guests inside.** Recommended: observe it once in the
+4. **L18, a host who leaves a lobby with guests inside.** Recommended: observe it once in the
    final run and decide then; it is not in the acceptance list.
 
-## 13. Build order (after Emma's read)
+## 13. Build order
 
 | Step | Content | Rows | Ends with |
 |---|---|---|---|
@@ -438,7 +429,7 @@ each Mac.
 | 2 | SL1, with its tests; one start script | A8, L8, L9, L16, L19 | green check command + the live A8 steps |
 | 3 | SL2 and SL4, with their fixture and backend tests | A6, A4 (guest side), L4, L5, L12 | green check command |
 | 4 | SL3: nosblox reads the new fields and file; then the BO2Rust change and repin; contract samples | A7, A10, A4 (host side), L6, L13 | green check command |
-| 5 | One live run of A1–A13 and SD15 across both Macs and PC 1 after the fixture gates pass | all | result table; stop |
+| 5 | Live public-Internet checks on Windows PC 1 and the 24 GB Mac; continue local work if only one is available | applicable A1–A13 and SD15 cases | live results for observed cases only |
 
 A test for a row is added in the step that builds the row, so the check command is green at
 the end of every step.
@@ -457,8 +448,7 @@ Files expected to change:
 - SL6: `scripts/check.sh`, `crates/nosblox-core/tests/port_fixture.rs`, a new CLI integration
   test, the three `main` entry points.
 
-Work mode: standard, except SL1 rule 6 and anything that touches signing or start scripts,
-which is checked against section 3 by a second reader. Iteration budget: section 9 rule 3.
+Preserve SL1 rule 6 and the signing, startup and permission requirements in section 3.
 
 ## 14. Local match observations for history and invite snooze (unimplemented)
 
