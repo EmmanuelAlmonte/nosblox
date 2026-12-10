@@ -1,5 +1,7 @@
 import { useId } from 'react';
 import { checkTexts } from '../components/checks/checkFacts';
+import { DraftManifestCheck } from '../components/checks/DraftManifestCheck';
+import { mockMode } from '../features';
 import '../components/checks/checks.css';
 // "How checks work" (docs/design/hub-redesign.md 4.1 to 4.4): each check in plain words,
 // what it shows and what it does not. Every fixed string lives in `checkTexts.how`.
@@ -34,6 +36,7 @@ export function HowChecksScreen({ onBack }: HowChecksScreenProps) {
         {section('version', how.versionTitle, [how.version])}
         {section('blocklist', how.blocklistTitle, how.blocklist)}
         {section('not-run', how.notRunTitle, [how.notRun])}
+        {!mockMode && <DraftManifestCheck/>}
     </article>;
 }
 

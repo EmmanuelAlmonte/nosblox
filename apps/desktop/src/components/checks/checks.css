@@ -95,6 +95,7 @@
 .how-check dl { margin: 0; display: grid; gap: var(--space-2); }
 .how-check dt { font-size: 0.8125rem; font-weight: 600; color: var(--color-text-muted); }
 .how-check dd { margin: 0; }
+.draft-manifest-input { display: block; width: 100%; box-sizing: border-box; margin-bottom: var(--space-2); resize: vertical; }
 
 @media (prefers-reduced-motion: reduce) {
   .checks-how, .checks-details summary { transition: none; }

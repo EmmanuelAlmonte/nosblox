@@ -3,6 +3,7 @@
 mod admit;
 mod bridge;
 mod diag;
+mod draft_manifest;
 mod ingame;
 mod lifecycle;
 #[cfg(all(debug_assertions, feature = "live-playtest"))]
@@ -93,6 +94,7 @@ fn main() {
             bridge::uninstall,
             bridge::status,
             storage_command::storage_breakdown,
+            draft_manifest::draft_manifest_check,
             bridge::updates_list,
             bridge::repair,
             bridge::verify,

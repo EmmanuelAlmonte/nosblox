@@ -37,7 +37,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Tools for Creators | Manifest editor | Open: Create is not a production field-by-field editor. |
 | Tools for Creators | Catalog preview | Partial: live catalog cards and fixture preview exist; no published creator preview flow for an arbitrary manifest. |
 | Tools for Creators | Compatibility table | Partial: package Details shows declared game-version requirements from managed and native-port manifests, distinguishing no pinned version from a tested compatibility claim. No creator-wide matrix or release validation. |
-| Tools for Creators | Release checklist | Partial: manifest/release validators exist, not a creator checklist UI. |
+| Tools for Creators | Release checklist | Partial: How checks work offers an opt-in local preflight for pasted manifest JSON. It flags selected license, artifact hash and download metadata issues using package rules, without fetching files or checking actual hashes, licenses or release readiness. No full checklist or publishing flow. |
 | Tools for Creators | Tip recipient preview | Partial: player tip UI identifies recipients; no pre-release creator view. |
 | Playtesting | Playtest templates | Present (fixture verified): Profile → Internet playtest offers a reusable blank Markdown checklist for Windows and the 24 GB Mac, with separate one-device launcher smoke checks. It does not run tests or claim gameplay results. Native Mac runtime is not verified. |
 | Playtesting | Machine comparison | Partial: playtest reports record environment facts, not an in-app side-by-side comparison. |
