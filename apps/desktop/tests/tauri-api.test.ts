@@ -8,6 +8,7 @@ import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { consentView } from '../src/components/setup/consent';
 import type { InstallPlan, ProgressStep } from '../src/api/types';
 import { MyGamesContent } from '../src/screens/CatalogScreens';
+import { UninstallPreview } from '../src/screens/PackageScreen';
 
 const approvalsDigest = '9'.repeat(64);
 type Event = { event: 'start' | 'finished' | 'failed' };
@@ -246,6 +247,26 @@ describe('real Tauri IPC: honest package mapping', () => {
         for (const status of [{ ...deployed, state: 'restored' }, { ...deployed, game_missing: true }]) {
             const { api } = setup(host([status]));
             expect((await api.listCatalog())[0]?.installLocation).toBeUndefined();
+        }
+    });
+    it('renders only validated removal counts from read-only installed status', async () => {
+        const uninstall_preview = { remove: 5, restore: 2, keep: 3, hidden_path: 'C:\\Fixture\\private' };
+        const { api, invoke } = setup(host([{ ...deployed, uninstall_preview }]));
+        const preview = (await api.getPackage('skycraft')).uninstallPreview!;
+        expect(preview).toEqual({ remove: 5, restore: 2, keep: 3 });
+        const html = renderToStaticMarkup(React.createElement(UninstallPreview, { counts: preview }));
+        expect(html).toContain('Remove package-added files: 5');
+        expect(html).toContain('Restore original files: 2');
+        expect(html).toContain('Keep files already present before setup: 3');
+        expect(html).not.toContain('private');
+        expect(invoke.mock.calls.every(([command]) => command !== 'uninstall')).toBe(true);
+        for (const status of [
+            { ...deployed, uninstall_preview: { ...uninstall_preview, restore: -1 } },
+            { ...deployed, uninstall_preview: { ...uninstall_preview, keep: '3' } },
+            { ...deployed, state: 'restored', uninstall_preview },
+            { ...deployed, game_missing: true, uninstall_preview },
+        ]) {
+            expect((await setup(host([status])).api.getPackage('skycraft')).uninstallPreview).toBeUndefined();
         }
     });
     it('shows an official release affordance only for a matching recorded tag and opens by package ID', async () => {

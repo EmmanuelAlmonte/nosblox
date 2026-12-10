@@ -1235,6 +1235,10 @@ fn status_json_reports_drift_without_failing_when_executable_changes_or_vanishes
     assert_eq!(status[0]["game_drift"], false);
     assert!(status[0]["drift_error"].is_null());
     assert_eq!(status[0]["session_active"], false);
+    assert_eq!(
+        status[0]["uninstall_preview"],
+        json!({"remove":1,"restore":1,"keep":0})
+    );
     fs::write(f.game.join("SkyrimSE.exe"), b"changed synthetic executable").unwrap();
     let status: serde_json::Value =
         serde_json::from_slice(&f.run(&["status", "--json"]).stdout).unwrap();
@@ -1250,6 +1254,7 @@ fn status_json_reports_drift_without_failing_when_executable_changes_or_vanishes
     let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(status[0]["game_drift"], true);
     assert!(status[0]["drift_error"].is_string());
+    assert!(status[0].get("uninstall_preview").is_none());
     // Plain status output keeps its original fields.
     let plain: serde_json::Value = serde_json::from_slice(&f.run(&["status"]).stdout).unwrap();
     assert!(plain[0].get("game_drift").is_none());

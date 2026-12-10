@@ -28,7 +28,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Mods and Updates | Mod profiles | Open: no named mod sets or switcher. |
 | Mods and Updates | Conflict preview | Partial: setup checks can refuse unsafe overwrites; no cross-package overlap preview. |
 | Mods and Updates | Archive picker | Present: `components/ComponentSetup.tsx` offers file selection by required component. |
-| Mods and Updates | Uninstall preview | Partial: confirms uninstall/restore operations, not a complete categorized file list. |
+| Mods and Updates | Uninstall preview | Partial: managed package removal shows ledger-recorded file counts to remove, restore and keep. It does not list paths, directories, game-created additions, external data or port/release removals, and does not replace current-file checks. |
 | Approvals and Safety | Approval history | Partial (fixture verified): the selected pinned release shows original local approval times for matching artifact hashes and sizes. A chronological cross-release history is open. |
 | Approvals and Safety | Capability details | Present: `components/CapabilityReports.tsx` shows named files, hashes and evidence. |
 | Approvals and Safety | Source links | Partial: in addition to component source pages, package details can open a GitHub release page explicitly recorded for the selected repository and version. Only the managed package path reports it today; official license pages are not recorded. |

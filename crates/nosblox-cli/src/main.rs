@@ -1159,6 +1159,21 @@ fn run(cli: Cli) -> Result<()> {
                     lineage.as_ref(),
                 );
                 let mut item = json!({"package":ledger.plan.package_id,"version":ledger.plan.package_version,"package_sha256":ledger.plan.source_artifacts.iter().find(|artifact| artifact.id == ledger.plan.package_id).map(|artifact| &artifact.sha256),"game_root":ledger.plan.game_root,"state":ledger.state,"sequence":ledger.sequence,"last_step":ledger.last_step,"external_state":ledger.plan.external_state,"native_approved":approval.is_ok(),"approval_error":approval.err().map(|e|e.to_string()),"game_drift":drift,"game_missing":game_missing,"drift_error":drift_error,"session_active":active.as_ref().is_ok_and(|v|*v),"session_error":active.err().map(|e|e.to_string()),"components":components,"evidence":evidence});
+                if ledger.state == deploy::State::Deployed && !game_missing {
+                    // Project the validated installation intent only. No live restore, path list,
+                    // optional external state or game-created additions are represented here.
+                    let restore = ledger
+                        .plan
+                        .writes
+                        .iter()
+                        .filter(|write| write.pre_sha256.is_some())
+                        .count();
+                    item["uninstall_preview"] = json!({
+                        "remove": ledger.plan.writes.len() - restore,
+                        "restore": restore,
+                        "keep": ledger.plan.verified_present.len(),
+                    });
+                }
                 add_game_additions_report(&mut item, &ledger)?;
                 items.push(item);
             }

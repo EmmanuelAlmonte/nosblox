@@ -39,6 +39,17 @@ import '../components/setup/stepper.css';
 // call, which checks the blocklist, drift and the loader hash before anything starts.
 
 export type Operation = 'install' | 'launch' | 'uninstall' | 'repair';
+export function UninstallPreview({ counts }: { counts: NonNullable<LauncherPackage['uninstallPreview']> }) {
+    return <section aria-label="Recorded uninstall preview">
+        <h3>Recorded uninstall preview</h3>
+        <ul className="list">
+            <li>Remove package-added files: {counts.remove}</li>
+            <li>Restore original files: {counts.restore}</li>
+            <li>Keep files already present before setup: {counts.keep}</li>
+        </ul>
+        <p className="hint">These counts come from the saved install record. They exclude folders, optional external data and game-created additions. NosBlox checks current files again before changing anything.</p>
+    </section>;
+}
 /** Final states that prove each operation succeeded (the APIs emit them only on success). */
 const succeededIn: Record<Exclude<Operation, 'launch'>, DeploymentState[]> = { install: ['installed'], uninstall: ['restored'], repair: ['installed', 'restored'] };
 /**
@@ -488,6 +499,11 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       <PortRemoveBody running={portRunning} phase={port.phase} removeSaves={removeSaves} setRemoveSaves={setRemoveSaves} confirm={saves => { setPortRemoveOpen(false); port.actions.remove(saves); }} cancel={() => setPortRemoveOpen(false)}/></Dialog>}
     {releaseRemoveOpen && pkg && releasePage && release.plan && <Dialog title={releaseTexts.remove.title(pkg.title)} onClose={() => setReleaseRemoveOpen(false)}>
       <ReleaseRemoveBody plan={release.plan} phase={release.phase} confirm={() => { setReleaseRemoveOpen(false); release.actions.remove(); }} cancel={() => setReleaseRemoveOpen(false)}/></Dialog>}
-    {removeOpen && pkg && <Dialog title={itemTexts.remove.title(pkg.title)} onClose={() => setRemoveOpen(false)}><p>{pkg.kind === 'port' ? itemTexts.remove.portBody : itemTexts.remove.body(pkg.title)}</p>{pkg.kind === 'passthrough' && extras.externalState && <><label className="check"><input type="checkbox" checked={removeState} onChange={e => setRemoveState(e.target.checked)}/>{itemTexts.remove.external(extras.externalState)}</label><p className="hint">{itemTexts.remove.externalHint}</p></>}<div className="actions"><button className="btn btn-danger" onClick={remove}>{itemTexts.remove.confirm}</button><button className="btn" onClick={() => setRemoveOpen(false)}>{itemTexts.remove.cancel}</button></div></Dialog>}
+    {removeOpen && pkg && <Dialog title={itemTexts.remove.title(pkg.title)} onClose={() => setRemoveOpen(false)}>
+      <p>{pkg.kind === 'port' ? itemTexts.remove.portBody : itemTexts.remove.body(pkg.title)}</p>
+      {pkg.kind === 'passthrough' && pkg.uninstallPreview && <UninstallPreview counts={pkg.uninstallPreview}/>}
+      {pkg.kind === 'passthrough' && extras.externalState && <><label className="check"><input type="checkbox" checked={removeState} onChange={e => setRemoveState(e.target.checked)}/>{itemTexts.remove.external(extras.externalState)}</label><p className="hint">{itemTexts.remove.externalHint}</p></>}
+      <div className="actions"><button className="btn btn-danger" onClick={remove}>{itemTexts.remove.confirm}</button><button className="btn" onClick={() => setRemoveOpen(false)}>{itemTexts.remove.cancel}</button></div>
+    </Dialog>}
   </section>;
 }

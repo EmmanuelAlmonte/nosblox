@@ -115,6 +115,8 @@ export interface LauncherPackage {
     gameVersion?: string;
     /** Recorded deployment root for a current, non-missing managed installation. */
     installLocation?: string;
+    /** Expected file categories from the validated deployed ledger, without file paths. */
+    uninstallPreview?: { remove: number; restore: number; keep: number };
     /** The canonical manifest records a release page for this version. */
     hasOfficialReleasePage?: true;
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */

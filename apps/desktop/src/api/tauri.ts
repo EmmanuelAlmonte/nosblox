@@ -51,6 +51,7 @@ export interface CliStatus {
     package: string; state: string; game_root?: string; native_approved?: boolean;
     game_drift?: boolean; game_missing?: boolean; session_active?: boolean; session_error?: string | null;
     approval_error?: string | null;
+    uninstall_preview?: unknown;
     /** What nosblox checked for this ledger (verification-and-tips.md 2.4): `{ level, checks[] }`. */
     evidence?: unknown;
     /** Per manual component: kept in place (not owned) and kept files that no longer match. */
@@ -96,6 +97,12 @@ interface CliPlan {
     plan?: unknown;
 }
 const record = (value: unknown): ReportMap => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as ReportMap : {};
+function uninstallPreview(status: CliStatus | undefined): LauncherPackage['uninstallPreview'] {
+    if (status?.state !== 'deployed' || status.game_missing) return undefined;
+    const { remove, restore, keep } = record(status.uninstall_preview);
+    const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+    return count(remove) && count(restore) && count(keep) ? { remove, restore, keep } : undefined;
+}
 const list = (value: unknown): Record<string, unknown>[] => Array.isArray(value) ? value.filter(item => typeof item === 'object' && item !== null) as Record<string, unknown>[] : [];
 /**
  * Every file the plan has a report or a no-report reason for, named as the plan names it:
@@ -255,6 +262,7 @@ export class TauriApi implements LauncherApi, DataCache {
         const [inventory, records, statuses] = await Promise.all([this.read<CliGames>('games_detect'), this.read<CliComponents>('components_list'), this.status()]);
         const game = inventory.games.find(g => g.game_id === 'skyrim-se');
         const status = statuses.find(s => s.package === m.id);
+        const preview = uninstallPreview(status);
         const interrupted = !!status && !settled.includes(status.state);
         const state: DeploymentState = status?.session_active ? 'playing'
             : interrupted ? (status.state === 'restoring' ? 'restoring' : 'installing')
@@ -285,6 +293,7 @@ export class TauriApi implements LauncherApi, DataCache {
             ...(status && status.state !== 'restored' && status.game_missing ? { gameMissing: true } : {}),
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             ...(status?.state === 'deployed' && !status.game_missing && status.game_root ? { installLocation: status.game_root } : {}),
+            ...(preview ? { uninstallPreview: preview } : {}),
             ...(hasOfficialReleasePage(m) ? { hasOfficialReleasePage: true as const } : {}),
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],
