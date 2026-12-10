@@ -196,7 +196,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [confirmReset, setConfirmReset] = useState(false);
     const [resetError, setResetError] = useState('');
     /** The friend's lobby this PC's BO2Rust window is in, when an invite needs to know (bug 1, 2026-11-30). */
-    const [portSession, setPortSession] = useState<PortSession | null>(null);
+    const [portSession, setPortSession] = useState<{ revision: number; session: PortSession } | null>(null);
     const session = useRef(0);
     const bookRevision = useRef(0);
     const snapshotReads = useRef({ issued: 0, applied: 0 });
@@ -314,10 +314,13 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     useEffect(() => {
         if (!lobbyCheck) { setPortSession(null); return; }
         let live = true;
-        void api.getPortStatus(PORT_ID).then(status => { if (live) setPortSession(status.session); }, () => undefined);
+        void api.getPortStatus(PORT_ID).then(status => {
+            if (live) setPortSession({ revision: sessionChanges, session: status.session });
+        }, () => { if (live) setPortSession(null); });
         return () => { live = false; };
     }, [api, lists.received, lobbyCheck, sessionChanges]);
-    const lobby = lobbyCheck ? joinedLobby(lists.received, portSession) : null;
+    // A session-change event invalidates the older location before its replacement arrives.
+    const lobby = lobbyCheck && portSession?.revision === sessionChanges ? joinedLobby(lists.received, portSession.session) : null;
     // Every error this panel shows inline (background checks never toast) is a diagnostics record.
     useEffect(() => { inlineError('invites', error); }, [error]);
     const awaitingDetails = identity?.kind === 'local' && lists.received.some(invite => invite.state.state === 'accepted' && invite.expiresAt > Math.floor(Date.now() / 1000));

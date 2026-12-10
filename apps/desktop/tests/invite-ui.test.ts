@@ -1485,6 +1485,25 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         expect(text(mounted!.tree())).not.toContain(inLobbyText);
         expect(mounted!.button('Join')).toBeDefined();
     });
+    it('SL4: an invalidated lobby snapshot cannot claim the window is still there while the new read is pending or fails', async () => {
+        const { api, status } = await together([liveJoined()], away());
+        expect(text(mounted!.tree())).toContain(inLobbyText);
+        let rejectRead!: (reason: Error) => void;
+        status.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRead = reject; }));
+        const reads = status.mock.calls.length;
+        api.emitSessionChanged(); mounted!.render();
+        expect(status).toHaveBeenCalledTimes(reads + 1);
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+        rejectRead(new Error('port status temporarily unavailable'));
+        await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+
+        status.mockImplementation(async () => ({ ...(await new MockApi(0).getPortStatus(PORT_ID)), session: home }));
+        api.emitSessionChanged(); mounted!.render(); await settle(); mounted!.render();
+        expect(text(mounted!.tree())).not.toContain(inLobbyText);
+        expect(mounted!.button('Join')).toBeDefined();
+        expect(status).toHaveBeenCalledTimes(reads + 2);
+    });
     it('SL4: the BO2Rust page re-reads port-status on the session-changed event, quietly', async () => {
         const api = new MockApi(0);
         const status = vi.spyOn(api, 'getPortStatus');
