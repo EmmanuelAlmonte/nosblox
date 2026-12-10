@@ -14,7 +14,9 @@ const findings = {
 } as const;
 
 type Preview = { name: string; version: string; summary: string | null };
-type DraftResult = { messages: string[]; preview: Preview | null };
+const tipRoles = { author: 'Author', porter: 'Porter', upstream: 'Upstream', component: 'Component' } as const;
+type TipDeclaration = { keyHint: string; role: keyof typeof tipRoles; weight: number };
+type DraftResult = { messages: string[]; preview: Preview | null; tips?: TipDeclaration[] | null };
 const messages = (...lines: string[]): DraftResult => ({ messages: lines, preview: null });
 const unavailable = () => messages('Draft check unavailable.');
 
@@ -27,12 +29,26 @@ function readPreview(value: unknown): Preview | null {
         ? { name, version, summary } : null;
 }
 
+function readTipDeclarations(value: unknown): TipDeclaration[] | null {
+    if (!Array.isArray(value) || value.length > 8) return null;
+    const tips: TipDeclaration[] = [];
+    for (const entry of value) {
+        if (!entry || typeof entry !== 'object') return null;
+        const { keyHint, role, weight } = entry as Record<string, unknown>;
+        if (typeof keyHint !== 'string' || !/^[0-9a-f]{8}…[0-9a-f]{8}$/.test(keyHint)
+            || typeof role !== 'string' || !Object.hasOwn(tipRoles, role)
+            || typeof weight !== 'number' || !Number.isInteger(weight) || weight < 1 || weight > 10000) return null;
+        tips.push({ keyHint, role: role as keyof typeof tipRoles, weight });
+    }
+    return tips;
+}
+
 export async function checkDraft(text: string): Promise<DraftResult> {
     if (new TextEncoder().encode(text).length > draftLimit) return messages(findings['too-large']);
     try {
         const result = await window.__TAURI__?.core?.invoke<unknown>('draft_manifest_check', { text });
         if (!result || typeof result !== 'object') return unavailable();
-        const { findings: codes, preview } = result as Record<string, unknown>;
+        const { findings: codes, preview, tipDeclarations } = result as Record<string, unknown>;
         if (!Array.isArray(codes) || !codes.every(code => typeof code === 'string' && Object.hasOwn(findings, code))) {
             return unavailable();
         }
@@ -45,10 +61,23 @@ export async function checkDraft(text: string): Promise<DraftResult> {
                 ...(preview === null ? ['No suitable name and version for a catalog preview.'] : []),
             ],
             preview: card,
+            tips: readTipDeclarations(tipDeclarations),
         };
     } catch {
         return unavailable();
     }
+}
+
+export function DraftTipDeclarations({ tips }: { tips: TipDeclaration[] | null }) {
+    return <details>
+        <summary>Declared tip recipients</summary>
+        <p>Declared in this draft, not verified. Shortened public keys and relative weights only. No payout is calculated or sent.</p>
+        {tips === null ? <p>These declarations could not be previewed.</p>
+            : tips.length === 0 ? <p>No tip recipients declared.</p>
+                : <ol>{tips.map(({ keyHint, role, weight }, index) => <li key={index}>
+                    {tipRoles[role]} · <code>{keyHint}</code> · Weight {weight}
+                </li>)}</ol>}
+    </details>;
 }
 
 export function DraftCatalogPreview({ preview }: { preview: Preview }) {
@@ -104,6 +133,7 @@ export function DraftManifestCheck() {
             {oversized ? findings['too-large'] : busy ? 'Checking draft…' : result?.messages.map(message => <p key={message}>{message}</p>)}
         </div>
         {result?.preview && <DraftCatalogPreview preview={result.preview}/>}
+        {result?.tips !== undefined && <DraftTipDeclarations tips={result.tips}/>}
         {edits && <fieldset disabled={busy}>
             <legend>Edit catalog text</legend>
             <label htmlFor={`${id}-title`}>Display name</label>

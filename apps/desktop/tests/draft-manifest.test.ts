@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createElement, isValidElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { checkDraft, DraftCatalogPreview, DraftManifestCheck } from '../src/components/checks/DraftManifestCheck';
+import { checkDraft, DraftCatalogPreview, DraftManifestCheck, DraftTipDeclarations } from '../src/components/checks/DraftManifestCheck';
 import { draftMetadata } from '../src/components/checks/draftMetadata';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -53,6 +53,24 @@ it('shows only a noninteractive draft card from a passing preflight', async () =
     expect(html).not.toMatch(/<(?:a\s|button\b|img\b)|private\/no-show|Approved/);
     invoke.mockResolvedValueOnce({ findings: ['manifest-fields'], preview });
     expect((await checkDraft('{}')).preview).toBeNull();
+});
+
+it('shows only declared shortened keys and relative weights, without payout controls', async () => {
+    const short = '79be667e…16f81798';
+    const rows = [{ keyHint: short, role: 'author', weight: 3, address: 'not displayed' }, { keyHint: short, role: 'porter', weight: 1 }];
+    const invoke = vi.fn().mockResolvedValue({ findings: [], preview: null, tipDeclarations: rows });
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+    const result = await checkDraft('{}');
+    expect(result.tips).toEqual([
+        { keyHint: short, role: 'author', weight: 3 }, { keyHint: short, role: 'porter', weight: 1 },
+    ]);
+    const html = renderToStaticMarkup(createElement(DraftTipDeclarations, { tips: result.tips! }));
+    expect(html).toContain('Declared in this draft, not verified.');
+    expect(html.match(/<li>/g)).toHaveLength(2);
+    expect(html).toContain('Weight 3');
+    expect(html).not.toMatch(/<button|<a\s|not displayed/);
+    invoke.mockResolvedValueOnce({ findings: [], preview: null, tipDeclarations: [{ ...rows[0], keyHint: 'a'.repeat(64) }] });
+    expect((await checkDraft('{}')).tips).toBeNull();
 });
 
 it('edits only existing v2 value spans and refuses duplicates or unknown shapes', () => {
