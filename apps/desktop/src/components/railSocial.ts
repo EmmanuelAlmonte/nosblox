@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import type { Friend, InviteLists, LauncherApi, PresenceView } from '../api/types';
 import { mockMode } from '../features';
 import { INVITE_POLL_MS } from './Invites';
+import { presenceOnline } from './PresenceStatus';
 // The small friends summary in the rail (hub redesign HX4): how many friends are online and how
 // many invites wait for an answer. One light read; the full lists live on Play together.
 
 /** Friends whose received status is online and has not expired. */
 export function onlineCount(view: Pick<PresenceView, 'contacts'>, now = Date.now()): number {
     const seconds = Math.floor(now / 1000);
-    return view.contacts.filter(entry => entry.state === 'online' && entry.expiresAt > seconds).length;
+    return view.contacts.filter(entry => presenceOnline(entry, seconds)).length;
 }
 /** The mock friends list carries presence on each friend. */
 export function mockOnlineCount(friends: readonly Pick<Friend, 'presence'>[]): number {

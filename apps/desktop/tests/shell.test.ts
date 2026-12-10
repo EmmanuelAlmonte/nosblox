@@ -153,6 +153,11 @@ describe('rail summary counts', () => {
         expect(onlineCount({ contacts: [entry('online'), entry('online'), entry('offline'), entry('unknown'), entry('online', seconds - 1)] }, now)).toBe(2);
         expect(mockOnlineCount([{ presence: 'online' }, { presence: 'online' }, { presence: 'offline' }, { presence: 'unknown' }])).toBe(2);
     });
+    it('does not count online status with unusable publication or expiry times', () => {
+        const entry = { npub: 'n', state: 'online' as const, packageId: null, packageTitle: null, sentAt: seconds - 10, expiresAt: seconds + 60 };
+        expect(onlineCount({ contacts: [entry, { ...entry, sentAt: 0 }, { ...entry, expiresAt: Infinity },
+            { ...entry, sentAt: seconds + 61 }] }, now)).toBe(1);
+    });
     it('counts only pending invites that have not expired', () => {
         const invite = (state: string, expiresAt = seconds + 60) => ({ state: { state }, expiresAt }) as never;
         expect(pendingInvites({ received: [invite('pending'), invite('pending', seconds - 1), invite('accepted'), invite('declined')] }, now)).toBe(1);

@@ -167,6 +167,19 @@ describe('friends and their status', () => {
             expect(html).toContain('(expired)');
         }
     });
+    it('does not label malformed or absent timing as a fresh online update', () => {
+        for (const entry of [
+            { ...presence('online'), sentAt: 0 },
+            { ...presence('online'), expiresAt: Infinity },
+            { ...presence('online'), sentAt: 1200, expiresAt: 1180 },
+            { ...presence('online'), sentAt: 8_640_000_000_001, expiresAt: 8_640_000_000_002 },
+        ]) {
+            const html = renderToStaticMarkup(React.createElement(PresenceStatus, { presence: entry, now: 1100 }));
+            expect(html).not.toContain('presence-online');
+            expect(html).not.toContain('<time');
+            expect(html).toContain('Status update unavailable');
+        }
+    });
     const friendsPanel = async (api = new MockApi(0)) => {
         mounted = mount(() => React.createElement(SocialFriends, { api, revision: 0, settings: () => {}, changed: () => {} }));
         await settle(); mounted.render(); await settle(); mounted.render(); return api;
