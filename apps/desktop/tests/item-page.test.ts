@@ -132,6 +132,35 @@ describe('item page: opening it starts nothing', () => {
         await screen();
         expect(renderToStaticMarkup(mounted!.tree()).match(/class="btn btn-play/g)).toHaveLength(1);
     });
+    it('resumes at the unfinished files step using previously cached component evidence', async () => {
+        const api = new MockApi(0);
+        const pkg = await api.getPackage('skycraft');
+        const components = pkg.components.map((component, index) => ({ ...component, verified: index === 0, cached: index === 0 }));
+        const { plan, install, launch } = await screen({ state: 'fresh', gamePresent: true, components }, { api });
+        mounted!.click(itemTexts.primary.resumeSetup); mounted!.render();
+        expect(mounted!.find<{ current: string }>(SetupStepper)!.current).toBe('files');
+        expect(plan).not.toHaveBeenCalled();
+        expect(install).not.toHaveBeenCalled();
+        expect(launch).not.toHaveBeenCalled();
+    });
+    it('resumes with a new plan and ignores the older request from a closed review', async () => {
+        const api = new MockApi(0);
+        const pkg = await api.getPackage('skycraft');
+        const components = pkg.components.map(component => ({ ...component, verified: true, cached: true }));
+        let finishOld!: (plan: InstallPlan) => void;
+        const fresh = realPlan({ digest: '2'.repeat(64) });
+        const read = vi.spyOn(api, 'planInstall').mockReturnValueOnce(new Promise(resolve => { finishOld = resolve; })).mockResolvedValueOnce(fresh);
+        const { install } = await screen({ state: 'fresh', gamePresent: true, components }, { api });
+        mounted!.click(itemTexts.primary.resumeSetup); mounted!.render();
+        expect(read).toHaveBeenCalledTimes(1);
+        mounted!.click(stepTexts.back(pkg.title)); mounted!.render();
+        mounted!.click(itemTexts.primary.resumeSetup); mounted!.render(); await settle(); mounted!.render();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(mounted!.find<{ plan: InstallPlan }>(ConsentScreen)?.plan.digest).toBe(fresh.digest);
+        finishOld(realPlan()); await settle(); mounted!.render();
+        expect(mounted!.find<{ plan: InstallPlan }>(ConsentScreen)?.plan.digest).toBe(fresh.digest);
+        expect(install).not.toHaveBeenCalled();
+    });
 });
 
 describe('Play (D10): an unchanged approved hash launches with one click, through the launch call', () => {
@@ -493,12 +522,17 @@ describe('BO2Rust on the item page', () => {
         expect(pendingDiag().filter(record => record.ev === 'ui.state').map(record => [record.phase, record.port_running])).toContainEqual(['idle', 'false']);
         resetDiag();
     });
-    it('not ready: Set up opens the port steps', async () => {
+    it('a built but unapproved port offers Resume setup without launching', async () => {
         const { host } = await port('approval');
         expect(mounted!.button('Play')).toBeUndefined();
-        mounted!.click('Set up'); mounted!.render();
+        mounted!.click(itemTexts.primary.resumeSetup); mounted!.render();
         expect(mounted!.find(PortSection)).toBeDefined();
         expect(host).not.toHaveBeenCalled();
+    });
+    it('a port with no built runtime or imported content still says Set up', async () => {
+        await port('not-built');
+        expect(mounted!.button('Set up')).toBeDefined();
+        expect(mounted!.button(itemTexts.primary.resumeSetup)).toBeUndefined();
     });
     it('ready: the page keeps the Play lines, the dev test and a failed join outside the stepper', async () => {
         const store = new Map<string, string>([[DEV_MODE_KEY, '1']]);

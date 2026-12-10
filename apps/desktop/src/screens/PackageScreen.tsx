@@ -142,6 +142,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const [portSelected, setPortSelected] = useState<PortStepKey | null>(null);
     const [plan, setPlan] = useState<InstallPlan | null>(null);
     const [planning, setPlanning] = useState(false);
+    const planRequest = useRef(0);
     const [planError, setPlanError] = useState('');
     const [progress, setProgress] = useState<ProgressStep | null>(null);
     const [launchAttempt, setLaunchAttempt] = useState<LaunchAttempt | null>(null);
@@ -236,17 +237,19 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         }
     };
     const loadPlan = async () => {
+        const request = ++planRequest.current;
+        const current = () => mounted.current && planRequest.current === request;
         setPlanning(true);
         setPlanError('');
-        try { const next = await api.planInstall(id); if (mounted.current) setPlan(next); }
-        catch (e) { if (mounted.current) setPlanError(messageOf(e)); }
-        finally { if (mounted.current) setPlanning(false); }
+        try { const next = await api.planInstall(id); if (current()) setPlan(next); }
+        catch (e) { if (current()) setPlanError(messageOf(e)); }
+        finally { if (current()) setPlanning(false); }
     };
-    const openSetup = () => { setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
+    const openSetup = () => { planRequest.current++; setPlanning(false); setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
     const openPortFiles = () => { openSetup(); setPortSelected('files'); };
     /** A failed Play's action: opens the setup step that fixes it, on this page. */
     const openPortStep = (step: PortFixStep) => { openSetup(); setPortSelected(step); };
-    const closeSetup = () => { setSetupOpen(false); setSelected(null); setPlan(null); };
+    const closeSetup = () => { planRequest.current++; setPlanning(false); setSetupOpen(false); setSelected(null); setPlan(null); };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
     const launch = () => { setError(''); void run(() => api.launch(id, { confirmed: true }), 'launch'); };
     /** The one consent click: one install call with exactly the confirmations of the plan on screen. */
@@ -309,6 +312,12 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         ? portPrimary
         : releasePage ? (blocked ? { kind: 'blocked', reason: itemTexts.notices.listed } : release.plan && releaseApproved(release.plan) ? { kind: 'ready', reason: releaseTexts.ready.noPlay } : { kind: 'setup' })
             : itemPrimary({ ...pkg, state: state ?? pkg.state }, { blocked, canRepair, mock: mockMode });
+    // No local checkpoint or previous consent: only artifacts already reported by the native backend.
+    const portStatus = port.view?.status;
+    const canResumeSetup = !mockMode && primary?.kind === 'setup' && !releasePage && (portPage
+        ? !!portStatus && ((portStatus.runtime.built && portStatus.runtime.outputs.length > 0)
+            || (portStatus.prepared.imported && portStatus.prepared.complete))
+        : (state === 'fresh' || state === 'restored') && !!loaded?.components.some(component => component.cached === true && component.verified));
     const onPrimary = () => {
         if (!primary || !pkg) return;
         if (primary.kind === 'setup') { setReleaseSelected(null); openSetup(); }
@@ -423,7 +432,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
                 disabled={primaryDisabled || (primaryBusy && primary.kind !== 'stop')}
                 aria-busy={primary.kind === 'checking' || undefined}
                 aria-describedby={primary.kind === 'blocked' || primary.kind === 'ready' ? blockedReasonId : undefined}
-                onClick={onPrimary}>{primaryDisabled ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : primaryLabel(primary)}</button>}
+                onClick={onPrimary}>{primaryDisabled ? primaryLabel(primary) : busy ? itemTexts.primary.working : port.phase === 'hosting' ? itemTexts.primary.opening : port.phase === 'stopping' ? itemTexts.primary.stopping : canResumeSetup ? itemTexts.primary.resumeSetup : primaryLabel(primary)}</button>}
             {portAway && <button className="btn btn-play" disabled={port.phase !== null} onClick={port.actions.home}>{port.phase === 'switching' ? portTexts.goingHome : portTexts.home}</button>}
             {features.invites && !releasePage && identity.status === 'ready' && identity.data?.kind === 'local' && <button className="btn" onClick={invite}>{itemTexts.secondary.invite}</button>}
             {canTip && <button className="btn btn-zap" onClick={() => tip({ target: { kind: 'package', packageId: pkg.id }, label: pkg.title })}>ϟ Tip creators</button>}
@@ -432,6 +441,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {canRemoveRelease && <button className="btn btn-danger" disabled={release.phase !== null} onClick={() => setReleaseRemoveOpen(true)}>{itemTexts.secondary.remove}</button>}
           </div>
           {(primary?.kind === 'blocked' || primary?.kind === 'ready') && <p className="package-blocked-reason" id={blockedReasonId}>{primary.reason}</p>}
+          {canResumeSetup && <p className="hint">{itemTexts.primary.resumeSetupHint}</p>}
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}
           {features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}
           {releasePage && <div className="status-line" role="status">{release.notice}</div>}

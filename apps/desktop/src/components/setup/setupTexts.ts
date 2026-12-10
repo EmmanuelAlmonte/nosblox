@@ -11,6 +11,8 @@ export const itemTexts = {
         checking: 'Checking…',
         retry: 'Retry',
         setUp: 'Set up',
+        resumeSetup: 'Resume setup',
+        resumeSetupHint: 'Continue from the first unfinished step. Setup still checks the current files and asks for any required approval.',
         play: 'Play',
         fix: 'Fix',
         blocked: 'Blocked',
