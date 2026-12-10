@@ -39,7 +39,8 @@ describe('readUpdates', () => {
         // A pinned release set-up is named as one, so its row opens the release steps.
         expect(rows.filter(row => row.release).map(row => row.entry)).toEqual(['openttd', 'openrct2', 'openmw']);
         const update = item('update-available');
-        expect(update).toMatchObject({ entry: 'skycraft', title: 'SkyCraft', installedVersion: '0.1.1', listedVersion: '0.1.2', changedFiles: 1, interrupted: false, revocationReason: null });
+        expect(update).toMatchObject({ entry: 'skycraft', title: 'SkyCraft', installedVersion: '0.1.1', listedVersion: '0.1.2', interrupted: false, revocationReason: null });
+        expect(update.changedArtifacts).toEqual([{ id: 'skycraft', filename: null, previousSha256: '1a'.repeat(32), sha256: '2b'.repeat(32) }]);
         expect(update.steps.map(step => step.command)).toEqual(['uninstall', 'plan', 'install']);
         expect(item('update-pending-review').pendingVersions).toEqual(['15.1']);
         expect(item('installed-pin-revoked').revocationReason).toBe('Example reason: the archive was replaced upstream.');
@@ -52,6 +53,25 @@ describe('readUpdates', () => {
         const value = updatesFixture() as { items: Record<string, unknown>[] };
         value.items[1]!.status = 'up-to-date-and-more';
         expect(readUpdates(value).items[1]!.status).toBe('installed-pin-unknown');
+    });
+    it('previews recorded candidate pins without exposing paths or inferring file and settings changes', () => {
+        const value = updatesFixture() as { items: Record<string, unknown>[] };
+        value.items[0]!.changed_artifacts = [
+            { id: 'listed', filename: 'fixture.zip', previous_sha256: '1a'.repeat(32), sha256: '2b'.repeat(32) },
+            { id: 'not-named', filename: 'C:\\private\\fixture.zip', sha256: '3c'.repeat(32) },
+            { id: 'invalid', filename: 'invalid-fixture.zip', previous_sha256: null, sha256: 'bad' },
+            { id: 'unchanged', previous_sha256: '4d'.repeat(32), sha256: '4d'.repeat(32) },
+        ];
+        const [update] = readUpdates(value).items;
+        const html = renderToStaticMarkup(React.createElement(UpdateRow, { item: update!, openable: true, open: () => {} }));
+        expect(html).toContain(updateTexts.artifactScope);
+        expect(html).toContain('fixture.zip');
+        expect(html).toContain('1a'.repeat(32));
+        expect(html).toContain('2b'.repeat(32));
+        expect(html).toContain('not-named');
+        expect(html).not.toMatch(/invalid-fixture|unchanged|C:\\private/);
+        value.items[0]!.status = 'update-pending-review';
+        expect(readUpdates(value).items[0]!.changedArtifacts).toEqual([]);
     });
     it('attributes a revoked file only to a canonical hash recorded for the same installed row', () => {
         const value = updatesFixture() as { items: Record<string, unknown>[] };

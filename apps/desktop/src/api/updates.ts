@@ -1,6 +1,6 @@
 import { untrustedText } from './socialMapping';
 import type { ItemFlow } from '../router';
-import { updateStatuses, type UpdateItem, type UpdateStatus, type UpdateStep, type UpdatesReport } from './types';
+import { updateStatuses, type UpdateArtifactPin, type UpdateItem, type UpdateStatus, type UpdateStep, type UpdatesReport } from './types';
 // HX14: `nosblox updates --json` read for the window (hub-redesign.md 3.3, 5.7). The CLI reads
 // only; so does this view. Every step that changes something runs in the existing flows (the
 // item page, its setup stepper and the consent screen), never from here.
@@ -9,10 +9,26 @@ import { updateStatuses, type UpdateItem, type UpdateStatus, type UpdateStep, ty
 const MAX_FIELD_TEXT = 300;
 const MAX_ITEMS = 256;
 const MAX_STEPS = 8;
+const MAX_ARTIFACTS = 32;
 const object = (value: unknown): Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const text = (value: unknown, max = MAX_FIELD_TEXT): string | null => typeof value === 'string' && value !== '' ? untrustedText(value, max) : null;
 const array = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const isStatus = (value: unknown): value is UpdateStatus => (updateStatuses as readonly unknown[]).includes(value);
+const isHash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+
+function readArtifactPins(value: unknown): UpdateArtifactPin[] {
+    const seen = new Set<string>();
+    return array(value).slice(0, MAX_ARTIFACTS).flatMap(entry => {
+        const { id, filename, previous_sha256, sha256 } = object(entry);
+        if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(id)
+            || !isHash(sha256) || sha256 === previous_sha256 || seen.has(id)) return [];
+        seen.add(id);
+        return [{
+            id, sha256, previousSha256: isHash(previous_sha256) ? previous_sha256 : null,
+            filename: typeof filename === 'string' && !/[:/\\]/.test(filename) ? text(filename, 120) : null,
+        }];
+    });
+}
 
 function readStep(value: unknown, index: number): UpdateStep {
     const step = object(value);
@@ -33,7 +49,7 @@ function readItem(value: unknown): UpdateItem | null {
     const revoked = item.status === 'installed-pin-revoked' && Object.keys(revocation).length > 0;
     const sha256 = revocation.sha256;
     const revocationScope: UpdateItem['revocationScope'] = !revoked ? undefined
-        : typeof sha256 === 'string' && /^[0-9a-f]{64}$/.test(sha256) && array(installed.sha256).includes(sha256)
+        : isHash(sha256) && array(installed.sha256).includes(sha256)
             ? { kind: 'hash', sha256 }
             : sha256 === null && installed.pin_state === 'revoked' ? { kind: 'release' } : undefined;
     return {
@@ -46,7 +62,7 @@ function readItem(value: unknown): UpdateItem | null {
         installedVersion: text(installed.version, 64) ?? text(installed.source_rev, 64),
         listedVersion: text(current.version, 64),
         pendingVersions: array(item.pending_updates).map(pending => text(object(pending).version, 64)).filter((version): version is string => version !== null),
-        changedFiles: array(item.changed_artifacts).length,
+        changedArtifacts: item.status === 'update-available' ? readArtifactPins(item.changed_artifacts) : [],
         revocationReason: revoked ? text(revocation.reason) ?? updateTexts.noReason : null,
         ...(revocationScope ? { revocationScope } : {}),
         steps: array(item.steps).slice(0, MAX_STEPS).map(readStep).sort((a, b) => a.order - b.order),
@@ -79,7 +95,10 @@ export const updateTexts = {
     notReviewed: 'Not reviewed',
     none: 'Not recorded',
     noReason: 'no reason recorded',
-    changedFiles: (count: number) => count === 1 ? '1 file changes' : `${count} files change`,
+    artifactPins: 'Candidate artifact pins',
+    artifactScope: 'Catalog records only, not a list of installed files or settings this update will change.',
+    previousPin: 'Previous pin SHA-256',
+    nextPin: 'Candidate pin SHA-256',
     revokedReason: (reason: string) => `Reason: ${reason}`,
     revokedHash: 'Revoked file SHA-256',
     revokedRelease: 'This revocation applies to the installed version.',

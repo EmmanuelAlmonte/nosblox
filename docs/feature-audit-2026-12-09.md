@@ -24,7 +24,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Game Library | Library filters | Partial (fixture verified): My games filters installed and ready-to-set-up entries without hiding detected local games. Platform filtering is open. |
 | Game Library | Installation locations | Partial: My games shows detected game folders and managed package deployment roots in one read-only section. Store registrations and entries without a known folder are labeled explicitly. Native port runtime and pinned-release folders are not in this list. |
 | Game Library | Move an installation | Partial: BO2Rust can locate or change the source path, not relink and verify every moved installation. |
-| Mods and Updates | Update preview | Partial: `screens/UpdatesScreen.tsx` and setup plans show updates but not a complete file/settings delta. |
+| Mods and Updates | Update preview | Partial: Updates can show recorded previous and candidate artifact hashes for a catalog update. Artifact pins describe package inputs, not installed file or settings changes; the full delta is not available. |
 | Mods and Updates | Mod profiles | Open: no named mod sets or switcher. |
 | Mods and Updates | Conflict preview | Partial: setup checks can refuse unsafe overwrites; no cross-package overlap preview. |
 | Mods and Updates | Archive picker | Present: `components/ComponentSetup.tsx` offers file selection by required component. |

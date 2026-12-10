@@ -54,7 +54,17 @@ export function UpdateRow({ item, openable, open }: { item: UpdateItem; openable
             {item.pendingVersions.length > 0 && <div><dt>{updateTexts.notReviewed}</dt><dd><bdi>{item.pendingVersions.join(', ')}</bdi></dd></div>}
             {item.revocationScope?.kind === 'hash' && <div><dt>{updateTexts.revokedHash}</dt><dd><code>{item.revocationScope.sha256}</code></dd></div>}
         </dl>
-        {item.status === 'update-available' && item.changedFiles > 0 && <p className="hint">{updateTexts.changedFiles(item.changedFiles)}</p>}
+        {item.changedArtifacts.length > 0 && <details className="disclosure">
+            <summary>{updateTexts.artifactPins}</summary>
+            <p className="hint">{updateTexts.artifactScope}</p>
+            <ul className="update-steps">{item.changedArtifacts.map(artifact => <li key={artifact.id}>
+                <bdi>{artifact.filename ?? artifact.id}</bdi>
+                <dl className="update-versions">
+                    <div><dt>{updateTexts.previousPin}</dt><dd>{artifact.previousSha256 ? <code>{artifact.previousSha256}</code> : updateTexts.none}</dd></div>
+                    <div><dt>{updateTexts.nextPin}</dt><dd><code>{artifact.sha256}</code></dd></div>
+                </dl>
+            </li>)}</ul>
+        </details>}
         {item.interrupted && <p className="warn-text">{updateTexts.interrupted}</p>}
         {item.steps.length > 0 && <><h3>{updateTexts.stepsTitle}</h3><ol className="update-steps">{item.steps.map(step =>
             <li key={step.order}><bdi>{stepLabel(step)}</bdi></li>)}</ol></>}

@@ -345,6 +345,7 @@ export const updateStatuses = ['installed-pin-revoked', 'installed-pin-unknown',
 export type UpdateStatus = typeof updateStatuses[number];
 /** One existing CLI command an update runs, as data. The window never runs it; it names the step. */
 export interface UpdateStep { order: number; command: string; args: string[]; what: string; }
+export interface UpdateArtifactPin { id: string; filename: string | null; previousSha256: string | null; sha256: string; }
 /** One `items[]` record of `nosblox updates --json`, read by `readUpdates`. */
 export interface UpdateItem {
     entry: string;
@@ -358,8 +359,8 @@ export interface UpdateItem {
     listedVersion: string | null;
     /** Newer upstream releases recorded but not reviewed or pinned. */
     pendingVersions: string[];
-    /** Files of the listed pin whose hashes differ from what is installed. */
-    changedFiles: number;
+    /** Catalog pin changes reported for the candidate, not installed-file changes. */
+    changedArtifacts: UpdateArtifactPin[];
     revocationReason: string | null;
     /** An exact installed hash or matched release explicitly named by the native Updates report. */
     revocationScope?: { kind: 'hash'; sha256: string } | { kind: 'release' };
