@@ -122,6 +122,34 @@ const installedApproved: Partial<LauncherPackage> = { state: 'installed', trustA
 const dialogs = () => elements(mounted!.tree()).filter(el => el.type === Dialog);
 
 describe('item page: opening it starts nothing', () => {
+    it.each([true, false])('hands off setup focus and restores it to an available trigger (%s)', async enabled => {
+        const { install } = await screen({ ...installedApproved, trustApprovalPending: true });
+        const focusBack = vi.fn();
+        const focusTrigger = vi.fn();
+        const backRef = mounted!.button(itemTexts.back('Discover'))!.props.ref as { current: unknown } | undefined;
+        const triggerRef = mounted!.button('Set up')!.props.ref as { current: unknown } | undefined;
+        if (backRef) backRef.current = { focus: focusBack };
+        expect(focusBack).not.toHaveBeenCalled();
+        mounted!.click('Set up'); mounted!.render();
+        expect(focusBack).toHaveBeenCalledTimes(1);
+        await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(focusBack).toHaveBeenCalledTimes(1);
+        const review = mounted!.find<Parameters<typeof ConsentScreen>[0]>(ConsentScreen)!;
+        expect(review).toBeDefined();
+        if (triggerRef) {
+            const ownerDocument = { activeElement: null as unknown, defaultView: { getComputedStyle: () => ({ visibility: 'visible' }) } };
+            const trigger = {
+                focus: () => { focusTrigger(); ownerDocument.activeElement = trigger; },
+                disabled: !enabled, isConnected: true, closest: () => null,
+                getClientRects: () => [{}], ownerDocument,
+            };
+            triggerRef.current = trigger; // Reattached before the post-commit effect.
+        }
+        review.onNotNow(); mounted!.render();
+        expect(focusTrigger).toHaveBeenCalledTimes(enabled ? 1 : 0);
+        expect(focusBack).toHaveBeenCalledTimes(enabled ? 1 : 2);
+        expect(install).not.toHaveBeenCalled();
+    });
     it('reads no plan, scans no folder and launches nothing on open', async () => {
         const { plan, scan, launch, install } = await screen();
         for (const spy of [plan, scan, launch, install]) expect(spy).not.toHaveBeenCalled();

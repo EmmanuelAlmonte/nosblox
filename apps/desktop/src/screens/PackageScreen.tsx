@@ -170,9 +170,27 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
     const played = useRef(false);
     const managedPlay = useRef({ started: false, pending: false });
     const mounted = useRef(true);
+    const setupBack = useRef<HTMLButtonElement>(null);
+    const setupTrigger = useRef<HTMLButtonElement>(null);
+    const setupFocus = useRef<{ origin: 'primary' | 'other' | null; pending: 'primary' | 'back' | null }>({
+        origin: null, pending: null,
+    });
     const updateFix = useRef<HTMLElement>(null);
     const blockedReasonId = useId();
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    useEffect(() => {
+        const target = setupFocus.current.pending;
+        if (!target) return;
+        setupFocus.current.pending = null;
+        const trigger = setupTrigger.current;
+        if (target === 'primary' && trigger?.isConnected && !trigger.disabled
+            && !trigger.closest('[hidden], [inert], [aria-hidden="true"]') && trigger.getClientRects().length
+            && trigger.ownerDocument.defaultView?.getComputedStyle(trigger).visibility === 'visible') {
+            trigger.focus();
+            if (trigger.ownerDocument.activeElement === trigger) return;
+        }
+        setupBack.current?.focus();
+    }, [setupOpen]);
     const loaded = load.status === 'ready' ? load.data : null;
     // A pinned release (HX11): its steps, checks and removal come from `release plan`.
     const releasePage = !portPage && loaded?.release === true;
@@ -249,11 +267,17 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         catch (e) { if (current()) setPlanError(messageOf(e)); }
         finally { if (current()) setPlanning(false); }
     };
-    const openSetup = () => { planRequest.current++; setPlanning(false); setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true); };
-    const openPortFiles = () => { openSetup(); setPortSelected('files'); };
+    const openSetup = (origin: 'primary' | 'other' | null = null) => {
+        if (!setupOpen) setupFocus.current = { origin, pending: origin ? 'back' : null };
+        planRequest.current++; setPlanning(false); setError(''); setSelected(null); setPortSelected(null); setPlan(null); setPlanError(''); setDownloadError(''); setSetupOpen(true);
+    };
+    const openPortFiles = () => { openSetup('other'); setPortSelected('files'); };
     /** A failed Play's action: opens the setup step that fixes it, on this page. */
-    const openPortStep = (step: PortFixStep) => { openSetup(); setPortSelected(step); };
-    const closeSetup = () => { planRequest.current++; setPlanning(false); setSetupOpen(false); setSelected(null); setPlan(null); };
+    const openPortStep = (step: PortFixStep) => { openSetup('other'); setPortSelected(step); };
+    const closeSetup = () => {
+        if (setupOpen) setupFocus.current.pending = setupFocus.current.origin === 'primary' ? 'primary' : 'back';
+        planRequest.current++; setPlanning(false); setSetupOpen(false); setSelected(null); setPlan(null);
+    };
     /** D10: one click, no dialog. The launch call itself checks the blocklist, drift and the loader hash. */
     const launch = () => {
         const play = managedPlay.current;
@@ -335,7 +359,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         : (state === 'fresh' || state === 'restored') && !!loaded?.components.some(component => component.cached === true && component.verified));
     const onPrimary = () => {
         if (!primary || !pkg) return;
-        if (primary.kind === 'setup') { setReleaseSelected(null); openSetup(); }
+        if (primary.kind === 'setup') { setReleaseSelected(null); openSetup('primary'); }
         else if (primary.kind === 'play') { if (portPage) port.actions.play(); else launch(); }
         else if (primary.kind === 'stop') port.actions.stop();
         else if (primary.kind === 'retry') port.retry();
@@ -426,7 +450,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
 
     const launchTimeline = launchAttempt && !portPage && !releasePage && <LaunchTimeline attempt={launchAttempt}/>;
 
-    return <section className="item-page"><button className="btn back" onClick={setupOpen ? closeSetup : back}>{setupOpen && pkg ? stepTexts.back(pkg.title) : itemTexts.back(backLabel)}</button><Status state={load} retry={retry}/>
+    return <section className="item-page"><button className="btn back" ref={setupBack} onClick={setupOpen ? closeSetup : back}>{setupOpen && pkg ? stepTexts.back(pkg.title) : itemTexts.back(backLabel)}</button><Status state={load} retry={retry}/>
     {releaseFallback && <div className="panel"><h2>{releaseTexts.remove.fallbackTitle}</h2><p>{releaseTexts.remove.fallbackLead}</p>
       {release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
       {release.notice && <p role="status">{release.notice}</p>}
@@ -453,6 +477,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         <div className="game-action-box">
           <div className="actions">
             {primary && <button className={`btn ${primary.kind === 'blocked' ? 'package-blocked-action' : 'btn-play'} ${primary.kind === 'playing' ? 'is-playing' : ''}`}
+                ref={primary.kind === 'setup' ? setupTrigger : undefined}
                 disabled={primaryDisabled || (primaryBusy && primary.kind !== 'stop')}
                 aria-busy={primary.kind === 'checking' || undefined}
                 aria-keyshortcuts={canFocusPlay ? playShortcut : undefined}
@@ -489,7 +514,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
             {updateRemoved ? <p role="status">{itemTexts.updateFlow.removed}</p>
               : <button className="btn btn-danger" disabled={busy || port.phase !== null} onClick={() => { if (portPage) openPortRemove(); else { setRemoveState(false); setRemoveOpen(true); } }}>{itemTexts.updateFlow.removeButton}</button>}</li>
           <li><b>{itemTexts.updateFlow.reviewTitle}</b><p>{portPage ? itemTexts.updateFlow.reviewPort : itemTexts.updateFlow.review}</p>
-            <button className="btn" disabled={!updateRemoved || busy || port.phase !== null} onClick={openSetup}>{itemTexts.updateFlow.reviewButton}</button>
+            <button className="btn" disabled={!updateRemoved || busy || port.phase !== null} onClick={() => openSetup('other')}>{itemTexts.updateFlow.reviewButton}</button>
             {!updateRemoved && <p className="hint">{itemTexts.updateFlow.afterRemove}</p>}</li>
         </ol>
       </section>}
