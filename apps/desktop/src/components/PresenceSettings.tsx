@@ -79,18 +79,25 @@ export function appearOfflineSwitch({ checked, disabled, save }: { checked: bool
 
 export function PresenceSettings({ api, identity, snapshot, revision }: { api: SocialApi; identity: Identity | null; snapshot: SocialSnapshot | null; revision: number }) {
     const { presence, setPresence, loading, busy, error, setError, offlineUndelivered, save } = useAppearOffline(api, identity, revision);
+    const owner = identity?.pubkey;
     /** Check again: reads the view once more and changes nothing else on the panel. */
     const [checking, setChecking] = useState(false);
+    const recheckRequest = useRef(0);
+    useEffect(() => {
+        setChecking(false);
+        return () => { recheckRequest.current++; };
+    }, [api, owner, revision]);
     const recheck = async () => {
+        const request = ++recheckRequest.current;
+        const current = () => recheckRequest.current === request;
         setChecking(true);
-        try { setPresence(await api.getPresence()); }
-        catch (e) { setError(presenceErrorMessage(e)); }
-        finally { setChecking(false); }
+        try { const result = await api.getPresence(); if (current()) setPresence(result); }
+        catch (e) { if (current()) setError(presenceErrorMessage(e)); }
+        finally { if (current()) setChecking(false); }
     };
     const local = identity?.kind === 'local';
     const relays = local ? presence.relays ?? [] : [];
     const notLive = relays.filter(relay => !relay.live);
-    const owner = identity?.pubkey;
     const previousOwner = useRef(owner);
     const [lastRelayProblem, setLastRelayProblem] = useState<RelayProblem | null>(null);
     // Remember only one observation for this visit; keep no URLs or raw errors in the history.

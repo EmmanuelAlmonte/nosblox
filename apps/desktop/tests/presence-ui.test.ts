@@ -281,6 +281,36 @@ describe('per-relay presence report', () => {
         await mountWith(view([{ url: 'wss://auth.example.test', live: true, error: null }]));
         expect(mounted!.html()).not.toContain('Last observed relay problem this visit');
     });
+    it.each(['result', 'failure'])('does not let an earlier Check again replace a recovered Profile revision (%s)', async outcome => {
+        const api = new MockApi(0);
+        const identity = await api.getIdentity();
+        const snapshot = await api.getSocial();
+        let revision = 0;
+        const failed = view([{ url: 'wss://removed.example.test', live: false, error: 'RELAY_AUTH_REQUIRED: internal evidence' }]);
+        const current = view([{ url: 'wss://current.example.test', live: true, error: null }]);
+        const read = vi.spyOn(api, 'getPresence').mockResolvedValue(failed);
+        mounted = mount(() => React.createElement(PresenceSettings, { api, identity, snapshot, revision }));
+        await settle(); mounted.render();
+        let complete!: (value: PresenceView) => void;
+        let reject!: (error: Error) => void;
+        read.mockImplementationOnce(() => new Promise((resolve, fail) => { complete = resolve; reject = fail; }));
+        const button = elements(mounted.render()).find(el => el.type === 'button' && text(el) === presenceRelayTexts.recheck)!;
+        (button.props.onClick as () => void)();
+
+        read.mockResolvedValue(current);
+        revision++; mounted.render(); await settle(); mounted.render();
+        expect(mounted.html().replaceAll('&#x27;', "'")).toContain(presenceRelayTexts.summary(1, 1));
+        if (outcome === 'result') complete(failed);
+        else reject(new Error('PRESENCE_DELIVERY: internal evidence'));
+        await settle(); mounted.render();
+        const html = mounted.html().replaceAll('&#x27;', "'");
+        expect(html).toContain(presenceRelayTexts.summary(1, 1));
+        expect(html).toContain('Last observed relay problem this visit');
+        expect(html).not.toContain('removed.example.test');
+        expect(html).not.toContain('internal evidence');
+        expect(html).not.toContain('role="alert"');
+        expect(read).toHaveBeenCalledTimes(3);
+    });
     it('mock path: the relay-auth preview reports two relays with the sign-in reasons', async () => {
         const api = new MockApi(0); api.setSignalScenario('relay-auth');
         const relays = (await api.getPresence()).relays!;
