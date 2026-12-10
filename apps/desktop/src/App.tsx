@@ -8,8 +8,7 @@ import { LabBanner } from './components/LabBanner';
 import { RepairBanner } from './components/RepairBanner';
 import { KeepOpen } from './components/KeepOpen';
 import { InviteDialog } from './components/Friends';
-import { TipDialog } from './components/TipDialog';
-import { ZapDialog, type ZapRequest } from './components/ZapDialog';
+import type { ZapRequest } from './components/ZapDialog';
 import { safeLaunchActive } from './theme/safeLaunch';
 import { Dialog, type ToastTone } from './components/shared';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -25,6 +24,8 @@ export type { Page } from './router';
 const HowChecksScreen = lazy(() => import('./screens/HowChecksScreen').then(module => ({ default: module.HowChecksScreen })));
 const UpdatesScreen = lazy(() => import('./screens/UpdatesScreen').then(module => ({ default: module.UpdatesScreen })));
 const PackageScreen = lazy(() => import('./screens/PackageScreen').then(module => ({ default: module.PackageScreen })));
+const TipDialog = lazy(() => import('./components/TipDialog').then(module => ({ default: module.TipDialog })));
+const ZapDialog = lazy(() => import('./components/ZapDialog').then(module => ({ default: module.ZapDialog })));
 
 export interface InitialReview {
     page: Page;
@@ -193,8 +194,10 @@ export function App({ api, scenarios, initial }: {
     </Suspense></ErrorBoundary></main></div>
     {toasts.length > 0 && <div className="toast-stack">{toasts.map(item => <Toast key={item.id} message={item.message} tone={item.tone} count={item.count} stamp={item.stamp} dismiss={() => dismiss(item.id)}/>)}</div>}
     {modal === 'invite' && features.invites && <InviteDialog api={api} id={packageId} revision={revision + settingsRevision} onClose={() => setModal(null)} notify={notify} changed={refresh}/>}
-    {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
-    {modal === 'zap' && zapRequest && features.zapTips && <ZapDialog api={api} request={zapRequest} onClose={() => setModal(null)}/>}
+    <Suspense fallback={<Dialog title="Tip" onClose={() => setModal(null)}><p role="status">Loading tip details…</p></Dialog>}>
+      {modal === 'tip' && features.tips && <TipDialog api={api} packageId={packageId} revision={revision} onClose={() => setModal(null)} notify={notify}/>}
+      {modal === 'zap' && zapRequest && features.zapTips && <ZapDialog api={api} request={zapRequest} onClose={() => setModal(null)}/>}
+    </Suspense>
     {modal === 'dev' && mockMode && import.meta.env.DEV && <Dialog title="Mock scenarios" onClose={() => setModal(null)}><p>Dev only · Ctrl+Shift+D. Static recon fixtures and example catalog, ownership, trust, friends and payments. All actions are simulated. Scenarios reset package and invite fixtures; settings stay in memory.</p><label className="field">Fixture scenario<select value={scenario} onChange={e => setFixture(e.target.value as Scenario, review)}>{(Object.keys(scenarioNames) as Scenario[]).map(s => <option key={s} value={s}>{scenarioNames[s]}</option>)}</select></label><label className="field">Screen state<select value={review} onChange={e => setFixture(scenario, e.target.value as ReviewState)}>{(['normal', 'loading', 'empty', 'error'] as const).map(s => <option key={s} value={s}>{s === 'normal' ? 'Normal data' : s.charAt(0).toUpperCase() + s.slice(1)}</option>)}</select></label>{scenarios.setPortScenario && <label className="field">BO2Rust page<select value={portScenario} onChange={e => setPortFixture(e.target.value as PortScenario)}>{(Object.keys(portScenarioNames) as PortScenario[]).map(s => <option key={s} value={s}>{portScenarioNames[s]}</option>)}</select></label>}{scenarios.setSignalScenario && <label className="field">Signaling<select value={signalScenario} onChange={e => setSignalFixture(e.target.value as SignalScenario)}>{(Object.keys(signalScenarioNames) as SignalScenario[]).map(s => <option key={s} value={s}>{signalScenarioNames[s]}</option>)}</select></label>}<p className="hint">Choose a screen from the rail after closing this dialog. Tip shortcut: Ctrl+Shift+T while this window has focus.</p><button className="btn btn-play" onClick={() => { setModal(null); open('skycraft'); }}>Review SkyCraft</button>{scenarios.setPortScenario && <button className="btn" onClick={() => { setModal(null); open('bo2rust'); }}>Review BO2Rust</button>}<button className="btn" onClick={() => setModal(null)}>Close</button></Dialog>}
   </div></SignerApprovalProvider>;
 }

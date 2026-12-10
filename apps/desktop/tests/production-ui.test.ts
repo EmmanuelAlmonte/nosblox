@@ -84,7 +84,10 @@ describe('zap tips leave the mock payment preview off in the desktop app', () =>
         const { App, features } = await modules(false);
         expect(features.zapTips).toBe(true);
         expect(features.tips).toBe(true);
-        expect(app(App, 'home', 'tip')).toContain('<dialog');
+        const pending = app(App, 'home', 'tip');
+        expect(pending).toContain('<dialog');
+        expect(pending).toContain('role="status">Loading tip details');
+        expect(pending).toContain('aria-label="Close dialog"');
     });
 });
 describe.each([true, false])('production feature boundary: Tauri=%s', real => {
