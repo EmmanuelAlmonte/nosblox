@@ -34,6 +34,7 @@
 .nav-item:hover:not(:disabled) { background: var(--color-surface-1); color: var(--color-text); border-color: transparent; }
 .nav-item[aria-current] { background: var(--color-surface-2); color: var(--color-text); }
 .nav-item[aria-current="page"] { box-shadow: inset 3px 0 0 var(--color-accent); }
+.nav-item[data-controller-focus] { outline: 3px solid var(--color-focus); outline-offset: -3px; }
 .nav-icon { flex: none; }
 .nav-label { flex: 1; }
 .nav-count {
@@ -125,7 +126,7 @@ main#stage {
 .tile-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--color-text); }
 .tile-sub { margin: 0; font-size: 13px; color: var(--color-text-muted); }
 .tile-open { position: absolute; inset: 0; z-index: 1; border: 0; border-radius: inherit; background: transparent; }
-.tile-open:focus-visible { outline: 3px solid var(--color-focus); outline-offset: -3px; box-shadow: none; }
+.tile-open:focus-visible, .tile-open[data-controller-focus] { outline: 3px solid var(--color-focus); outline-offset: -3px; box-shadow: none; }
 .tile:hover { border-color: var(--color-line-strong); }
 .tile-state { align-self: flex-start; margin-top: var(--space-1); }
 .thumb-tile { flex-direction: row; align-items: center; gap: var(--space-3); padding: var(--space-3); }

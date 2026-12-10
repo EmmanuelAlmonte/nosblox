@@ -48,7 +48,11 @@ Observed executable: **1.7.104.0**, Steam build hint **24914197**, SHA-256 **846
 
 Fixture tooling: Rust/Cargo **1.99.0**, Windows x64 MSVC; zip **8.6.0**, sevenz-rust2 **0.23.0**, windows **0.58.0**. Sources/rationale are in [the dependency ADR](docs/adr/0005-dependencies.md). The core also compiles for the installed wasm32 target; native launch requires Windows. Short-lived descendant exit codes can be unavailable; whole-Job accounting gates completion. Explorer's Prism/Minecraft processes are outside the Job and are never claimed or killed by name.
 
-## Desktop safe launch (appearance only)
+## Desktop controls
+
+On supported desktop webviews, the D-pad of a standard controller moves browse focus between the navigation rail and catalog cards. Use the keyboard or mouse to open them; the controller never clicks a launcher control.
+
+### Safe launch (appearance only)
 
 Close the desktop launcher. Then, from the existing NosBlox checkout in PowerShell, start a build that supports this option:
 

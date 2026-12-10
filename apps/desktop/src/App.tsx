@@ -19,6 +19,7 @@ import { Home } from './screens/HomeScreen';
 import { PlayTogether } from './screens/PlayTogetherScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { focusPackagePlay } from './playShortcut';
+import { controllerBrowse } from './controllerBrowse';
 import { backTarget, goBack, goTo, openPackage, openPage, pageFromName, pageNames, railSection, startRoute, type Page, type Route } from './router';
 export type { Page } from './router';
 const HowChecksScreen = lazy(() => import('./screens/HowChecksScreen').then(module => ({ default: module.HowChecksScreen })));
@@ -88,6 +89,7 @@ export function App({ api, scenarios, initial }: {
     scenarios: ScenarioControl;
     initial?: InitialReview;
 }) {
+    useEffect(() => { if (!mockMode && typeof window !== 'undefined') return controllerBrowse(window); }, []);
     const [route, setRoute] = useState<Route>(() => startRoute(initialPage(initial?.page), initial?.packageId ?? 'skycraft'));
     const { page, packageId, autoPlay, flow } = route;
     const [revision, setRevision] = useState(0);
