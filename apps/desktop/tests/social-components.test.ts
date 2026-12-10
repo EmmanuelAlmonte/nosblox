@@ -487,6 +487,23 @@ describe('profile and relay forms', () => {
         expect(next.props.initial).toEqual(relays); expect(next.key).toBe(JSON.stringify(relays)); expect(next.key).not.toBe(first.key);
         expect(identity).toHaveBeenCalledTimes(2); expect(cached).toHaveBeenCalledTimes(2); expect(sync).not.toHaveBeenCalled();
     });
+    it('only reads the social snapshot for the current Profile load', async () => {
+        const api = new MockApi(0);
+        const currentIdentity = await api.getIdentity();
+        let resolveOld!: (value: typeof currentIdentity) => void;
+        const oldIdentity = new Promise<typeof currentIdentity>(resolve => { resolveOld = resolve; });
+        vi.spyOn(api, 'getIdentity').mockReturnValueOnce(oldIdentity).mockResolvedValue(currentIdentity);
+        const cached = vi.spyOn(api, 'getSocial').mockResolvedValue(snapshot);
+        let revision = 0;
+        mounted = mount(() => React.createElement(SocialSettings, { api, revision, saved: () => {} }));
+        revision++;
+        mounted.render();
+        await settle();
+        expect(cached).toHaveBeenCalledTimes(1);
+        resolveOld(currentIdentity);
+        await settle();
+        expect(cached).toHaveBeenCalledTimes(1);
+    });
     it('passes friend sync revisions from Play together through App and the Profile screen to SocialSettings', async () => {
         vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
         const api = new MockApi(0);

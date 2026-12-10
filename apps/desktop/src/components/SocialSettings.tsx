@@ -241,6 +241,7 @@ export function SocialSettings({ api, revision, saved }: { api: SocialApi & Sign
         void (async () => {
             try {
                 const identity = await api.getIdentity();
+                if (!current) return;
                 const snapshot = identity ? await api.getSocial() : null;
                 if (current) setLoad({ status: 'ready', data: { identity, snapshot, corrupt: false } });
             }
