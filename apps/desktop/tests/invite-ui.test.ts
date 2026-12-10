@@ -158,6 +158,7 @@ describe('explicit Internet hosting on an accepted outbound invite', () => {
         await settle(); mounted!.render();
         expect(actions()).toHaveLength(1);
         expect(internetHostAvailable).toHaveBeenCalledTimes(1);
+        expect(mounted!.html()).not.toContain('Internet play isn’t available on this device.');
         mounted!.click(label); mounted!.render(); mounted!.click('Cancel'); mounted!.render();
         expect(hostPortInternet).not.toHaveBeenCalled();
         mounted!.click(label); mounted!.render();
@@ -175,6 +176,7 @@ describe('explicit Internet hosting on an accepted outbound invite', () => {
         await panel(book(), local, false, { hostPortInternet, internetHostAvailable: async () => false });
         await settle(); mounted!.render();
         expect(actions()).toHaveLength(0);
+        expect(mounted!.html()).toContain('Internet play isn’t available on this device.');
         expect(hostPortInternet).not.toHaveBeenCalled();
     });
     it('shows a safe failure instead of displaying the native error payload', async () => {

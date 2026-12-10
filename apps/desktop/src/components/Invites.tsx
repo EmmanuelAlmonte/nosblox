@@ -204,7 +204,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     /** `manual` is the Sync button or the clock reset. Polls and the sync on opening are background: their errors stay inline and never toast. */
     const syncRef = useRef<(manual?: boolean, diagOp?: string) => Promise<void>>(async () => {});
     const notifyRef = useRef(notify); notifyRef.current = notify;
-    const [internetAvailable, setInternetAvailable] = useState(false);
+    const [internetAvailable, setInternetAvailable] = useState<boolean | null>(null);
     const [confirmInternet, setConfirmInternet] = useState<{ id: string; role: 'host' | 'join' } | null>(null);
     const [secondGuest, setSecondGuest] = useState('');
     const [internetStatus, setInternetStatus] = useState<{ id: string; role: 'host' | 'join'; state: 'connecting' | 'started' | 'failed'; message: string } | null>(null);
@@ -218,9 +218,10 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     );
     useEffect(() => {
         let live = true;
-        setInternetAvailable(false);
+        setInternetAvailable(null);
         if (hasInternetCandidate && api.internetHostAvailable) {
-            void api.internetHostAvailable().then(available => { if (live) setInternetAvailable(available === true); }, () => undefined);
+            void api.internetHostAvailable().then(available => { if (live) setInternetAvailable(available === true); },
+                () => { if (live) setInternetAvailable(false); });
         }
         return () => { live = false; };
     }, [api, hasInternetCandidate, revision]);
@@ -490,6 +491,7 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                 </li>;
             })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId), invite => invite.expiresAt)}</>}
         </>}
+        {hasInternetCandidate && internetAvailable === false && <p className="hint" role="status">Internet play isn’t available on this device.</p>}
         {visibleInternetStatus && <p className={visibleInternetStatus.state === 'failed' ? 'error-text' : 'hint'} role={visibleInternetStatus.state === 'failed' ? 'alert' : 'status'}>{visibleInternetStatus.message}</p>}
         {hostInvite && <Dialog title="Host over the internet?" onClose={() => setConfirmInternet(null)}>
             <p>Start a private BO2Rust session for <bdi>{person(hostInvite.invitee, hostInvite.inviteeNpub)}</bdi>. They’ll need to join from their own device.</p>
