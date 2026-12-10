@@ -6,23 +6,40 @@ import { HomeFavoriteButton } from '../src/components/HomeFavorites';
 import { HomeContent } from '../src/screens/HomeScreen';
 
 // Only HomeContent's preference hook is simulated; real tiles and buttons render normally.
-const hooks = vi.hoisted(() => ({ active: false, next: 0, values: [] as unknown[] }));
+const hooks = vi.hoisted(() => ({ active: false, next: 0, values: [] as unknown[], cleanup: undefined as (() => void) | undefined }));
 vi.mock('react', async importOriginal => {
     const actual = await importOriginal<typeof import('react')>();
-    return { ...actual, useState: <T,>(initial: T | (() => T)) => {
-        if (!hooks.active) return actual.useState(initial);
-        const slot = hooks.next++;
-        if (!(slot in hooks.values)) hooks.values[slot] = typeof initial === 'function' ? (initial as () => T)() : initial;
-        return [hooks.values[slot], (next: T) => { hooks.values[slot] = next; }];
-    } };
+    return { ...actual,
+        useState: <T,>(initial: T | (() => T)) => {
+            if (!hooks.active) return actual.useState(initial);
+            const slot = hooks.next++;
+            if (!(slot in hooks.values)) hooks.values[slot] = typeof initial === 'function' ? (initial as () => T)() : initial;
+            return [hooks.values[slot], (next: T) => { hooks.values[slot] = next; }];
+        },
+        useRef: <T,>(initial: T) => {
+            if (!hooks.active) return actual.useRef(initial);
+            const slot = hooks.next++;
+            if (!(slot in hooks.values)) hooks.values[slot] = { current: initial };
+            return hooks.values[slot];
+        },
+        useEffect: (...args: Parameters<typeof actual.useEffect>) => {
+            if (!hooks.active) return actual.useEffect(...args);
+            if (!hooks.cleanup) hooks.cleanup = args[0]() || undefined;
+        },
+    };
 });
+function unmount() {
+    hooks.cleanup?.();
+    hooks.cleanup = undefined;
+    hooks.values = [];
+}
 function elements(node: unknown): ReactElement<Record<string, unknown>>[] {
     if (Array.isArray(node)) return node.flatMap(elements);
     if (!isValidElement<Record<string, unknown>>(node)) return [];
     return [node, ...elements(node.props.children)];
 }
 
-it('pins catalog entries from the hero and tiles, restores IDs and removes them from Favorites', () => {
+it.each(['queued changes', 'detached Home'])('keeps saved catalog pins through %s, restores IDs and unpins', scenario => {
     const key = 'nosblox.home-favorites';
     const values = new Map([[key, JSON.stringify(['missing-catalog-entry'])]]);
     vi.stubGlobal('localStorage', {
@@ -48,20 +65,25 @@ it('pins catalog entries from the hero and tiles, restores IDs and removes them 
         (button!.props.onClick as () => void)();
     };
     try {
-        expect(shelf(home())).toBeUndefined(); // Missing entries stay out of the shelf.
-        click(home(), port.id);
-        click(home(), mod.id);
+        const firstPaint = home();
+        expect(shelf(firstPaint)).toBeUndefined(); // Missing entries stay out of the shelf.
+        click(firstPaint, port.id);
+        click(scenario === 'queued changes' ? firstPaint : home(), mod.id);
         expect(JSON.parse(values.get(key)!)).toEqual(['missing-catalog-entry', port.id, mod.id]);
-        hooks.values = []; // Fresh mount reloads saved IDs without a backend request.
+        unmount(); // Fresh mount reloads saved IDs without a backend request.
         const restored = home([{ ...mod, displayTitle: 'Renamed mod' }, port]);
         const html = renderToStaticMarkup(shelf(restored)!);
         expect(html.indexOf('A demo port')).toBeLessThan(html.indexOf('Renamed mod'));
         expect(html.match(/aria-pressed="true"/g)).toHaveLength(2);
+        if (scenario === 'detached Home') {
+            click(firstPaint, mod.id);
+            expect(JSON.parse(values.get(key)!)).toEqual(['missing-catalog-entry', port.id, mod.id]);
+        }
         click(shelf(restored), mod.id);
         click(shelf(home()), port.id);
         expect(shelf(home())).toBeUndefined();
     } finally {
-        hooks.values = [];
+        unmount();
         vi.unstubAllGlobals();
     }
 });

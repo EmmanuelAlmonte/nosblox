@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { LauncherPackage } from '../api/types';
 import './home-favorites.css';
 
@@ -24,9 +24,20 @@ export function toggleHomeFavorite(ids: readonly string[], id: string): string[]
 export function useHomeFavorites() {
     const [ids, setIds] = useState(readFavorites);
     const [error, setError] = useState(false);
+    const current = useRef({ active: true, ids });
+    useEffect(() => {
+        const view = current.current;
+        view.active = true;
+        return () => { view.active = false; };
+    }, []);
     const toggle = (id: string) => {
+        const view = current.current;
+        if (!view.active) return;
         try {
-            setIds(toggleHomeFavorite(ids, id));
+            // Multiple callbacks from the same paint build on the latest
+            // successful local save, not the older rendered list.
+            view.ids = toggleHomeFavorite(view.ids, id);
+            setIds(view.ids);
             setError(false);
         } catch {
             setError(true);
