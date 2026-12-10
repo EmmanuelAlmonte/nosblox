@@ -6,6 +6,16 @@ Use the normal native launcher on Windows PC 1 or the 24 GB Mac, not the browser
 mock. Record the candidate commit, app build, platform and pass/fail for each check.
 No game installation or launch is needed for this baseline.
 
+**Windows release prerequisites.** The current Tauri build has bundling disabled:
+it does not produce a distribution installer or package the catalog. Use a matching
+`nosblox-desktop.exe` and adjacent `nosblox.exe` from the same verified candidate build.
+The normal launch environment must set `NOSBLOX_CATALOG_DIR` to the verified local
+catalog root for that candidate (the directory containing `manifests/`, not
+`manifests/` itself). A release with no catalog directory configured reports
+`CATALOG_REQUIRED`; record it as a setup blocker, not a launcher or no-game pass.
+Start the candidate as a normal Windows user, without elevation or `--safe-launch`.
+Record the candidate commit and executable hashes with the result.
+
 1. Open the launcher normally and confirm Home renders even with no games installed.
    Navigate to Discover, My Games and Profile, then return Home. Check that the app
    stays responsive and that an empty or unavailable catalog has a clear status.
