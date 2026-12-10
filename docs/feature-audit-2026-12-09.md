@@ -41,7 +41,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Tools for Creators | Tip recipient preview | Partial: player tip UI identifies recipients; no pre-release creator view. |
 | Playtesting | Playtest templates | Partial: `docs/playtest-kit.md` and title kits are reusable docs, not a launcher workflow. |
 | Playtesting | Machine comparison | Partial: playtest reports record environment facts, not an in-app side-by-side comparison. |
-| Playtesting | Join timing report | Partial: `scripts/playtest-bo2rust.py` and diagnostics capture flow facts; no invite-to-lobby comparison across runs in app. |
+| Playtesting | Join timing report | Partial: Profile compares up to eight successful BO2Rust Internet Join dispatch-to-native-confirmation durations in this launcher window. No saved history, other join paths, or invitation-send-to-lobby comparison. |
 | Playtesting | Evidence attachments | Partial: playtest docs record evidence links manually; no attachments interface in the launcher. |
 | Playtesting | Result export | Partial: reports exist as Markdown docs; no launcher export. |
 | Accessibility | Keyboard shortcuts | Present: `App.tsx` and `components/NavRail.tsx` add Alt/Option+1/2/3 for games/Friends/Invites, with focus destinations in `screens/PlayTogetherScreen.tsx`. |

@@ -176,6 +176,7 @@ function portPackage(m: Manifest): LauncherPackage {
 export class TauriApi implements LauncherApi, DataCache {
     /** Launcher reads (catalog, games, components, status, port status and folders); see cache.ts. */
     private cache = new ReadCache();
+    private internetJoinTimings: number[] = [];
     dataGeneration(): number { return this.cache.dataGeneration(); }
     onDataChange(listener: () => void): () => void { return this.cache.onDataChange(listener); }
     private read<T>(command: string, args?: Record<string, unknown>, key = command): Promise<T> { return this.cache.read(key, () => this.invoke<T>(command, args)); }
@@ -493,8 +494,17 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     joinPortInternet(inviteId: string, confirmed: boolean): Promise<void> {
         if (confirmed !== true) return Promise.reject(new Error('CONFIRM_REQUIRED: confirm Internet joining first.'));
-        return this.afterPort(PORT_ID, () => this.invoke<void>('port_join_internet', { inviteId, confirmed: true }))();
+        return this.afterPort(PORT_ID, async () => {
+            const started = performance.now();
+            // This native command returns only after genuine lobby admission, not when signaling starts.
+            await this.invoke<void>('port_join_internet', { inviteId, confirmed: true });
+            const elapsed = Math.round(performance.now() - started);
+            if (Number.isSafeInteger(elapsed) && elapsed >= 0) {
+                this.internetJoinTimings = [...this.internetJoinTimings.slice(-7), elapsed];
+            }
+        })();
     }
+    recentInternetJoinTimings(): readonly number[] { return [...this.internetJoinTimings]; }
     /** Only the invite id leaves the window; the host reads the stored descriptor and keeps its code. */
     async joinPort(inviteId: string, confirmation: PortJoinConfirmation): Promise<PortJoinResult> {
         if (!confirmation?.confirmed) throw new Error('CONFIRMATION_REQUIRED: confirm the join first.');

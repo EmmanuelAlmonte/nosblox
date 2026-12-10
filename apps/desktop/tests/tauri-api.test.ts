@@ -60,6 +60,32 @@ it('uses exact native Internet host IPC and fails closed on absent capability', 
     await expect(unsupported.api.internetHostAvailable()).resolves.toBe(false);
 });
 
+it('times only successful native Internet joins and retains the last eight durations in memory', async () => {
+    let clock = 100;
+    let admit!: () => void;
+    let duration = 0;
+    vi.stubGlobal('performance', { now: () => clock });
+    const { api, invoke } = setup(command => {
+        if (command !== 'port_join_internet' || duration < 0) throw new Error('Join refused');
+        if (duration === 0) return new Promise<void>(resolve => { admit = resolve; });
+        clock += duration;
+    });
+    await expect(api.joinPortInternet('fixture', false)).rejects.toThrow('confirm Internet joining');
+    expect(invoke).not.toHaveBeenCalled();
+    const pending = api.joinPortInternet('fixture', true);
+    expect(api.recentInternetJoinTimings()).toEqual([]);
+    clock += 2150;
+    admit(); await pending;
+    expect(api.recentInternetJoinTimings()).toEqual([2150]);
+    duration = -1;
+    await expect(api.joinPortInternet('fixture', true)).rejects.toThrow('Join refused');
+    expect(api.recentInternetJoinTimings()).toEqual([2150]);
+    for (let i = 1; i <= 9; i += 1) { duration = i * 100; await api.joinPortInternet('fixture', true); }
+    expect(api.recentInternetJoinTimings()).toEqual([200, 300, 400, 500, 600, 700, 800, 900]);
+    expect(new TauriApi().recentInternetJoinTimings()).toEqual([]);
+    expect(invoke.mock.calls.every(([command]) => command === 'port_join_internet')).toBe(true);
+});
+
 describe('real Tauri IPC: confirmation flags only after confirmation', () => {
     it('refuses unconfirmed install, launch, uninstall and repair without invoking the host', () => {
         const { api, invoke } = setup();

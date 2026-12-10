@@ -299,6 +299,8 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi, R
     openComponentPage(id: string): Promise<void>;
     /** Opens a recorded package release page; no caller-supplied URL. */
     openPackageReleasePage?(id: string): Promise<void>;
+    /** Successful native Internet Join command durations (ms), newest last, for this window only. */
+    recentInternetJoinTimings?(): readonly number[];
     /** Files dropped on the window. Resolves to a function that stops listening. */
     onFileDrop(handlers: FileDropHandlers): Promise<() => void>;
     /**
