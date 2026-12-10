@@ -68,6 +68,7 @@ export type PrimaryAction =
     | { kind: 'get-game'; gameId: GameId; gameName: string }
     | { kind: 'blocked'; reason: string }
     | { kind: 'playing' };
+export type CatalogPlatform = 'windows' | 'macos';
 export interface LauncherPackage {
     id: string;
     /** Short product name for dialogs. */
@@ -85,6 +86,8 @@ export interface LauncherPackage {
     addedAt: string;
     lastPlayedAt: string | null;
     version: string;
+    /** Declared by the validated listing for this exact catalog version, if present. */
+    listedPlatforms?: readonly CatalogPlatform[];
     licence: string;
     sha256: string | null;
     description: string;

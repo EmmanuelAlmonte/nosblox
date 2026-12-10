@@ -1,6 +1,6 @@
 import type { HostedInvite, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ProfileEdit, PublishReport, ReceivedInvite, RelayEntry, SentInvite, SignerAuthRequest, SocialSnapshot, SyncReport } from './types';
 import { contactFriend, identityProfile, inviteCard } from './socialMapping';
-import type { ActionConfirmation, PortJoinConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
+import type { ActionConfirmation, CatalogPlatform, PortJoinConfirmation, Component, ComponentScan, DeploymentState, DownloadConfirmation, DownloadResult, FileDropHandlers, Friend, Game, InstallConfirmation, InstallPlan, Invite, LauncherApi, LauncherPackage, PaymentMethod, PaymentResult, PreparedTip, ProgressStep, Profile, ReportFile, ReportMap, ScanOptions, Settings, TipApi, TipInput, TipRecipient } from './types';
 import { evidenceTrust, unavailableFiles } from './reports';
 import { readHistory, readInvoice, readNetwork, readReceiptState, readResolved, readReview, readSession } from './zap';
 import { ComponentFileError, componentError, dropPaths, isSource } from './components';
@@ -34,11 +34,15 @@ interface Manifest {
     provenance?: { checked_on?: string; source_repo?: string; source_url?: string }[];
     requires?: unknown;
     port?: unknown;
+    listedPlatforms?: unknown;
     /** Attribution and package-tip recipients. Only the count reaches the window; a tip reads them in the backend. */
     tipRecipients?: unknown[];
 }
 /** How many tip recipients a manifest lists; anything that is not a list counts as none. */
 const tipRecipientCount = (m: Manifest): number => Array.isArray(m.tipRecipients) ? m.tipRecipients.length : 0;
+const listedPlatforms = (raw: unknown): CatalogPlatform[] | undefined =>
+    Array.isArray(raw) && raw.length > 0 && raw.length <= 2 && new Set(raw).size === raw.length &&
+    raw.every(value => value === 'windows' || value === 'macos') ? raw : undefined;
 const hasOfficialReleasePage = (m: Manifest): boolean => {
     const atom = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/;
     const repo = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/.exec(m.repo);
@@ -193,6 +197,7 @@ function portPackage(m: Manifest): LauncherPackage {
         id: m.id, title: repo ?? m.id, displayTitle: 'Black Ops II · Rust port', kind: 'port', repo, author: m.creator,
         maturity: 'Prototype', featured: false, addedAt: m.provenance?.at(-1)?.checked_on ?? '', lastPlayedAt: null,
         version: m.version, licence: m.license, sha256: null,
+        listedPlatforms: listedPlatforms(m.listedPlatforms),
         description: 'Black Ops II multiplayer, rebuilt in Rust. Play opens your lobby in one game window, and friends on your network join with an invite. It uses your own Black Ops II files and never copies or shares them.',
         games: ['bo2'], ownedGameIds: [], missingGameIds: [], readiness: 'Set up on its page',
         // Approval and readiness live on the port page; the card only opens it.
@@ -298,6 +303,7 @@ export class TauriApi implements LauncherApi, DataCache {
             // SkyCraft 0.1.2 GitHub release publication time, recorded in docs/recon-m1.md; other versions use the manifest check date.
             addedAt: m.version === '0.1.2' ? '2026-10-01T01:37:22Z' : artifact?.checked_on ?? '',
             lastPlayedAt: null, version: m.version, licence: m.license,
+            listedPlatforms: listedPlatforms(m.listedPlatforms),
             sha256: artifact?.sha256 ?? null, description: m.runtimeDownloadDescription ?? '', games: ['skyrim'],
             // Detection is a store record, not proof of ownership.
             ownedGameIds: game ? ['skyrim'] : [], missingGameIds: game ? [] : ['skyrim'],

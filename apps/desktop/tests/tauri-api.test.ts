@@ -307,6 +307,14 @@ describe('real Tauri IPC: honest package mapping', () => {
         await expect(api.saveSettings(await api.getSettings())).rejects.toThrow('no real backend');
         expect(invoke.mock.calls).toEqual([['social_get', undefined], ['social_get', undefined]]);
     });
+    it('accepts only exact catalog platform tokens in the existing listing response', async () => {
+        const managed = { ...manifest, listedPlatforms: ['windows'] };
+        const nativePort = { ...manifest, id: 'bo2rust', listedPlatforms: ['macos', 'unrecognized'] };
+        const { api } = setup(command => command === 'catalog_list' ? [managed, nativePort] : host([])(command));
+        const [first, second] = await api.listCatalog();
+        expect(first?.listedPlatforms).toEqual(['windows']);
+        expect(second?.listedPlatforms).toBeUndefined();
+    });
 });
 describe('real install plan on the consent screen', () => {
     const base: InstallPlan = { packageId: 'skycraft', adds: ['Data/SKSE/Plugins/SkyCraft.dll'], overwrites: [], externalState: ['localappdata\\SkyCraft: worlds'], firstLaunch: ['Prism may ask for sign-in.'], missing: [], trustApprovalRequired: false, digest, approvalsDigest, gameRoot: 'C:\\Fixture', downloadApprovalRequired: false, downloads: [], nativeApprovals: [] };

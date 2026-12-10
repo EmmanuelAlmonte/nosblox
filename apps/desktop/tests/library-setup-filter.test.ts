@@ -40,3 +40,24 @@ it('filters the existing library groups locally, leaves detected games visible, 
     expect(renderToStaticMarkup(render([setup]))).toContain('Setup example');
     expect(renderToStaticMarkup(render([setup]))).not.toContain('No library entries match');
 });
+
+it('filters only declared package platforms, keeps unknown separate, and never hides detected games', () => {
+    const base = { ...catalogFixtures[0]!, gamePresent: true, missingGameIds: [], state: 'installed' as const };
+    const catalog = [
+        { ...base, id: 'one', displayTitle: 'Windows package', listedPlatforms: ['windows'] as const },
+        { ...base, id: 'two', displayTitle: 'Mac package', listedPlatforms: ['macos'] as const },
+        { ...base, id: 'three', displayTitle: 'Unknown package' },
+    ];
+    const games = [{ id: 'skyrim', title: 'Detected local game', version: 'measured', source: 'Steam', note: '', policy: 'allowed' as const }];
+    const render = (platformFilter: Parameters<typeof MyGamesContent>[0]['platformFilter']) =>
+        renderToStaticMarkup(MyGamesContent({ load: { status: 'ready', data: { catalog, games } }, open: () => {}, retry: () => {}, platformFilter }));
+    const mac = render('macos');
+    expect(mac).toContain('Mac package');
+    expect(mac).not.toContain('Windows package');
+    expect(mac).not.toContain('Unknown package');
+    expect(mac).toContain('Detected local game');
+    const unknown = render('unknown');
+    expect(unknown).toContain('Unknown package');
+    expect(unknown).not.toContain('Mac package');
+    expect(render('all')).toContain('Windows package');
+});

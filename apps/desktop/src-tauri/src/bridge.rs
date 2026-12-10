@@ -316,7 +316,34 @@ pub(crate) async fn games_detect() -> Result<Response, String> {
 }
 #[tauri::command]
 pub(crate) async fn catalog_list() -> Result<Response, String> {
-    execute(vec!["catalog".into()], None).await
+    tauri::async_runtime::spawn_blocking(|| {
+        let bridge = CliBridge::locate()?;
+        let listing = bridge.run(vec!["catalog".into()])?;
+        let mut manifests: Vec<serde_json::Value> = serde_json::from_str(&listing)
+            .map_err(|_| "CLI_JSON: invalid catalog listing".to_owned())?;
+        let catalog = nosblox_core::hub::Catalog::load(&bridge.catalog).ok().flatten();
+        attach_listed_platforms(&mut manifests, catalog.as_ref());
+        serde_json::to_string(&manifests)
+            .map(Response::new)
+            .map_err(|_| "CLI_JSON: invalid catalog listing".to_owned())
+    })
+    .await
+    .map_err(|e| format!("CLI_TASK: {e}"))?
+}
+
+fn attach_listed_platforms(manifests: &mut [serde_json::Value], catalog: Option<&nosblox_core::hub::Catalog>) {
+    for manifest in manifests.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+        // Never trust an incidental legacy field. Only the matching current listing is authority.
+        manifest.remove("listedPlatforms");
+        let Some(entry) = manifest.get("id").and_then(|id| catalog?.entry(id.as_str()?)) else { continue; };
+        let Some(current) = entry.current() else { continue; };
+        if manifest.get("version").and_then(serde_json::Value::as_str) != Some(current.version.as_str()) { continue; }
+        let Some(pin) = entry.manifests.get(&current.version) else { continue; };
+        let platforms = if pin.schema_version == 2 { &pin.platforms } else { &entry.record.platforms };
+        if !platforms.is_empty() {
+            manifest.insert("listedPlatforms".into(), serde_json::json!(platforms));
+        }
+    }
 }
 #[tauri::command]
 pub(crate) async fn package_get(package: String) -> Result<Response, String> {

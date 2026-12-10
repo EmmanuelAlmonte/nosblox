@@ -148,16 +148,19 @@ export function MyGames({ api, revision, open, updates }: ScreenProps & { update
     // Read on its own, so a slow or failed port-status never holds up or fails the screen.
     const port = usePortTile(api, revision, load.status === 'ready' ? load.data.catalog : null);
     const [setupFilter, setSetupFilter] = useState<LibrarySetupFilter>('all');
+    const [platformFilter, setPlatformFilter] = useState<LibraryPlatformFilter>('all');
     return <MyGamesContent load={load} retry={retry} open={open} updates={updates} port={port}
-        setupFilter={setupFilter} setSetupFilter={setSetupFilter}/>;
+        setupFilter={setupFilter} setSetupFilter={setSetupFilter} platformFilter={platformFilter} setPlatformFilter={setPlatformFilter}/>;
 }
 export function gameState(game: GamesData['games'][number]): { label: string; tone: TileTone } {
     return game.policy === 'mods-off' ? { label: 'Mods off', tone: 'warn' } : game.version === 'account' ? { label: 'Account', tone: 'plain' } : { label: 'Found', tone: 'plain' };
 }
 const librarySetupFilters = { all: 'All setup statuses', installed: 'Installed', setup: 'Ready to set up' } as const;
 type LibrarySetupFilter = keyof typeof librarySetupFilters;
+const libraryPlatformFilters = { all: 'All platforms', windows: 'Windows', macos: 'macOS', unknown: 'Platform not listed' } as const;
+type LibraryPlatformFilter = keyof typeof libraryPlatformFilters;
 
-export function MyGamesContent({ load, retry, open, updates, port, setupFilter = 'all', setSetupFilter }: Pick<ScreenProps, 'open'> & {
+export function MyGamesContent({ load, retry, open, updates, port, setupFilter = 'all', setSetupFilter, platformFilter = 'all', setPlatformFilter }: Pick<ScreenProps, 'open'> & {
     load: import('../components/shared').LoadState<GamesData>;
     retry: () => void;
     /** Opens the Updates view (HX14). */
@@ -166,22 +169,36 @@ export function MyGamesContent({ load, retry, open, updates, port, setupFilter =
     port?: PortTileStatus;
     setupFilter?: LibrarySetupFilter;
     setSetupFilter?: (value: LibrarySetupFilter) => void;
+    platformFilter?: LibraryPlatformFilter;
+    setPlatformFilter?: (value: LibraryPlatformFilter) => void;
 }) {
     const data = load.status === 'ready' ? load.data : null;
+    const packages = data?.catalog ?? [];
+    const hasPlatforms = packages.some(pkg => pkg.listedPlatforms?.length);
+    const platform = hasPlatforms ? platformFilter : 'all';
+    const matching = packages.filter(pkg => platform === 'all' || (platform === 'unknown'
+        ? !pkg.listedPlatforms?.length : pkg.listedPlatforms?.includes(platform)));
     // BO2Rust's heading follows its port-status, like its tile (isInstalled with `port`).
-    const installed = data?.catalog.filter(pkg => isInstalled(pkg, port)) ?? [];
-    const toSetUp = data?.catalog.filter(pkg => !isInstalled(pkg, port) && primaryAction(pkg).kind !== 'get-game') ?? [];
+    const installed = matching.filter(pkg => isInstalled(pkg, port));
+    const toSetUp = matching.filter(pkg => !isInstalled(pkg, port) && primaryAction(pkg).kind !== 'get-game');
     const installedForLocations = setupFilter === 'setup' ? [] : installed;
-    const noMatches = setupFilter === 'installed' ? !installed.length : setupFilter === 'setup' && !toSetUp.length;
+    const noMatches = setupFilter === 'installed' ? !installed.length : setupFilter === 'setup' ? !toSetUp.length
+        : platform !== 'all' && !installed.length && !toSetUp.length;
     return <section className="my-games"><div className="page-head"><h1 className="display">My games</h1><span className="hint">Every install is recorded, so Remove can put the original files back.</span>{updates && <button className="btn" onClick={updates}>{updateTexts.open}</button>}</div><Status state={load} retry={retry}/>{data && <>
     <div className="discover-controls"><label className="discover-sort">Setup status
         <select value={setupFilter} onChange={event => {
             const value = event.currentTarget.value;
             if (Object.hasOwn(librarySetupFilters, value)) setSetupFilter?.(value as LibrarySetupFilter);
         }}>{Object.entries(librarySetupFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-    </label></div>
-    {noMatches && <div className="state-box"><p role="status">No library entries match this setup status.</p>
-        <button className="btn" onClick={() => setSetupFilter?.('all')}>Show all setup statuses</button></div>}
+    </label>{hasPlatforms && <label className="discover-sort">Catalog platform
+        <select value={platform} onChange={event => {
+            const value = event.currentTarget.value;
+            if (Object.hasOwn(libraryPlatformFilters, value)) setPlatformFilter?.(value as LibraryPlatformFilter);
+        }}>{Object.entries(libraryPlatformFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+    </label>}</div>
+    {noMatches && <div className="state-box"><p role="status">{platform === 'all' ? 'No library entries match this setup status.' : 'No package entries match these filters.'}</p>
+        {platform === 'all' ? <button className="btn" onClick={() => setSetupFilter?.('all')}>Show all setup statuses</button>
+            : <button className="btn" onClick={() => { setSetupFilter?.('all'); setPlatformFilter?.('all'); }}>Clear filters</button>}</div>}
     {!noMatches && setupFilter !== 'setup' && <section className="shelf" aria-label="Installed"><div className="shelf-head"><h2>Installed</h2></div>{installed.length === 0 ? <div className="state-box"><p>Nothing installed yet.</p><span className="hint">Set up a game from Discover to see it here.</span></div> : <ul className="shelf-row">{installed.map(pkg => <li key={pkg.id}><EntryTile pkg={pkg} open={open} port={port}/></li>)}</ul>}</section>}
     {(data.games.length > 0 || installedForLocations.length > 0) && <details className="panel install-locations">
         <summary>Installation locations</summary>

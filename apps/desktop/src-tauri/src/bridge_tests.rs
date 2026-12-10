@@ -7,6 +7,34 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[test]
+fn catalog_platforms_match_only_the_current_pinned_version() {
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap();
+    let catalog = nosblox_core::hub::Catalog::load(&repository)
+        .unwrap()
+        .unwrap();
+    let manifest = |id: &str| {
+        let version = &catalog.entry(id).unwrap().current().unwrap().version;
+        serde_json::json!({"id": id, "version": version})
+    };
+    let mut manifests = [
+        manifest("skycraft"),
+        manifest("bo2rust"),
+        serde_json::json!({"id": "bo2rust", "version": "old", "listedPlatforms": ["windows"]}),
+        serde_json::json!({"id": "unlisted", "version": "1.0", "listedPlatforms": ["macos"]}),
+    ];
+    attach_listed_platforms(&mut manifests, Some(&catalog));
+    assert_eq!(manifests[0]["listedPlatforms"], serde_json::json!(["windows"]));
+    assert_eq!(manifests[1]["listedPlatforms"], serde_json::json!(["windows", "macos"]));
+    assert!(manifests[2].get("listedPlatforms").is_none());
+    assert!(manifests[3].get("listedPlatforms").is_none());
+    attach_listed_platforms(&mut manifests, None);
+    assert!(manifests.iter().all(|item| item.get("listedPlatforms").is_none()));
+}
 #[test]
 fn ordinary_launch_keeps_the_managed_passthrough_gate() {
     assert_eq!(
