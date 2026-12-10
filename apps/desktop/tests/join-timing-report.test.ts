@@ -1,6 +1,6 @@
 import { isValidElement, type ReactElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { JoinTimingReport, joinTimingMarkdown } from '../src/components/JoinTimingReport';
+import { InternetPlaytestPanel, JoinTimingReport, joinTimingMarkdown } from '../src/components/JoinTimingReport';
 
 const hooks = vi.hoisted(() => ({ cursor: 0, values: [] as unknown[] }));
 vi.mock('react', async importOriginal => ({
@@ -17,6 +17,18 @@ function elements(node: unknown): ReactElement<Record<string, unknown>>[] {
     return [node, ...elements(node.props.children)];
 }
 afterEach(() => { hooks.values = []; vi.unstubAllGlobals(); });
+
+it('offers the same blank Internet template without timing access or a network action', () => {
+    const panel = elements(InternetPlaytestPanel({}));
+    const template = panel.find(el => el.type === 'textarea')?.props;
+    expect(template).toMatchObject({ readOnly: true, value: expect.stringContaining('Windows / 24 GB Mac') });
+    const content = String(template?.value);
+    expect(content).toContain('direct public internet / public relay / not verified');
+    expect(content).toContain('separate internet connections');
+    expect(content).toContain('not for the public internet match');
+    expect(content).not.toMatch(/\[x\]|wss?:\/\/|https?:\/\//i);
+    expect(panel.some(el => el.type === JoinTimingReport || el.type === 'button')).toBe(false);
+});
 
 it('formats only actual numeric durations and identifies the date and measured scope', () => {
     const date = new Date('2026-12-10T01:00:00Z');
