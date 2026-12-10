@@ -322,6 +322,23 @@ pub(crate) async fn catalog_list() -> Result<Response, String> {
 pub(crate) async fn package_get(package: String) -> Result<Response, String> {
     execute(package_args("catalog", package)?, None).await
 }
+#[tauri::command]
+pub(crate) async fn package_open_release_page(package: String) -> Result<(), String> {
+    let args = package_args("catalog", package.clone())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let manifest = CliBridge::locate()?.run(args)?;
+        let manifest: nosblox_core::catalog::Package = serde_json::from_str(&manifest)
+            .map_err(|_| "CLI_JSON: invalid package manifest".to_string())?;
+        if manifest.id != package {
+            return Err(
+                "PAGE_UNKNOWN: package metadata did not match the requested package".into(),
+            );
+        }
+        admit::open_recorded_release(&manifest)
+    })
+    .await
+    .map_err(|e| format!("CLI_TASK: {e}"))?
+}
 fn list_args() -> Vec<OsString> {
     vec!["components".into(), "list".into(), "--json".into()]
 }

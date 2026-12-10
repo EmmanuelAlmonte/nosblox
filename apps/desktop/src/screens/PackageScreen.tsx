@@ -474,6 +474,9 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {!portPage && <div className="panel"><h2>{itemTexts.capabilities}</h2><PackageCapabilities api={api} pkg={pkg}/></div>}
       <details className="disclosure item-details"><summary>{itemTexts.details.title}</summary><div className="confirm-box">
         <h3>{itemTexts.details.version}</h3><p>{pkg.version}</p>
+        {pkg.hasOfficialReleasePage && api.openPackageReleasePage && <button className="btn" onClick={() => {
+            void api.openPackageReleasePage!(pkg.id).catch(error => notify(messageOf(error), 'error'));
+        }}>Open official release page</button>}
         {!portPage && <><h3>{itemTexts.details.archive}</h3><code>{pkg.sha256 ?? itemTexts.details.notProvided}</code></>}
         {pkg.launchCommand && <><h3>{itemTexts.details.command}</h3><code>{pkg.launchCommand}</code><p className="hint">{itemTexts.details.commandNote}</p></>}
         {pkg.port && !portPage && <><h3>Owned content</h3><p>{pkg.port.ownedContent}</p><h3>Port build status</h3><p>{pkg.port.build}</p><h3>Save location</h3><code>{pkg.port.saveLocation}</code><h3>Host · server</h3><p>{pkg.port.host}</p><h3>Join · client</h3><p>{pkg.port.join}</p></>}

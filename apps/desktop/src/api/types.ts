@@ -115,6 +115,8 @@ export interface LauncherPackage {
     gameVersion?: string;
     /** Recorded deployment root for a current, non-missing managed installation. */
     installLocation?: string;
+    /** The canonical manifest records a release page for this version. */
+    hasOfficialReleasePage?: true;
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */
     launchCommand?: string;
     /** Real API only: files that were already installed (kept, not owned) and changed after install; launch refuses until they match again. */
@@ -295,6 +297,8 @@ export interface LauncherApi extends SocialApi, InviteApi, SignerApi, PortApi, R
     importComponentFile(path: string, id?: string): Promise<Component>;
     /** Opens the official page of a listed component in the default browser. The window never supplies the address. */
     openComponentPage(id: string): Promise<void>;
+    /** Opens a recorded package release page; no caller-supplied URL. */
+    openPackageReleasePage?(id: string): Promise<void>;
     /** Files dropped on the window. Resolves to a function that stops listening. */
     onFileDrop(handlers: FileDropHandlers): Promise<() => void>;
     /**

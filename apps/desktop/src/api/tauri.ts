@@ -31,12 +31,21 @@ interface Manifest {
     runtimeDownloads: boolean; runtimeDownloadDescription?: string;
     artifacts: { id: string; sha256: string; checked_on?: string }[];
     passthrough: { launch: { exe: string } } | null;
-    provenance?: { checked_on?: string }[];
+    provenance?: { checked_on?: string; source_repo?: string; source_url?: string }[];
     /** Attribution and package-tip recipients. Only the count reaches the window; a tip reads them in the backend. */
     tipRecipients?: unknown[];
 }
 /** How many tip recipients a manifest lists; anything that is not a list counts as none. */
 const tipRecipientCount = (m: Manifest): number => Array.isArray(m.tipRecipients) ? m.tipRecipients.length : 0;
+const hasOfficialReleasePage = (m: Manifest): boolean => {
+    const atom = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}$/;
+    const repo = /^https:\/\/github\.com\/([^/]+)\/([^/]+)$/.exec(m.repo);
+    if (!repo || !atom.test(repo[1]!) || !atom.test(repo[2]!) || !atom.test(m.version)) return false;
+    const pages = new Set(m.provenance?.filter(entry => entry.source_repo === m.repo
+        && (entry.source_url === `${m.repo}/releases/tag/${m.version}` || entry.source_url === `${m.repo}/releases/tag/v${m.version}`))
+        .map(entry => entry.source_url));
+    return pages.size === 1;
+};
 /** `nosblox status --json` item. */
 export interface CliStatus {
     package: string; state: string; game_root?: string; native_approved?: boolean;
@@ -275,6 +284,7 @@ export class TauriApi implements LauncherApi, DataCache {
             ...(status && status.state !== 'restored' && status.game_missing ? { gameMissing: true } : {}),
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             ...(status?.state === 'deployed' && !status.game_missing && status.game_root ? { installLocation: status.game_root } : {}),
+            ...(hasOfficialReleasePage(m) ? { hasOfficialReleasePage: true as const } : {}),
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],
         };
@@ -350,6 +360,7 @@ export class TauriApi implements LauncherApi, DataCache {
     }
     /** The host reads the page address from the CLI's component list; only the id leaves the window. */
     async openComponentPage(id: string): Promise<void> { await this.invoke<null>('component_open_page', { component: id }); }
+    async openPackageReleasePage(id: string): Promise<void> { await this.invoke<null>('package_open_release_page', { package: id }); }
     /** Window drops arrive as tauri://drag-enter, tauri://drag-leave and tauri://drag-drop ({ paths, position }). */
     async onFileDrop(handlers: FileDropHandlers): Promise<() => void> {
         const events = typeof window === 'undefined' ? undefined : window.__TAURI__?.event;

@@ -31,7 +31,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Mods and Updates | Uninstall preview | Partial: confirms uninstall/restore operations, not a complete categorized file list. |
 | Approvals and Safety | Approval history | Partial (fixture verified): the selected pinned release shows original local approval times for matching artifact hashes and sizes. A chronological cross-release history is open. |
 | Approvals and Safety | Capability details | Present: `components/CapabilityReports.tsx` shows named files, hashes and evidence. |
-| Approvals and Safety | Source links | Partial: component/setup paths expose official sources; no uniform official release and license pair per item. |
+| Approvals and Safety | Source links | Partial: in addition to component source pages, package details can open a GitHub release page explicitly recorded for the selected repository and version. Only the managed package path reports it today; official license pages are not recorded. |
 | Approvals and Safety | Blocklist lookup | Partial: Updates shows the reason for an installed catalog revocation and distinguishes an explicitly revoked release from an exact hash matched to installed build records when the report provides one. Personal blocklist reasons and a standalone lookup are not shown. |
 | Approvals and Safety | Integrity check | Partial: package setup/repair verifies artifacts; no universal installed-files verification action on the game page. |
 | Tools for Creators | Manifest editor | Open: Create is not a production field-by-field editor. |

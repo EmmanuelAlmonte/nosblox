@@ -222,6 +222,20 @@ describe('real Tauri IPC: honest package mapping', () => {
             expect((await api.listCatalog())[0]?.installLocation).toBeUndefined();
         }
     });
+    it('shows an official release affordance only for a matching recorded tag and opens by package ID', async () => {
+        const repo = 'https://github.com/owner/example';
+        const release = { source_repo: repo, source_url: `${repo}/releases/tag/v0.1.2` };
+        const { api, invoke } = setup(command => command === 'package_get'
+            ? { ...manifest, repo, provenance: [release] } : host([])(command));
+        expect((await api.getPackage('skycraft')).hasOfficialReleasePage).toBe(true);
+        await api.openPackageReleasePage('skycraft');
+        expect(invoke).toHaveBeenLastCalledWith('package_open_release_page', { package: 'skycraft' });
+        for (const source_url of [release.source_url + '?next=outside', `${repo}/releases/tag/v0.1.1`, 'file:///local']) {
+            const fixture = setup(command => command === 'package_get'
+                ? { ...manifest, repo, provenance: [{ ...release, source_url }] } : host([])(command));
+            expect((await fixture.api.getPackage('skycraft')).hasOfficialReleasePage).toBeUndefined();
+        }
+    });
     it('reads empty cached friends and refuses unsupported payment and settings actions', async () => {
         const { api, invoke } = setup(() => null);
         expect(await api.listFriends()).toEqual([]); expect(await api.listInvites()).toEqual([]); expect(await api.resolveTipRecipients('skycraft')).toEqual([]);

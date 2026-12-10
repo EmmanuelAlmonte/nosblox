@@ -81,6 +81,7 @@ fn main() {
             bridge::catalog_list,
             bridge::catalog_show,
             bridge::package_get,
+            bridge::package_open_release_page,
             bridge::components_list,
             bridge::component_import_any,
             bridge::components_scan,

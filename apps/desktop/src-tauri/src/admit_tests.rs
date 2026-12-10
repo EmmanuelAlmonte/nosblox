@@ -271,3 +271,29 @@ fn the_wallet_sink_rechecks_the_invoice_before_opening_anything() {
         assert_eq!(open_wallet(&uri), Err(WALLET_REFUSAL.into()), "{uri:?}");
     }
 }
+#[test]
+fn recorded_release_page_is_bound_to_manifest_repo_and_version() {
+    let mut package: nosblox_core::catalog::Package =
+        serde_json::from_str(include_str!("../../../../manifests/skycraft.json")).unwrap();
+    let page = "https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2";
+    assert_eq!(recorded_release_page(&package).unwrap(), page);
+    for bad in [
+        "https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.3",
+        "https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2?redirect=x",
+        "https://github.com/chasmlol/SkyCraft/releases/tag/v0.1.2#payload",
+        "https://github.com/other/SkyCraft/releases/tag/v0.1.2",
+        "https://github.com@elsewhere/chasmlol/SkyCraft/releases/tag/v0.1.2",
+        "file:///release",
+    ] {
+        package.provenance[0].source_url = bad.into();
+        assert!(recorded_release_page(&package).is_err());
+    }
+    package.provenance[0].source_url = page.into();
+    package.provenance[0].source_repo = "https://github.com/other/SkyCraft".into();
+    assert!(recorded_release_page(&package).is_err());
+    package.provenance[0].source_repo = package.repo.clone();
+    let mut conflicting = package.provenance[0].clone();
+    conflicting.source_url = "https://github.com/chasmlol/SkyCraft/releases/tag/0.1.2".into();
+    package.provenance.push(conflicting);
+    assert!(recorded_release_page(&package).is_err());
+}

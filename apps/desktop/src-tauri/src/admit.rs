@@ -172,6 +172,58 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
     shell_open(official_page(url)?.to_string())
 }
 
+/// Only a tag explicitly recorded for this canonical package's repository and version.
+pub(crate) fn recorded_release_page(
+    package: &nosblox_core::catalog::Package,
+) -> Result<&str, String> {
+    let refused = || "PAGE_UNKNOWN: this package has no matching official release page".to_string();
+    let atom = |text: &str| {
+        !text.is_empty()
+            && text.len() <= 100
+            && text != "."
+            && text != ".."
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    };
+    let repo = package
+        .repo
+        .strip_prefix("https://github.com/")
+        .ok_or_else(refused)?;
+    let (owner, name) = repo.split_once('/').ok_or_else(refused)?;
+    if !atom(owner) || !atom(name) || !atom(&package.version) {
+        return Err(refused());
+    }
+    let prefix = format!("{}/releases/tag/", package.repo);
+    let mut pages = package.provenance.iter().filter_map(|entry| {
+        let tag = entry.source_url.strip_prefix(&prefix)?;
+        (entry.source_repo == package.repo
+            && (tag == package.version || tag.strip_prefix('v') == Some(package.version.as_str())))
+        .then_some(entry.source_url.as_str())
+    });
+    let page = pages.next().ok_or_else(refused)?;
+    if pages.any(|other| other != page) {
+        return Err(refused());
+    }
+    Ok(page)
+}
+
+pub(crate) fn open_recorded_release(
+    package: &nosblox_core::catalog::Package,
+) -> Result<(), String> {
+    let page = recorded_release_page(package)?;
+    #[cfg(windows)]
+    return shell_open(page.to_owned())
+        .map_err(|_| "OPEN_FAILED: Windows could not open the release page.".into());
+    #[cfg(target_os = "macos")]
+    return mac_open(page);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = page;
+        Err("OPEN_UNSUPPORTED: opening the browser is available on Windows and macOS only".into())
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn open_signer_approval(url: &str) -> Result<(), String> {
     shell_open(signer_approval_url(url)?.to_string())
