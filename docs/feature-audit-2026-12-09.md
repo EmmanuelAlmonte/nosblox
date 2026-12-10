@@ -46,7 +46,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Playtesting | Result export | Partial: reports exist as Markdown docs; no launcher export. |
 | Accessibility | Keyboard shortcuts | Present: `App.tsx` and `components/NavRail.tsx` add Alt/Option+1/2/3 for games/Friends/Invites, with focus destinations in `screens/PlayTogetherScreen.tsx`. |
 | Accessibility | Text scaling | Present: Profile offers a per-device text scale through `components/TextScaleSettings.tsx`. A Mac WKWebView fixture confirmed the 130% layout controls fit at the checked width; Windows and broad visual acceptance remain open. |
-| Accessibility | Screen reader announcements | Partial: `App.tsx` and `components/Invites.tsx` announce individual toasts and invite states; not comprehensive session-change narration. |
+| Accessibility | Screen reader announcements | Partial: existing toasts and invite states are announced; Friends’ lobbies now also announces an observed transition from waiting to ready once per invite in the open view. Native assistive technology and comprehensive session-change narration are not verified. |
 | Accessibility | Reduced motion | Present: `styles.css` and component styles honor the system media preference. |
 | Accessibility | Controller-friendly navigation | Open: no launcher gamepad navigation mapping. |
 | Settings and Maintenance | Relay health | Present (fixture verified): Profile shows current presence-relay status and retains the most recent observed failure after recovery during the same visit. Cross-platform desktop acceptance is open. |

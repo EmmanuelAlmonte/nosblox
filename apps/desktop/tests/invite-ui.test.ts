@@ -871,7 +871,7 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         // The host's newer invite still waits for Accept (Play together): the old lobby is gone.
         const book: InviteLists = { hosted: [], received: [stale, fresh({ state: 'pending' })] };
         await page(book);
-        expect(mounted!.tree()).toBeNull();
+        expect(text(mounted!.tree())).toBe('');
         expect(mounted!.html()).not.toContain('Update required');
         // Once accepted and joinable, only the newer lobby is listed, with its named Join.
         mounted!.unmount();
@@ -934,7 +934,7 @@ describe('LX5: join details and Join on the BO2Rust page', () => {
         const late = portBook(joinable()).received[0]!;
         expect(lobbyInvite(late, ((late.state as { sessionExpiresAt: number }).sessionExpiresAt + 1) * 1000)).toBe(false);
         await page(portBook({ state: 'declined' }));
-        expect(mounted!.tree()).toBeNull();
+        expect(text(mounted!.tree())).toBe('');
     });
     it('shows cached invites and starts syncing while optional labels are still loading', async () => {
         const book = receivedBook({ state: 'pending' });
@@ -1316,6 +1316,29 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         mounted = mount(() => React.createElement(LobbyInvites, { api, notify: vi.fn(), session })); await settle(); mounted.render();
         return api;
     }
+    const lobbyReadinessStatus = () => elements(mounted!.tree()).find(el => el.props['aria-label'] === 'Lobby readiness')!;
+    it('does not announce a ready lobby already present on first read', async () => {
+        await lobbies([{ ...liveJoined(), state: { state: 'joinable', descriptor: portDescriptor(), sessionExpiresAt: now() + 120 } }], home);
+        expect(text(lobbyReadinessStatus())).toBe('');
+        expect(mounted!.button('Join')).toBeDefined();
+    });
+    it('announces when lobby details make a waiting invite joinable, once across existing polls', async () => {
+        vi.useFakeTimers();
+        const waiting = lobbyInvite('b', 10, { state: 'accepted' });
+        const api = await lobbies([waiting], home);
+        expect(text(lobbyReadinessStatus())).toBe('');
+        const ready = { ...waiting, compat: { status: 'ready' } as const,
+            state: { state: 'joinable' as const, descriptor: portDescriptor(), sessionExpiresAt: now() + 120 } };
+        vi.mocked(api.getInvites).mockResolvedValue({ hosted: [], received: [ready] });
+        await vi.advanceTimersByTimeAsync(LOBBY_READ_MS); mounted!.render();
+        const first = lobbyReadinessStatus();
+        expect(text(first)).toBe("A friend's lobby is ready to join.");
+        expect(mounted!.button('Join')).toBeDefined();
+        await vi.advanceTimersByTimeAsync(LOBBY_IDLE_READ_MS); mounted!.render();
+        expect(text(lobbyReadinessStatus())).toBe(text(first));
+        expect((lobbyReadinessStatus().props.children as React.ReactElement).key)
+            .toBe((first.props.children as React.ReactElement).key);
+    });
     it('SL2: Friends\' lobbies offers Join for a live joined lobby while the window is elsewhere', async () => {
         await lobbies([liveJoined()], home);
         expect(text(mounted!.tree())).toContain('is hosting a lobby');

@@ -75,25 +75,55 @@ export function LobbyInvites({ api, notify, session = null }: { api: LauncherApi
     const [snapshot, setSnapshot] = useState<SocialSnapshot | null>(null);
     const [local, setLocal] = useState(false);
     const [joining, setJoining] = useState<{ invite: ReceivedInvite; running: boolean } | null>(null);
+    const [announcement, setAnnouncement] = useState({ sequence: 0, text: '' });
+    const sessionRef = useRef(session); sessionRef.current = session;
     const notifyRef = useRef(notify); notifyRef.current = notify;
     const clock = useMinuteClock();
     const live = useRef(true);
     const read = useRef<() => Promise<void>>(async () => undefined);
     useEffect(() => {
         live.current = true;
+        let active = true;
+        let request = 0;
+        let profile: string | undefined;
+        let waitingIds = new Set<string>();
+        const announced = new Set<string>();
         read.current = async () => {
+            const readId = ++request;
             try {
                 const [identity, lists] = await Promise.all([api.getIdentity(), api.getInvites()]);
-                if (!live.current) return;
-                setLocal(identity?.kind === 'local');
-                setInvites(currentLobbies(lists.received)); setReceived(lists.received);
+                if (!active || readId !== request) return;
+                const owner = identity?.kind === 'local' ? identity.pubkey : undefined;
+                const current = currentLobbies(lists.received);
+                if (owner !== profile) {
+                    profile = owner;
+                    waitingIds.clear();
+                    announced.clear();
+                    setAnnouncement(old => ({ sequence: old.sequence, text: '' }));
+                }
+                if (owner) {
+                    const here = joinedLobby(lists.received, sessionRef.current);
+                    const ready = current.filter(invite => waitingIds.has(invite.inviteId)
+                        && !announced.has(invite.inviteId) && !inThisLobby(invite, here)
+                        && invite.state.state === 'joinable' && invite.compat?.status === 'ready');
+                    if (ready.length) {
+                        ready.forEach(invite => announced.add(invite.inviteId));
+                        setAnnouncement(old => ({ sequence: old.sequence + 1, text: ready.length === 1
+                            ? "A friend's lobby is ready to join."
+                            : `${ready.length} friends' lobbies are ready to join.` }));
+                    }
+                }
+                waitingIds = new Set(owner ? current.filter(invite => invite.state.state === 'accepted'
+                    || (invite.state.state === 'joinable' && invite.compat?.status !== 'ready')).map(invite => invite.inviteId) : []);
+                setLocal(Boolean(owner));
+                setInvites(current); setReceived(lists.received);
             }
             catch { /* The Invites list reports errors; this panel shows what it last read. */ }
         };
         void read.current();
         void api.getSocial().then(social => { if (live.current) setSnapshot(social); }, () => undefined);
         const stop = api.onInvitesChanged?.(() => void read.current());
-        return () => { live.current = false; stop?.(); };
+        return () => { active = false; live.current = false; stop?.(); };
     }, [api]);
     // Every 5 s while an accepted invite waits for its details, else every 30 s.
     const waiting = invites.some(invite => invite.state.state === 'accepted');
@@ -104,7 +134,6 @@ export function LobbyInvites({ api, notify, session = null }: { api: LauncherApi
     const nowSec = Math.max(clock, Math.floor(Date.now() / 1000));
     // Newest first, as in Play together; each row says when it was sent (exact time on hover).
     const shown = currentLobbies(invites, Date.now()).sort((a, b) => receivedSentAt(b) - receivedSentAt(a));
-    if (!local || !shown.length) return null;
     const here = joinedLobby(received, session);
     const sent = (invite: ReceivedInvite) => { const at = receivedSentAt(invite); return <p className="hint invite-meta">Invited <time className="invite-time" dateTime={isoTime(at)} title={exactTime(at)}>{relativeTime(at, nowSec)}</time></p>; };
     const person = (invite: ReceivedInvite) => {
@@ -115,7 +144,9 @@ export function LobbyInvites({ api, notify, session = null }: { api: LauncherApi
         const running = await portRunningHere(api);
         if (live.current) setJoining({ invite, running });
     };
-    return <section className="panel lobby-invites" aria-label={lobbyTexts.title}>
+    return <><p className="visually-hidden" role="status" aria-label="Lobby readiness" aria-atomic="true">
+        <span key={announcement.sequence}>{announcement.text}</span>
+    </p>{local && shown.length > 0 && <section className="panel lobby-invites" aria-label={lobbyTexts.title}>
         <h2>{lobbyTexts.title}</h2>
         <ul className="invite-list">{shown.map(invite => {
             const name = person(invite);
@@ -142,5 +173,5 @@ export function LobbyInvites({ api, notify, session = null }: { api: LauncherApi
             const op = diagAction('join-confirm', { page: 'bo2rust', corr: invite.inviteId, running: joining.running });
             startLobbyJoin(api, invite, notifyRef.current, op);
         }}/>}
-    </section>;
+    </section>}</>;
 }
