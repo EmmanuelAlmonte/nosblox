@@ -369,6 +369,8 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         }
     };
 
+    const launchTimeline = launchAttempt && !portPage && !releasePage && <LaunchTimeline attempt={launchAttempt}/>;
+
     return <section className="item-page"><button className="btn back" onClick={setupOpen ? closeSetup : back}>{setupOpen && pkg ? stepTexts.back(pkg.title) : itemTexts.back(backLabel)}</button><Status state={load} retry={retry}/>
     {releaseFallback && <div className="panel"><h2>{releaseTexts.remove.fallbackTitle}</h2><p>{releaseTexts.remove.fallbackLead}</p>
       {release.problem && <div className="notice error" role="alert"><p>{release.problem}</p></div>}
@@ -380,7 +382,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
         {error && <div className="notice error" role="alert"><p>{error}</p><p>{itemTexts.notices.refused}</p></div>}
         {portPage ? <PortSection port={port} title={pkg.title} selected={portSelected} onOpenStep={setPortSelected} facts={facts} onHowChecks={howChecks}/>
             : releasePage ? <ReleaseSection release={release} title={pkg.title} selected={releaseSelected} facts={facts} onHowChecks={howChecks}/>
-            : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}</SetupStepper>}
+            : step && <SetupStepper title={pkg.title} steps={steps} current={step.id}>{stepBody(step.id)}{launchTimeline}</SetupStepper>}
     </>}
     {pkg && !setupOpen && <>
       <div className="game-hero item-hero"><Cover games={pkg.games} port={pkg.kind === 'port' && !pkg.release} lazy={false}/></div>
@@ -409,7 +411,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
           {features.invites && identity.status === 'ready' && inviteIdentityNote(identity.data) && <p className="hint">{inviteIdentityNote(identity.data)}</p>}
           {features.invites && identity.status === 'error' && <p className="error-text" role="alert">{identity.message}</p>}
           {releasePage && <div className="status-line" role="status">{release.notice}</div>}
-          {launchAttempt && !portPage && !releasePage && <LaunchTimeline attempt={launchAttempt}/>}
+          {launchTimeline}
           {!launchAttempt && !portPage && !releasePage && <><progress max="100" value={progress?.percent ?? (playing ? 100 : 0)} aria-label={itemTexts.progressLabel}/><div className="status-line" role="status">{progress?.message ?? (state === 'recovered' ? itemTexts.status.recovered : state === 'rolled-back' ? itemTexts.status.rolledBack : playing ? itemTexts.status.playing : itemTexts.status.idle)}</div></>}
           {portPage && <div className="status-line" role="status">{portProgress || port.notice}</div>}
         </div>

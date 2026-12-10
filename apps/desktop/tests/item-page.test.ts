@@ -308,6 +308,44 @@ describe('the consent screen sends the plan digest and the per-hash approval in 
         expect(plan).toHaveBeenCalledOnce();
         expect(mounted!.find<{ current: string }>(SetupStepper)!.current).toBe('play');
     });
+    it.each(['failed', 'finished'])('shows exactly one launch timeline on the visible final step of setup (%s)', async outcome => {
+        const api = new MockApi(0);
+        const ready = (await api.getPackage('skycraft')).components.map(c => ({ ...c, verified: true }));
+        vi.spyOn(api, 'planInstall').mockResolvedValue(realPlan());
+        vi.spyOn(api, 'install').mockImplementation(async function* () {
+            yield { state: 'installed', message: 'Installed', percent: 100 };
+        });
+        let start: () => void = () => {};
+        let finish: () => void = () => {};
+        const bridge = new Promise<void>(resolve => { start = resolve; });
+        const end = new Promise<void>(resolve => { finish = resolve; });
+        const { launch } = await screen({ ...installedApproved, state: 'fresh', components: ready }, { api });
+        launch.mockImplementationOnce(async function* () {
+            await bridge;
+            yield { state: 'starting', message: 'Command started', percent: 0, launchCommandStarted: true };
+            await end;
+            if (outcome === 'failed') throw new Error('LAUNCH_FAILED: fixture refused the launch');
+            yield { state: 'installed', message: 'Session ended', percent: 100 };
+        });
+        mounted!.click('Set up'); await settle(); mounted!.render(); await settle(); mounted!.render();
+        const consent = mounted!.find<Parameters<typeof ConsentScreen>[0]>(ConsentScreen)!;
+        consent.onAgree(installConfirmation(consent.plan));
+        await settle(); mounted!.render(); await settle(); mounted!.render();
+        expect(mounted!.find<{ current: string }>(SetupStepper)?.current).toBe('play');
+        const timeline = (message: string) => {
+            const html = renderToStaticMarkup(mounted!.tree());
+            expect(html.match(/aria-label="Launch timeline"/g)).toHaveLength(1);
+            expect(html).toContain(message);
+        };
+        mounted!.click('Play'); mounted!.render();
+        timeline('Waiting for the launcher: in progress');
+        start(); await settle(); mounted!.render();
+        timeline('Running the launch and session command: in progress');
+        finish(); await settle(); mounted!.render();
+        timeline(outcome === 'failed' ? 'Launch did not complete' : 'Launch command finished');
+        expect(renderToStaticMarkup(mounted!.tree()).includes('LAUNCH_FAILED: fixture refused the launch')).toBe(outcome === 'failed');
+        expect(launch).toHaveBeenCalledOnce();
+    });
     it('a rolled-back install says so and returns to the consent step', async () => {
         const api = new MockApi(0);
         vi.spyOn(api, 'planInstall').mockResolvedValue(realPlan());
