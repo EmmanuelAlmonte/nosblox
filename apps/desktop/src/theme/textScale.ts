@@ -4,6 +4,7 @@ export const textScales = [100, 115, 130] as const;
 export type TextScale = typeof textScales[number];
 export const TEXT_SCALE_KEY = 'nosblox.text-scale';
 let sessionScale: TextScale | undefined;
+let startupRestore: Promise<void> | undefined;
 
 export function readTextScale(): TextScale {
     if (sessionScale !== undefined) return sessionScale;
@@ -15,10 +16,16 @@ export function readTextScale(): TextScale {
     }
 }
 
-export async function setTextScale(scale: TextScale): Promise<boolean> {
+async function applyTextScale(scale: TextScale): Promise<void> {
     const core = globalThis.window?.__TAURI__?.core;
     if (!core) throw new Error('Could not change text size.');
     await core.invoke('text_scale_set', { percent: scale });
+}
+
+export async function setTextScale(scale: TextScale): Promise<boolean> {
+    // A slow startup request must not apply its old zoom after the player's choice.
+    if (startupRestore) await startupRestore;
+    await applyTextScale(scale);
     sessionScale = scale;
     try {
         if (scale === 100) globalThis.localStorage.removeItem(TEXT_SCALE_KEY);
@@ -30,11 +37,11 @@ export async function setTextScale(scale: TextScale): Promise<boolean> {
     }
 }
 
-export async function restoreTextScale(): Promise<void> {
+export function restoreTextScale(): Promise<void> {
+    if (startupRestore) return startupRestore;
     const saved = readTextScale();
-    if (saved === 100) return;
-    // A possible webview failure must not prevent boot or erase the saved choice.
-    try {
-        await setTextScale(saved);
-    } catch { /* Profile remains reachable so the choice can be changed. */ }
+    if (saved === 100) return Promise.resolve();
+    // Restore is read-only. A webview rejection must not prevent a later user change.
+    startupRestore = applyTextScale(saved).catch(() => {}).finally(() => { startupRestore = undefined; });
+    return startupRestore;
 }

@@ -52,4 +52,35 @@ describe('desktop text scaling', () => {
         expect(readTextScale()).toBe(130);
         await expect(setTextScale(100)).resolves.toBe(true);
     });
+
+    it('does not let startup restore overtake or overwrite a newer text-size choice', async () => {
+        const { invoke, localStorage } = mockPlatform('130');
+        let finishStartup!: () => void;
+        const startupPending = new Promise<void>(resolve => { finishStartup = resolve; });
+        const applied: number[] = [];
+        invoke.mockImplementation(async (_command: string, { percent }: { percent: number }) => {
+            if (percent === 130) await startupPending;
+            applied.push(percent);
+        });
+
+        const startup = restoreTextScale();
+        const manual = setTextScale(115);
+        await Promise.resolve();
+        const callsWhileStarting = invoke.mock.calls.length;
+        finishStartup();
+        await Promise.all([startup, manual]);
+
+        expect(callsWhileStarting).toBe(1);
+        expect(applied).toEqual([130, 115]);
+        expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(TEXT_SCALE_KEY, '115');
+        expect(readTextScale()).toBe(115);
+    });
+
+    it('allows an explicit text-size change after startup restore fails', async () => {
+        const { invoke, localStorage } = mockPlatform('130');
+        invoke.mockRejectedValueOnce(new Error('Could not restore zoom'));
+        await Promise.all([restoreTextScale(), setTextScale(115)]);
+        expect(invoke.mock.calls.map(([, args]) => args.percent)).toEqual([130, 115]);
+        expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith(TEXT_SCALE_KEY, '115');
+    });
 });
