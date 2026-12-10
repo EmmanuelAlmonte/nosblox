@@ -3,12 +3,14 @@ import type { PortSession, Compat, HostedInvite, Identity, InviteLists, InviteSy
 import { MAX_PACKAGE_TEXT, boundedText, contactName, shortNpub, visibleText } from '../api/socialMapping';
 import { clockBehindTimes, clockResetTexts, inviteErrorMessage, socialErrorCode } from '../api/socialErrors';
 import { PORT_ID } from '../api/ports';
+import { mockMode } from '../features';
 import { lastSynced } from './SocialFriends';
 import { Dialog, type Notify } from './shared';
 import { CopyMyKey } from './CopyMyKey';
 import { portRunningHere, startLobbyJoin } from './LobbyInvites';
 import { arrangeHosted, arrangeReceived, exactTime, expiresSoon, inThisLobby, isoTime, joinedLobby, mayBeInLobby, receivedDeadline, receivedSentAt, relativeTime, supersededText, useMinuteClock, type EarlierInvite } from './inviteTimes';
 import { action as diagAction, inlineError } from '../diag';
+import { inQuietHours, observeInviteArrivals, readArrivalPreferences, saveArrivalPreferences, type ArrivalBaseline, type ArrivalPreferences } from './inviteArrivalNotices';
 import './invites.css';
 
 export const inviteIdentityNote = (identity: Identity | null): string => identity?.kind === 'remote'
@@ -174,6 +176,17 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     const [error, setError] = useState('');
     const [checkedAt, setCheckedAt] = useState<number | null>(null);
     const [partial, setPartial] = useState(false);
+    const [arrivalPreferences, setArrivalPreferences] = useState(readArrivalPreferences);
+    const arrivalSettings = useRef(arrivalPreferences);
+    const arrivalBaseline = useRef<ArrivalBaseline | null>(null);
+    const [arrivals, setArrivals] = useState(0);
+    const [arrivalStorageFailed, setArrivalStorageFailed] = useState(false);
+    const changeArrival = (settings: ArrivalPreferences) => {
+        if (settings.enabled !== arrivalSettings.current.enabled) arrivalBaseline.current = null;
+        arrivalSettings.current = settings;
+        setArrivalPreferences(settings); setArrivals(0);
+        setArrivalStorageFailed(!saveArrivalPreferences(settings));
+    };
     const [checks, setChecks] = useState<Record<string, string>>({});
     const [details, setDetails] = useState<HostedInvite | null>(null);
     /** The lobby invite whose join dialog is open, and whether BO2Rust was running here when it opened (SD13). */
@@ -218,9 +231,10 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         working.current = true; setLoading(true); setError(''); setLists({ hosted: [], received: [] });
         setIdentity(null); setSnapshot(null); setCheckedAt(null); setChecks({}); setPartial(false); setDetails(null);
         setClockError(null); setConfirmReset(false); setResetError('');
+        arrivalBaseline.current = null; setArrivals(0);
         setConfirmInternet(null); setInternetStatus(null);
         // A background poll's error is shown inline only: it repeats every few seconds.
-        const fail = (e: unknown, manual: boolean) => { if (current()) { const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
+        const fail = (e: unknown, manual: boolean) => { if (current()) { arrivalBaseline.current = null; setArrivals(0); const message = inviteErrorMessage(e); setError(message); setClockError(old => clockBehind(e) ?? old); if (manual) notifyRef.current(message, 'error'); } };
         const sync = async (manual = false, diagOp?: string) => {
             if (!current() || working.current) return;
             // A poll keeps the shown error until it succeeds, so the alert does not flicker.
@@ -234,11 +248,22 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         setLists(report); setChecks({});
                         setDetails(old => old && report.hosted.some(invite => invite.inviteId === old.inviteId && invite.state === 'accepted') ? old : null);
                     }
+                    const missing = syncIncomplete(report.summary);
+                    if (missing || report.summary.truncated || version !== bookRevision.current || !report.summary.answered.length) {
+                        arrivalBaseline.current = null; setArrivals(0);
+                    } else if (!mockMode && localIdentity && arrivalSettings.current.enabled && (report.summary.relays.length || !arrivalBaseline.current)) {
+                        const now = new Date();
+                        const observation = observeInviteArrivals(arrivalBaseline.current, report.received, Math.floor(now.getTime() / 1000), report.summary.relays.length ? report.summary.flowApplied : 0);
+                        arrivalBaseline.current = observation.baseline;
+                        if (!manual && observation.count && !inQuietHours(arrivalSettings.current, now)) {
+                            setArrivals(count => Math.min(200, count + observation.count));
+                        }
+                    }
                     setClockError(null); setError('');
                     // Render new invites immediately; contact labels can arrive separately.
                     void api.getSocial().then(social => { if (current()) setSnapshot(social); }, () => undefined);
                     if (report.summary.answered.length) setCheckedAt(Math.floor(Date.now() / 1000));
-                    setPartial(syncIncomplete(report.summary));
+                    setPartial(missing);
                 }
             } catch (e) { fail(e, manual); }
             finally { if (current()) { working.current = false; setBusy(false); } }
@@ -385,6 +410,20 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
     };
     return <section className="panel invites-panel" aria-label="Invites">
         <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { const op = diagAction('invites-sync', { page: 'together' }); void syncRef.current(true, op); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
+        {!mockMode && canAct && !loading && <>
+            <details className="disclosure"><summary>Arrival notices</summary>
+                <p className="hint">Only while this Invites view is open on this device. Quiet hours mute notices, not your inbox.</p>
+                <label className="check"><input type="checkbox" checked={arrivalPreferences.enabled} onChange={event => changeArrival({ ...arrivalPreferences, enabled: event.currentTarget.checked })}/>Show in-app notices for new invites</label>
+                {arrivalPreferences.enabled && <>
+                    <label className="field">Quiet hours start (local time)<input type="time" value={arrivalPreferences.start} onChange={event => changeArrival({ ...arrivalPreferences, start: event.currentTarget.value })}/></label>
+                    <label className="field">Quiet hours end (local time)<input type="time" value={arrivalPreferences.end} onChange={event => changeArrival({ ...arrivalPreferences, end: event.currentTarget.value })}/></label>
+                    <p className="hint">Set two different times to mute notices. Leave either blank for no quiet hours.</p>
+                </>}
+                {arrivalStorageFailed && <p className="hint">This device couldn’t save your changes. They apply until you leave this view.</p>}
+            </details>
+            <p role="status">{arrivals === 1 ? 'One new invite.' : arrivals > 1 ? `${arrivals} new invites.` : ''}</p>
+            {arrivals > 0 && <button type="button" className="small-btn" onClick={() => setArrivals(0)}>Dismiss invite notice</button>}
+        </>}
         {loading ? <p role="status">Loading invites…</p> : <>
             <p className="hint social-synced">{checkedAt === null ? 'Not checked yet' : lastSynced(checkedAt).replace('Last synced', 'Last checked')}</p>
             {note && <p className="hint">{note}</p>}{snapshot?.privateOnly && <p className="hint">{privateInviteNote}</p>}

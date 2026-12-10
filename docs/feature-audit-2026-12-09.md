@@ -13,7 +13,7 @@ This is a status companion to [the original 50 ideas](backlog.md), not a replace
 | Friends and Invites | Presence freshness | Present: `components/PresenceStatus.tsx` displays each friend’s existing published-status timestamp without additional polling. Validated in UI/API and memory fixtures; live timing has not been measured. |
 | Friends and Invites | Invite snooze | Open: no mute-until-match-ends action. |
 | Friends and Invites | Invite inbox | Present: `components/Invites.tsx` groups received and sent invites, labels Pending/Accepted explicitly, and shows an expired count in the Earlier history. |
-| Friends and Invites | Quiet hours | Open: no scheduled invite notification policy. |
+| Friends and Invites | Quiet hours | Partial: opt-in arrival notices while Invites stays open can be muted on this device during a local-time interval, including across midnight. Inbox and delivery stay unchanged; no system or closed-view notices. |
 | Launching and Troubleshooting | Startup timeline | Partial (fixture verified): the package page and its final setup step time the launch request to native bridge start and, separately, the full CLI command. It shows pending, finished or failed states without measuring game loading. Internal game milestones, pinned releases and native-port timelines remain open. |
 | Launching and Troubleshooting | Crash summary | Partial (fixture verified): the setup page summarizes confirmed launch failures without raw paths, commands or tokens. It does not capture or infer crashes after launch. |
 | Launching and Troubleshooting | Previous build | Partial: the package page can roll back supported installs; no general approved local build selector. |

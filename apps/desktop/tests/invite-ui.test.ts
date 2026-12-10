@@ -15,6 +15,7 @@ import { MockApi } from '../src/api/mock';
 import { TauriApi } from '../src/api/tauri';
 import { clockResetTexts, relayRestrictedText, socialErrorMessage } from '../src/api/socialErrors';
 import { CopyMyKey } from '../src/components/CopyMyKey';
+import { saveArrivalPreferences } from '../src/components/inviteArrivalNotices';
 const clockResetMessage = socialErrorMessage('SIGNAL_CLOCK_BEHIND: x');
 import { catalogFixtures, inviteFixtures } from '../src/api/fixtures';
 import type { Compat, Identity, InviteLists, InviteSyncReport, Join, JoinAddressCheck, ReceivedInvite } from '../src/api/types';
@@ -113,6 +114,29 @@ async function panel(book: InviteLists, identity: Identity | null = local, priva
     mounted = mount(() => React.createElement(Invites, { api, revision: 0, open, notify })); await settle(); mounted.render();
     return { api, cached, sync, notify, open };
 }
+
+it.each([false, true])('uses only the existing invite poll for opted-in arrival notices (quiet=%s)', async quiet => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 10, 0));
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+    saveArrivalPreferences({ enabled: true, start: quiet ? '09:00' : '', end: quiet ? '11:00' : '' });
+    const empty: InviteLists = { hosted: [], received: [] };
+    const { sync, notify } = await panel(empty);
+    expect(mounted!.html()).not.toContain('One new invite.');
+    const fresh = receivedBook({ state: 'pending' });
+    fresh.received[0]!.expiresAt = now() + 86_400 + 1;
+    const next = report(fresh);
+    next.summary.flowApplied = 1;
+    next.summary.relays = [{ url: 'wss://relay.test', answered: true, complete: true, eose: true, pages: 1, events: 1, bytes: 1, stoppedBy: null, error: null }];
+    sync.mockResolvedValue(next);
+    await vi.advanceTimersByTimeAsync(INVITE_POLL_MS);
+    mounted!.render();
+    expect(mounted!.html()).toContain('Pending');
+    expect(mounted!.html().includes('One new invite.')).toBe(!quiet);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(notify).not.toHaveBeenCalled();
+});
 
 describe('explicit Internet hosting on an accepted outbound invite', () => {
     function book() {
@@ -1040,7 +1064,7 @@ describe('invite times, order and history', () => {
         expect(accepts.map(el => el.props['aria-label'])).toEqual([`Accept ${shortNpub(stranger.npub)}'s invite to SkyCraft`, "Accept Alex Display's invite to SkyCraft"]);
         expect(elements(mounted!.tree()).filter(el => el.type === 'button' && text(el) === 'Not now').map(el => el.props['aria-label'])).toContain("Not now: Alex Display's invite to SkyCraft");
         expect(text(mounted!.tree())).toContain(`${shortNpub(stranger.npub)} invited you to SkyCraft`);
-        const groups = elements(mounted!.tree()).filter(el => el.type === 'details');
+        const groups = elements(mounted!.tree()).filter(el => el.type === 'details' && el.props.className === 'invite-earlier');
         expect(groups).toHaveLength(2); expect(groups.map(group => group.props.open)).toEqual([undefined, undefined]);
         expect(text(groups[0]!)).toContain('Earlier (2)');
         expect(text(groups[0]!)).toContain(`SkyCraft · Alex Display · ${supersededText}`); expect(text(groups[0]!)).toContain('SkyCraft · Alex Display · Revoked · 2 min ago');
@@ -1064,7 +1088,7 @@ describe('invite times, order and history', () => {
         const tree = mounted!.tree();
         expect(text(tree)).toContain('Pending · 2 min ago');
         expect(text(tree)).toContain('Accepted · 4 min ago');
-        const history = elements(tree).find(el => el.type === 'details')!;
+        const history = elements(tree).find(el => el.type === 'details' && el.props.className === 'invite-earlier')!;
         expect(history.props.open).toBeUndefined();
         expect(text(elements(history).find(el => el.type === 'summary'))).toBe('Earlier (2) · 1 expired');
         expect(elements(tree).filter(el => el.type === 'button' && text(el) === 'Accept')).toHaveLength(1);
@@ -1263,7 +1287,7 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         expect(acceptLabels()).toEqual([]);
         expect(mounted!.button('Not now')).toBeUndefined();
         // The joined invite is replaced by the host's newer one (SL2 rule 2, the shared table).
-        expect(text(elements(mounted!.tree()).find(el => el.type === 'details'))).toContain(supersededText);
+        expect(text(elements(mounted!.tree()).find(el => el.type === 'details' && el.props.className === 'invite-earlier'))).toContain(supersededText);
     });
     it('negative control: back in its own lobby, the newer invite can be accepted again', async () => {
         await together([joined(), lobbyInvite('b', 60, { state: 'pending' })], home);
@@ -1370,7 +1394,7 @@ describe('Three-machine test: an invite from the host whose lobby this PC is in'
         mounted!.unmount(); reset();
         await together([endedJoined()], home);
         expect(mounted!.button('Join')).toBeUndefined();
-        expect(text(elements(mounted!.tree()).find(el => el.type === 'details'))).toContain('Joined');
+        expect(text(elements(mounted!.tree()).find(el => el.type === 'details' && el.props.className === 'invite-earlier'))).toContain('Joined');
     });
     it('SL4: the session-changed event re-reads where the window is (L4: the friend\'s lobby ended, the window is home)', async () => {
         const { api, status } = await together([liveJoined()], away());
