@@ -1153,6 +1153,24 @@ describe('invite times, order and history', () => {
         expect(text(elements(history).find(el => el.type === 'summary'))).toBe('Earlier (2) · 1 expired');
         expect(elements(tree).filter(el => el.type === 'button' && text(el) === 'Accept')).toHaveLength(1);
     });
+    it('shows only known applicable expiry times in inactive Earlier rows', async () => {
+        const at = now();
+        const known = { ...got('1', 0, at), expiresAt: at - 300 };
+        const sessionExpired = got('2', 120, at, { state: 'joinable', descriptor: descriptor(), sessionExpiresAt: at - 180 });
+        // Once normalized, the backend no longer carries the former joinable session deadline.
+        const terminal = got('3', 240, at, { state: 'expired' });
+        const malformed = { ...got('4', 120, at, { state: 'expired' }), expiresAt: Number.NaN };
+        const hosted = { ...sent('5', 0, at, 'expired'), expiresAt: at - 420 };
+        const { sync } = await panel({ hosted: [hosted], received: [known, sessionExpired, terminal, malformed] });
+        const rows = elements(mounted!.tree()).filter(el => el.type === 'li' && text(el).includes('Expired'));
+        expect(rows.map(text)).toEqual(expect.arrayContaining([
+            expect.stringContaining('Expired 5 min ago'), expect.stringContaining('Expired 3 min ago'), expect.stringContaining('Expired 7 min ago'),
+        ]));
+        expect(rows.filter(row => elements(row).some(el => el.type === 'time'))).toHaveLength(3);
+        expect(rows.filter(row => elements(row).some(el => el.type === 'button' || el.type === 'a'))).toHaveLength(0);
+        expect(mounted!.html()).not.toContain('Invalid Date');
+        expect(sync).toHaveBeenCalledOnce();
+    });
     it('says when a live invite expires soon', async () => {
         await panel({ received: [got('1', INVITE_TTL_SECS - 180, now())], hosted: [] });
         expect(text(mounted!.tree())).toContain('expires in 3 min');

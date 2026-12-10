@@ -412,11 +412,15 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
         return <p className="hint invite-meta">{status && `${status} · `}{stamp(sentAt)}{soon && ` · ${soon}`}</p>;
     };
     /** History stays closed by default, but its summary still shows whether anything expired. */
-    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string) => {
+    const earlier = <T extends { inviteId: string },>(entries: EarlierInvite<T>[], who: (invite: T) => string, pkgOf: (invite: T) => string, deadlineOf: (invite: T) => number | undefined) => {
         if (!entries.length) return null;
         const expired = entries.filter(entry => entry.label === 'Expired').length;
-        return <details className="invite-earlier"><summary>Earlier ({entries.length}){expired > 0 && ` · ${expired} expired`}</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) =>
-            <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label} · {stamp(sentAt)}</li>)}</ul></details>;
+        return <details className="invite-earlier"><summary>Earlier ({entries.length}){expired > 0 && ` · ${expired} expired`}</summary><ul className="invite-list">{entries.map(({ invite, label, sentAt }) => {
+            const deadline = label === 'Expired' ? deadlineOf(invite) : undefined;
+            const validDeadline = deadline !== undefined && Number.isSafeInteger(deadline) && deadline > 0 && deadline <= nowSec && isoTime(deadline) !== undefined;
+            const time = label === 'Expired' ? validDeadline && <> {stamp(deadline)}</> : <> · {stamp(sentAt)}</>;
+            return <li className={label === supersededText ? 'hint invite-ended invite-superseded' : 'hint invite-ended'} key={invite.inviteId}><bdi>{pkgOf(invite)}</bdi> · <bdi>{who(invite)}</bdi> · {label}{time}</li>;
+        })}</ul></details>;
     };
     return <section className="panel invites-panel" aria-label="Invites">
         <div className="social-friends-head"><h2>Invites</h2>{canAct && <button className="small-btn" disabled={busy || loading || Boolean(details)} onClick={() => { const op = diagAction('invites-sync', { page: 'together' }); void syncRef.current(true, op); }}>{busy ? 'Checking…' : 'Sync'}</button>}</div>
@@ -468,14 +472,16 @@ export function Invites({ api, revision, open, notify }: { api: LauncherApi; rev
                         {Object.hasOwn(checks, invite.inviteId) && <p className="hint" role="status">{checks[invite.inviteId]}</p>}
                     </>}
                 </li>;
-            })}</ul>}{earlier(incoming.earlier, invite => person(invite.host, invite.hostNpub), invite => title(invite.packageId))}</>}
+            })}</ul>}{earlier(incoming.earlier, invite => person(invite.host, invite.hostNpub), invite => title(invite.packageId),
+                // The terminal received record may have lost its earlier, shorter session deadline.
+                invite => invite.state.state === 'expired' ? undefined : receivedDeadline(invite))}</>}
             {lists.hosted.length > 0 && <><h3>Sent</h3>{outgoing.current.length > 0 && <ul className="invite-list">{outgoing.current.map(invite => {
                 const name = person(invite.invitee, invite.inviteeNpub); const pkg = title(invite.packageId);
                 const automatic = invite.packageId === PORT_ID;
                 return <li className="invite-item" key={invite.inviteId}><p><bdi>{pkg}</bdi> · <bdi>{name}</bdi></p>{meta(invite.createdAt, invite.expiresAt)}<p className="hint">{invite.state === 'invited' ? `Waiting for ${name}` : invite.state === 'accepted' ? (automatic ? `${name} accepted. Join details are sent automatically while you host.` : `${name} accepted`) : 'Join details sent'}</p>
                     {canAct && <div className="actions">{canHostInternet(invite) && <button className="small-btn" disabled={internetActionDisabled(invite.inviteId, 'host')} onClick={() => { setSecondGuest(''); setConfirmInternet({ id: invite.inviteId, role: 'host' }); }}>Host over the internet</button>}{invite.state === 'accepted' && !automatic && <button className="small-btn" disabled={busy} aria-label={`Send join details to ${name} for ${pkg}`} onClick={() => { diagAction('send-join-details', { page: 'together', corr: invite.inviteId }); setDetails(invite); }}>Send join details</button>}<button className="small-btn" disabled={busy} aria-label={`Revoke your invite to ${name} for ${pkg}`} onClick={() => { const op = diagAction('revoke', { page: 'together', corr: invite.inviteId }); void act(async () => hosted((await api.revokeInvite(invite.inviteId, op)).invite), `Invite to ${name} revoked.`); }}>Revoke</button></div>}
                 </li>;
-            })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId))}</>}
+            })}</ul>}{earlier(outgoing.earlier, invite => person(invite.invitee, invite.inviteeNpub), invite => title(invite.packageId), invite => invite.expiresAt)}</>}
         </>}
         {internetStatus && <p className={internetStatus.state === 'failed' ? 'error-text' : 'hint'} role={internetStatus.state === 'failed' ? 'alert' : 'status'}>{internetStatus.message}</p>}
         {hostInvite && <Dialog title="Host over the internet?" onClose={() => setConfirmInternet(null)}>
