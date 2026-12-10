@@ -119,6 +119,8 @@ export interface LauncherPackage {
     uninstallPreview?: { remove: number; restore: number; keep: number };
     /** The canonical manifest records a release page for this version. */
     hasOfficialReleasePage?: true;
+    /** Game versions listed by the canonical package manifest, not installed-game results. */
+    gameRequirements?: GameVersionRequirement[];
     /** Real API only: the exact loader path the CLI launches, for the confirmation dialog. */
     launchCommand?: string;
     /** Real API only: files that were already installed (kept, not owned) and changed after install; launch refuses until they match again. */
@@ -149,6 +151,11 @@ export interface Game {
     note: string;
     /** Folder reported by local game detection, never inferred from a store registration. */
     installLocation?: string;
+}
+export interface GameVersionRequirement {
+    game: string;
+    role: 'host' | 'companion' | 'content-source';
+    versions: string[];
 }
 export interface InstallPlan {
     packageId: string;

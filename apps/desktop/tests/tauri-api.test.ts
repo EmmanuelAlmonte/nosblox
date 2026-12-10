@@ -8,7 +8,7 @@ import { ConsentScreen } from '../src/components/setup/ConsentScreen';
 import { consentView } from '../src/components/setup/consent';
 import type { InstallPlan, ProgressStep } from '../src/api/types';
 import { MyGamesContent } from '../src/screens/CatalogScreens';
-import { UninstallPreview } from '../src/screens/PackageScreen';
+import { GameCompatibilityTable, UninstallPreview } from '../src/screens/PackageScreen';
 
 const approvalsDigest = '9'.repeat(64);
 type Event = { event: 'start' | 'finished' | 'failed' };
@@ -282,6 +282,23 @@ describe('real Tauri IPC: honest package mapping', () => {
                 ? { ...manifest, repo, provenance: [{ ...release, source_url }] } : host([])(command));
             expect((await fixture.api.getPackage('skycraft')).hasOfficialReleasePage).toBeUndefined();
         }
+    });
+    it('lists canonical game requirements without treating an unpinned port version as compatible', async () => {
+        const nativePort = { ...manifest, id: 'bo2rust', requires: { games: [] }, port: { content_modes: [{ requires: [
+            { game_id: 'black-ops-2', role: 'content-source', versions: ['*'] },
+            { game_id: 'bad-fixture', role: 'host', versions: ['https://fixture.invalid/game'] },
+        ] }] } };
+        const managed = { ...manifest, requires: { games: [{ game_id: 'skyrim-se', role: 'host', versions: ['1.7.104.0'] }] } };
+        const { api, invoke } = setup(command => command === 'catalog_list' ? [managed, nativePort] : host([])(command));
+        const [first, second] = await api.listCatalog();
+        expect(first?.gameRequirements).toEqual([{ game: 'Skyrim Special Edition', role: 'host', versions: ['1.7.104.0'] }]);
+        expect(second?.gameRequirements).toEqual([{ game: 'Black Ops II', role: 'content-source', versions: ['*'] }]);
+        const html = renderToStaticMarkup(React.createElement(GameCompatibilityTable, { requirements: second!.gameRequirements! }));
+        expect(html).toContain('Required game files');
+        expect(html).toContain('No version pinned');
+        expect(html).toContain('do not imply every version works');
+        expect(html).not.toContain('fixture.invalid');
+        expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(['catalog_list', 'components_list', 'games_detect', 'status']);
     });
     it('reads empty cached friends and refuses unsupported payment and settings actions', async () => {
         const { api, invoke } = setup(() => null);

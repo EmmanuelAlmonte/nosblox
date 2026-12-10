@@ -39,6 +39,19 @@ import '../components/setup/stepper.css';
 // call, which checks the blocklist, drift and the loader hash before anything starts.
 
 export type Operation = 'install' | 'launch' | 'uninstall' | 'repair';
+export function GameCompatibilityTable({ requirements }: { requirements: NonNullable<LauncherPackage['gameRequirements']> }) {
+    const roles = { host: 'Host game', companion: 'Companion game', 'content-source': 'Required game files' };
+    return <>
+        <table aria-label="Declared game version requirements">
+            <thead><tr><th scope="col">Game</th><th scope="col">Used for</th><th scope="col">Listed versions</th></tr></thead>
+            <tbody>{requirements.map(({ game, role, versions }, index) => <tr key={index}>
+                <th scope="row"><bdi>{game}</bdi></th><td>{roles[role]}</td>
+                <td><bdi>{versions.map(version => version === '*' ? 'No version pinned' : version).join(', ')}</bdi></td>
+            </tr>)}</tbody>
+        </table>
+        <p className="hint">From this package's manifest. Missing version pins do not imply every version works. Setup still checks the required game files.</p>
+    </>;
+}
 export function UninstallPreview({ counts }: { counts: NonNullable<LauncherPackage['uninstallPreview']> }) {
     return <section aria-label="Recorded uninstall preview">
         <h3>Recorded uninstall preview</h3>
@@ -485,6 +498,7 @@ export function PackageScreen({ api, id, revision, autoPlay, flow = null, back, 
       {!portPage && <div className="panel"><h2>{itemTexts.capabilities}</h2><PackageCapabilities api={api} pkg={pkg}/></div>}
       <details className="disclosure item-details"><summary>{itemTexts.details.title}</summary><div className="confirm-box">
         <h3>{itemTexts.details.version}</h3><p>{pkg.version}</p>
+        {pkg.gameRequirements && <GameCompatibilityTable requirements={pkg.gameRequirements}/>}
         {pkg.hasOfficialReleasePage && api.openPackageReleasePage && <button className="btn" onClick={() => {
             void api.openPackageReleasePage!(pkg.id).catch(error => notify(messageOf(error), 'error'));
         }}>Open official release page</button>}

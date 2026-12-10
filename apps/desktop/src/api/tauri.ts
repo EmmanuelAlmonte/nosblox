@@ -32,6 +32,8 @@ interface Manifest {
     artifacts: { id: string; sha256: string; checked_on?: string }[];
     passthrough: { launch: { exe: string } } | null;
     provenance?: { checked_on?: string; source_repo?: string; source_url?: string }[];
+    requires?: unknown;
+    port?: unknown;
     /** Attribution and package-tip recipients. Only the count reaches the window; a tip reads them in the backend. */
     tipRecipients?: unknown[];
 }
@@ -135,6 +137,25 @@ const unsupported = (): never => { throw new Error('This feature has no real bac
 /** Adds the player action's diagnostics op (src/diag.ts) to a command's arguments; calls without one keep their exact arguments. */
 const withOp = <T extends Record<string, unknown>>(args: T, diagOp: string | undefined): T | (T & { diagOp: string }) => typeof diagOp === 'string' && diagOp ? { ...args, diagOp } : args;
 const names: Record<string, string> = { 'skyrim-se': 'Skyrim Special Edition', 'rainbow-six-siege': 'Rainbow Six Siege', deadlock: 'Deadlock', 'helldivers-2': 'HELLDIVERS 2' };
+function gameRequirements(manifest: Manifest): LauncherPackage['gameRequirements'] {
+    const rows = [
+        ...list(record(manifest.requires).games),
+        ...list(record(manifest.port).content_modes).flatMap(mode => list(mode.requires)),
+    ].slice(0, 32);
+    const seen = new Set<string>();
+    const requirements = rows.flatMap(({ game_id, role, versions }): NonNullable<LauncherPackage['gameRequirements']> => {
+        if (typeof game_id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(game_id)
+            || (role !== 'host' && role !== 'companion' && role !== 'content-source')
+            || !Array.isArray(versions) || !versions.length || versions.length > 32
+            || !versions.every(value => typeof value === 'string' && /^(?:\*|[A-Za-z0-9][A-Za-z0-9._+*-]{0,63})$/.test(value))) return [];
+        const key = JSON.stringify([game_id, role, versions]);
+        if (seen.has(key)) return [];
+        seen.add(key);
+        const game = game_id === 'black-ops-2' ? 'Black Ops II' : Object.hasOwn(names, game_id) ? names[game_id]! : game_id;
+        return [{ game, role, versions }];
+    });
+    return requirements.length ? requirements : undefined;
+}
 const componentNames: Record<string, string> = { skse64: 'SKSE', 'address-library': 'Address Library' };
 const component = (c: CliComponents['components'][number]): Component => {
     const cached = c.cached ?? c.verified ?? false;
@@ -177,6 +198,7 @@ function portPackage(m: Manifest): LauncherPackage {
         // Approval and readiness live on the port page; the card only opens it.
         trustApprovalPending: true, ready: false, gamePresent: true, multiplayer: true, trust: 'Unverified', example: false,
         isLocal: true, state: 'fresh', components: [], runtimeDownloads: m.runtimeDownloads ?? false, tipRecipientCount: tipRecipientCount(m),
+        gameRequirements: gameRequirements(m),
         ...(m.runtimeDownloadDescription ? { runtimeDownloadDescription: m.runtimeDownloadDescription } : {}),
     };
 }
@@ -294,6 +316,7 @@ export class TauriApi implements LauncherApi, DataCache {
             gameVersion: game?.fingerprint?.file_version ?? 'Unknown',
             ...(status?.state === 'deployed' && !status.game_missing && status.game_root ? { installLocation: status.game_root } : {}),
             ...(preview ? { uninstallPreview: preview } : {}),
+            gameRequirements: gameRequirements(m),
             ...(hasOfficialReleasePage(m) ? { hasOfficialReleasePage: true as const } : {}),
             launchCommand: status?.game_root && m.passthrough ? `${status.game_root}\\${m.passthrough.launch.exe}` : undefined,
             keptChanged: status?.components?.flatMap(c => c.kept_changed ?? []) ?? [],
